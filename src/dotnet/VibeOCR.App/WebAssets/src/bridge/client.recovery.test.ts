@@ -461,7 +461,10 @@ describe("bounded snapshot recovery", () => {
     const command = bridge.execute({
       scope: "pdf",
       action: "cancel",
-      arguments: {},
+      arguments: {
+        documentId: "11111111111111111111111111111111",
+        documentRevision: 8,
+      },
     });
     const reboot = bridge.bootstrap();
     transport.receive({
@@ -565,7 +568,10 @@ describe("bounded snapshot recovery", () => {
     const command = bridge.execute({
       scope: "pdf",
       action: "cancel",
-      arguments: {},
+      arguments: {
+        documentId: "11111111111111111111111111111111",
+        documentRevision: 8,
+      },
     });
     transport.receive({
       version: 2,

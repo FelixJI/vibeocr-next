@@ -309,6 +309,11 @@ describe("HostBridge", () => {
     });
     await bootstrap;
 
+    await expect(
+      bridge.execute({ scope: "pdf", action: "save", arguments: {} }),
+    ).rejects.toThrow("document binding");
+    expect(transport.posted).toHaveLength(1);
+
     const received: unknown[] = [];
     const unsubscribe = bridge.subscribe((event) => received.push(event));
     const pending = bridge.execute({

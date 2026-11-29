@@ -35,7 +35,9 @@ test("PDF HD inspection and correction remain reachable at 640px", async ({
       body: '<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="2400"><rect width="1800" height="2400" fill="white"/><text x="180" y="600" font-size="72">合成 PDF OLD201</text></svg>',
     }),
   );
+  const documentId = "abcdef0123456789abcdef0123456789";
   const pdfState = {
+    documentId,
     sessionId: "pdf-real-session",
     pageCount: 2,
     selectedPage: 0,
@@ -77,7 +79,7 @@ test("PDF HD inspection and correction remain reachable at 640px", async ({
   await expectCommand(page, {
     scope: "pdf",
     action: "setCurrentPage",
-    arguments: { page: 1 },
+    arguments: { documentId, documentRevision: 9, page: 1 },
   });
   await page.getByRole("button", { name: "100%", exact: true }).click();
   await region.focus();
@@ -100,6 +102,8 @@ test("PDF HD inspection and correction remain reachable at 640px", async ({
     scope: "pdf",
     action: "updateBlockText",
     arguments: {
+      documentId,
+      documentRevision: 9,
       sessionId: "pdf-real-session",
       revision: 9,
       page: 0,
@@ -126,7 +130,11 @@ test("PDF HD inspection and correction remain reachable at 640px", async ({
   const save = page.getByRole("button", { name: "保存", exact: true });
   await save.focus();
   await save.press("Enter");
-  await expectCommand(page, { scope: "pdf", action: "save", arguments: {} });
+  await expectCommand(page, {
+    scope: "pdf",
+    action: "save",
+    arguments: { documentId, documentRevision: 9 },
+  });
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth,
