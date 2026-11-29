@@ -20,6 +20,15 @@ import {
   type ProjectOpenWire,
 } from "../components/project/projectWire";
 
+function toHostCommand({ type, ...args }: AppAction): HostCommand {
+  const separator = type.indexOf(".");
+  return {
+    scope: type.slice(0, separator),
+    action: type.slice(separator + 1),
+    arguments: args,
+  };
+}
+
 interface ProjectOpenHandoff {
   readonly descriptor: ProjectOpenWire;
   install?: EditorProjectInstall;
@@ -286,16 +295,15 @@ export class WorkbenchWebRuntime {
   ): Promise<void> {
     const descriptor = handoff.descriptor;
     try {
-      const receipt = await this.bridge.execute({
-        scope: "imageEdit",
-        action: "ackProjectOpen",
-        arguments: {
+      const receipt = await this.bridge.execute(
+        toHostCommand({
+          type: "imageEdit.ackProjectOpen",
           pendingId: descriptor.pendingId,
           sessionId: descriptor.sessionId,
           revision: descriptor.revision,
           generation: descriptor.generation,
-        },
-      });
+        }),
+      );
       // 已安装或被宿主新输入替换：迟到回执没有编辑器写权限。
       if (this.projectOpen !== handoff) return;
       if (handoff.committedSessionId) {
@@ -482,7 +490,7 @@ export class WorkbenchWebRuntime {
   private async runCommandWithReceipt(
     action: AppAction,
   ): Promise<AppCommandReceipt> {
-    const { type, ...args } = action;
+    const { type } = action;
     if (
       this.projectOpen &&
       type.startsWith("imageEdit.") &&
@@ -491,11 +499,7 @@ export class WorkbenchWebRuntime {
       return "unconfirmed";
     const separator = type.indexOf(".");
     if (separator < 1 || separator === type.length - 1) return "unconfirmed";
-    const command: HostCommand = {
-      scope: type.slice(0, separator),
-      action: type.slice(separator + 1),
-      arguments: args,
-    };
+    const command = toHostCommand(action);
     const generation = this.startGeneration;
     try {
       if (

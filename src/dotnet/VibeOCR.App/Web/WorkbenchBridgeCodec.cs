@@ -1692,8 +1692,7 @@ public static class WorkbenchBridgeCodec
     }).ToArray(),
   };
 
-  /// <summary>#233 pending 工程打开投影：仅绑定与受控引用，与 bootstrap
-  /// 直接序列化 record 的线形状一致（camelCase 同策略）。</summary>
+  /// <summary>工程打开时仅向工作台投影绑定与受控引用。</summary>
   private static object SerializeProjectOpenState(WorkbenchProjectOpenState projectOpen) => new
   {
     projectOpen.PendingId,
