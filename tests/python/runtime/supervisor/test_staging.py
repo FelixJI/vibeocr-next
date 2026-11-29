@@ -70,6 +70,24 @@ def test_stage_with_item_errors_isolates_oversized(stager: InputStager) -> None:
     assert "QUOTA_EXCEEDED" in (items[1].error or "")
 
 
+def test_stage_write_failure_rolls_back_previous_inputs(
+    stager: InputStager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path_type = type(stager.root)
+    write = path_type.write_bytes
+
+    def fail_second(path: Path, data: bytes) -> int:
+        if path.name.startswith("0001-"):
+            raise PermissionError("synthetic staging failure")
+        return write(path, data)
+
+    monkeypatch.setattr(path_type, "write_bytes", fail_second)
+    with pytest.raises(PermissionError, match="synthetic staging failure"):
+        stager.stage_job_with_item_errors("job-1", _uploads(10, 20))
+    assert not list(stager.root.iterdir())
+    assert stager.job_dir("job-1") is None
+
+
 def test_safe_stem_strips_unsafe_characters() -> None:
     # basename is applied first; splitext removes the extension.
     assert _safe_stem("../../etc/passwd") == "passwd"

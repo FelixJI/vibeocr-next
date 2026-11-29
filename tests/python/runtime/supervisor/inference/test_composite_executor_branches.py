@@ -228,7 +228,7 @@ def test_configure_settings_fans_out_to_all_children() -> None:
     assert mineru.configure_calls == [snap]
 
 
-def test_close_closes_every_child_and_clears_dispatch() -> None:
+def test_close_closes_every_child() -> None:
     paddle = _StubExecutor()
     mineru = _StubExecutor()
     comp = CompositeExecutor(
@@ -237,11 +237,9 @@ def test_close_closes_every_child_and_clears_dispatch() -> None:
             (mineru, frozenset({JobKind.MINERU_PARSE})),
         ]
     )
-    comp._dispatch["old-job"] = comp._children[0]  # type: ignore[index]
     comp.close()
     assert paddle.close_calls == 1
     assert mineru.close_calls == 1
-    assert comp._dispatch == {}
 
 
 def test_close_tolerates_child_close_error() -> None:
