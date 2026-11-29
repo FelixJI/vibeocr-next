@@ -15,6 +15,7 @@ Design constraints (see plan §4.2):
 from __future__ import annotations
 
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -46,6 +47,10 @@ if TYPE_CHECKING:
 
 class JobNotFoundError(KeyError):
     """Raised when a job id is unknown or has been purged."""
+
+
+class JobBusyError(RuntimeError):
+    """Raised when a maintenance pass cannot acquire a record immediately."""
 
 
 @dataclass(slots=True)
@@ -553,6 +558,19 @@ class JobRegistry:
                 raise JobNotFoundError(job_id)
             return record
 
+    @contextmanager
+    def locked(self, job_id: str, *, blocking: bool = True) -> Iterator[JobRecord]:
+        """Hold the record through an operation that must serialize with purge."""
+        record = self.get(job_id)
+        if not record._lock.acquire(blocking=blocking):
+            raise JobBusyError(job_id)
+        try:
+            if record.purged:
+                raise JobNotFoundError(job_id)
+            yield record
+        finally:
+            record._lock.release()
+
     def snapshot(self, job_id: str) -> JobSnapshot:
         return self.get(job_id).snapshot(self._schema_version)
 
@@ -628,10 +646,7 @@ class JobRegistry:
     # ------------------------------------------------------------------
 
     def purge(self, job_id: str) -> None:
-        record = self.get(job_id)
-        with record._lock:
-            if record.purged:
-                raise JobNotFoundError(job_id)
+        with self.locked(job_id) as record:
             if record.state not in TERMINAL_JOB_STATES:
                 raise ContractError("cannot purge a non-terminal job")
             with self._lock:
@@ -643,4 +658,4 @@ class JobRegistry:
             return list(self._jobs)
 
 
-__all__ = ["JobNotFoundError", "JobRecord", "JobRegistry"]
+__all__ = ["JobBusyError", "JobNotFoundError", "JobRecord", "JobRegistry"]

@@ -379,9 +379,10 @@ class InputStager:
     # ------------------------------------------------------------------
 
     def release(self, job_id: str) -> None:
+        """Remove an exclusively owned job directory, then forget its inputs."""
+        # Other jobs can use the index while Windows retries deletion.
+        _safe_rmtree(self.root / _safe_dir(job_id))
         with self._lock:
-            job_dir = self.root / _safe_dir(job_id)
-            _safe_rmtree(job_dir)
             self._staged_by_job.pop(job_id, None)
 
     def release_all(self) -> int:
