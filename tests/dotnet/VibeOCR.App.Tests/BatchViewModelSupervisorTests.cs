@@ -243,6 +243,7 @@ public sealed class BatchViewModelSupervisorTests
     [InlineData("timeout", "等待识别服务超时")]
     [InlineData("malformed", "AdapterProtocolViolation")]
     [InlineData("invalid-update", "ProtocolMismatch")]
+    [InlineData("malformed-sibling", "ProtocolMismatch")]
     public async Task HttpFailureSettlesAffectedItemsAndRetryExcludesObservedSuccess(
         string failure, string diagnosis)
     {
@@ -267,7 +268,16 @@ public sealed class BatchViewModelSupervisorTests
                 if (submitted.Count != 1)
                     return JsonReply(Observed(receipt, JobState.Completed, receipt.Items, 1));
                 if (++firstJobObserves == 1)
-                    return JsonReply(Observed(receipt, JobState.Running, receipt.Items.Take(1), 1));
+                {
+                    JobUpdate progress = Observed(receipt, JobState.Running, receipt.Items.Take(1), 1);
+                    if (failure == "malformed-sibling")
+                        progress = progress with
+                        {
+                            Outcomes = [.. progress.Outcomes,
+                                new ItemOutcome { ItemId = "unknown-item", Attempt = 1, State = ItemState.Failed }],
+                        };
+                    return JsonReply(progress);
+                }
                 return failure switch
                 {
                     "disconnected" => throw new HttpRequestException(HttpRequestError.ResponseEnded, "Synthetic disconnect"),

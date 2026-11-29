@@ -164,10 +164,7 @@ internal sealed class InferenceJobRunner(
             if (terminal && !update.More)
                 terminalObserved?.Invoke(update.Snapshot);
             progress?.Invoke(update.Snapshot);
-            AccumulateOutcomes(clientKeyByItemId, outcomes, update.Outcomes);
-            if (outcomeObserved is not null)
-                foreach (ItemOutcome outcome in update.Outcomes)
-                    outcomeObserved(clientKeyByItemId[outcome.ItemId], outcome);
+            AccumulateOutcomes(clientKeyByItemId, outcomes, update.Outcomes, outcomeObserved);
 
             if (terminal && !update.More)
             {
@@ -178,12 +175,6 @@ internal sealed class InferenceJobRunner(
                         + $"for {inputs.Count} submitted items.");
                 }
                 return new InferenceJobRun(update.Snapshot, outcomes);
-            }
-
-            if (update.More && update.ThroughSequence <= afterSequence)
-            {
-                throw ProtocolViolation(
-                    $"Job '{job.JobId}' reported more data without advancing its sequence.");
             }
 
             if (!terminal && !update.More && update.ThroughSequence == afterSequence &&
@@ -329,12 +320,19 @@ internal sealed class InferenceJobRunner(
         {
             throw ProtocolViolation("Observed sequence moved backwards.");
         }
+
+        if (update.More && update.ThroughSequence == afterSequence)
+        {
+            throw ProtocolViolation(
+                $"Job '{job.JobId}' reported more data without advancing its sequence.");
+        }
     }
 
     private static void AccumulateOutcomes(
         IReadOnlyDictionary<string, string> clientKeyByItemId,
         IDictionary<string, ItemOutcome> outcomes,
-        IReadOnlyList<ItemOutcome> additions)
+        IReadOnlyList<ItemOutcome> additions,
+        Action<string, ItemOutcome>? outcomeObserved)
     {
         foreach (ItemOutcome outcome in additions)
         {
@@ -354,6 +352,7 @@ internal sealed class InferenceJobRunner(
                 throw ProtocolViolation(
                     $"Job returned more than one terminal outcome for client item '{clientKey}'.");
             }
+            outcomeObserved?.Invoke(clientKey, outcome);
         }
     }
 
