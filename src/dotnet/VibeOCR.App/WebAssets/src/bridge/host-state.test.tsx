@@ -2,6 +2,8 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import type { AppViewState } from "../app/types";
 import { DiagnosticsPage } from "../features/DiagnosticsPage";
+import { ImageEditPage } from "../features/ImageEditPage";
+import { RecognitionPage } from "../features/RecognitionPage";
 import { SettingsPage } from "../features/SettingsPage";
 import { BridgeClient, type BridgeEnvelope } from "./client";
 import fixture from "./fixtures/host-workbench-state.json";
@@ -9,20 +11,57 @@ import { WorkbenchWebRuntime } from "./runtime";
 
 afterEach(cleanup);
 
+function startRuntime() {
+  let receive: (data: unknown) => void = () => undefined;
+  const posted: BridgeEnvelope[] = [];
+  const bridge = new BridgeClient({
+    postMessage: (message) => posted.push(message),
+    subscribe(listener) {
+      receive = listener;
+      return () => undefined;
+    },
+  });
+  const runtime = new WorkbenchWebRuntime(bridge);
+  const states: AppViewState[] = [];
+  const started = runtime.start((state) => states.push(state));
+
+  function bootstrap(payload: BridgeEnvelope["payload"]) {
+    receive({
+      version: 2,
+      kind: "response",
+      type: "app.bootstrap",
+      id: posted[0]?.id,
+      payload,
+    });
+  }
+
+  function frame(
+    revision: number,
+    scope: string,
+    change: "replace" | "reset" | "ready",
+    state: unknown,
+  ) {
+    receive({
+      version: 2,
+      kind: "event",
+      type: "app.state",
+      id: crypto.randomUUID(),
+      payload: { sessionId: "fixture", revision, scope, change, state },
+    });
+  }
+
+  function dispose() {
+    runtime.stop();
+    bridge.dispose();
+  }
+  return { runtime, states, started, bootstrap, frame, dispose };
+}
+
 it.each(["inline", "snapshot"] as const)(
   "renders C# diagnostics and settings through %s bootstrap, replace, and recovery",
   async (transfer) => {
-    let receive: (data: unknown) => void = () => undefined;
-    const posted: BridgeEnvelope[] = [];
-    const bridge = new BridgeClient({
-      postMessage: (message) => posted.push(message),
-      subscribe(listener) {
-        receive = listener;
-        return () => undefined;
-      },
-    });
-    const runtime = new WorkbenchWebRuntime(bridge);
-    const states: AppViewState[] = [];
+    const { runtime, states, started, bootstrap, frame, dispose } =
+      startRuntime();
 
     function pages() {
       const viewState = states.at(-1);
@@ -35,21 +74,6 @@ it.each(["inline", "snapshot"] as const)(
       );
     }
 
-    function frame(
-      revision: number,
-      scope: string,
-      change: "replace" | "reset" | "ready",
-      state: unknown,
-    ) {
-      receive({
-        version: 2,
-        kind: "event",
-        type: "app.state",
-        id: crypto.randomUUID(),
-        payload: { sessionId: "fixture", revision, scope, change, state },
-      });
-    }
-
     function snapshot(revision: number, diagnostics: typeof fixture.initial) {
       frame(revision, "shell", "reset", null);
       frame(revision, "shell", "replace", { route: "diagnostics" });
@@ -58,30 +82,23 @@ it.each(["inline", "snapshot"] as const)(
     }
 
     try {
-      const started = runtime.start((state) => states.push(state));
-      receive({
-        version: 2,
-        kind: "response",
-        type: "app.bootstrap",
-        id: posted[0]?.id,
-        payload: {
-          sessionId: "fixture",
-          revision: 1,
-          route: "diagnostics",
-          theme: fixture.settings.theme,
-          capabilities: [],
-          ...(transfer === "snapshot"
-            ? {
-                stateTransfer: "snapshot",
-                stateScopes: ["shell", "diagnostics", "settings"],
-              }
-            : {
-                features: {
-                  diagnostics: fixture.initial,
-                  settings: fixture.settings,
-                },
-              }),
-        },
+      bootstrap({
+        sessionId: "fixture",
+        revision: 1,
+        route: "diagnostics",
+        theme: fixture.settings.theme,
+        capabilities: [],
+        ...(transfer === "snapshot"
+          ? {
+              stateTransfer: "snapshot",
+              stateScopes: ["shell", "diagnostics", "settings"],
+            }
+          : {
+              features: {
+                diagnostics: fixture.initial,
+                settings: fixture.settings,
+              },
+            }),
       });
       if (transfer === "snapshot") {
         await Promise.resolve();
@@ -123,8 +140,79 @@ it.each(["inline", "snapshot"] as const)(
         screen.getByText("尚无工作进程快照，请刷新。"),
       ).toBeInTheDocument();
     } finally {
-      runtime.stop();
-      bridge.dispose();
+      dispose();
+    }
+  },
+);
+
+it.each(["inline", "snapshot", "replace"] as const)(
+  "renders C# recognition ownership identities delivered by %s",
+  async (transfer) => {
+    const { runtime, states, started, bootstrap, frame, dispose } =
+      startRuntime();
+    const statesFromHost = {
+      recognition: fixture.recognition,
+      imageEdit: fixture.imageEdit,
+    };
+    try {
+      bootstrap({
+        sessionId: "fixture",
+        revision: 1,
+        route: "recognition",
+        theme: "system",
+        capabilities: [],
+        ...(transfer === "snapshot"
+          ? {
+              stateTransfer: "snapshot",
+              stateScopes: ["shell", "recognition", "imageEdit"],
+            }
+          : {
+              features:
+                transfer === "inline"
+                  ? statesFromHost
+                  : { recognition: null, imageEdit: null },
+            }),
+      });
+      if (transfer === "snapshot") {
+        await Promise.resolve();
+        frame(1, "shell", "reset", null);
+        frame(1, "shell", "replace", { route: "recognition" });
+        frame(1, "recognition", "replace", statesFromHost.recognition);
+        frame(1, "imageEdit", "replace", statesFromHost.imageEdit);
+        expect(states).toHaveLength(0);
+        frame(1, "shell", "ready", null);
+      }
+      await started;
+      if (transfer === "replace") {
+        frame(2, "recognition", "replace", statesFromHost.recognition);
+        frame(3, "imageEdit", "replace", statesFromHost.imageEdit);
+        expect(states.at(-1)?.revision).toBe(3);
+      }
+
+      const viewState = states.at(-1);
+      expect.assert(viewState);
+      render(
+        <>
+          <RecognitionPage actions={runtime.actions} viewState={viewState} />
+          <ImageEditPage actions={runtime.actions} viewState={viewState} />
+        </>,
+      );
+
+      expect(
+        screen.getByText(
+          "作业 recognition-job 的取消结果未确认（请求 recognition-request）",
+        ),
+      ).toBeVisible();
+      expect(
+        screen.getByText("无法确认识别请求是否已受理（请求 capture-request）"),
+      ).toBeVisible();
+      expect(
+        screen.getByText(
+          "作业 editor-job 的取消结果未确认（请求 editor-request）",
+        ),
+      ).toBeVisible();
+    } finally {
+      dispose();
     }
   },
 );

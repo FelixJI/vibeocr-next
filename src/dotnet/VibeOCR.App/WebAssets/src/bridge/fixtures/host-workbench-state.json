@@ -90,5 +90,76 @@
     "milestones": [],
     "deviceEvidence": [],
     "workers": []
+  },
+  "recognition": {
+    "isBusy": false,
+    "statusCode": "recognition.ownershipUnknown",
+    "statusMessage": "作业 recognition-job 的取消结果未确认（请求 recognition-request）",
+    "recognitionModes": [],
+    "input": {
+      "url": "https://app.vibeocr/__resource/11111111111111111111111111111111",
+      "mediaType": "image/png",
+      "byteLength": 12
+    },
+    "result": null,
+    "engines": [],
+    "taskEngine": null,
+    "screenshotSession": {
+      "sessionId": "c0ffee0123456789abcdef0123456789",
+      "revision": 3,
+      "textSelectionRequested": false,
+      "sceneEditing": false,
+      "excludeBoxes": []
+    },
+    "textLayer": {
+      "status": "textlayer.ownershipUnknown",
+      "reason": null,
+      "binding": {
+        "sessionId": "c0ffee0123456789abcdef0123456789",
+        "revision": 3
+      },
+      "modeId": "paddle_text",
+      "serviceInstance": "service-1",
+      "image": null,
+      "lines": [],
+      "statusMessage": "无法确认识别请求是否已受理（请求 capture-request）"
+    },
+    "structuredResult": null,
+    "resultImage": null,
+    "import": null,
+    "importError": null
+  },
+  "imageEdit": {
+    "isBusy": false,
+    "statusCode": "imageEdit.ready",
+    "recognitionModes": [],
+    "input": {
+      "url": "https://app.vibeocr/__resource/11111111111111111111111111111111",
+      "mediaType": "image/png",
+      "byteLength": 12
+    },
+    "screenshotSession": {
+      "sessionId": "a0ffee0123456789abcdef0123456789",
+      "revision": 5,
+      "textSelectionRequested": false,
+      "sceneEditing": false,
+      "excludeBoxes": []
+    },
+    "textLayer": {
+      "status": "textlayer.ownershipUnknown",
+      "reason": null,
+      "binding": {
+        "sessionId": "a0ffee0123456789abcdef0123456789",
+        "revision": 5
+      },
+      "modeId": "paddle_text",
+      "serviceInstance": "service-1",
+      "image": null,
+      "lines": [],
+      "statusMessage": "作业 editor-job 的取消结果未确认（请求 editor-request）"
+    },
+    "import": null,
+    "importError": null,
+    "projectOpen": null
   }
 }

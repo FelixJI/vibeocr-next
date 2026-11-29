@@ -1705,6 +1705,22 @@ public static class WorkbenchBridgeCodec
     patches = projectOpen.Patches ?? [],
   };
 
+  private static object? SerializeTextLayerState(RecognitionTextLayerState? layer) => layer is null ? null : new
+  {
+    layer.Status,
+    layer.Reason,
+    binding = layer.Binding is null ? null : new
+    {
+      layer.Binding.SessionId,
+      layer.Binding.Revision,
+    },
+    layer.ModeId,
+    layer.ServiceInstance,
+    layer.Image,
+    lines = layer.Lines ?? [],
+    layer.StatusMessage,
+  };
+
   private static object? SerializeWorkbenchState(WorkbenchState? state) => state switch
   {
     ShellWorkbenchState shell => new { route = FormatRoute(shell.Route) },
@@ -1722,20 +1738,7 @@ public static class WorkbenchBridgeCodec
         sceneEditing = imageEdit.ScreenshotSession.SceneEditing,
         excludeBoxes = imageEdit.ScreenshotSession.ExcludeBoxes ?? [],
       },
-      textLayer = imageEdit.TextLayer is null ? null : new
-      {
-        status = imageEdit.TextLayer.Status,
-        reason = imageEdit.TextLayer.Reason,
-        binding = imageEdit.TextLayer.Binding is null ? null : new
-        {
-          sessionId = imageEdit.TextLayer.Binding.SessionId,
-          revision = imageEdit.TextLayer.Binding.Revision,
-        },
-        modeId = imageEdit.TextLayer.ModeId,
-        serviceInstance = imageEdit.TextLayer.ServiceInstance,
-        image = imageEdit.TextLayer.Image,
-        lines = imageEdit.TextLayer.Lines ?? [],
-      },
+      textLayer = SerializeTextLayerState(imageEdit.TextLayer),
       import = imageEdit.Import is null ? null : SerializeImportState(imageEdit.Import),
       importError = imageEdit.ImportError,
       projectOpen = imageEdit.ProjectOpen is null ? null : SerializeProjectOpenState(imageEdit.ProjectOpen),
@@ -1779,6 +1782,7 @@ public static class WorkbenchBridgeCodec
     {
       recognition.IsBusy,
       recognition.StatusCode,
+      recognition.StatusMessage,
       recognitionModes = recognition.RecognitionModes ?? [],
       recognition.Input,
       recognition.Result,
@@ -1792,20 +1796,7 @@ public static class WorkbenchBridgeCodec
         sceneEditing = recognition.ScreenshotSession.SceneEditing,
         excludeBoxes = recognition.ScreenshotSession.ExcludeBoxes ?? [],
       },
-      textLayer = recognition.TextLayer is null ? null : new
-      {
-        status = recognition.TextLayer.Status,
-        reason = recognition.TextLayer.Reason,
-        binding = recognition.TextLayer.Binding is null ? null : new
-        {
-          sessionId = recognition.TextLayer.Binding.SessionId,
-          revision = recognition.TextLayer.Binding.Revision,
-        },
-        modeId = recognition.TextLayer.ModeId,
-        serviceInstance = recognition.TextLayer.ServiceInstance,
-        image = recognition.TextLayer.Image,
-        lines = recognition.TextLayer.Lines ?? [],
-      },
+      textLayer = SerializeTextLayerState(recognition.TextLayer),
       structuredResult = recognition.StructuredResult,
       resultImage = recognition.ResultImage,
       import = recognition.Import is null ? null : SerializeImportState(recognition.Import),

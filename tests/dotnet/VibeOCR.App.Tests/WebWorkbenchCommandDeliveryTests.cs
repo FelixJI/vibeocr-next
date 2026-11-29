@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using VibeOCR.App.Inference;
 using VibeOCR.App.Web;
 using VibeOCR.App.Workbench;
 using Xunit;
@@ -92,20 +93,31 @@ public sealed class WebWorkbenchCommandDeliveryTests
     Guid session = Guid.NewGuid();
     await using HostFixture fixture = new(session);
     fixture.Host.RegisterBridge(fixture.Document, fixture.Posted.Add, callback => { callback(); return true; });
-    var screenshot = new RecognitionScreenshotSessionState("capture-session", 3, SceneEditing: true);
+    var screenshot = new RecognitionScreenshotSessionState("c0ffee0123456789abcdef0123456789", 3);
+    var editor = new RecognitionScreenshotSessionState("a0ffee0123456789abcdef0123456789", 5);
+    var input = new WorkbenchResourceReference(
+      "https://app.vibeocr/__resource/11111111111111111111111111111111", "image/png", 12);
+    var captureLayer = new RecognitionTextLayerState("textlayer.ownershipUnknown", null, screenshot,
+      "paddle_text", "service-1", null, StatusMessage: OwnershipMessage("capture-request", null));
+    var editorLayer = captureLayer with
+    {
+      Binding = editor,
+      StatusMessage = OwnershipMessage("editor-request", "editor-job"),
+    };
     var shell = new ShellWorkbenchState(WorkbenchRoute.Recognition);
     WorkbenchState[] states =
     [
       shell,
-      new RecognitionWorkbenchState(false, new string('r', 34_000), ScreenshotSession: screenshot),
-      new ImageEditWorkbenchState(false, new string('i', 34_000), ScreenshotSession: screenshot),
+      new RecognitionWorkbenchState(false, "recognition.ownershipUnknown", Input: input, ScreenshotSession: screenshot,
+        TextLayer: captureLayer, StatusMessage: OwnershipMessage("recognition-request", "recognition-job")),
+      new ImageEditWorkbenchState(false, "imageEdit.ready", Input: input, ScreenshotSession: editor, TextLayer: editorLayer),
       new ImageConversionWorkbenchState(0, []),
       new PinEditWorkbenchState(false, "pinEdit.ready", ScreenshotSession: screenshot),
-      new BatchWorkbenchState(false, 0, 0, 0),
+      new BatchWorkbenchState(false, 0, 0, 0, InputKindNotice: new string('b', 34_000)),
       new PdfWorkbenchState(false, "pdf.ready", 0, -1),
       new QrCodeWorkbenchState(false, "qrcode.ready", [], null),
       new SettingsWorkbenchState(WorkbenchTheme.Dark, false, "settings.ready", null, false),
-      new UpdateWorkbenchState(false, "update.ready", null, false),
+      new UpdateWorkbenchState(false, "update.ready", null, false, StatusMessage: new string('u', 34_000)),
       new AboutWorkbenchState("test", "MIT", "https://example.com"),
       new DiagnosticsWorkbenchState("ready", "v2", true, [],
         Workers: [new("PaddleOCR", 8, "busy", null, 360, null, 2, null, null)]),
@@ -131,6 +143,9 @@ public sealed class WebWorkbenchCommandDeliveryTests
       Assert.Equal(0, payload.GetProperty("revision").GetInt64());
     });
 
+    using JsonDocument fixtureStates = JsonDocument.Parse(await File.ReadAllTextAsync(
+      Path.Combine(AppContext.BaseDirectory, "fixtures", "host-workbench-state.json"),
+      TestContext.Current.CancellationToken));
     for (int index = 0; index < fixture.Application.InitialStates.Count; index++)
     {
       WorkbenchStateEnvelope state = fixture.Application.InitialStates[index];
@@ -151,9 +166,21 @@ public sealed class WebWorkbenchCommandDeliveryTests
       if (state.Scope == "shell")
         Assert.Equal(incremental.GetProperty("route").GetString(), payload.GetProperty("route").GetString());
       else
-        Assert.True(JsonElement.DeepEquals(payload.GetProperty("features").GetProperty(state.Scope), incremental), state.Scope);
+      {
+        JsonElement inline = payload.GetProperty("features").GetProperty(state.Scope);
+        Assert.True(JsonElement.DeepEquals(inline, incremental), state.Scope);
+        if (state.Scope is "recognition" or "imageEdit")
+        {
+          JsonElement expected = fixtureStates.RootElement.GetProperty(state.Scope);
+          Assert.All(new[] { inline, snapshot.GetProperty("state"), incremental }, actual =>
+            Assert.True(JsonElement.DeepEquals(expected, actual), actual.GetRawText()));
+        }
+      }
     }
   }
+
+  private static string OwnershipMessage(string requestId, string? jobId) =>
+    new RecognitionJobOwnershipException(requestId, jobId, new IOException("synthetic failure")).Message;
 
   [Fact]
   public async Task AcceptedCommandStillDeliversOneReceiptAfterBootstrapChangesSession()
