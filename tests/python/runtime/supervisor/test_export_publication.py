@@ -1,0 +1,310 @@
+"""OCR 导出经真实 HTTP 路由写入合成目标。"""
+
+import asyncio
+import threading
+from pathlib import Path
+
+import httpx
+import pytest
+from vibeocr.runtime.documents import export_service
+from vibeocr.runtime.documents.export_service import ExportService
+from vibeocr.runtime_contracts import JobKind, JobPriority, JobState
+
+
+@pytest.fixture
+async def client(pdf_app, supervisor_token):
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=pdf_app),
+        base_url="http://127.0.0.1",
+        headers={"Authorization": f"Bearer {supervisor_token}"},
+    ) as http:
+        yield http
+
+
+def payload(path, text, **options):
+    return {"output_path": str(path), "format": "txt", "raw_text": text, **options}
+
+
+@pytest.mark.parametrize("options", [{}, {"overwrite": False}])
+async def test_existing_target_requires_overwrite(client, tmp_path, options):
+    target = tmp_path / "result.txt"
+    target.write_bytes(b"original")
+    response = await client.post(
+        "/v2/export", json=payload(target, "changed", **options)
+    )
+    assert target.read_bytes() == b"original"
+    assert response.status_code == 400
+    assert response.json()["detail"]["reason"] == "target_exists"
+
+
+async def test_late_target_creation_wins(client, tmp_path, monkeypatch):
+    target = tmp_path / "result.txt"
+    export_txt = ExportService._export_txt
+
+    def concurrent_create(result, stage):
+        written = export_txt(result, stage)
+        target.write_bytes(b"another writer")
+        return written
+
+    monkeypatch.setattr(ExportService, "_export_txt", concurrent_create)
+    response = await client.post("/v2/export", json=payload(target, "new"))
+    assert target.read_bytes() == b"another writer"
+    assert response.status_code == 400
+    assert response.json()["detail"]["reason"] == "target_exists"
+
+
+async def test_partial_serialization_never_replaces_old_target(
+    client, tmp_path, monkeypatch
+):
+    target = tmp_path / "result.txt"
+    target.write_bytes(b"original")
+
+    def partial(_result, stage):
+        stage.write_bytes(b"partial")
+        raise OSError("synthetic disk full")
+
+    monkeypatch.setattr(ExportService, "_export_txt", partial)
+    response = await client.post(
+        "/v2/export", json=payload(target, "new", overwrite=True)
+    )
+    assert response.status_code == 500
+    assert target.read_bytes() == b"original"
+    assert not list(tmp_path.glob(".vibeocr-export-*"))
+
+
+async def test_simultaneous_no_clobber_has_one_owner(client, tmp_path, monkeypatch):
+    target = tmp_path / "result.txt"
+    writing = threading.Barrier(2, timeout=8)
+    export_txt = ExportService._export_txt
+
+    def rendezvous(result, stage):
+        written = export_txt(result, stage)
+        writing.wait()
+        return written
+
+    monkeypatch.setattr(ExportService, "_export_txt", rendezvous)
+    first, second = await asyncio.gather(
+        *(
+            client.post("/v2/export", json=payload(target, text))
+            for text in ("first", "second")
+        )
+    )
+    assert sorted((first.status_code, second.status_code)) == [200, 400]
+    assert target.read_text() == ("first" if first.status_code == 200 else "second")
+
+
+def image_request(path, names):
+    return {
+        "output_path": str(path),
+        "format": "markdown",
+        "overwrite": True,
+        "markdown_text": "\n".join(f"![figure]({name})" for name in names),
+        "raw_blocks": [
+            {
+                "type": "image",
+                "image": {
+                    "job_id": "job",
+                    "item_id": "item",
+                    "asset_id": f"a{i}",
+                    "name": name,
+                },
+            }
+            for i, name in enumerate(names)
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "failure", ["existing", "image", "commit", "invalid", "duplicate", None]
+)
+async def test_markdown_preserves_prior_assets(
+    client, pdf_module, tmp_path, monkeypatch, failure
+):
+    folder = tmp_path / "outputs"
+    folder.mkdir()
+    target = folder / "report.md"
+    old_asset = folder / "report_images" / "figure.png"
+    old_asset.parent.mkdir()
+    old_asset.write_bytes(b"old image")
+    original = b"![old](report_images/figure.png)"
+    target.write_bytes(original)
+    data = image_request(target, ["figure.png", "items/detail.png"])
+    data["overwrite"] = failure != "existing"
+    pdf_module.resolve_result_asset = lambda job, item, asset: (
+        asset.encode(),
+        "image/png",
+    )
+    if failure == "image":
+        open_path = Path.open
+
+        def deny(path, *args, **kwargs):
+            if path.name == "detail.png":
+                raise PermissionError(13, "synthetic denial")
+            return open_path(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", deny)
+    if failure == "commit":
+
+        def fail_replace(*_args):
+            raise OSError(28, "synthetic commit failure")
+
+        monkeypatch.setattr(export_service.os, "replace", fail_replace)
+    if failure == "invalid":
+        data["raw_blocks"][1]["image"]["name"] = "items/NUL.png"
+    if failure == "duplicate":
+        data["raw_blocks"][1]["image"]["name"] = "figure.png"
+    response = await client.post("/v2/export", json=data)
+    assert old_asset.read_bytes() == b"old image"
+    if failure:
+        assert response.status_code == (400 if failure == "existing" else 500)
+        assert target.read_bytes() == original
+        assert set(folder.iterdir()) == {target, old_asset.parent}
+        if failure == "image":
+            assert response.json()["detail"]["errno"] == 13
+    else:
+        assert response.status_code == 200
+        assert response.json()["bytes_written"] == target.stat().st_size
+        assert not response.json()["incomplete"]
+        links = target.read_text(encoding="utf-8").splitlines()
+        assert [
+            (folder / link.removeprefix("![figure](").removesuffix(")")).read_bytes()
+            for link in links
+        ] == [b"a0", b"a1"]
+
+
+async def test_missing_source_image_commits_incomplete(client, pdf_module, tmp_path):
+    data = image_request(tmp_path / "missing.md", ["missing.png"])
+    pdf_module.resolve_result_asset = lambda *_: None
+    response = await client.post("/v2/export", json=data)
+    assert response.status_code == 200
+    assert response.json()["incomplete"] and response.json()["images_missing"] == 1
+    assert (tmp_path / "missing.md").read_text() == "![figure](missing.png)"
+
+
+async def test_html_plain_text_fallback_remains_literal(client, tmp_path):
+    from xml.etree import ElementTree
+
+    literal = " 甲<text> &amp;\n\n=乙 "
+    target = tmp_path / "report.html"
+    response = await client.post(
+        "/v2/export", json=payload(target, literal, format="html")
+    )
+    assert response.status_code == 200
+    body = (
+        target.read_text(encoding="utf-8").split("<body>", 1)[1].split("</body>", 1)[0]
+    )
+    assert ElementTree.fromstring(body.strip()).text == literal
+
+
+async def test_invalid_office_preparation_preserves_file(
+    client, tmp_path, monkeypatch, caplog
+):
+    target = tmp_path / "document.docx"
+    target.write_bytes(b"previous")
+
+    def invalid_docx(result, path):
+        path.write_text(result.raw_text)
+        return True
+
+    monkeypatch.setattr(ExportService, "_export_docx", invalid_docx)
+    secret_text = "private synthetic OCR"
+    response = await client.post(
+        "/v2/export", json=payload(target, secret_text, format="docx", overwrite=True)
+    )
+    assert response.status_code == 500
+    assert response.json()["detail"]["error_type"] == "BadZipFile"
+    assert secret_text not in caplog.text and secret_text not in response.text
+    assert target.read_bytes() == b"previous"
+
+
+async def test_delivery_failure_keeps_published_markdown_and_images(
+    pdf_app, pdf_module, supervisor_token, tmp_path
+):
+    async def disconnect_after_commit(scope, receive, send):
+        async def drop(message):
+            if message["type"] == "http.response.start":
+                raise ConnectionError("lost receipt")
+            await send(message)
+
+        await pdf_app(scope, receive, drop)
+
+    target = tmp_path / "receipt.md"
+    pdf_module.resolve_result_asset = lambda *_: (b"image", "image/png")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=disconnect_after_commit),
+        base_url="http://127.0.0.1",
+        headers={"Authorization": f"Bearer {supervisor_token}"},
+    ) as http:
+        with pytest.raises(ConnectionError, match="lost receipt"):
+            await http.post("/v2/export", json=image_request(target, ["figure.png"]))
+    link = target.read_text().removeprefix("![figure](").removesuffix(")")
+    assert (tmp_path / link).read_bytes() == b"image"
+
+
+async def test_cancelled_wait_keeps_worker_slot_until_exit(
+    client, pdf_module, tmp_path, monkeypatch
+):
+    job = pdf_module.registry.create(
+        kind=JobKind.RECOGNITION,
+        priority=JobPriority.INTERACTIVE,
+        items=[],
+        progress_total=0,
+    )
+    job.transition(JobState.QUEUED)
+    job.transition(JobState.RUNNING)
+    loop = asyncio.get_running_loop()
+    entered = {name: asyncio.Event() for name in ("a", "b", "c")}
+    release = {name: threading.Event() for name in entered}
+    export_txt = ExportService._export_txt
+
+    def block(result, stage):
+        name = result.raw_text
+        loop.call_soon_threadsafe(entered[name].set)
+        if not release[name].wait(10):
+            raise RuntimeError("worker was never released")
+        return export_txt(result, stage)
+
+    monkeypatch.setattr(ExportService, "_export_txt", block)
+
+    def post(name):
+        return asyncio.create_task(
+            client.post("/v2/export", json=payload(tmp_path / name, name))
+        )
+
+    first, second = post("a"), post("b")
+    pending = [first, second]
+    try:
+        async with asyncio.timeout(8):
+            await asyncio.gather(entered["a"].wait(), entered["b"].wait())
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            third = post("c")
+            pending.append(third)
+            health = await client.get("/v2/health")
+            assert health.status_code == 200
+            observe = await client.get(f"/v2/jobs/{job.job_id}/observe")
+            assert observe.status_code == 200
+            cancel = await client.post(
+                "/v2/jobs/command",
+                json={
+                    "command_id": "cancel-observed-job",
+                    "kind": "cancel",
+                    "job_id": job.job_id,
+                },
+            )
+            assert cancel.status_code == 200 and job.state is JobState.CANCEL_REQUESTED
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(entered["c"].wait(), 0.1)
+            release["a"].set()
+            await entered["c"].wait()
+            assert not (tmp_path / "a").exists()
+            release["b"].set()
+            release["c"].set()
+            assert all(
+                r.status_code == 200 for r in await asyncio.gather(second, third)
+            )
+    finally:
+        for event in release.values():
+            event.set()
+        await asyncio.gather(*pending, return_exceptions=True)

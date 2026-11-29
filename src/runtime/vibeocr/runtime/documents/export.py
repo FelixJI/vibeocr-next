@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -88,6 +89,10 @@ def resolve_export_images(
             continue
         data, _media_type = resolved
         key = sanitize_asset_name(ref.get("name"), fallback=f"{asset_id}.png")
+        if ref.get("name") and ref["name"] != key:
+            raise ValueError("export image name does not match its reference")
+        if key in images and images[key] != data:
+            raise ValueError("different export images share the same reference")
         images[key] = data
     return images, missing
 
@@ -96,7 +101,8 @@ def write_export(
     request: OcrExportRequest,
     *,
     images: dict[str, bytes] | None = None,
-) -> int | None:
+    cancelled: Callable[[], bool] | None = None,
+) -> int:
     blocks = [
         dict(block) if isinstance(block, dict) else block
         for block in request.raw_blocks
@@ -113,6 +119,10 @@ def write_export(
         content_list=blocks,
         images=images or {},
     )
-    if not ExportService.export(result, request.output_path, request.format):
-        return None
-    return request.output_path.stat().st_size if request.output_path.exists() else 0
+    return ExportService.publish(
+        result,
+        request.output_path,
+        request.format,
+        overwrite=request.overwrite,
+        cancelled=cancelled,
+    )
