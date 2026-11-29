@@ -18,7 +18,7 @@ import os
 import re
 import threading
 from collections.abc import Callable
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -31,7 +31,12 @@ from vibeocr.runtime.environments.settings_store import (
     RuntimeSettings,
     RuntimeSettingsStoreError,
 )
-from vibeocr.runtime.jobs.registry import JobNotFoundError, JobRecord, JobRegistry
+from vibeocr.runtime.jobs.registry import (
+    JobBusyError,
+    JobNotFoundError,
+    JobRecord,
+    JobRegistry,
+)
 from vibeocr.runtime.jobs.retention import RetentionPolicy
 from vibeocr.runtime.jobs.staging import (
     InputExpiredError,
@@ -61,7 +66,7 @@ from vibeocr.runtime_contracts import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Iterator
     from pathlib import Path
 
     from vibeocr.runtime.jobs.staging import ManagedStaging
@@ -123,6 +128,8 @@ class SupervisorOptions:
     max_per_file_bytes: int = 64 * 1024 * 1024
     retention_seconds: float = 3600.0
     draining_grace_seconds: float = 5.0
+    # Busy records are visited again on the next scheduled pass.
+    retention_sweep_interval_seconds: float = 30.0
 
 
 class ShutdownRequested(Exception):
@@ -162,9 +169,7 @@ class SupervisorModule:
             max_per_file_bytes=options.max_per_file_bytes,
             managed=managed_staging,
         )
-        self.retention = RetentionPolicy(
-            self.registry, retention_seconds=options.retention_seconds
-        )
+        self.retention = RetentionPolicy(retention_seconds=options.retention_seconds)
         # Wire the registry so every terminal transition records its
         # timestamp for the retention policy — executors do not need to know.
         self._product_job_leases = product_job_leases
@@ -296,11 +301,6 @@ class SupervisorModule:
             close = getattr(self._executor, "close", None)
             if callable(close):
                 close()
-        except Exception:  # pragma: no cover - defensive
-            pass
-        # Final purge of any expired-retention jobs and release all staging.
-        try:
-            self.retention.purge_expired()
         except Exception:  # pragma: no cover - defensive
             pass
         # Tear down the PDF child if we own it.
@@ -525,34 +525,40 @@ class SupervisorModule:
     # Status / events / result
     # ------------------------------------------------------------------
 
+    @contextmanager
+    def _read_job(self, job_id: str) -> Iterator[JobRecord]:
+        with self.registry.locked(job_id) as record:
+            if self.retention.is_retiring(job_id):
+                raise JobNotFoundError(job_id)
+            yield record
+
     def status(self, job_id: str) -> JobSnapshot:
-        return self.registry.snapshot(job_id)
+        with self._read_job(job_id) as record:
+            return record.snapshot()
 
     def events(self, job_id: str, after_sequence: int = 0) -> list[StageEvent]:
-        return self.registry.events(job_id, after_sequence)
+        with self._read_job(job_id) as record:
+            return record.events_after(after_sequence)
 
     def observe(self, job_id: str, after_sequence: int = 0) -> JobUpdate:
-        return self.registry.get(job_id).observe(after_sequence)
+        with self._read_job(job_id) as record:
+            return record.observe(after_sequence)
 
     def result(self, job_id: str) -> list[ResultEntry]:
-        record = self.registry.get(job_id)
-        out: list[ResultEntry] = []
-        for item in record.items:
-            from vibeocr.runtime.recognition.models.ocr_result_serializer import (
-                project_retired_seals,
-            )
+        from vibeocr.runtime.recognition.models.ocr_result_serializer import (
+            project_retired_seals,
+        )
 
-            payload = project_retired_seals(record.results.get(item.item_id, {}))
-            err = record.item_errors.get(item.item_id)
-            out.append(
+        with self._read_job(job_id) as record:
+            return [
                 ResultEntry(
                     item_id=item.item_id,
                     display_name=item.display_name,
-                    payload=payload,
-                    error_code=err,
+                    payload=project_retired_seals(record.results.get(item.item_id, {})),
+                    error_code=record.item_errors.get(item.item_id),
                 )
-            )
-        return out
+                for item in record.items
+            ]
 
     def resolve_result_asset(
         self, job_id: str, item_id: str, asset_id: str
@@ -566,9 +572,15 @@ class SupervisorModule:
         任一环不满足返回 None（调用方映射 RESOURCE_NOT_FOUND）；job 不
         存在抛 JobNotFoundError。
         """
+        with self._read_job(job_id) as record:
+            return self._read_result_asset(record, item_id, asset_id)
+
+    def _read_result_asset(
+        self, record: JobRecord, item_id: str, asset_id: str
+    ) -> tuple[bytes, str] | None:
         from vibeocr.runtime.recognition.result_assets import is_safe_asset_id
 
-        record = self.registry.get(job_id)
+        job_id = record.job_id
         if not is_safe_asset_id(item_id) or not is_safe_asset_id(asset_id):
             return None
         item = next((entry for entry in record.items if entry.item_id == item_id), None)
@@ -636,13 +648,13 @@ class SupervisorModule:
     # ------------------------------------------------------------------
 
     def request_cancel(self, job_id: str) -> CancelMode:
-        record = self.registry.get(job_id)
         while True:
-            snapshot = record.snapshot()
-            if snapshot.cancel_mode is not None:
-                return snapshot.cancel_mode
-            if snapshot.state in TERMINAL_JOB_STATES:
-                raise ShutdownRequested("job is already terminal")
+            with self._read_job(job_id) as record:
+                snapshot = record.snapshot()
+                if snapshot.cancel_mode is not None:
+                    return snapshot.cancel_mode
+                if snapshot.state in TERMINAL_JOB_STATES:
+                    raise ShutdownRequested("job is already terminal")
             # Re-evaluate the provider policy if the worker started while it ran.
             mode = record.request_cancel(
                 self._executor.cancel_mode_for(record), expected_state=snapshot.state
@@ -653,11 +665,10 @@ class SupervisorModule:
     def retry(
         self, job_id: str, *, cancelled: Callable[[], bool] | None = None
     ) -> JobRef:
-        with self._lock:
+        with self._read_job(job_id) as source, self._lock:
             _require_request_active(cancelled)
             if self._draining or self._shutdown:
                 raise ShutdownRequested("supervisor is draining")
-            source = self.registry.get(job_id)
             if source.state not in TERMINAL_JOB_STATES:
                 raise ContractError("source job must be terminal before retry")
             retryable_source_ids = [
@@ -719,12 +730,34 @@ class SupervisorModule:
             record.fail_execution(error)
 
     def delete(self, job_id: str) -> None:
-        record = self.registry.get(job_id)
+        with self.registry.locked(job_id) as record:
+            self._retire_job(record)
+
+    def _retire_job(self, record: JobRecord) -> None:
         if record.state not in TERMINAL_JOB_STATES:
             raise ShutdownRequested("cannot delete a non-terminal job")
-        self.stager.release(job_id)
-        self.retention.forget(job_id)
+        job_id = record.job_id
+        # A failed recursive delete can already have removed some files.
+        self.retention.mark_retiring(job_id)
+        try:
+            self.stager.release(job_id)
+        except OSError:
+            logging.getLogger(__name__).exception(
+                "Could not retire staging for job %s; cleanup will retry", job_id
+            )
+            raise
         self.registry.purge(job_id)
+        self.retention.forget(job_id)
+
+    def purge_expired_jobs(self) -> None:
+        for job_id in self.retention.due():
+            try:
+                with self.registry.locked(job_id, blocking=False) as record:
+                    self._retire_job(record)
+            except (JobBusyError, JobNotFoundError):
+                continue  # A request owns the job, or a delete already retired it.
+            except OSError:
+                continue  # The job stays on the cleanup ledger.
 
     # ------------------------------------------------------------------
     # Runtime / settings

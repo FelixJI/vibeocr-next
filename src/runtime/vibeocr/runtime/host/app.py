@@ -11,6 +11,7 @@ import asyncio
 import json
 import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from functools import cache
@@ -41,7 +42,7 @@ from vibeocr.runtime_contracts.generated import (
 from vibeocr.runtime_contracts.generated import wire_types as wire
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import AsyncIterator, Iterator
 
 from vibeocr.runtime.environments.runtime_lock import RuntimeLockTimeout
 from vibeocr.runtime.environments.runtime_maintenance import (
@@ -294,7 +295,41 @@ def create_app(
     # 而不是每个请求重建。
     engine_resolver = getattr(module, "engine_resolver", None)
 
-    app = FastAPI(title="VibeOCR Inference Supervisor", version="2.0.0")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        stop = asyncio.Event()
+
+        async def sweep(pool: ThreadPoolExecutor) -> None:
+            loop = asyncio.get_running_loop()
+            interval = module.options.retention_sweep_interval_seconds
+            deadline = loop.time() + interval
+            while not stop.is_set():
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        await stop.wait()
+                except TimeoutError:
+                    if stop.is_set():
+                        return
+                    # One pass covers all elapsed ticks. Disk I/O can delay a
+                    # pass, but it never shifts the next scheduled deadline.
+                    missed = max(0, (loop.time() - deadline) // interval)
+                    deadline += (missed + 1) * interval
+                    await loop.run_in_executor(pool, module.purge_expired_jobs)
+
+        with ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="sup-retention"
+        ) as pool:
+            cleanup = asyncio.create_task(sweep(pool))
+            try:
+                yield
+            finally:
+                stop.set()
+                # Let an in-flight deletion finish before the host closes staging.
+                await cleanup
+
+    app = FastAPI(
+        title="VibeOCR Inference Supervisor", version="2.0.0", lifespan=lifespan
+    )
 
     @app.middleware("http")
     async def _guard(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -462,7 +497,8 @@ def create_app(
     @app.get("/v2/jobs/{job_id}/observe", response_model=wire.JobUpdate)
     async def observe_job(job_id: str, after_sequence: int = 0) -> JsonResult:
         try:
-            return module.observe(job_id, after_sequence).to_payload()
+            update = await asyncio.to_thread(module.observe, job_id, after_sequence)
+            return update.to_payload()
         except JobNotFoundError:
             return _error_response(ErrorCode.JOB_NOT_FOUND, instance_id, job_id=job_id)
         except ValueError as exc:
@@ -494,7 +530,9 @@ def create_app(
                 job_id=job_id,
             )
         try:
-            resolved = module.resolve_result_asset(job_id, item_id, asset_id)
+            resolved = await asyncio.to_thread(
+                module.resolve_result_asset, job_id, item_id, asset_id
+            )
         except JobNotFoundError:
             return _error_response(ErrorCode.JOB_NOT_FOUND, instance_id, job_id=job_id)
         except Exception:
@@ -515,7 +553,7 @@ def create_app(
             body = await request.json()
             command = parse_job_command(body)
             if command.kind is JobCommandKind.CANCEL:
-                mode = module.request_cancel(command.job_id)
+                mode = await asyncio.to_thread(module.request_cancel, command.job_id)
                 return {
                     "schema_version": SCHEMA_VERSION,
                     "instance_id": instance_id,
@@ -537,7 +575,10 @@ def create_app(
                     "cancel_mode": None,
                     "job_ref": ref.to_payload(),
                 }
-            module.delete(command.job_id)
+            try:
+                await asyncio.to_thread(module.delete, command.job_id)
+            except OSError:
+                return _error_response(ErrorCode.INTERNAL_ERROR, instance_id)
             return {
                 "schema_version": SCHEMA_VERSION,
                 "instance_id": instance_id,

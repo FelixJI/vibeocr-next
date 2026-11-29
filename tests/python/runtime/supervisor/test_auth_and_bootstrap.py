@@ -229,26 +229,26 @@ def _registry_with_terminal_job() -> tuple[JobRegistry, str, float]:
     return reg, rec.job_id, 0.0
 
 
-def test_retention_purges_after_ttl() -> None:
+def test_retention_selects_and_forgets_jobs_after_ttl() -> None:
     reg, job_id, _ = _registry_with_terminal_job()
     clock_values = [0.0, 100.0]
-    policy = RetentionPolicy(reg, retention_seconds=10.0, clock=lambda: clock_values[0])
+    policy = RetentionPolicy(retention_seconds=10.0, clock=lambda: clock_values[0])
     # mark terminal at t=0
     policy.mark_terminal(reg.get(job_id))
-    # advance clock and purge
+    # Selection leaves the cleanup ledger intact until retirement succeeds.
     clock_values[0] = 100.0
-    purged = policy.purge_expired()
-    assert purged == [job_id]
-    # second purge is a no-op
-    assert policy.purge_expired() == []
+    assert policy.due() == [job_id]
+    assert policy.due() == [job_id]
+    policy.forget(job_id)
+    assert policy.due() == []
 
 
 def test_retention_keeps_jobs_within_ttl() -> None:
     reg, job_id, _ = _registry_with_terminal_job()
     t = [0.0]
-    policy = RetentionPolicy(reg, retention_seconds=60.0, clock=lambda: t[0])
+    policy = RetentionPolicy(retention_seconds=60.0, clock=lambda: t[0])
     policy.mark_terminal(reg.get(job_id))
     t[0] = 5.0
-    assert policy.purge_expired() == []
+    assert policy.due() == []
     # job still retrievable
     assert reg.get(job_id).state is JobState.FAILED
