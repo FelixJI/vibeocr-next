@@ -34,6 +34,13 @@ class StagingQuotaError(ValueError):
     """Raised when an upload violates the configured quota."""
 
 
+@dataclass(frozen=True)
+class OversizedUpload:
+    """The parser counted this file without retaining its oversized contents."""
+
+    size: int
+
+
 class InputExpiredError(ValueError):
     """Raised when retry input retention has elapsed or become unavailable."""
 
@@ -227,7 +234,7 @@ class InputStager:
     def stage_job(
         self,
         job_id: str,
-        uploads: list[tuple[str, str | None, bytes]],
+        uploads: list[tuple[str, str | None, bytes | OversizedUpload]],
     ) -> list[StagedInput]:
         """Stage ``uploads`` for ``job_id`` preserving input order."""
         with self._lock:
@@ -239,7 +246,7 @@ class InputStager:
     def stage_job_with_item_errors(
         self,
         job_id: str,
-        uploads: list[tuple[str, str | None, bytes]],
+        uploads: list[tuple[str, str | None, bytes | OversizedUpload]],
     ) -> tuple[list[StagedInput], list[JobItem]]:
         """Stage with per-item isolation: oversized items fail alone."""
         with self._lock:
@@ -248,7 +255,7 @@ class InputStager:
     def _stage_job_locked(
         self,
         job_id: str,
-        uploads: list[tuple[str, str | None, bytes]],
+        uploads: list[tuple[str, str | None, bytes | OversizedUpload]],
         *,
         per_item_errors: bool,
     ) -> tuple[list[StagedInput], list[JobItem]]:
@@ -258,7 +265,10 @@ class InputStager:
             raise StagingQuotaError(
                 f"too many files: {len(uploads)} > {self.max_file_count}"
             )
-        total = sum(len(data) for _, _, data in uploads)
+        total = sum(
+            data.size if isinstance(data, OversizedUpload) else len(data)
+            for _, _, data in uploads
+        )
         if total > self.max_total_bytes:
             raise StagingQuotaError(
                 f"request too large: {total} > {self.max_total_bytes}"
@@ -267,46 +277,50 @@ class InputStager:
         job_dir.mkdir(parents=True, exist_ok=False)
         staged: list[StagedInput] = []
         items: list[JobItem] = []
-        for idx, (display_name, content_type, data) in enumerate(uploads):
-            item_id = f"it-{idx:04d}"
-            stem = _safe_stem(display_name)
-            if len(data) > self.max_per_file_bytes:
+        try:
+            for idx, (display_name, content_type, data) in enumerate(uploads):
+                item_id = f"it-{idx:04d}"
+                stem = _safe_stem(display_name)
+                size = data.size if isinstance(data, OversizedUpload) else len(data)
+                if isinstance(data, OversizedUpload) or size > self.max_per_file_bytes:
+                    if per_item_errors:
+                        items.append(
+                            JobItem(
+                                item_id=item_id,
+                                display_name=display_name or stem,
+                                state=ItemState.FAILED,
+                                error="QUOTA_EXCEEDED: per-file limit",
+                            )
+                        )
+                        continue
+                    # Strict mode: roll back the whole job dir and fail.
+                    raise StagingQuotaError(
+                        f"item {item_id} exceeds per-file limit: "
+                        f"{size} > {self.max_per_file_bytes}"
+                    )
+                unique = f"{idx:04d}-{stem}-{uuid.uuid4().hex[:8]}"
+                target = job_dir / unique
+                target.write_bytes(data)
+                staged.append(
+                    StagedInput(
+                        item_id=item_id,
+                        display_name=display_name or stem,
+                        path=target,
+                        size_bytes=len(data),
+                        content_type=content_type,
+                    )
+                )
                 if per_item_errors:
                     items.append(
                         JobItem(
                             item_id=item_id,
                             display_name=display_name or stem,
-                            state=ItemState.FAILED,
-                            error="QUOTA_EXCEEDED: per-file limit",
+                            state=ItemState.QUEUED,
                         )
                     )
-                    continue
-                # Strict mode: roll back the whole job dir and fail.
-                _safe_rmtree(job_dir)
-                raise StagingQuotaError(
-                    f"item {item_id} exceeds per-file limit: "
-                    f"{len(data)} > {self.max_per_file_bytes}"
-                )
-            unique = f"{idx:04d}-{stem}-{uuid.uuid4().hex[:8]}"
-            target = job_dir / unique
-            target.write_bytes(data)
-            staged.append(
-                StagedInput(
-                    item_id=item_id,
-                    display_name=display_name or stem,
-                    path=target,
-                    size_bytes=len(data),
-                    content_type=content_type,
-                )
-            )
-            if per_item_errors:
-                items.append(
-                    JobItem(
-                        item_id=item_id,
-                        display_name=display_name or stem,
-                        state=ItemState.QUEUED,
-                    )
-                )
+        except BaseException:
+            _safe_rmtree(job_dir)
+            raise
         self._staged_by_job[job_id] = {entry.item_id: entry for entry in staged}
         return staged, items
 
