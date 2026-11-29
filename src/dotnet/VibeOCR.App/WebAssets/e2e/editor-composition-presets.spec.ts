@@ -1106,6 +1106,81 @@ test("图像转换重入只消费新批次对应的 prepare 结果", async ({ pa
   });
 });
 
+test("停止后的导出回执只结算原批次", async ({ page }) => {
+  const source = await png(page, 80, 40);
+  await page.route("**/batch-preset.png*", (route) =>
+    route.fulfill({ contentType: "image/png", body: source }),
+  );
+  const uploads = await recordAnnotationUploads(page, "imageConversion");
+  const batch = { itemCount: 1, batchId: null, items: [] };
+  await mountHost(page, {
+    ...snapshot,
+    route: "imageConversion",
+    capabilities: ["imageConversion.convert"],
+    features: {
+      imageConversion: batch,
+      settings: {
+        editorPreferences: DEFAULT_EDITOR_PREFERENCES,
+        imageOutputDirectory: "C:/authorized-output",
+      },
+    },
+  });
+  const start = page.getByRole("button", { name: "开始转换", exact: true });
+  const stop = page.getByRole("button", { name: "停止图片导出", exact: true });
+  const status = page
+    .getByRole("region", { name: "批量图片预设输出" })
+    .getByRole("status");
+
+  async function publish(
+    binding: Awaited<ReturnType<typeof conversionPreparation>>,
+  ) {
+    await sendState(page, "imageConversion", {
+      ...batch,
+      ...binding,
+      exportImageId: SESSION,
+      exportImage: {
+        url: "/batch-preset.png",
+        mediaType: "image/png",
+        byteLength: source.length,
+      },
+    });
+  }
+
+  async function stopWhileSaving(sequence: number) {
+    await deferCommand(page, "exportImage");
+    await start.click();
+    const binding = await conversionPreparation(page, sequence, 0);
+    await publish(binding);
+    await uploads.submitted("exportImage", sequence);
+    await stop.click();
+    await expect(start).toBeEnabled();
+    await expect(status).toContainText(
+      "已停止：成功 0，失败/非图片 0。1 项输出等待宿主确认。",
+    );
+  }
+
+  await stopWhileSaving(0);
+  await releaseCommand(page);
+  await expect(status).toContainText("已停止：成功 1，失败/非图片 0。");
+  await expect(status).not.toContainText("等待宿主确认");
+
+  await stopWhileSaving(1);
+  await releaseCommand(page, false);
+  await expect(status).toContainText("已停止：成功 0，失败/非图片 1。");
+  await expect(status).not.toContainText("等待宿主确认");
+
+  await stopWhileSaving(2);
+  await start.click();
+  const replacement = await conversionPreparation(page, 3, 0);
+  await releaseCommand(page, false);
+  await expect(status).toContainText(
+    "正在输出图片 1/1；已成功 0，失败/非图片 0",
+  );
+  await expect(page.getByText("操作未完成", { exact: true })).toHaveCount(0);
+  await publish(replacement);
+  await expect(status).toContainText("输出完成：成功 1，失败/非图片 0。");
+});
+
 test("先拼接后图像背景同步拼接列表，换背景资产互换且离开时插回", async ({
   page,
 }) => {

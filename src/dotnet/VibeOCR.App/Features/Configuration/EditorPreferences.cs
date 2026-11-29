@@ -98,7 +98,7 @@ internal static partial class EditorPreferencesStore
   }
 
   internal static async Task<string> WriteNewAsync(string source, string directory, string fileName, CancellationToken cancellationToken,
-    Action<string, string>? commit = null)
+    Func<string, string, Task>? commit = null)
   {
     if (!Directory.Exists(directory)) throw new DirectoryNotFoundException("输出目录失效，请重新选择。");
     string temporary = Path.Combine(directory, $".vibeocr-{Guid.NewGuid():N}.tmp");
@@ -117,7 +117,7 @@ internal static partial class EditorPreferencesStore
         try
         {
           if (commit is null) File.Move(temporary, candidate, overwrite: false);
-          else commit(temporary, candidate);
+          else await commit(temporary, candidate);
           return candidate;
         }
         catch (IOException) when (File.Exists(candidate) || Directory.Exists(candidate)) { }

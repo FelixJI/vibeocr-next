@@ -599,7 +599,7 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
   }
 
   internal async Task SavePresetImageAsync(WorkbenchAnnotationFile image, string presetId, string sourceName, int index, CancellationToken token,
-    Action<string, string>? commit = null)
+    Func<string, string, Task>? commit = null)
   {
     ImageOutputPreset preset = EditorSettings.Preferences.Output;
     if (presetId != preset.Id) throw new InvalidDataException("输出预设不存在。");

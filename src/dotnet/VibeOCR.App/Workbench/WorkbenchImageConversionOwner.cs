@@ -35,7 +35,7 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
 
   internal IReadOnlyList<BatchItemViewModel> Items { get { lock (gate) return items.ToArray(); } }
   internal Func<WorkbenchResourceReference, Task>? BeforePrepareAdoption { get; set; }
-  internal Func<Task>? BeforeExportSave { get; set; }
+  internal Func<string, Task>? BeforeExportCommit { get; set; }
 
   internal bool Handles(WorkbenchCommand command) => command is AddImageConversionFilesCommand or AddDroppedImageConversionFilesCommand or ClearImageConversionCommand or RemoveImageConversionItemCommand or MoveImageConversionItemCommand or SetImageConversionWindowCommand or StartImageConversionCommand or CancelImageConversionCommand or PrepareImageConversionCommand or ExportConvertedImageCommand;
 
@@ -300,11 +300,11 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
       settingsOwner.ValidatePresetBinding(command.PresetId, command.PresetBinding);
       using WorkbenchAnnotationFile image = annotationStore.Take(uri);
       annotationTaken = true;
-      if (BeforeExportSave is { } beforeSave) await beforeSave();
       EnsureCurrent(owned, token);
       await settingsOwner.SavePresetImageAsync(image, command.PresetId, owned.Item.Name, owned.Index + 1, token,
-        (temporary, candidate) =>
+        async (temporary, candidate) =>
         {
+          if (BeforeExportCommit is { } beforeCommit) await beforeCommit(temporary);
           token.ThrowIfCancellationRequested();
           lock (gate)
           {
@@ -316,16 +316,12 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
           }
           throw new RetiredException();
         });
-      token.ThrowIfCancellationRequested();
+      // 文件已经提交，晚到的成功回执保留这次写入结果，只释放本次请求。
       lock (gate)
       {
-        if (Owns(owned))
-        {
-          RetireRequest();
-          return ProjectState();
-        }
+        if (ReferenceEquals(batch?.Request, owned)) RetireRequest();
+        return ProjectState();
       }
-      throw new RetiredException();
     }
     catch (RetiredException) { throw; }
     catch when (owned is not null)

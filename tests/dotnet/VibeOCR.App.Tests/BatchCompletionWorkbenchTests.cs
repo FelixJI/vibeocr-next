@@ -588,23 +588,25 @@ public sealed class BatchCompletionWorkbenchTests
     Assert.True((await harness.ConversionCommandAsync(new StartImageConversionCommand(firstBatch, 1), token)).Ok);
     Assert.True((await harness.ConversionCommandAsync(new PrepareImageConversionCommand(firstBatch, firstRequest, 0), token)).Ok);
     WorkbenchAnnotationLease first = await harness.StageImageAsync(image, token);
-    var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var staged = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
     var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    harness.Handler.ImageConversion.BeforeExportSave = async () =>
+    harness.Handler.ImageConversion.BeforeExportCommit = async temporary =>
     {
-      if (reached.TrySetResult()) await release.Task.WaitAsync(token);
+      if (staged.TrySetResult(temporary)) await release.Task.WaitAsync(token);
     };
     Task<WorkbenchCommandReceipt> old = harness.ConversionCommandAsync(new ExportConvertedImageCommand(
       firstBatch, firstRequest, item, first.ResourceUri.AbsoluteUri, "default", binding), token);
     try
     {
-      await reached.Task.WaitAsync(TimeSpan.FromSeconds(10), token);
+      string temporary = await staged.Task.WaitAsync(TimeSpan.FromSeconds(10), token);
+      Assert.Equal(image, File.ReadAllBytes(temporary));
       Assert.True((await harness.ConversionCommandAsync(new StartImageConversionCommand(secondBatch, 1), token)).Ok);
       Assert.True((await harness.ConversionCommandAsync(new PrepareImageConversionCommand(secondBatch, secondRequest, 0), token)).Ok);
       ImageConversionWorkbenchState ready = await harness.ConversionStateAsync(token);
       release.TrySetResult();
       Assert.Equal("image_conversion_retired", (await old.WaitAsync(TimeSpan.FromSeconds(10), token)).Error?.Code);
       Assert.Throws<WorkbenchAnnotationAccessException>(() => harness.TakeAnnotation(first));
+      Assert.False(File.Exists(temporary));
       Assert.Equal(ready, await harness.ConversionStateAsync(token));
       Assert.NotNull(ready.ExportImage);
       await harness.ReadResourceAsync(ready.ExportImage, token);

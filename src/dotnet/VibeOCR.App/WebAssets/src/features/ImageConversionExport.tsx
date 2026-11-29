@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@fluentui/react-components";
-import type { AppActions } from "../app/types";
+import type { AppAction, AppActions, AppCommandReceipt } from "../app/types";
 import { EditorPreferencesPanel } from "../components/EditorPreferencesPanel";
 import { editorPreferences } from "../components/editorPreferences";
 import { encodeImagePreset } from "../components/imagePresetEncoding";
@@ -106,7 +106,27 @@ export function ImageConversionExport({
     let succeeded = 0;
     let failed = 0;
     let unavailable = 0;
+    let unconfirmed = 0;
+    let pendingExport = false;
     let startupFailed = false;
+
+    function showSummary() {
+      if (active.current !== run) return;
+      setProgress(
+        startupFailed
+          ? "无法开始转换，请检查队列后重试。"
+          : `${signal.aborted ? "已停止" : "输出完成"}：成功 ${succeeded}，失败/非图片 ${failed}。${pendingExport ? "1 项输出等待宿主确认。" : ""}${unconfirmed ? `${unconfirmed} 项输出结果未确认。` : ""}${unavailable ? `其中 ${unavailable} 项格式解码不可用或图片内容损坏。` : ""}已成功文件保留；原图与已有文件未覆盖。`,
+      );
+    }
+
+    function settleExport(receipt: AppCommandReceipt) {
+      pendingExport = false;
+      if (receipt === "succeeded") succeeded++;
+      else if (receipt === "rejected") failed++;
+      else unconfirmed++;
+      // 停止可以先解锁界面；已经发出的保存由原批次的回执结算。
+      if (run.finished) showSummary();
+    }
 
     try {
       const started = await untilStopped(
@@ -174,27 +194,31 @@ export function ImageConversionExport({
             await discardAnnotatedImage(resourceUri);
             break;
           }
-          const saved = await untilStopped(
+          const exportAction: AppAction = {
+            type: "imageConversion.exportImage",
+            batchId,
+            requestId,
+            itemId: next.id,
+            resourceUri,
+            presetId: preferences.output.id,
+            presetBinding: {
+              preset: preferences.output,
+              directory:
+                typeof settings.imageOutputDirectory === "string"
+                  ? settings.imageOutputDirectory
+                  : "",
+            },
+          };
+          const exported =
+            actions.runWithReceipt?.(exportAction) ??
+            actions
+              .run(exportAction)
+              .then((ok) => (ok ? "succeeded" : "rejected"));
+          pendingExport = true;
+          await untilStopped(
             signal,
-            actions.run({
-              type: "imageConversion.exportImage",
-              batchId,
-              requestId,
-              itemId: next.id,
-              resourceUri,
-              presetId: preferences.output.id,
-              presetBinding: {
-                preset: preferences.output,
-                directory:
-                  typeof settings.imageOutputDirectory === "string"
-                    ? settings.imageOutputDirectory
-                    : "",
-              },
-            }),
+            exported.then(settleExport, () => settleExport("unconfirmed")),
           );
-          if (signal.aborted) break;
-          if (saved) succeeded++;
-          else failed++;
         } catch {
           if (!signal.aborted) failed++;
         } finally {
@@ -208,11 +232,7 @@ export function ImageConversionExport({
       if (active.current === run) {
         run.finished = true;
         void actions.run({ type: "imageConversion.cancel", batchId });
-        setProgress(
-          startupFailed
-            ? "无法开始转换，请检查队列后重试。"
-            : `${signal.aborted ? "已停止" : "输出完成"}：成功 ${succeeded}，失败/非图片 ${failed}。${unavailable ? `其中 ${unavailable} 项格式解码不可用或图片内容损坏。` : ""}已成功文件保留；原图与已有文件未覆盖。`,
-        );
+        showSummary();
         onBusy(false);
         setExecuting(false);
       }

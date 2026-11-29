@@ -22,7 +22,13 @@ export async function mountHost(
     let rejectNext = false;
     let deferredAction: string | undefined;
     let clearPinEditorOnCommit = false;
-    let deferredResponse: (() => void) | undefined;
+    let deferredResponse: ((ok: boolean) => void) | undefined;
+    const commandProblem = {
+      code: "desktop_command_failed",
+      category: "Internal",
+      retryable: true,
+      messageKey: "workbench.error.commandFailed",
+    };
     const emit = (data: unknown) =>
       listeners.forEach((listener) => listener({ data }));
     const state = (scope: string, value: unknown) => {
@@ -61,9 +67,9 @@ export async function mountHost(
           deferredAction = action;
           clearPinEditorOnCommit = clearPinEditor;
         },
-        releaseCommand: () => {
+        releaseCommand: (ok: boolean) => {
           if (!deferredResponse) throw new Error("No deferred command");
-          deferredResponse();
+          deferredResponse(ok);
           deferredResponse = undefined;
         },
         rejectNext: () => {
@@ -104,11 +110,15 @@ export async function mountHost(
               commands.push(command);
               if (command.action === deferredAction) {
                 deferredAction = undefined;
-                deferredResponse = () =>
+                deferredResponse = (ok) =>
                   emit({
                     ...request,
                     kind: "response",
-                    payload: { revision, ok: true, problem: null },
+                    payload: {
+                      revision,
+                      ok,
+                      problem: ok ? null : commandProblem,
+                    },
                   });
                 if (clearPinEditorOnCommit) {
                   clearPinEditorOnCommit = false;
@@ -129,12 +139,7 @@ export async function mountHost(
                   payload: {
                     revision,
                     ok: false,
-                    problem: {
-                      code: "desktop_command_failed",
-                      category: "Internal",
-                      retryable: true,
-                      messageKey: "workbench.error.commandFailed",
-                    },
+                    problem: commandProblem,
                   },
                 });
                 return;
@@ -221,7 +226,7 @@ type TestHostWindow = Window & {
     requestPinSnapshot(sourceSession: string): string;
     rejectNext(): void;
     deferCommand(action: string, clearPinEditor?: boolean): void;
-    releaseCommand(): void;
+    releaseCommand(ok: boolean): void;
     state(scope: string, value: unknown): void;
   };
 };
@@ -256,9 +261,10 @@ export async function deferCommand(
   );
 }
 
-export async function releaseCommand(page: Page): Promise<void> {
-  await page.evaluate(() =>
-    (window as TestHostWindow).__testHost.releaseCommand(),
+export async function releaseCommand(page: Page, ok = true): Promise<void> {
+  await page.evaluate(
+    (result) => (window as TestHostWindow).__testHost.releaseCommand(result),
+    ok,
   );
 }
 
