@@ -7,9 +7,10 @@ import type {
   HostCommand,
   HostStateEvent,
 } from "./client";
+import { DEFAULT_EDITOR_PREFERENCES } from "../components/editorPreferences";
 import type { EditorProjectInstall } from "../components/ImageCanvasEditor";
 import type { ProjectOpenWire } from "../components/project/projectWire";
-import type { AppViewState } from "../app/types";
+import type { AppAction, AppViewState } from "../app/types";
 import { projectSnapshot, WorkbenchWebRuntime } from "./runtime";
 
 class FakeHostBridge implements HostBridge {
@@ -303,6 +304,7 @@ describe("WorkbenchWebRuntime", () => {
     const returning = runtime.actions.run({
       type: "pdf.activateDocument",
       documentId: a,
+      documentRevision: 3,
     });
     await Promise.resolve();
     expect(complete).toBe(false);
@@ -343,6 +345,7 @@ describe("WorkbenchWebRuntime", () => {
       await runtime.actions.run({
         type: "pdf.activateDocument",
         documentId: a,
+        documentRevision: 3,
       }),
     ).toBe(false);
     expect(bridge.commands).toHaveLength(0);
@@ -469,13 +472,18 @@ describe("WorkbenchWebRuntime", () => {
     ]);
   });
 
-  it("reports navigation and preserves extensible action payload fields", async () => {
+  it("reports navigation and serializes the required document binding and operation arguments", async () => {
     const bridge = new FakeHostBridge();
     const runtime = new WorkbenchWebRuntime(bridge);
     await runtime.start(() => undefined);
 
     runtime.actions.navigate("pdf");
-    await runtime.actions.run({ type: "pdf.rotate", degrees: 90 });
+    await runtime.actions.run({
+      type: "pdf.rotate",
+      degrees: 90,
+      documentId: "11111111111111111111111111111111",
+      documentRevision: 3,
+    });
 
     expect(bridge.commands).toEqual([
       {
@@ -486,7 +494,11 @@ describe("WorkbenchWebRuntime", () => {
       {
         scope: "pdf",
         action: "rotate",
-        arguments: { degrees: 90 },
+        arguments: {
+          degrees: 90,
+          documentId: "11111111111111111111111111111111",
+          documentRevision: 3,
+        },
       },
     ]);
   });
@@ -885,6 +897,17 @@ describe("project open runtime ownership", () => {
   });
 });
 
+const savePreset: AppAction = {
+  type: "imageEdit.savePresetImage",
+  resourceUri:
+    "https://app.vibeocr/__annotation/0123456789abcdef0123456789abcdef",
+  presetId: "default",
+  presetBinding: {
+    preset: DEFAULT_EDITOR_PREFERENCES.output,
+    directory: "fixture",
+  },
+};
+
 describe("command receipt certainty", () => {
   it("keeps an explicit host rejection distinct while preserving boolean/error projection", async () => {
     const bridge = new FakeHostBridge();
@@ -901,21 +924,11 @@ describe("command receipt certainty", () => {
     const states: AppViewState[] = [];
     const runtime = new WorkbenchWebRuntime(bridge);
     await runtime.start((state) => states.push(state));
-    expect(
-      await runtime.actions.runWithReceipt!({
-        type: "imageEdit.savePresetImage",
-      }),
-    ).toBe("rejected");
+    expect(await runtime.actions.runWithReceipt!(savePreset)).toBe("rejected");
     expect(states.at(-1)?.commandProblem).toBe("workbench.error.commandFailed");
-    expect(
-      await runtime.actions.run({ type: "imageEdit.savePresetImage" }),
-    ).toBe(false);
+    expect(await runtime.actions.run(savePreset)).toBe(false);
     bridge.nextResult = { revision: 9, ok: true, problem: null };
-    expect(
-      await runtime.actions.runWithReceipt!({
-        type: "imageEdit.savePresetImage",
-      }),
-    ).toBe("succeeded");
+    expect(await runtime.actions.runWithReceipt!(savePreset)).toBe("succeeded");
     expect(states.at(-1)?.commandProblem).toBeUndefined();
     runtime.stop();
   });
@@ -929,18 +942,14 @@ describe("command receipt certainty", () => {
     const states: AppViewState[] = [];
     const runtime = new WorkbenchWebRuntime(bridge, onError);
     await runtime.start((state) => states.push(state));
-    expect(
-      await runtime.actions.runWithReceipt!({
-        type: "imageEdit.savePresetImage",
-      }),
-    ).toBe("unconfirmed");
+    expect(await runtime.actions.runWithReceipt!(savePreset)).toBe(
+      "unconfirmed",
+    );
     expect(onError).toHaveBeenCalledWith(error);
     expect(states.at(-1)?.commandProblem).toBe(
       "workbench.error.bridgeUnavailable",
     );
-    expect(
-      await runtime.actions.run({ type: "imageEdit.savePresetImage" }),
-    ).toBe(false);
+    expect(await runtime.actions.run(savePreset)).toBe(false);
     runtime.stop();
   });
   it("a receipt from the previous runtime generation cannot confirm the current operation", async () => {
@@ -952,9 +961,7 @@ describe("command receipt certainty", () => {
       });
     const runtime = new WorkbenchWebRuntime(bridge);
     await runtime.start(() => undefined);
-    const result = runtime.actions.runWithReceipt!({
-      type: "imageEdit.savePresetImage",
-    });
+    const result = runtime.actions.runWithReceipt!(savePreset);
     runtime.stop();
     await runtime.start(() => undefined);
     settle({ revision: 8, ok: true, problem: null });

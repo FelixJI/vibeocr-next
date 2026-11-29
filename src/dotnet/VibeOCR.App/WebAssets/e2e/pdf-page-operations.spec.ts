@@ -6,6 +6,8 @@ import {
   snapshot,
 } from "./workbench-host";
 
+const documentId = "abcdef0123456789abcdef0123456789";
+
 test("narrow PDF page operations remain keyboard reachable and keep explicit scope", async ({
   page,
 }, testInfo) => {
@@ -15,6 +17,7 @@ test("narrow PDF page operations remain keyboard reachable and keep explicit sco
     route: "pdf",
     features: {
       pdf: {
+        documentId,
         pageCount: 129,
         selectedPages: [63, 128],
         selectedPage: 63,
@@ -42,7 +45,7 @@ test("narrow PDF page operations remain keyboard reachable and keep explicit sco
   await expectCommand(page, {
     scope: "pdf",
     action: "rotate",
-    arguments: { degrees: -90, range: "all" },
+    arguments: { documentId, documentRevision: 9, degrees: -90, range: "all" },
   });
   const forward = page.getByRole("button", { name: "第 65 页向后移动" });
   await forward.focus();
@@ -50,13 +53,19 @@ test("narrow PDF page operations remain keyboard reachable and keep explicit sco
   await expectCommand(page, {
     scope: "pdf",
     action: "movePage",
-    arguments: { fromIndex: 64, toIndex: 65, revision: 9 },
+    arguments: {
+      documentId,
+      documentRevision: 9,
+      fromIndex: 64,
+      toIndex: 65,
+      revision: 9,
+    },
   });
   await page.getByRole("button", { name: "全选页面" }).click();
   await expectCommand(page, {
     scope: "pdf",
     action: "selectAll",
-    arguments: { selected: true },
+    arguments: { documentId, documentRevision: 9, selected: true },
   });
   // 插入输入在已展开的高级区内：直接可达。
   await expect(page.getByLabel("插入到第几页后（0 为开头）")).toBeVisible();
@@ -69,12 +78,23 @@ test("narrow PDF page operations remain keyboard reachable and keep explicit sco
   await expectCommand(page, {
     scope: "pdf",
     action: "insertBlank",
-    arguments: { afterIndex: 128, width: 640, height: 480, revision: 9 },
+    arguments: {
+      documentId,
+      documentRevision: 9,
+      afterIndex: 128,
+      width: 640,
+      height: 480,
+      revision: 9,
+    },
   });
   const save = page.getByRole("button", { name: "保存", exact: true });
   await save.focus();
   await save.press("Enter");
-  await expectCommand(page, { scope: "pdf", action: "save", arguments: {} });
+  await expectCommand(page, {
+    scope: "pdf",
+    action: "save",
+    arguments: { documentId, documentRevision: 9 },
+  });
   const horizontalOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth,
   );
@@ -84,6 +104,8 @@ test("narrow PDF page operations remain keyboard reachable and keep explicit sco
     fullPage: true,
   });
   await sendState(page, "pdf", {
+    documentId,
+    revision: 9,
     pageCount: 129,
     isBusy: true,
     phase: "ocr",
@@ -96,7 +118,11 @@ test("narrow PDF page operations remain keyboard reachable and keep explicit sco
   const cancel = page.getByRole("button", { name: "取消 PDF 操作" });
   await cancel.focus();
   await cancel.press("Enter");
-  await expectCommand(page, { scope: "pdf", action: "cancel", arguments: {} });
+  await expectCommand(page, {
+    scope: "pdf",
+    action: "cancel",
+    arguments: { documentId, documentRevision: 9 },
+  });
 });
 
 test("public drag reorders a PDF page with its revision", async ({ page }) => {
@@ -105,6 +131,7 @@ test("public drag reorders a PDF page with its revision", async ({ page }) => {
     route: "pdf",
     features: {
       pdf: {
+        documentId,
         pageCount: 2,
         selectedPages: [0],
         selectedPage: 0,
@@ -130,6 +157,12 @@ test("public drag reorders a PDF page with its revision", async ({ page }) => {
   await expectCommand(page, {
     scope: "pdf",
     action: "movePage",
-    arguments: { fromIndex: 0, toIndex: 1, revision: 5 },
+    arguments: {
+      documentId,
+      documentRevision: 5,
+      fromIndex: 0,
+      toIndex: 1,
+      revision: 5,
+    },
   });
 });

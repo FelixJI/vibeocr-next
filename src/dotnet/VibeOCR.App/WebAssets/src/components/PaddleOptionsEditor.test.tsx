@@ -16,6 +16,7 @@ const actions = (): AppActions => ({
 it("explains damaged product runtime in inherited and explicit mode choices", () => {
   render(
     <TaskEngineSelector
+      scope="recognition"
       enabled
       taskEngine={undefined}
       actions={actions()}
@@ -46,13 +47,14 @@ it("submits explicit typed overrides and omits default fields", async () => {
   const user = userEvent.setup();
   render(
     <PaddleOptionsEditor
+      scope="recognition"
       modeId="paddle_table"
       supportedOptions={[
         "use_doc_unwarping",
         "use_ocr_results_with_table_cells",
       ]}
       values={{ use_doc_unwarping: false }}
-      actions={{ run, navigate: vi.fn(), setTheme: vi.fn() }}
+      actions={{ run, navigate: vi.fn() }}
     />,
   );
   await user.click(screen.getByText("识别参数"));
@@ -77,6 +79,7 @@ it("omits retired formula fields from the compatibility echo", async () => {
   const user = userEvent.setup();
   render(
     <PaddleOptionsEditor
+      scope="recognition"
       modeId="paddle_structure"
       supportedOptions={["use_doc_unwarping", "use_table_recognition"]}
       values={{
@@ -84,7 +87,7 @@ it("omits retired formula fields from the compatibility echo", async () => {
         formula_recognition_batch_size: 8,
         vl_use_layout_detection: true,
       }}
-      actions={{ run, navigate: vi.fn(), setTheme: vi.fn() }}
+      actions={{ run, navigate: vi.fn() }}
     />,
   );
   await user.click(screen.getByText("识别参数"));
@@ -108,12 +111,15 @@ it("follows host-provided defaults when no local edits are pending", async () =>
     supportedOptions: ["use_textline_orientation"],
     actions: dispatch,
   };
-  const { rerender } = render(<PaddleOptionsEditor {...props} values={{}} />);
+  const { rerender } = render(
+    <PaddleOptionsEditor scope="recognition" {...props} values={{}} />,
+  );
   await user.click(screen.getByText("识别参数"));
   expect(screen.getByLabelText("文本行方向分类")).toHaveValue("default");
   // 环境默认值/模式目录刷新到达时，无未保存编辑的编辑器重新初始化。
   rerender(
     <PaddleOptionsEditor
+      scope="recognition"
       {...props}
       values={{ use_textline_orientation: true }}
     />,
@@ -129,25 +135,32 @@ it("keeps unsaved edits over unrelated refreshes and resyncs after the save echo
     supportedOptions: ["use_textline_orientation", "use_doc_unwarping"],
     actions: dispatch,
   };
-  const { rerender } = render(<PaddleOptionsEditor {...props} values={{}} />);
+  const { rerender } = render(
+    <PaddleOptionsEditor scope="recognition" {...props} values={{}} />,
+  );
   await user.click(screen.getByText("识别参数"));
   await user.selectOptions(screen.getByLabelText("文本行方向分类"), "true");
   // 宿主推送其他选项的默认值时不得覆盖本地未保存编辑。
   rerender(
-    <PaddleOptionsEditor {...props} values={{ use_doc_unwarping: false }} />,
+    <PaddleOptionsEditor
+      scope="recognition"
+      {...props}
+      values={{ use_doc_unwarping: false }}
+    />,
   );
   expect(screen.getByLabelText("文本行方向分类")).toHaveValue("true");
   expect(screen.getByLabelText("文档去畸变")).toHaveValue("default");
   // 保存成功的回显追平本地值后解除未保存标记，编辑值保持不变。
   rerender(
     <PaddleOptionsEditor
+      scope="recognition"
       {...props}
       values={{ use_textline_orientation: true }}
     />,
   );
   expect(screen.getByLabelText("文本行方向分类")).toHaveValue("true");
   // 清洁状态下再次收到新的环境默认值时恢复跟随宿主。
-  rerender(<PaddleOptionsEditor {...props} values={{}} />);
+  rerender(<PaddleOptionsEditor scope="recognition" {...props} values={{}} />);
   expect(screen.getByLabelText("文本行方向分类")).toHaveValue("default");
 });
 
@@ -212,12 +225,13 @@ it("saves the transient model preset choice as the persisted default", async () 
   const user = userEvent.setup();
   const { rerender } = render(
     <PaddleOptionsEditor
+      scope="recognition"
       modeId="paddle_text"
       supportedOptions={["model_preset", "device"]}
       values={{}}
       taskModelPreset="medium"
       defaultModelPreset="small"
-      actions={{ run, navigate: vi.fn(), setTheme: vi.fn() }}
+      actions={{ run, navigate: vi.fn() }}
     />,
   );
   await user.click(screen.getByText("识别参数"));
@@ -245,12 +259,13 @@ it("saves the transient model preset choice as the persisted default", async () 
     // 档位任务级状态由宿主推送；跟随默认时保存沿用已保存默认。
     rerender(
       <PaddleOptionsEditor
+        scope="recognition"
         modeId="paddle_text"
         supportedOptions={["model_preset", "device"]}
         values={{}}
         taskModelPreset={preset}
         defaultModelPreset="small"
-        actions={{ run, navigate: vi.fn(), setTheme: vi.fn() }}
+        actions={{ run, navigate: vi.fn() }}
       />,
     );
   }
@@ -261,12 +276,13 @@ it("keeps the explicit preset out of the save payload when following the default
   const user = userEvent.setup();
   render(
     <PaddleOptionsEditor
+      scope="recognition"
       modeId="paddle_text"
       supportedOptions={["model_preset"]}
       values={{ model_preset: "medium" }}
       taskModelPreset={null}
       defaultModelPreset="medium"
-      actions={{ run, navigate: vi.fn(), setTheme: vi.fn() }}
+      actions={{ run, navigate: vi.fn() }}
     />,
   );
   await user.click(screen.getByText("识别参数"));
@@ -307,7 +323,7 @@ it.each(["recognition", "batch", "pdf"] as const)(
             options: { model_preset: "medium" },
           },
         ]}
-        actions={{ run, navigate: vi.fn(), setTheme: vi.fn() }}
+        actions={{ run, navigate: vi.fn() }}
       />,
     );
     // 模型档位整合在“识别参数”折叠区内：中文标签、跟随默认用中文档名。

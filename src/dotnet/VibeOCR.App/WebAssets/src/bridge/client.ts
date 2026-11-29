@@ -255,6 +255,17 @@ export class BridgeClient implements HostBridge {
         ),
       );
     }
+    if (
+      command.scope === "pdf" &&
+      command.action !== "open" &&
+      (typeof command.arguments.documentId !== "string" ||
+        !command.arguments.documentId ||
+        typeof command.arguments.documentRevision !== "number")
+    ) {
+      return Promise.reject(
+        new BridgeProtocolError("PDF command requires a document binding."),
+      );
+    }
     return this.request("app.command", {
       sessionId: this.sessionId,
       command,
