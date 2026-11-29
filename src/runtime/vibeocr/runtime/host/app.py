@@ -24,8 +24,10 @@ from fastapi.routing import APIRoute
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import TypeAdapter, ValidationError
+from starlette.formparsers import MultiPartException
 from starlette.requests import ClientDisconnect
 from vibeocr.runtime.documents.wire_schemas import ProgressEvent, ProgressPhase
+from vibeocr.runtime.host.job_uploads import JobUploadParser
 from vibeocr.runtime.recognition.mineru_config import (
     MineruConfigError,
     resolve_mineru_config,
@@ -334,16 +336,18 @@ def create_app(
     async def submit_job(request: Request) -> JsonResult:
         """Submit one strict logical job manifest plus named attachments."""
         content_type = request.headers.get("content-type", "")
-        if "multipart/form-data" not in content_type:
+        if content_type.partition(";")[0].strip().lower() != "multipart/form-data":
             return _error_response(
                 ErrorCode.VALIDATION_ERROR,
                 instance_id,
                 detail={"field": "content-type"},
             )
+        form = None
         try:
-            form = await request.form()
+            parser = JobUploadParser(request, module.stager)
+            form = await parser.parse()
             raw_manifest = form.get("manifest")
-            if not isinstance(raw_manifest, str):
+            if len(form.getlist("manifest")) != 1 or not isinstance(raw_manifest, str):
                 raise ValueError("manifest must be a JSON form field")
             payload = json.loads(raw_manifest)
             if not isinstance(payload, dict):
@@ -399,25 +403,24 @@ def create_app(
                 manifest = replace(
                     manifest, pipeline=replace(pipeline, options={}, mineru=config)
                 )
-            attachments: dict[str, tuple[str | None, bytes]] = {}
-            for item in manifest.items:
-                if item.source.get("type") != "upload.v1":
-                    continue
-                attachment = str(item.source["attachment"])
-                values = form.getlist(attachment)
-                if len(values) != 1 or not hasattr(values[0], "read"):
-                    raise ValueError(
-                        f"attachment {attachment!r} must occur exactly once"
-                    )
-                upload = values[0]
-                attachments[attachment] = (
-                    getattr(upload, "content_type", None),
-                    await upload.read(),
-                )
+            expected = {
+                str(item.source["attachment"])
+                for item in manifest.items
+                if item.source.get("type") == "upload.v1"
+            }
+            attachments = await parser.attachments(form, expected)
             async with _request_cancellation(request) as cancelled:
                 ref = await asyncio.to_thread(
                     module.submit_request, manifest, attachments, cancelled=cancelled
                 )
+        except ClientDisconnect:
+            return _error_response(ErrorCode.CANCELLED, instance_id)
+        except MultiPartException:
+            return _error_response(
+                ErrorCode.VALIDATION_ERROR,
+                instance_id,
+                detail={"reason": "invalid multipart form"},
+            )
         except MineruConfigError as exc:
             # reason_code 同值补充：客户端按稳定 reason 键消费产品损坏等语义。
             return _error_response(
@@ -445,6 +448,15 @@ def create_app(
             return _error_response(ErrorCode.SUPERVISOR_DRAINING, instance_id)
         except RuntimeLockTimeout:
             return _error_response(ErrorCode.SUPERVISOR_DRAINING, instance_id)
+        except OSError as exc:
+            return _error_response(
+                ErrorCode.INTERNAL_ERROR,
+                instance_id,
+                detail={"reason": "upload_io_error", "errno": exc.errno},
+            )
+        finally:
+            if form is not None:
+                await form.close()
         return ref.to_payload()
 
     @app.get("/v2/jobs/{job_id}/observe", response_model=wire.JobUpdate)
