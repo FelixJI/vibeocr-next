@@ -1740,8 +1740,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     // 任何内容修订都使本通道旧识别结果与文字层失效：迟到响应不得覆盖
     // 当前内容。修订只作用于所属通道：另一页的独立输入/结果不受影响。
     AdvanceImageGeneration(channel);
-    viewModel.Cancel();
-    viewModel.InvalidateResult();
+    viewModel.SupersedeScreenshotRevision();
     InvalidateScreenshotTextLayer(channel, previousRevision);
     if (channel == recognitionChannel)
     {

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using VibeOCR.App.Services;
 using VibeOCR.Contracts.HttpV2;
 using VibeOCR.Platform.Inference;
 
@@ -19,6 +20,15 @@ internal sealed record InferenceUploadInput(
 internal sealed record InferenceJobRun(
     JobSnapshot Snapshot,
     IReadOnlyDictionary<string, ItemOutcome> OutcomesByClientItemKey);
+
+internal sealed class RecognitionJobOwnershipException(string requestId, string? jobId, Exception cause)
+    : Exception(jobId is null
+        ? $"无法确认识别请求是否已受理（请求 {requestId}）"
+        : $"作业 {jobId} 的取消结果未确认（请求 {requestId}）", cause)
+{
+    public string RequestId { get; } = requestId;
+    public string? JobId { get; } = jobId;
+}
 
 /// <summary>
 /// Deep App-side module for the generic inference job lifecycle.
@@ -94,15 +104,9 @@ internal sealed class InferenceJobRunner(IInferenceClient inference, Func<Cancel
         JobRef? job = null;
         try
         {
-            // PDF owns the job until document close. Once submitted, keep waiting
-            // for its identity so cancellation can revoke and drain the right job.
-            if (settleOnCancellation)
-                cancellationToken.ThrowIfCancellationRequested();
-            job = await inference.SubmitAsync(request, uploads,
-                settleOnCancellation ? CancellationToken.None : cancellationToken);
+            job = await SubmitOwnedAsync(request, uploads, cancellationToken);
             submitted?.Invoke(job);
-            if (settleOnCancellation)
-                cancellationToken.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             IReadOnlyDictionary<string, string> clientKeyByItemId =
                 ValidateAndIndexJobRef(job, inputs);
             var outcomes = new Dictionary<string, ItemOutcome>(StringComparer.Ordinal);
@@ -158,7 +162,7 @@ internal sealed class InferenceJobRunner(IInferenceClient inference, Func<Cancel
         {
             if (job is not null)
             {
-                await TryCancelAsync(job.JobId);
+                await CancelAsync(request.RequestId, job.JobId, settleOnCancellation);
                 if (settleOnCancellation)
                 {
                     // PDF 写门只在 supervisor 确认终态后释放。
@@ -180,24 +184,63 @@ internal sealed class InferenceJobRunner(IInferenceClient inference, Func<Cancel
         }
     }
 
-    private async Task TryCancelAsync(string jobId)
+    private async Task<JobRef> SubmitOwnedAsync(
+        SubmitRequest request,
+        IReadOnlyDictionary<string, SubmitUpload> uploads,
+        CancellationToken cancellationToken)
+    {
+        var deferred = inference as DeferredInferenceClient;
+        if (deferred is not null)
+            await deferred.WaitForSubmitAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // The transport timeout bounds receipt ownership once the request starts.
+        try
+        {
+            return deferred is null
+                ? await inference.SubmitAsync(request, uploads, CancellationToken.None)
+                : await deferred.SubmitAttachedAsync(request, uploads, CancellationToken.None);
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or
+            OperationCanceledException or JsonException || error is InferenceClientException
+            { Code: HttpV2ErrorCode.AdapterProtocolViolation or HttpV2ErrorCode.InternalError })
+        {
+            throw UnconfirmedOwnership(request.RequestId, jobId: null, error);
+        }
+    }
+
+    private async Task CancelAsync(string requestId, string jobId, bool settleOnCancellation)
     {
         try
         {
-            await inference.CommandAsync(
-                new JobCommand
-                {
-                    CommandId = Guid.NewGuid().ToString("N"),
-                    Kind = JobCommandKind.Cancel,
-                    JobId = jobId,
-                },
-                CancellationToken.None);
+            var command = new JobCommand
+            {
+                CommandId = Guid.NewGuid().ToString("N"),
+                Kind = JobCommandKind.Cancel,
+                JobId = jobId,
+            };
+            if (inference is DeferredInferenceClient deferred)
+                await deferred.CommandAttachedAsync(command, CancellationToken.None);
+            else
+                await inference.CommandAsync(command, CancellationToken.None);
         }
-        catch (Exception)
+        catch (InferenceClientException error) when (error.Code == HttpV2ErrorCode.JobNotCancellable)
         {
-            // Best effort: cancellation of the local wait must not be masked
-            // by a supervisor that is already shutting down or disconnected.
+            // The supervisor has already published a terminal state.
         }
+        catch (Exception error)
+        {
+            if (!settleOnCancellation)
+                throw UnconfirmedOwnership(requestId, jobId, error);
+            // PDF continues observing under its document write gate.
+        }
+    }
+
+    private static RecognitionJobOwnershipException UnconfirmedOwnership(string requestId, string? jobId, Exception cause)
+    {
+        var error = new RecognitionJobOwnershipException(requestId, jobId, cause);
+        AppLog.Warn(error.Message);
+        return error;
     }
 
     private static void EnsureUniqueClientKeys(IReadOnlyList<InferenceUploadInput> inputs)

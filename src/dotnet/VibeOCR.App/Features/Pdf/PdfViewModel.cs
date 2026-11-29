@@ -640,7 +640,7 @@ public sealed class PdfViewModel(
           }
           completed++; Progress();
         }
-        catch (OperationCanceledException) { throw; }
+        catch (Exception error) when (error is OperationCanceledException or RecognitionJobOwnershipException) { throw; }
         catch (Exception)
         {
           failed++; completed++; Pages[index].State = PdfPageState.Failed;
@@ -653,6 +653,7 @@ public sealed class PdfViewModel(
       if (generation == Volatile.Read(ref _generation)) { TerminalIssue = failed > 0 ? PdfIssueKind.Failed : null; Status = "文字朝向处理完成"; }
     }
     catch (OperationCanceledException) { TerminalIssue = PdfIssueKind.Cancelled; detail = "；已取消，已完成页保留"; Progress(); }
+    catch (RecognitionJobOwnershipException error) { MarkUnconfirmedOcr(session, revision); TerminalIssue = PdfIssueKind.Failed; detail = $"；{error.Message}"; Progress(); }
     catch (Exception) { MarkUnconfirmedOcr(session, revision); TerminalIssue = PdfIssueKind.Failed; detail = "；方向操作失败"; Progress(); }
     finally
     {
@@ -880,6 +881,11 @@ public sealed class PdfViewModel(
     {
       MarkUnconfirmedOcr(sessionId, revision);
       if (generation == Volatile.Read(ref _generation)) { TerminalIssue = IssueFromV2(e.Code); Status = LocalizeV2(e.Code); }
+    }
+    catch (RecognitionJobOwnershipException error)
+    {
+      MarkUnconfirmedOcr(sessionId, revision);
+      if (generation == Volatile.Read(ref _generation)) { TerminalIssue = PdfIssueKind.Failed; Status = error.Message; }
     }
     catch (Exception)
     {

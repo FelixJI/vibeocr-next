@@ -326,6 +326,17 @@ public sealed class DeferredInferenceClient(CancellationToken shutdownToken = de
     CancellationToken cancellationToken)
   {
     await _gate.WaitAsync(cancellationToken);
+    return await SubmitAttachedAsync(request, uploads, cancellationToken);
+  }
+
+  internal Task WaitForSubmitAsync(CancellationToken cancellationToken) =>
+    _gate.WaitAsync(cancellationToken);
+
+  internal async Task<JobRef> SubmitAttachedAsync(
+    SubmitRequest request,
+    IReadOnlyDictionary<string, SubmitUpload> uploads,
+    CancellationToken cancellationToken)
+  {
     Interlocked.Increment(ref _submitAttempts);
     PdfSmokeRequestProbe? probe = PdfSmokeProbe;
     if (probe is null)
@@ -365,8 +376,11 @@ public sealed class DeferredInferenceClient(CancellationToken shutdownToken = de
     JobCommand command, CancellationToken cancellationToken)
   {
     await _gate.WaitAsync(cancellationToken);
-    return await Current.CommandAsync(command, cancellationToken);
+    return await CommandAttachedAsync(command, cancellationToken);
   }
+
+  internal Task<JobCommandResult> CommandAttachedAsync(JobCommand command, CancellationToken cancellationToken) =>
+    Current.CommandAsync(command, cancellationToken);
 
   public async Task<ResidencyStatus> GetResidencyAsync(CancellationToken cancellationToken)
   {

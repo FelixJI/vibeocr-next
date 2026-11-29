@@ -88,6 +88,8 @@ class JobRecord:
     _next_seq: int = 1
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
     _terminal_at: str | None = None
+    _dispatching: bool = False
+    _complete_execution: Callable[[], None] | None = field(default=None, repr=False)
     _outcomes: list[tuple[int, ItemOutcome]] = field(default_factory=list, repr=False)
     # Hook invoked on every terminal transition so the registry/retention
     # policy can record the timestamp without the executor knowing about it.
@@ -129,6 +131,9 @@ class JobRecord:
     def transition(self, target: JobState, *, now: datetime | None = None) -> None:
         with self._lock:
             assert_job_transition(self.state, target)
+            if target in TERMINAL_JOB_STATES and self._dispatching:
+                self._complete_execution = lambda: self.transition(target, now=now)
+                return
             self.state = target
             ts = (now or datetime.now(tz=UTC)).isoformat()
             if target is JobState.RUNNING and self.started_at is None:
@@ -136,7 +141,108 @@ class JobRecord:
             if target in TERMINAL_JOB_STATES and self.finished_at is None:
                 self.finished_at = ts
                 self._terminal_at = ts
-            self._retention_hook(self)
+                self._retention_hook(self)
+
+    def begin_dispatch(self) -> None:
+        with self._lock:
+            self._dispatching = True
+
+    def try_start(self) -> bool:
+        with self._lock:
+            if self.state is JobState.QUEUED:
+                self.transition(JobState.RUNNING)
+                self.append_event("running")
+            return self.state is JobState.RUNNING and self.cancel_requested_at is None
+
+    def end_dispatch(self, *, error: str | None = None) -> None:
+        """Publish the worker's decision only after its reservation is released."""
+        with self._lock:
+            self._dispatching = False
+            complete, self._complete_execution = self._complete_execution, None
+            if error is not None:
+                self.fail_execution(error)
+            elif self.cancel_requested_at is not None:
+                self.finish_cancelled()
+            elif complete is not None:
+                complete()
+
+    def request_cancel(
+        self, mode: CancelMode, *, only_if_queued: bool = False
+    ) -> CancelMode | None:
+        with self._lock:
+            if self.purged:
+                raise JobNotFoundError(self.job_id)
+            if self.cancel_mode is not None:
+                return self.cancel_mode
+            if self.state in TERMINAL_JOB_STATES:
+                return None
+            if only_if_queued and self.state is not JobState.QUEUED:
+                return None
+            if mode is CancelMode.QUEUED_ONLY and self.state is JobState.RUNNING:
+                mode = CancelMode.COOPERATIVE
+            if self.state is JobState.ACCEPTED:
+                mode = CancelMode.QUEUED_ONLY
+            immediate = mode is CancelMode.QUEUED_ONLY and not self._dispatching
+            target = JobState.CANCELLED if immediate else JobState.CANCEL_REQUESTED
+            assert_job_transition(self.state, target)
+            self.cancel_requested_at = datetime.now(tz=UTC).isoformat()
+            self.cancel_mode = mode
+            self.append_event("cancel_requested", detail={"mode": mode.value})
+            if immediate:
+                self.finish_cancelled()
+            else:
+                self.transition(target)
+            return mode
+
+    def finish_cancelled(self) -> None:
+        with self._lock:
+            if self.state in TERMINAL_JOB_STATES or self._dispatching:
+                return
+            if self.state is JobState.RUNNING:
+                self.transition(JobState.CANCEL_REQUESTED)
+            for item in self.items:
+                if item.state not in TERMINAL_ITEM_STATES:
+                    self.commit_item_cancelled(item.item_id)
+            self.append_event("cancelled")
+            self.transition(JobState.CANCELLED)
+
+    def fail_execution(self, error: str, *, event: str = "executor_failed") -> None:
+        with self._lock:
+            if self.state in TERMINAL_JOB_STATES:
+                return
+            if self._dispatching:
+                self._complete_execution = lambda: self.fail_execution(
+                    error, event=event
+                )
+                return
+            for item in self.items:
+                if item.state not in TERMINAL_ITEM_STATES:
+                    self.commit_item_failure(
+                        item.item_id, error_code="INTERNAL_ERROR", error=error
+                    )
+            self.append_event(event, detail={"error": error})
+            self.transition(JobState.FAILED)
+
+    def finish_recognition(self) -> None:
+        with self._lock:
+            if self.state in TERMINAL_JOB_STATES:
+                return
+            if self._dispatching:
+                self._complete_execution = self.finish_recognition
+                return
+            if self.cancel_requested_at is not None:
+                self.finish_cancelled()
+                return
+            succeeded = sum(item.state is ItemState.SUCCEEDED for item in self.items)
+            failed = sum(item.state is ItemState.FAILED for item in self.items)
+            if failed == 0:
+                terminal = JobState.COMPLETED
+            elif succeeded == 0:
+                terminal = JobState.FAILED
+            else:
+                terminal = JobState.COMPLETED_WITH_ERRORS
+            self.append_event("done", detail={"succeeded": succeeded, "failed": failed})
+            self.transition(terminal)
 
     def transition_item(
         self, item_id: str, target: ItemState, *, error: str | None = None
@@ -431,9 +537,9 @@ class JobRegistry:
             paddle_snapshot=paddle_snapshot,
         )
         record._retention_hook = self._terminal_hook  # type: ignore[method-assign]
+        record.append_event("accepted")
         with self._lock:
             self._jobs[record.job_id] = record
-        record.append_event("accepted")
         return record
 
     # ------------------------------------------------------------------
@@ -443,7 +549,7 @@ class JobRegistry:
     def get(self, job_id: str) -> JobRecord:
         with self._lock:
             record = self._jobs.get(job_id)
-            if record is None or record.purged:
+            if record is None:
                 raise JobNotFoundError(job_id)
             return record
 
@@ -466,29 +572,11 @@ class JobRegistry:
     ) -> CancelMode:
         """Mark a cancel request following the contract state machine.
 
-        For ``QUEUED_ONLY`` (the job has not started running) we transition
-        directly to ``CANCELLED``. For cooperative/forced modes we transition
-        to ``CANCEL_REQUESTED`` — the job is *not* cancelled until the
-        executor actually stops its resources and transitions to
-        ``CANCELLED``. Socket disconnect / cancel-signal delivery must never
-        be reported as terminal.
+        A queued job without an outstanding reservation can finish here.
+        Dispatched jobs remain in ``CANCEL_REQUESTED`` until the executor
+        releases its reservation.
         """
-        with self._lock:
-            record = self.get(job_id)
-            if record.state in TERMINAL_JOB_STATES:
-                # Idempotent: a terminal job stays terminal.
-                return CancelMode.QUEUED_ONLY
-            record.cancel_requested_at = datetime.now(tz=UTC).isoformat()
-            record.cancel_mode = mode
-            record.append_event("cancel_requested", detail={"mode": mode.value})
-            if mode is CancelMode.QUEUED_ONLY:
-                # Resource-free queued job can be cancelled immediately.
-                record.transition(JobState.CANCELLED)
-            elif record.state in (JobState.RUNNING, JobState.QUEUED, JobState.ACCEPTED):
-                # Move into the visible cancel_requested state; the executor
-                # will promote to CANCELLED once it stops.
-                record.transition(JobState.CANCEL_REQUESTED)
-            return mode
+        return self.get(job_id).request_cancel(mode) or CancelMode.QUEUED_ONLY
 
     def create_retry(
         self,
@@ -540,18 +628,19 @@ class JobRegistry:
     # ------------------------------------------------------------------
 
     def purge(self, job_id: str) -> None:
-        with self._lock:
-            record = self._jobs.get(job_id)
-            if record is None:
+        record = self.get(job_id)
+        with record._lock:
+            if record.purged:
                 raise JobNotFoundError(job_id)
             if record.state not in TERMINAL_JOB_STATES:
                 raise ContractError("cannot purge a non-terminal job")
-            record.purged = True
-            del self._jobs[job_id]
+            with self._lock:
+                record.purged = True
+                del self._jobs[job_id]
 
     def all_job_ids(self) -> list[str]:
         with self._lock:
-            return [jid for jid, rec in self._jobs.items() if not rec.purged]
+            return list(self._jobs)
 
 
 __all__ = ["JobNotFoundError", "JobRecord", "JobRegistry"]

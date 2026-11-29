@@ -126,12 +126,23 @@ public sealed class BatchCompletionWorkbenchTests
       envelope.Change is WorkbenchStateChange.Reset or WorkbenchStateChange.Ready);
   }
 
-  [Fact]
-  public async Task UserCancelledBatchPublishesExactlyOneTerminalWithoutMailboxResync()
+  [Theory]
+  [InlineData(true)]
+  [InlineData(false)]
+  public async Task UserCancelledBatchPublishesExactlyOneTerminalWithoutMailboxResync(bool cancelAcknowledged)
   {
+    var requested = new TaskCompletionSource<JobCommand>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var client = new BatchRunClient
     {
       ObserveGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+      CancelJob = async command =>
+      {
+        requested.SetResult(command);
+        await reply.Task;
+        if (!cancelAcknowledged) throw new IOException("Synthetic cancel reply lost");
+        return new JobCommandResult(command.CommandId, command.Kind, CancelMode.Cooperative, null);
+      },
     };
     await using var harness = await CompletionHarness.CreateAsync(client);
     using var counter = new BatchTerminalCounter(harness.Handler);
@@ -140,19 +151,29 @@ public sealed class BatchCompletionWorkbenchTests
     Assert.True((await harness.AddDroppedFileAsync("cancelled", cancellationToken)).Ok);
     Assert.True((await harness.StartAsync(cancellationToken)).Ok);
     await client.WaitSubmittedAsync(cancellationToken);
-    WorkbenchCommandReceipt cancelled = await harness.Application.ExecuteAsync(
-      new WorkbenchCommandEnvelope(Guid.NewGuid(), new CancelBatchCommand()),
-      cancellationToken);
-    Assert.True(cancelled.Ok);
+    try
+    {
+      WorkbenchCommandReceipt cancelled = await harness.Application.ExecuteAsync(
+        new WorkbenchCommandEnvelope(Guid.NewGuid(), new CancelBatchCommand()),
+        cancellationToken);
+      Assert.True(cancelled.Ok);
+      JobCommand command = await requested.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+      Assert.Equal(JobCommandKind.Cancel, command.Kind);
+      Assert.Equal("job-batch-terminal", command.JobId);
+      Assert.Equal(BatchItemState.Running, Assert.Single(harness.Batch.Items).State);
+      Assert.Equal(0, counter.Count);
+    }
+    finally { reply.TrySetResult(); }
     BatchWorkbenchState terminal = await counter.FirstTerminal.WaitAsync(
       TimeSpan.FromSeconds(5), cancellationToken);
 
-    // 取消终态保留：队列原样保留、条目为已取消，且只有一次 terminal。
     Assert.False(terminal.IsRunning);
     Assert.Equal(1, terminal.ItemCount);
-    Assert.Equal("batch.item.cancelled", Assert.Single(terminal.Items!).StatusCode);
+    BatchWorkbenchItem item = Assert.Single(terminal.Items!);
+    Assert.Equal(cancelAcknowledged ? "batch.item.cancelled" : "batch.item.failed", item.StatusCode);
+    if (!cancelAcknowledged) Assert.Contains(client.LastRequest!.RequestId, item.ResultSummary);
     Assert.Equal(0, terminal.CompletedCount);
-    Assert.Equal(0, terminal.FailedCount);
+    Assert.Equal(cancelAcknowledged ? 0 : 1, terminal.FailedCount);
     Assert.Equal(1, client.Submissions);
     Assert.Equal(1, counter.Count);
 
@@ -641,6 +662,8 @@ public sealed class BatchCompletionWorkbenchTests
 
     public TaskCompletionSource? ObserveGate { get; init; }
 
+    public Func<JobCommand, Task<JobCommandResult>>? CancelJob { get; init; }
+
     public int Submissions { get; private set; }
 
     public SubmitRequest? LastRequest { get; private set; }
@@ -698,6 +721,11 @@ public sealed class BatchCompletionWorkbenchTests
 
     public override Task<Wire.Health> GetHealthAsync(CancellationToken cancellationToken) =>
       Task.FromResult(Health);
+
+    public override Task<JobCommandResult> CommandAsync(JobCommand command, CancellationToken cancellationToken) =>
+      command.Kind == JobCommandKind.Cancel && CancelJob is not null
+        ? CancelJob(command)
+        : base.CommandAsync(command, cancellationToken);
 
     public override Task<SettingsSnapshot> GetSettingsAsync(CancellationToken cancellationToken) =>
       Task.FromResult(Settings);

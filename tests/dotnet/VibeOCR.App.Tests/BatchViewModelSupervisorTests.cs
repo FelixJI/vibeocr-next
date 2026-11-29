@@ -209,16 +209,33 @@ public sealed class BatchViewModelSupervisorTests
     }
 
     [Fact]
-    public async Task LocalCancellationUsesOneGenericCancelCommand()
+    public async Task CancellationBeforeBatchSubmitReceiptCancelsTheAcceptedJob()
     {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var files = new FakeBatchFileSource();
-        var fake = new FakeBatchInferenceClient();
+        var fake = new FakeBatchInferenceClient
+        {
+            BeforeSubmitReply = token =>
+            {
+                accepted.SetResult();
+                return reply.Task.WaitAsync(token);
+            },
+        };
         var viewModel = new BatchViewModel(fake, files);
         viewModel.AddFiles([CreateTempPng("a"), CreateTempPng("b")]);
-        using var cancellation = new CancellationTokenSource();
-        cancellation.Cancel();
-
-        await viewModel.StartAsync(cancellation.Token);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task run = viewModel.StartAsync(cancellation.Token);
+        try
+        {
+            await accepted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            cancellation.Cancel();
+            Assert.Null(fake.LastCommand);
+            Assert.False(run.IsCompleted);
+        }
+        finally { reply.TrySetResult(); }
+        await run.WaitAsync(TimeSpan.FromSeconds(5), ct);
 
         Assert.NotNull(fake.LastCommand);
         Assert.Equal(JobCommandKind.Cancel, fake.LastCommand!.Kind);
@@ -822,8 +839,9 @@ public sealed class BatchViewModelSupervisorTests
         public IReadOnlyDictionary<string, SubmitUpload>? LastUploads { get; private set; }
         public IReadOnlyList<SubmittedJob> Jobs { get; } = new List<SubmittedJob>();
         public JobCommand? LastCommand { get; private set; }
+        public Func<CancellationToken, Task>? BeforeSubmitReply { get; init; }
 
-        public override Task<JobRef> SubmitAsync(
+        public override async Task<JobRef> SubmitAsync(
             SubmitRequest request,
             IReadOnlyDictionary<string, SubmitUpload> uploads,
             CancellationToken cancellationToken)
@@ -840,11 +858,13 @@ public sealed class BatchViewModelSupervisorTests
                 DisplayName = item.DisplayName,
                 State = ItemState.Queued,
             }).ToArray();
-            return Task.FromResult(new JobRef
+            if (BeforeSubmitReply is not null)
+                await BeforeSubmitReply(cancellationToken);
+            return new JobRef
             {
                 JobId = $"batch-{SubmitCalls}",
                 Items = _items,
-            });
+            };
         }
 
         public override Task<JobUpdate> ObserveAsync(
