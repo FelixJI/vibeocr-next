@@ -34,6 +34,13 @@ class StagingQuotaError(ValueError):
     """Raised when an upload violates the configured quota."""
 
 
+@dataclass(frozen=True)
+class OversizedUpload:
+    """The parser counted this file without retaining its oversized contents."""
+
+    size: int
+
+
 class InputExpiredError(ValueError):
     """Raised when retry input retention has elapsed or become unavailable."""
 
@@ -227,7 +234,7 @@ class InputStager:
     def stage_job(
         self,
         job_id: str,
-        uploads: list[tuple[str, str | None, bytes]],
+        uploads: list[tuple[str, str | None, bytes | OversizedUpload]],
     ) -> list[StagedInput]:
         """Stage ``uploads`` for ``job_id`` preserving input order."""
         staged, _items = self._stage_job(job_id, uploads, per_item_errors=False)
@@ -236,7 +243,7 @@ class InputStager:
     def stage_job_with_item_errors(
         self,
         job_id: str,
-        uploads: list[tuple[str, str | None, bytes]],
+        uploads: list[tuple[str, str | None, bytes | OversizedUpload]],
     ) -> tuple[list[StagedInput], list[JobItem]]:
         """Stage with per-item isolation: oversized items fail alone."""
         return self._stage_job(job_id, uploads, per_item_errors=True)
@@ -244,7 +251,7 @@ class InputStager:
     def _stage_job(
         self,
         job_id: str,
-        uploads: list[tuple[str, str | None, bytes]],
+        uploads: list[tuple[str, str | None, bytes | OversizedUpload]],
         *,
         per_item_errors: bool,
     ) -> tuple[list[StagedInput], list[JobItem]]:
@@ -254,7 +261,10 @@ class InputStager:
             raise StagingQuotaError(
                 f"too many files: {len(uploads)} > {self.max_file_count}"
             )
-        total = sum(len(data) for _, _, data in uploads)
+        total = sum(
+            data.size if isinstance(data, OversizedUpload) else len(data)
+            for _, _, data in uploads
+        )
         if total > self.max_total_bytes:
             raise StagingQuotaError(
                 f"request too large: {total} > {self.max_total_bytes}"
@@ -267,21 +277,23 @@ class InputStager:
             for idx, (display_name, content_type, data) in enumerate(uploads):
                 item_id = f"it-{idx:04d}"
                 stem = _safe_stem(display_name)
-                if len(data) > self.max_per_file_bytes:
-                    if not per_item_errors:
-                        raise StagingQuotaError(
-                            f"item {item_id} exceeds per-file limit: "
-                            f"{len(data)} > {self.max_per_file_bytes}"
+                size = data.size if isinstance(data, OversizedUpload) else len(data)
+                if isinstance(data, OversizedUpload) or size > self.max_per_file_bytes:
+                    if per_item_errors:
+                        items.append(
+                            JobItem(
+                                item_id=item_id,
+                                display_name=display_name or stem,
+                                state=ItemState.FAILED,
+                                error="QUOTA_EXCEEDED: per-file limit",
+                            )
                         )
-                    items.append(
-                        JobItem(
-                            item_id=item_id,
-                            display_name=display_name or stem,
-                            state=ItemState.FAILED,
-                            error="QUOTA_EXCEEDED: per-file limit",
-                        )
+                        continue
+                    # Strict mode: roll back the whole job dir and fail.
+                    raise StagingQuotaError(
+                        f"item {item_id} exceeds per-file limit: "
+                        f"{size} > {self.max_per_file_bytes}"
                     )
-                    continue
                 unique = f"{idx:04d}-{stem}-{uuid.uuid4().hex[:8]}"
                 target = job_dir / unique
                 target.write_bytes(data)
@@ -302,7 +314,7 @@ class InputStager:
                             state=ItemState.QUEUED,
                         )
                     )
-        except Exception:
+        except BaseException:
             _safe_rmtree(job_dir)
             raise
         with self._lock:
