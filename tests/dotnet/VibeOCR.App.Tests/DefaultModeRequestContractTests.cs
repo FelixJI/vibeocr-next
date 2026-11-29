@@ -661,7 +661,10 @@ public sealed class DefaultModeRequestContractTests
       WorkbenchCommandOutcome cancelled = await harness.Handler.ExecuteAsync(
         clear ? new ClearBatchCommand() : new CancelBatchCommand(), TestContext.Current.CancellationToken);
       await cleaning.Task.WaitAsync(TestContext.Current.CancellationToken);
-      Assert.True(Assert.Single(cancelled.States.OfType<BatchWorkbenchState>()).IsRunning);
+      if (clear)
+        Assert.True(Assert.Single(cancelled.States.OfType<BatchWorkbenchState>()).IsRunning);
+      else
+        Assert.Empty(cancelled.States);
       WorkbenchCommandOutcome restarted = await harness.Handler.ExecuteAsync(new StartBatchCommand(), TestContext.Current.CancellationToken);
       Assert.True(Assert.Single(restarted.States.OfType<BatchWorkbenchState>()).IsRunning);
       Assert.Equal(1, preparations);

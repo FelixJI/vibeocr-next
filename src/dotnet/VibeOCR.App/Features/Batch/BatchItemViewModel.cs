@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 
 namespace VibeOCR.App.Features.Batch;
 
-public enum BatchItemState { Pending, Running, Completed, Failed, Cancelled }
+public enum BatchItemState { Pending, Running, Completed, Failed, Cancelled, OwnershipUnknown }
 
 public sealed class BatchItemViewModel(string path) : INotifyPropertyChanged
 {

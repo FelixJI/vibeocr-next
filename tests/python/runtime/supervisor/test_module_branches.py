@@ -18,6 +18,7 @@ from vibeocr.runtime.jobs.module import (
     SupervisorModule,
     SupervisorOptions,
 )
+from vibeocr.runtime.jobs.registry import JobRecord
 from vibeocr.runtime.jobs.staging import StagingQuotaError
 from vibeocr.runtime_contracts import (
     CancelMode,
@@ -68,20 +69,38 @@ class _NullExec:
 # ---------------------------------------------------------------------------
 
 
-def test_begin_drain_cancels_queued_job(tmp_path: Path) -> None:
-    """A job still in QUEUED state when drain begins is cancelled (lines 160-162)."""
-    executor = _NullExec()  # never transitions, so the job stays queued
+def test_begin_drain_cancels_queued_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    start = threading.Event()
+    terminal = threading.Event()
+    try_start = JobRecord.try_start
+
+    def wait_to_start(record: JobRecord) -> bool:
+        assert start.wait(5)
+        return try_start(record)
+
+    monkeypatch.setattr(JobRecord, "try_start", wait_to_start)
     opts = SupervisorOptions(instance_id="drain-test")
-    mod = SupervisorModule(options=opts, stager_root=tmp_path / "s", executor=executor)
+    mod = SupervisorModule(
+        options=opts, stager_root=tmp_path / "s", executor=_NullExec()
+    )
+    mod.registry.set_terminal_hook(lambda _record: terminal.set())
     ref = mod.submit(
         kind=JobKind.RECOGNITION,
         priority=JobPriority.INTERACTIVE,
         uploads=[("a.png", None, b"1")],
     )
-    # Sanity: the job is still queued (executor is a no-op).
-    assert mod.status(ref.job_id).state is JobState.QUEUED
-    mod.begin_drain()
-    assert mod.status(ref.job_id).state is JobState.CANCELLED
+    try:
+        assert mod.status(ref.job_id).state is JobState.QUEUED
+        mod.begin_drain()
+        assert mod.status(ref.job_id).state is JobState.CANCEL_REQUESTED
+    finally:
+        start.set()
+    assert terminal.wait(5)
+    snapshot = mod.status(ref.job_id)
+    assert snapshot.state is JobState.CANCELLED
+    assert snapshot.summary.cancelled == 1
 
 
 # ---------------------------------------------------------------------------

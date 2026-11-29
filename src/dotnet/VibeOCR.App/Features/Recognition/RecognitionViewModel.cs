@@ -250,6 +250,7 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
     /// <summary>清除旧识别结果及其关联（编辑修订/新会话/维护事件后调用）。</summary>
     public void InvalidateResult()
     {
+        JobOwnershipIssue = null;
         _result = null;
         ResultInput = null;
         ResultText = string.Empty;
@@ -312,12 +313,22 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
 
     public void Cancel() => _activeRun?.Cancel();
 
+    internal void SupersedeScreenshotRevision()
+    {
+        // 新修订立即可用；旧提交继续持有回执与取消责任，不能再回写 UI。
+        Interlocked.Increment(ref _generation);
+        Cancel();
+        IsBusy = false;
+        InvalidateResult();
+    }
+
     /// <summary>
     /// #245 C3：本地截图校验拒绝的稳定状态码（recognition.captureRefused.
     /// &lt;reason&gt;）；仅在最近一次输入运行以该类失败结束时非空，供宿主
     /// 按既有稳定状态码文案路径投影，不扩散任意底层异常信息。
     /// </summary>
     public string? CaptureRefusalStatusCode { get; private set; }
+    internal string? JobOwnershipIssue { get; private set; }
 
     public Task RecognizeViaSupervisorAsync(
         Func<CancellationToken, Task<RecognitionInput?>> loadInput,
@@ -371,13 +382,11 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
             }
         }
         CaptureRefusalStatusCode = null;
+        JobOwnershipIssue = null;
         long generation = Interlocked.Increment(ref _generation);
-        CancellationTokenSource? previous = Interlocked.Exchange(
-            ref _activeRun,
-            CancellationTokenSource.CreateLinkedTokenSource(cancellationToken));
+        using CancellationTokenSource run = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        CancellationTokenSource? previous = Interlocked.Exchange(ref _activeRun, run);
         previous?.Cancel();
-        previous?.Dispose();
-        CancellationTokenSource run = _activeRun;
         if (generation == Volatile.Read(ref _generation))
         {
             IsBusy = true;
@@ -557,6 +566,15 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
                 Status = LocalizeV2(error);
             }
         }
+        catch (RecognitionJobOwnershipException error)
+        {
+            if (generation == Volatile.Read(ref _generation))
+            {
+                TerminalState = null;
+                JobOwnershipIssue = error.Message;
+                Status = error.Message;
+            }
+        }
         catch (CaptureValidationException error)
         {
             // #245 C3：本地截图校验（未配置区域/目标消失/屏断开/越界/超限）
@@ -582,9 +600,8 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
             if (generation == Volatile.Read(ref _generation))
             {
                 IsBusy = false;
-                if (ReferenceEquals(Interlocked.CompareExchange(ref _activeRun, null, run), run))
-                    run.Dispose();
             }
+            Interlocked.CompareExchange(ref _activeRun, null, run);
         }
     }
 

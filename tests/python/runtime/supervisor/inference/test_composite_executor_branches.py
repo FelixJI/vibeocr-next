@@ -35,6 +35,11 @@ class _FakeRecord:
     def append_event(self, stage: str, *, detail: dict | None = None) -> None:
         self.events.append(stage)
 
+    def fail_execution(self, error: str, *, event: str) -> None:
+        if self.state is not JobState.FAILED:
+            self.transition(JobState.FAILED)
+            self.append_event(event)
+
 
 class _StubExecutor:
     """Executor whose residency can be customised; records every method."""
