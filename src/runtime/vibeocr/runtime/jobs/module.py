@@ -36,6 +36,7 @@ from vibeocr.runtime.jobs.retention import RetentionPolicy
 from vibeocr.runtime.jobs.staging import (
     InputExpiredError,
     InputStager,
+    OversizedUpload,
     StagedInput,
     StagingQuotaError,
 )
@@ -320,7 +321,7 @@ class SupervisorModule:
         *,
         kind: JobKind,
         priority: JobPriority,
-        uploads: list[tuple[str, str | None, bytes]],
+        uploads: list[tuple[str, str | None, bytes | OversizedUpload]],
         request_id: str | None = None,
         pipeline: PipelineSelection | None = None,
         client_items: tuple[SubmitItem, ...] | None = None,
@@ -448,12 +449,12 @@ class SupervisorModule:
     def submit_request(
         self,
         request: SubmitRequest,
-        attachments: dict[str, tuple[str | None, bytes]],
+        attachments: dict[str, tuple[str | None, bytes | OversizedUpload]],
         *,
         cancelled: Callable[[], bool] | None = None,
     ) -> JobRef:
         """Submit a strict logical manifest through the deep job interface."""
-        uploads: list[tuple[str, str | None, bytes]] = []
+        uploads: list[tuple[str, str | None, bytes | OversizedUpload]] = []
         referenced: set[str] = set()
         for item in request.items:
             source_type = item.source.get("type")
