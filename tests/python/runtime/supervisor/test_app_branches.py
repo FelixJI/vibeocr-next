@@ -1351,7 +1351,7 @@ async def test_submit_skips_non_upload_source_items(
     assert resp.json()["code"] in ("VALIDATION_ERROR", "QUOTA_EXCEEDED")
 
 
-async def test_submit_returns_quota_when_attachment_missing(
+async def test_submit_rejects_multipart_manifest_with_missing_attachment(
     pdf_app, supervisor_token: str
 ) -> None:
     """Referenced attachment is absent from the form (line 130-133)."""
@@ -1365,10 +1365,11 @@ async def test_submit_returns_quota_when_attachment_missing(
     async with _http(supervisor_token, pdf_app) as http:
         resp = await http.post(
             "/v2/jobs",
-            data={"manifest": manifest},
+            files={"manifest": (None, manifest)},
         )
     assert resp.status_code == 400
     assert resp.json()["code"] == "VALIDATION_ERROR"
+    assert resp.json()["detail"]["reason"] == "missing manifest attachment"
 
 
 async def test_command_cancel_returns_mode_when_job_exists(
