@@ -28,7 +28,11 @@ import {
   useState,
 } from "react";
 
-import type { PdfRange } from "../app/actions";
+import type {
+  PdfBoundAction,
+  PdfDocumentAction,
+  PdfRange,
+} from "../app/actions";
 import type { AppAction, AppActions } from "../app/types";
 
 import { shouldRunDocumentCommand } from "../app/keyboard";
@@ -226,6 +230,10 @@ export function PdfPage(props: FeatureProps) {
   );
 }
 
+function isPdfDocumentAction(action: AppAction): action is PdfDocumentAction {
+  return action.type.startsWith("pdf.") && action.type !== "pdf.open";
+}
+
 function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
   const [operationRange, setOperationRange] = useState<PdfRange>("selected");
   const [insertAfter, setInsertAfter] = useState(1);
@@ -254,14 +262,15 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
     ...parentActions,
     run: (action) => {
       const bound =
-        documentId !== undefined &&
-        action.type.startsWith("pdf.") &&
-        action.type !== "pdf.open"
-          ? {
-              documentId,
-              documentRevision: numberValue(state.revision),
+        documentId !== undefined && isPdfDocumentAction(action)
+          ? ({
               ...action,
-            }
+              documentId:
+                action.type === "pdf.activateDocument"
+                  ? action.documentId
+                  : documentId,
+              documentRevision: numberValue(state.revision),
+            } satisfies PdfBoundAction)
           : action;
       if (
         action.type !== "pdf.activateDocument" &&

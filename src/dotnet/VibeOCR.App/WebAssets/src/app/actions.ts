@@ -307,3 +307,15 @@ export type AppAction =
         }
     >
   | Action<"diagnostics.refresh" | "diagnostics.export" | "diagnostics.copy">;
+
+export type PdfDocumentAction = AppAction & {
+  readonly type: Exclude<
+    Extract<AppAction["type"], `pdf.${string}`>,
+    "pdf.open"
+  >;
+};
+
+export type PdfBoundAction = PdfDocumentAction & {
+  readonly documentId: string;
+  readonly documentRevision: number;
+};

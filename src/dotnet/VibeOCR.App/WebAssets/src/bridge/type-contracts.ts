@@ -1,3 +1,4 @@
+import type { PdfBoundAction } from "../app/actions";
 import type { AppAction } from "../app/types";
 import type { AppRoute, BridgeEnvelope } from "./client";
 
@@ -64,4 +65,23 @@ export function checkActionArguments(run: (action: AppAction) => void): void {
   run({ type: "pinEdit.recognizeScreenshotImage" });
   // @ts-expect-error range requires degrees
   run({ type: "pdf.rotate", range: "all" });
+}
+
+export function checkPdfDocumentBinding(
+  run: (action: PdfBoundAction) => void,
+): void {
+  run({ type: "pdf.save", documentId: "active", documentRevision: 8 });
+  run({
+    type: "pdf.activateDocument",
+    documentId: "target",
+    documentRevision: 8,
+  });
+  // @ts-expect-error a document command needs its revision
+  run({ type: "pdf.save", documentId: "active" });
+  // @ts-expect-error a misspelled revision field cannot replace documentRevision
+  run({ type: "pdf.save", documentId: "active", documentRevsion: 8 });
+  // @ts-expect-error documentRevision must be numeric
+  run({ type: "pdf.save", documentId: "active", documentRevision: "8" });
+  // @ts-expect-error opening a document has no existing document binding
+  run({ type: "pdf.open", documentId: "active", documentRevision: 8 });
 }
