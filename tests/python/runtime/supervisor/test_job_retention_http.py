@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import time
@@ -97,6 +98,9 @@ def supervisor(
 
     class ReadyServer(uvicorn.Server):
         async def startup(self, sockets: list[socket] | None = None) -> None:
+            asyncio.get_running_loop().set_default_executor(
+                ThreadPoolExecutor(max_workers=1)
+            )
             await super().startup(sockets=sockets)
             if self.started:
                 ready.set()
@@ -237,9 +241,11 @@ def test_request_that_owns_job_finishes_before_expiry(
     _await(
         lambda: _observe(client, other_id).json()["snapshot"]["state"] == "completed"
     )
+    other_dir = module.stager.job_dir(other_id)
+    assert other_dir is not None
     entered, finish = threading.Event(), threading.Event()
 
-    def gate(func, predicate=lambda *_args, **_kwargs: True):
+    def gate(func, predicate):
         def blocked(*args, **kwargs):
             if predicate(*args, **kwargs):
                 entered.set()
@@ -267,8 +273,15 @@ def test_request_that_owns_job_finishes_before_expiry(
         )
         request = partial(client.get, asset_path)
     else:
+        source_dir = module.stager.job_dir(job_id)
+        assert source_dir is not None
         monkeypatch.setattr(
-            module.stager, "clone_for_retry", gate(module.stager.clone_for_retry)
+            staging.shutil,
+            "copy2",
+            gate(
+                staging.shutil.copy2,
+                lambda source, _target: source.parent == source_dir,
+            ),
         )
         request = partial(_command, client, "retry", job_id)
 
@@ -277,11 +290,16 @@ def test_request_that_owns_job_finishes_before_expiry(
         try:
             assert entered.wait(5)
             now[0] += RETENTION_SECONDS
-            _await(lambda: _observe(client, other_id).status_code == 404)
+            # The only HTTP worker is blocked. The maintenance worker still
+            # has to retire the unrelated job, including its staging index.
+            _await(lambda: other_id not in module.registry.all_job_ids())
+            assert not other_dir.exists()
+            assert module.stager.job_dir(other_id) is None
             assert job_id in module.registry.all_job_ids()
         finally:
             finish.set()
         result = pending.result(timeout=5).raise_for_status()
+    _assert_not_found(_observe(client, other_id))
     _await(lambda: _observe(client, job_id).status_code == 404)
     if operation == "observe":
         assert result.json()["snapshot"]["state"] == "completed_with_errors"

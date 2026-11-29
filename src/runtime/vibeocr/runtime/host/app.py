@@ -11,6 +11,7 @@ import asyncio
 import json
 import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from functools import cache
@@ -296,7 +297,8 @@ def create_app(
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         stop = asyncio.Event()
 
-        async def sweep() -> None:
+        async def sweep(pool: ThreadPoolExecutor) -> None:
+            loop = asyncio.get_running_loop()
             while not stop.is_set():
                 try:
                     await asyncio.wait_for(
@@ -304,15 +306,18 @@ def create_app(
                         timeout=module.options.retention_sweep_interval_seconds,
                     )
                 except TimeoutError:
-                    await asyncio.to_thread(module.purge_expired_jobs)
+                    await loop.run_in_executor(pool, module.purge_expired_jobs)
 
-        cleanup = asyncio.create_task(sweep())
-        try:
-            yield
-        finally:
-            stop.set()
-            # Let an in-flight deletion finish before the host closes staging.
-            await cleanup
+        with ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="sup-retention"
+        ) as pool:
+            cleanup = asyncio.create_task(sweep(pool))
+            try:
+                yield
+            finally:
+                stop.set()
+                # Let an in-flight deletion finish before the host closes staging.
+                await cleanup
 
     app = FastAPI(
         title="VibeOCR Inference Supervisor", version="2.0.0", lifespan=lifespan
