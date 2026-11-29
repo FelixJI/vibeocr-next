@@ -120,6 +120,8 @@ export function statusLabel(value: unknown, fallback: string): string {
     "pdf.backendUnavailable": "识别服务暂不可用，请检查运行时状态后重试",
     "pdf.outOfMemory": "内存或显存不足，请减少页数或关闭其他任务后重试",
     "pdf.cancelled": "PDF 操作已取消",
+    "pdf.cancelling": "正在等待 PDF 识别任务结束",
+    "pdf.ownershipUnknown": "PDF 识别后台状态未确认",
     "qrcode.decoded": "识别完成",
     "qrcode.ready": "等待输入",
     "qrcode.running": "正在处理二维码…",

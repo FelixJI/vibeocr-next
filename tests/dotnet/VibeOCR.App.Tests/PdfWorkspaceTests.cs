@@ -657,6 +657,59 @@ public sealed class PdfWorkspaceTests
   }
 
   [Fact]
+  public async Task CancelDuringUnknownPdfReceiptKeepsScopeAndExplainsClose()
+  {
+    using var fixture = new Fixture { Decision = PdfCloseDecision.Discard };
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    var accepted = new TaskCompletionSource<SubmitRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var reply = new TaskCompletionSource<JobRef>(TaskCreationOptions.RunContinuationsAsynchronously);
+    fixture.Client.RenderPage = _ => Task.FromResult(InferenceClientStub.TestPng);
+    fixture.Client.SubmitRecognition = (request, token) =>
+    {
+      accepted.SetResult(request);
+      return reply.Task.WaitAsync(token);
+    };
+    await using var handler = fixture.Handler();
+    await handler.ExecuteAsync(new OpenDroppedPdfCommand(Path.Combine(fixture.Root, "unknown.pdf")), ct);
+    PdfDocumentEntry entry = Assert.Single(handler.PdfDocuments);
+    var pending = new TaskCompletionSource<PdfWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var unknown = new TaskCompletionSource<PdfWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+    handler.StateChanged += state =>
+    {
+      if (state is PdfWorkbenchState { StatusCode: "pdf.cancelling" } requested) pending.TrySetResult(requested);
+      if (state is PdfWorkbenchState { StatusCode: "pdf.ownershipUnknown" } unresolved) unknown.TrySetResult(unresolved);
+    };
+
+    Task running = entry.Model.StartOcrAsync([0], false, ct);
+    string requestId;
+    try
+    {
+      requestId = (await accepted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct)).RequestId;
+      WorkbenchCommandOutcome outcome = await handler.ExecuteAsync(new PdfBoundCommand(entry.Id, new CancelPdfCommand()), ct);
+      Assert.Null(outcome.Error);
+      Assert.Empty(outcome.States);
+      PdfWorkbenchState cancelling = await pending.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      Assert.True(cancelling.IsBusy);
+      Assert.Equal(entry.Id, cancelling.DocumentId);
+      Assert.False(unknown.Task.IsCompleted);
+    }
+    finally { reply.TrySetException(new IOException("Synthetic submit receipt lost")); }
+    await running.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+    PdfWorkbenchState unsettled = await unknown.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    Assert.Equal(entry.Id, unsettled.DocumentId);
+    Assert.Contains(requestId, unsettled.Summary);
+    Assert.True(entry.Model.IsSettling);
+    var closed = await handler.ExecuteAsync(new PdfBoundCommand(entry.Id, new ClosePdfCommand()), ct);
+    Assert.Null(closed.Error);
+    PdfWorkbenchState outcomeAfterClose = Assert.IsType<PdfWorkbenchState>(Assert.Single(closed.States));
+    Assert.Equal("pdf.ownershipUnknown", outcomeAfterClose.StatusCode);
+    Assert.Contains(requestId, outcomeAfterClose.Summary);
+    Assert.Empty(handler.PdfDocuments);
+    Assert.Single(fixture.Client.Closed);
+  }
+
+  [Fact]
   public async Task CancelledLateOpenWithFailedRemoteCloseRemainsVisibleAndRetryable()
   {
     using var fixture = new Fixture();
@@ -988,7 +1041,11 @@ public sealed class PdfWorkspaceTests
     }
     public override Task<Wire.PdfDocumentMirror> GetPdfModelAsync(string sessionId, CancellationToken ct) => Task.FromResult(new Wire.PdfDocumentMirror { IsModified = true, Pages = Enumerable.Range(0, pageCount).Select(index => new Wire.PdfPageInfoMirror { PageIndex = index, Rect = [JsonSerializer.SerializeToElement(0), JsonSerializer.SerializeToElement(0), JsonSerializer.SerializeToElement(612), JsonSerializer.SerializeToElement(792)] }).ToArray() });
     public Func<int, Task<byte[]>>? RenderPage { get; set; }
+    public Func<SubmitRequest, CancellationToken, Task<JobRef>>? SubmitRecognition { get; set; }
     public override Task<byte[]> RenderPdfPageAsync(string sessionId, int page, int size, CancellationToken ct) => RenderPage?.Invoke(page) ?? Task.FromResult(new byte[] { 1, 2, 3 });
+    public override Task<JobRef> SubmitAsync(
+      SubmitRequest request, IReadOnlyDictionary<string, SubmitUpload> uploads, CancellationToken ct) =>
+      SubmitRecognition?.Invoke(request, ct) ?? base.SubmitAsync(request, uploads, ct);
     public override Task<string> SavePdfOperationAsync(string sessionId, string path, IReadOnlyDictionary<string, JsonElement> settings, bool copyExport, bool rebindTarget, bool overwrite, CancellationToken ct)
     {
       Saves.Add((sessionId, path)); SaveEntered.TrySetResult();

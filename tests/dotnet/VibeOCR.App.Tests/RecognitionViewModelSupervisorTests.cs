@@ -483,6 +483,35 @@ public sealed class RecognitionViewModelSupervisorTests
   }
 
   [Fact]
+  public async Task CancellationKeepsJobOwnershipWhenInFlightObservationFails()
+  {
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+    var observing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var fail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var fake = new FakeInferenceClient("ignored")
+    {
+      ObserveBeforeCancel = () => { observing.SetResult(); return fail.Task; },
+    };
+    var jobs = new InferenceJobRunner(fake);
+    Task<InferenceJobRun> run = jobs.RunRecognitionAsync("OCR", JobPriority.Interactive,
+      [new("image", "synthetic.png", "image/png", [1])], null, cancel.Token);
+    try
+    {
+      await observing.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      cancel.Cancel();
+      Assert.Null(fake.LastCommand);
+    }
+    finally { fail.TrySetException(new HttpRequestException("Synthetic in-flight observation failed")); }
+
+    InferenceJobRun settled = await run.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    Assert.Equal("job-1", fake.LastCommand!.JobId);
+    Assert.Equal(JobCommandKind.Cancel, fake.LastCommand.Kind);
+    Assert.Equal(JobState.Cancelled, settled.Snapshot.State);
+    Assert.Equal(ItemState.Cancelled, settled.OutcomesByClientItemKey["image"].State);
+  }
+
+  [Fact]
   public async Task SettlementDeadlineReturnsUnknownWithBothOwnershipIds()
   {
     CancellationToken ct = TestContext.Current.CancellationToken;
@@ -677,6 +706,7 @@ public sealed class RecognitionViewModelSupervisorTests
     public List<int> ObservedAfterSequences { get; } = [];
     public Func<CancellationToken, Task>? BeforeSubmitReply { get; init; }
     public Func<CancellationToken, Task>? ObserveAfterCancel { get; init; }
+    public Func<Task>? ObserveBeforeCancel { get; init; }
 
     public void QueueTerminalJob(string text) => _queuedTexts.Enqueue(text);
 
@@ -724,6 +754,8 @@ public sealed class RecognitionViewModelSupervisorTests
       bool cancelled = LastCommand is { Kind: JobCommandKind.Cancel } && LastCommand.JobId == jobId;
       if (cancelled && ObserveAfterCancel is { } observe)
         await observe(cancellationToken);
+      else if (!cancelled && ObserveBeforeCancel is { } observeFirst)
+        await observeFirst();
       bool running = !cancelled && (_neverTerminal || _runningUpdatesRemaining > 0);
       if (_runningUpdatesRemaining > 0)
       {

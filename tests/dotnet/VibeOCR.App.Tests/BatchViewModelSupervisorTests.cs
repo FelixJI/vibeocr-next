@@ -393,6 +393,61 @@ public sealed class BatchViewModelSupervisorTests
     }
 
     [Fact]
+    public async Task CancelledGroupPreservesCompletedFilesAndRetriesOnlyUnfinishedFiles()
+    {
+        string root = NewTempDirectory();
+        try
+        {
+            var fake = new FakeBatchInferenceClient
+            {
+                FirstCancelledJobOutcomes = item => item.Ordinal switch
+                {
+                    0 => ItemState.Succeeded,
+                    1 => ItemState.Cancelled,
+                    _ => ItemState.Failed,
+                },
+            };
+            var model = new BatchViewModel(fake, new FakeBatchFileSource());
+            model.SetRecognitionMode(DocumentMode("mineru_document", "MinerU", "process_keep_alive"),
+                new MineruConfig(MineruTier.Basic), mineruFlashTierAvailable: true);
+            model.AddFiles([
+                CreateTempInput(root, "done", ".xlsx"),
+                CreateTempInput(root, "cancelled", ".xlsx"),
+                CreateTempInput(root, "failed", ".xlsx"),
+                CreateTempInput(root, "unsent", ".pdf"),
+            ]);
+            CancellationToken ct = TestContext.Current.CancellationToken;
+
+            await model.StartAsync(ct);
+
+            SubmitRequest first = Assert.Single(fake.Jobs).Request;
+            Assert.Equal(new[] { "done.xlsx", "cancelled.xlsx", "failed.xlsx" },
+                first.Items.Select(item => item.DisplayName));
+            Assert.Equal(BatchItemState.Completed, model.Items[0].State);
+            Assert.Equal("ocr-done", model.Items[0].Result?.Text);
+            Assert.Equal(BatchItemState.Cancelled, model.Items[1].State);
+            Assert.Equal(BatchItemState.Failed, model.Items[2].State);
+            Assert.Equal(BatchItemState.Cancelled, model.Items[3].State);
+            Assert.Null(model.Items[3].Error);
+            Assert.Equal(1, model.CompletedCount);
+            Assert.Equal(1, model.FailedCount);
+            var completed = model.Items[0].Result;
+
+            await model.StartAsync(ct);
+
+            Assert.Equal(new[] { "cancelled.xlsx", "failed.xlsx", "unsent.pdf" },
+                fake.Jobs.Skip(1).SelectMany(job => job.Request.Items).Select(item => item.DisplayName));
+            Assert.Same(completed, model.Items[0].Result);
+            Assert.Equal(4, model.CompletedCount);
+            Assert.Equal(0, model.FailedCount);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task CancelledFirstGroupCancelsAllPendingItemsAcrossGroups()
     {
         // 第一组取消属于整次运行取消：剩余组不再提交，全部待跑项一起取消。
@@ -882,6 +937,7 @@ public sealed class BatchViewModelSupervisorTests
         public IReadOnlyList<SubmittedJob> Jobs { get; } = new List<SubmittedJob>();
         public JobCommand? LastCommand { get; private set; }
         public Func<CancellationToken, Task>? BeforeSubmitReply { get; init; }
+        public Func<JobItem, ItemState>? FirstCancelledJobOutcomes { get; init; }
 
         public override async Task<JobRef> SubmitAsync(
             SubmitRequest request,
@@ -914,7 +970,9 @@ public sealed class BatchViewModelSupervisorTests
             int afterSequence,
             CancellationToken cancellationToken)
         {
-            JobState state = LastCommand is { Kind: JobCommandKind.Cancel } && LastCommand.JobId == jobId
+            var cancelledJobOutcomes = jobId == "batch-1" ? FirstCancelledJobOutcomes : null;
+            JobState state = cancelledJobOutcomes is not null ||
+                (LastCommand is { Kind: JobCommandKind.Cancel } && LastCommand.JobId == jobId)
                 ? JobState.Cancelled
                 : _terminalState is JobState.Completed && _failures.Count > 0
                 ? JobState.CompletedWithErrors
@@ -924,9 +982,9 @@ public sealed class BatchViewModelSupervisorTests
                 .Select(item =>
                 {
                     bool failed = _failures.Contains(item.Ordinal);
-                    ItemState itemState = state is JobState.Cancelled
+                    ItemState itemState = cancelledJobOutcomes?.Invoke(item) ?? (state is JobState.Cancelled
                         ? ItemState.Cancelled
-                        : failed ? ItemState.Failed : ItemState.Succeeded;
+                        : failed ? ItemState.Failed : ItemState.Succeeded);
                     string stem = Path.GetFileNameWithoutExtension(item.DisplayName);
                     return new ItemOutcome
                     {

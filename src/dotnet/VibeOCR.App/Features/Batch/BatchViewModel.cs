@@ -235,15 +235,6 @@ public sealed class BatchViewModel(
 
                 if (generation != Volatile.Read(ref _generation)) return;
 
-                if (snapshot.State is JobState.Cancelled)
-                {
-                    // 取消属于整次运行：后续组不再提交，全部待跑项一起取消，
-                    // 不能只取消当前组而把剩余项留在“处理中”。
-                    CancelUnfinished(pending);
-                    NotifyProgress();
-                    return;
-                }
-
                 foreach (BatchItemViewModel item in groupItems)
                 {
                     if (generation != Volatile.Read(ref _generation)) return;
@@ -267,6 +258,13 @@ public sealed class BatchViewModel(
                         item.State = BatchItemState.Failed;
                         IncrementFailed();
                     }
+                }
+                if (snapshot.State is JobState.Cancelled)
+                {
+                    // 先保留已提交组的真实结局；取消只补齐未提交的后续组。
+                    CancelUnfinished(pending);
+                    NotifyProgress();
+                    return;
                 }
             }
             NotifyProgress();

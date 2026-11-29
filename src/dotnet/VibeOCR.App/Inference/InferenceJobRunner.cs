@@ -112,7 +112,9 @@ internal sealed class InferenceJobRunner(
             cancellationToken.ThrowIfCancellationRequested();
             return await ObserveUntilTerminalAsync(job, inputs, progress, terminalObserved, cancellationToken);
         }
-        catch (OperationCanceledException) when (job is not null)
+        catch (Exception error) when (job is not null &&
+            (error is OperationCanceledException || (cancellationToken.IsCancellationRequested &&
+                (IsUnconfirmedTransport(error) || error is InferenceClientException))))
         {
             using var settlement = new CancellationTokenSource(
                 cancellationSettlementTimeout ?? (settleOnCancellation
@@ -123,13 +125,18 @@ internal sealed class InferenceJobRunner(
             {
                 run = await ObserveUntilTerminalAsync(job, inputs, null, terminalObserved, settlement.Token);
             }
-            catch (Exception error) when (IsUnconfirmedTransport(error) || error is InferenceClientException)
+            catch (Exception observationFailure) when (IsUnconfirmedTransport(observationFailure) ||
+                observationFailure is InferenceClientException)
             {
                 throw UnconfirmedOwnership(request.RequestId, job.JobId, commandFailure is null
-                    ? error : new AggregateException(commandFailure, error));
+                    ? observationFailure : new AggregateException(commandFailure, observationFailure));
             }
             // PDF holds the document gate through settlement and skips all writes for this run.
-            if (settleOnCancellation) throw;
+            if (settleOnCancellation)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                throw;
+            }
             return run;
         }
     }

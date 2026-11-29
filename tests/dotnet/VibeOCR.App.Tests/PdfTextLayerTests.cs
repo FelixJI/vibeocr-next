@@ -332,9 +332,13 @@ public sealed class PdfTextLayerTests
     await model.OpenPathAsync("synthetic.pdf", CancellationToken.None);
     Task adding = model.StartOcrAsync([0], false, CancellationToken.None, true);
     model.Cancel();
+    Assert.True(model.IsCancellingRecognition);
+    Assert.Null(model.TerminalIssue);
     client.TerminalGate.SetResult();
     await adding;
     Assert.True(model.IsSettling);
+    Assert.Equal(PdfIssueKind.OwnershipUnknown, model.TerminalIssue);
+    Assert.Contains("job-1", model.Summary);
     Assert.Contains("终态未确认", model.Summary);
     Assert.Empty(client.Written);
     await model.SaveAsync("must-not-write.pdf", TestContext.Current.CancellationToken);
