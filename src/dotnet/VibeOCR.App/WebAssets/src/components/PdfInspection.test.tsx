@@ -7,7 +7,8 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AppAction, AppActions } from "../app/types";
+import type { PdfActionIntent } from "../app/actions";
+import type { PdfPageActions } from "../app/types";
 import { PdfInspection } from "./PdfInspection";
 
 afterEach(() => {
@@ -23,7 +24,7 @@ const ocr = {
   is_manually_edited: true,
 };
 function props() {
-  const actions: AppActions & { run: ReturnType<typeof vi.fn> } = {
+  const actions: PdfPageActions & { run: ReturnType<typeof vi.fn> } = {
     run: vi.fn().mockResolvedValue(true),
     navigate: vi.fn(),
     setTheme: vi.fn(),
@@ -193,13 +194,15 @@ describe("PDF HD inspection", () => {
 
 describe("preview position update scheduling", () => {
   function deferredActions() {
-    const actions: AppActions & { run: ReturnType<typeof vi.fn> } = {
-      run: vi.fn<(action: AppAction) => Promise<boolean>>().mockImplementation(
-        () =>
-          new Promise<boolean>((resolve) => {
-            resolveNext = (ok) => resolve(ok);
-          }),
-      ),
+    const actions: PdfPageActions & { run: ReturnType<typeof vi.fn> } = {
+      run: vi
+        .fn<(action: PdfActionIntent) => Promise<boolean>>()
+        .mockImplementation(
+          () =>
+            new Promise<boolean>((resolve) => {
+              resolveNext = (ok) => resolve(ok);
+            }),
+        ),
       navigate: vi.fn(),
       setTheme: vi.fn(),
     };

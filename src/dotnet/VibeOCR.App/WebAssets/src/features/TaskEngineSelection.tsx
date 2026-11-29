@@ -1,6 +1,7 @@
 import { Button, Select } from "@fluentui/react-components";
 
-import type { AppActions } from "../app/types";
+import type { TaskScope } from "../app/actions";
+import type { TaskControls } from "../app/types";
 
 import { PaddleOptionsEditor } from "../components/PaddleOptionsEditor";
 
@@ -23,18 +24,18 @@ function lifecycleHint(
   return null;
 }
 
-export function TaskEngineSelector({
+export function TaskEngineSelector<Scope extends TaskScope>({
   engines,
   taskEngine,
   enabled,
   actions,
-  scope = "recognition",
+  scope,
 }: {
   readonly engines: readonly RecognitionEngineState[];
   readonly taskEngine: string | undefined;
   readonly enabled: boolean;
-  readonly actions: AppActions;
-  readonly scope?: "recognition" | "batch" | "pdf";
+  readonly actions: TaskControls<NoInfer<Scope>>;
+  readonly scope: Scope;
 }) {
   if (engines.length === 0) {
     return null;

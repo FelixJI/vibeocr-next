@@ -14,6 +14,11 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
+const pdfBinding = {
+  documentId: "abcdef0123456789abcdef0123456789",
+  documentRevision: 8,
+};
+
 function setup(
   patch: Record<string, unknown> = {},
   capabilities: readonly string[] = [
@@ -46,6 +51,7 @@ function setup(
     runtimeLabel: "host",
     features: {
       pdf: {
+        documentId: pdfBinding.documentId,
         sessionId: "doc-1",
         pageCount: 70,
         windowStart: 64,
@@ -101,16 +107,31 @@ function setup(
       ),
   });
 }
+it.each([
+  ["documentId", { documentId: undefined }],
+  ["revision", { revision: undefined }],
+])("does not forward document actions without host %s", async (_, patch) => {
+  const actions = setup(patch);
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  expect(actions.run).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "打开 PDF" }));
+  await waitFor(() =>
+    expect(actions.run).toHaveBeenCalledExactlyOnceWith({ type: "pdf.open" }),
+  );
+});
+
 describe("PDF text layer actions", () => {
   it("selects all 129 pages beyond the visible window and clears without mutation", () => {
     const actions = setup({ pageCount: 129 });
     fireEvent.click(screen.getByRole("button", { name: "全选页面" }));
     expect(actions.run).toHaveBeenLastCalledWith({
+      ...pdfBinding,
       type: "pdf.selectAll",
       selected: true,
     });
     fireEvent.click(screen.getByRole("button", { name: "取消选择" }));
     expect(actions.run).toHaveBeenLastCalledWith({
+      ...pdfBinding,
       type: "pdf.selectAll",
       selected: false,
     });
@@ -123,18 +144,21 @@ describe("PDF text layer actions", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "逆时针 90°" }));
     expect(actions.run).toHaveBeenLastCalledWith({
+      ...pdfBinding,
       type: "pdf.rotate",
       degrees: -90,
       range: "all",
     });
     fireEvent.click(screen.getByRole("button", { name: "横放" }));
     expect(actions.run).toHaveBeenLastCalledWith({
+      ...pdfBinding,
       type: "pdf.orient",
       landscape: true,
       range: "all",
     });
     fireEvent.click(screen.getByRole("button", { name: "自动文字朝向" }));
     expect(actions.run).toHaveBeenLastCalledWith({
+      ...pdfBinding,
       type: "pdf.correctOrientation",
       range: "all",
     });
@@ -149,6 +173,7 @@ describe("PDF text layer actions", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "插入空白页" }));
     expect(actions.run).toHaveBeenLastCalledWith({
+      ...pdfBinding,
       type: "pdf.insertBlank",
       afterIndex: 69,
       width: 640,
@@ -157,12 +182,14 @@ describe("PDF text layer actions", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "插入其他 PDF" }));
     expect(actions.run).toHaveBeenLastCalledWith({
+      ...pdfBinding,
       type: "pdf.insertFrom",
       afterIndex: 69,
       revision: 8,
     });
     fireEvent.click(screen.getByRole("button", { name: "第 70 页向前移动" }));
     expect(actions.run).toHaveBeenLastCalledWith({
+      ...pdfBinding,
       type: "pdf.movePage",
       fromIndex: 69,
       toIndex: 68,
@@ -172,9 +199,13 @@ describe("PDF text layer actions", () => {
   it("separates extraction from whole-book add and defaults to skip", () => {
     const actions = setup();
     fireEvent.click(screen.getByRole("button", { name: "提取/解析选中页" }));
-    expect(actions.run).toHaveBeenLastCalledWith({ type: "pdf.ocrPages" });
+    expect(actions.run).toHaveBeenLastCalledWith({
+      ...pdfBinding,
+      type: "pdf.ocrPages",
+    });
     fireEvent.click(screen.getByRole("button", { name: "添加整本文字层" }));
     expect(actions.run).toHaveBeenLastCalledWith({
+      ...pdfBinding,
       type: "pdf.addTextLayers",
       range: "all",
       overwrite: false,
@@ -184,6 +215,7 @@ describe("PDF text layer actions", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "添加选中页文字层" }));
     expect(actions.run).toHaveBeenLastCalledWith({
+      ...pdfBinding,
       type: "pdf.addTextLayers",
       range: "selected",
       overwrite: true,
@@ -203,6 +235,7 @@ describe("PDF text layer actions", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "确认删除文字层" }));
     expect(actions.run).toHaveBeenLastCalledWith({
+      ...pdfBinding,
       type: "pdf.deleteTextLayers",
       pages: [69],
       revision: 8,
@@ -232,7 +265,10 @@ describe("PDF text layer actions", () => {
       screen.getByRole("button", { name: "添加整本文字层" }),
     ).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "取消 PDF 操作" }));
-    expect(actions.run).toHaveBeenLastCalledWith({ type: "pdf.cancel" });
+    expect(actions.run).toHaveBeenLastCalledWith({
+      ...pdfBinding,
+      type: "pdf.cancel",
+    });
     expect(screen.getByText(/后台实际收尾后才可继续操作/)).toBeInTheDocument();
   });
 });
@@ -308,7 +344,12 @@ it.each([
     expect(screen.getByText("正在读取当前页高清预览…")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: label }));
     // 关闭前先等待预览状态排空完成，命令异步发出。
-    await waitFor(() => expect(actions.run).toHaveBeenLastCalledWith(command));
+    await waitFor(() =>
+      expect(actions.run).toHaveBeenLastCalledWith({
+        ...command,
+        ...pdfBinding,
+      }),
+    );
     actions.updatePdf(patch);
     // 关闭文档后主区回到空状态；仅取消选择时保留预览占位。
     if ((patch as { pageCount?: number }).pageCount === 0) {
@@ -982,6 +1023,7 @@ describe("PDF page inspection button without thumbnails", () => {
     ).toHaveTextContent("PDF");
     fireEvent.click(button);
     expect(actions.run).toHaveBeenLastCalledWith({
+      ...pdfBinding,
       type: "pdf.setCurrentPage",
       page: 69,
     });

@@ -1,4 +1,5 @@
 import type {
+  AppAction,
   AppActions,
   AppCommandReceipt,
   AppViewState,
@@ -18,6 +19,15 @@ import {
   parseProjectOpen,
   type ProjectOpenWire,
 } from "../components/project/projectWire";
+
+function toHostCommand({ type, ...args }: AppAction): HostCommand {
+  const separator = type.indexOf(".");
+  return {
+    scope: type.slice(0, separator),
+    action: type.slice(separator + 1),
+    arguments: args,
+  };
+}
 
 interface ProjectOpenHandoff {
   readonly descriptor: ProjectOpenWire;
@@ -122,11 +132,11 @@ export class WorkbenchWebRuntime {
       this.commitProjectOpen(descriptor, install),
     consumeProjectOpen: (token, sessionId, revision, install) =>
       this.consumeProjectOpen(token, sessionId, revision, install),
-    run: ({ type, ...payload }) => this.runCommand(type, payload),
-    runWithReceipt: ({ type, ...payload }) =>
-      this.runCommandWithReceipt(type, payload),
+    run: (action) => this.runCommand(action),
+    runWithReceipt: (action) => this.runCommandWithReceipt(action),
     navigate: (route) => void this.navigateAfterPdfPreview(route),
-    setTheme: (theme) => void this.runCommand("settings.setTheme", { theme }),
+    setTheme: (theme) =>
+      void this.runCommand({ type: "settings.setTheme", theme }),
   };
 
   constructor(
@@ -285,16 +295,15 @@ export class WorkbenchWebRuntime {
   ): Promise<void> {
     const descriptor = handoff.descriptor;
     try {
-      const receipt = await this.bridge.execute({
-        scope: "imageEdit",
-        action: "ackProjectOpen",
-        arguments: {
+      const receipt = await this.bridge.execute(
+        toHostCommand({
+          type: "imageEdit.ackProjectOpen",
           pendingId: descriptor.pendingId,
           sessionId: descriptor.sessionId,
           revision: descriptor.revision,
           generation: descriptor.generation,
-        },
-      });
+        }),
+      );
       // 已安装或被宿主新输入替换：迟到回执没有编辑器写权限。
       if (this.projectOpen !== handoff) return;
       if (handoff.committedSessionId) {
@@ -468,23 +477,20 @@ export class WorkbenchWebRuntime {
       ) {
         if (!(await this.flushPdfPreview(pdf.documentId))) return;
       }
-      await this.runCommand("shell.navigate", { route });
+      await this.runCommand({ type: "shell.navigate", route });
     } catch {
       this.reportCommandProblem("workbench.error.commandFailed");
     }
   }
 
-  private async runCommand(
-    type: string,
-    args: Record<string, unknown>,
-  ): Promise<boolean> {
-    return (await this.runCommandWithReceipt(type, args)) === "succeeded";
+  private async runCommand(action: AppAction): Promise<boolean> {
+    return (await this.runCommandWithReceipt(action)) === "succeeded";
   }
 
   private async runCommandWithReceipt(
-    type: string,
-    args: Record<string, unknown>,
+    action: AppAction,
   ): Promise<AppCommandReceipt> {
+    const { type } = action;
     if (
       this.projectOpen &&
       type.startsWith("imageEdit.") &&
@@ -493,18 +499,14 @@ export class WorkbenchWebRuntime {
       return "unconfirmed";
     const separator = type.indexOf(".");
     if (separator < 1 || separator === type.length - 1) return "unconfirmed";
-    const command: HostCommand = {
-      scope: type.slice(0, separator),
-      action: type.slice(separator + 1),
-      arguments: args,
-    };
+    const command = toHostCommand(action);
     const generation = this.startGeneration;
     try {
       if (
         type === "pdf.activateDocument" &&
-        typeof args.documentId === "string"
+        typeof action.documentId === "string"
       )
-        await this.drainRetiringPdfPreview(args.documentId);
+        await this.drainRetiringPdfPreview(action.documentId);
       const receipt = await this.bridge.execute(command);
       if (generation !== this.startGeneration) return "unconfirmed";
       if (!receipt.ok) {

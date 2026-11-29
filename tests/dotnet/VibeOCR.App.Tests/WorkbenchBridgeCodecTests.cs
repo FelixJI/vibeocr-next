@@ -1163,6 +1163,28 @@ public sealed class WorkbenchBridgeCodecTests
         $$"""{ "path": "C:\\temp\\x.png" }"""),
       sessionId));
   }
+  [Theory]
+  [InlineData("{}", false)]
+  [InlineData("""{"format":"html"}""", true)]
+  [InlineData("""{"format":"html","textMode":"merged"}""", true)]
+  [InlineData("""{"format":"html","textMode":"sideways"}""", false)]
+  [InlineData("""{"format":"html","textMode":true}""", false)]
+  [InlineData("""{"format":"html","textMode":"merged","texMode":"merged"}""", false)]
+  [InlineData("""{"format":"invalid","textMode":"merged"}""", false)]
+  public void RecognitionExportValidatesTheOptionalLineModeWithoutRejectingIt(string arguments, bool valid)
+  {
+    Guid session = Guid.NewGuid();
+    string json = CommandJson(session, "recognition", "export", arguments);
+    if (!valid)
+    {
+      Assert.Throws<WorkbenchBridgeProtocolException>(() => ParseForTest(json, session));
+      return;
+    }
+    var parsed = Assert.IsType<ExportRecognitionResultCommand>(ParseForTest(json, session).Command);
+    Assert.Equal("html", parsed.Format);
+    Assert.Equal(arguments.Contains("textMode", StringComparison.Ordinal) ? "merged" : null, parsed.TextMode);
+  }
+
   private static WorkbenchCommandEnvelope ParseForTest(string json, Guid session)
   {
     WorkbenchCommandEnvelope envelope = WorkbenchBridgeCodec.ParseCommand(json, session);

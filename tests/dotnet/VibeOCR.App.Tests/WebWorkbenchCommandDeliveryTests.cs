@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using VibeOCR.App.Inference;
 using VibeOCR.App.Web;
 using VibeOCR.App.Workbench;
 using Xunit;
@@ -85,6 +86,101 @@ public sealed class WebWorkbenchCommandDeliveryTests
         yield return Guid.Parse(document.RootElement.GetProperty("id").GetString()!);
     }
   }
+
+  [Fact]
+  public async Task LargeBootstrapAndSingleScopeDeliveryProjectEveryStateIdentically()
+  {
+    Guid session = Guid.NewGuid();
+    await using HostFixture fixture = new(session);
+    fixture.Host.RegisterBridge(fixture.Document, fixture.Posted.Add, callback => { callback(); return true; });
+    var screenshot = new RecognitionScreenshotSessionState("c0ffee0123456789abcdef0123456789", 3);
+    var editor = new RecognitionScreenshotSessionState("a0ffee0123456789abcdef0123456789", 5);
+    var input = new WorkbenchResourceReference(
+      "https://app.vibeocr/__resource/11111111111111111111111111111111", "image/png", 12);
+    var captureLayer = new RecognitionTextLayerState("textlayer.ownershipUnknown", null, screenshot,
+      "paddle_text", "service-1", null, StatusMessage: OwnershipMessage("capture-request", null));
+    var editorLayer = captureLayer with
+    {
+      Binding = editor,
+      StatusMessage = OwnershipMessage("editor-request", "editor-job"),
+    };
+    var shell = new ShellWorkbenchState(WorkbenchRoute.Recognition);
+    WorkbenchState[] states =
+    [
+      shell,
+      new RecognitionWorkbenchState(false, "recognition.ownershipUnknown", Input: input, ScreenshotSession: screenshot,
+        TextLayer: captureLayer, StatusMessage: OwnershipMessage("recognition-request", "recognition-job")),
+      new ImageEditWorkbenchState(false, "imageEdit.ready", Input: input, ScreenshotSession: editor, TextLayer: editorLayer),
+      new ImageConversionWorkbenchState(0, []),
+      new PinEditWorkbenchState(false, "pinEdit.ready", ScreenshotSession: screenshot),
+      new BatchWorkbenchState(false, 0, 0, 0, InputKindNotice: new string('b', 34_000)),
+      new PdfWorkbenchState(false, "pdf.ready", 0, -1),
+      new QrCodeWorkbenchState(false, "qrcode.ready", [], null),
+      new SettingsWorkbenchState(WorkbenchTheme.Dark, false, "settings.ready", null, false),
+      new UpdateWorkbenchState(false, "update.ready", null, false, StatusMessage: new string('u', 34_000)),
+      new AboutWorkbenchState("test", "MIT", "https://example.com"),
+      new DiagnosticsWorkbenchState("ready", "v2", true, [],
+        Workers: [new("PaddleOCR", 8, "busy", null, 360, null, 2, null, null)]),
+    ];
+    fixture.Application.InitialStates = states.Select(state => new WorkbenchStateEnvelope(
+      0, state.Scope, WorkbenchStateChange.Replace, state)).ToArray();
+    Assert.True(WorkbenchStateMailbox.AllScopes.SetEquals(states.Select(state => state.Scope)));
+
+    await fixture.Host.ReceiveWebMessageAsync(Bootstrap(Guid.NewGuid()), fixture.Document);
+
+    Assert.Empty(fixture.Violations);
+    JsonElement[] payloads = fixture.Posted.Select(json =>
+      JsonSerializer.Deserialize<JsonElement>(json).GetProperty("payload")).ToArray();
+    Assert.Equal(states.Length + 3, payloads.Length);
+    JsonElement control = payloads[0];
+    Assert.Equal("snapshot", control.GetProperty("stateTransfer").GetString());
+    Assert.Equal("dark", control.GetProperty("theme").GetString());
+    Assert.Equal("reset", payloads[1].GetProperty("change").GetString());
+    Assert.Equal("ready", payloads[^1].GetProperty("change").GetString());
+    Assert.All(payloads, payload =>
+    {
+      Assert.Equal(session, payload.GetProperty("sessionId").GetGuid());
+      Assert.Equal(0, payload.GetProperty("revision").GetInt64());
+    });
+
+    using JsonDocument fixtureStates = JsonDocument.Parse(await File.ReadAllTextAsync(
+      Path.Combine(AppContext.BaseDirectory, "fixtures", "host-workbench-state.json"),
+      TestContext.Current.CancellationToken));
+    for (int index = 0; index < fixture.Application.InitialStates.Count; index++)
+    {
+      WorkbenchStateEnvelope state = fixture.Application.InitialStates[index];
+      JsonElement snapshot = payloads[index + 2];
+      Assert.Equal(state.Scope, snapshot.GetProperty("scope").GetString());
+      Assert.Equal("replace", snapshot.GetProperty("change").GetString());
+      using JsonDocument replace = JsonDocument.Parse(WorkbenchBridgeCodec.SerializeState(session, state with { Revision = 1 }));
+      JsonElement incremental = replace.RootElement.GetProperty("payload").GetProperty("state");
+      Assert.True(JsonElement.DeepEquals(snapshot.GetProperty("state"), incremental), state.Scope);
+
+      var small = new WorkbenchBootstrap(2, session, 0, shell.Route, state.Scope == "shell"
+        ? [state]
+        : [fixture.Application.InitialStates[0], state], new HashSet<string>());
+      var response = WorkbenchBridgeCodec.SerializeBootstrapResponse(Guid.NewGuid(), small);
+      Assert.False(response.RequiresSnapshot);
+      using JsonDocument bootstrap = JsonDocument.Parse(response.Json);
+      JsonElement payload = bootstrap.RootElement.GetProperty("payload");
+      if (state.Scope == "shell")
+        Assert.Equal(incremental.GetProperty("route").GetString(), payload.GetProperty("route").GetString());
+      else
+      {
+        JsonElement inline = payload.GetProperty("features").GetProperty(state.Scope);
+        Assert.True(JsonElement.DeepEquals(inline, incremental), state.Scope);
+        if (state.Scope is "recognition" or "imageEdit")
+        {
+          JsonElement expected = fixtureStates.RootElement.GetProperty(state.Scope);
+          Assert.All(new[] { inline, snapshot.GetProperty("state"), incremental }, actual =>
+            Assert.True(JsonElement.DeepEquals(expected, actual), actual.GetRawText()));
+        }
+      }
+    }
+  }
+
+  private static string OwnershipMessage(string requestId, string? jobId) =>
+    new RecognitionJobOwnershipException(requestId, jobId, new IOException("synthetic failure")).Message;
 
   [Fact]
   public async Task AcceptedCommandStillDeliversOneReceiptAfterBootstrapChangesSession()
@@ -580,6 +676,7 @@ public sealed class WebWorkbenchCommandDeliveryTests
   {
     private readonly Queue<Guid> sessions;
     public int Bootstraps;
+    public IReadOnlyList<WorkbenchStateEnvelope> InitialStates = [];
     public readonly List<WorkbenchCommandEnvelope> Executions = [];
     public readonly List<Guid> ReturnedSessions = [];
     public TaskCompletionSource<WorkbenchCommandReceipt>? ExecuteGate;
@@ -598,7 +695,7 @@ public sealed class WebWorkbenchCommandDeliveryTests
         session,
         0,
         WorkbenchRoute.Recognition,
-        [],
+        InitialStates,
         new HashSet<string>());
     }
 
