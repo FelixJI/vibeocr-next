@@ -308,22 +308,24 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
               展开图片预览
             </Button>
           )}
-          {booleanValue(state.isBusy) && (
-            <CapabilityGate
-              capability="recognition.capture"
-              capabilities={viewState.capabilities}
-              action={{ type: "recognition.cancel" }}
-              actions={actions}
-              icon={<Square aria-hidden="true" size={16} />}
-            >
-              取消
-            </CapabilityGate>
-          )}
+          {booleanValue(state.isBusy) &&
+            state.statusCode !== "recognition.cancelling" && (
+              <CapabilityGate
+                capability="recognition.capture"
+                capabilities={viewState.capabilities}
+                action={{ type: "recognition.cancel" }}
+                actions={actions}
+                icon={<Square aria-hidden="true" size={16} />}
+              >
+                取消
+              </CapabilityGate>
+            )}
         </>
       }
     >
       <StatusLine>
         {importErrorLabel(state.importError) ??
+          stringValue(state.statusMessage) ??
           statusLabel(
             state.statusCode,
             viewState.connected

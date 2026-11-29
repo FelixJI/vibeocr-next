@@ -82,6 +82,7 @@ function batchItemLabel(statusCode: string): string {
     "batch.item.running": "处理中",
     "batch.item.completed": "完成",
     "batch.item.failed": "失败",
+    "batch.item.ownershipunknown": "后台状态未确认",
     "batch.item.cancelled": "已取消",
   };
   return labels[statusCode] ?? "未知";

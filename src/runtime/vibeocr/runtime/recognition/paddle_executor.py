@@ -38,7 +38,6 @@ from vibeocr.runtime.recognition.mineru_config import MineruConfigError
 from vibeocr.runtime.recognition.ocr_engines import OcrEngineError
 from vibeocr.runtime.recognition.paddle_onnx import PaddleOnnxCancelled, PaddleOnnxError
 from vibeocr.runtime_contracts import (
-    TERMINAL_JOB_STATES,
     CancelMode,
     ErrorCode,
     ItemState,
@@ -128,15 +127,9 @@ class AdapterExecutor:
         requested mid-flight stops after the current item and transitions the
         job through the cancel state machine.
         """
-        if record.state in TERMINAL_JOB_STATES:
-            return
-        # Transition queued → running.
-        if record.state is JobState.QUEUED:
-            record.transition(JobState.RUNNING)
-            record.append_event("running")
-        if record.state is JobState.CANCEL_REQUESTED:
-            record.transition(JobState.CANCELLED)
-            record.append_event("cancelled")
+        if not record.try_start():
+            if record.cancel_requested_at is not None:
+                record.finish_cancelled()
             return
 
         items = self._staged_to_items(staged)
@@ -224,36 +217,7 @@ class AdapterExecutor:
             finally:
                 self._scheduler.release(lease)
 
-        # Honor a cancel requested during the run.
-        if (
-            record.cancel_requested_at is not None
-            and record.state not in TERMINAL_JOB_STATES
-        ):
-            self._cancel_non_terminal_items(record)
-            if record.state is not JobState.CANCEL_REQUESTED:
-                record.transition(JobState.CANCEL_REQUESTED)
-            record.transition(JobState.CANCELLED)
-            record.append_event("cancelled")
-            return
-
-        if record.state not in TERMINAL_JOB_STATES:
-            total_succeeded = sum(
-                1 for item in record.items if item.state is ItemState.SUCCEEDED
-            )
-            total_failed = sum(
-                1 for item in record.items if item.state is ItemState.FAILED
-            )
-            if total_failed == 0:
-                terminal = JobState.COMPLETED
-            elif total_succeeded == 0:
-                terminal = JobState.FAILED
-            else:
-                terminal = JobState.COMPLETED_WITH_ERRORS
-            record.transition(terminal)
-            record.append_event(
-                "done",
-                detail={"succeeded": total_succeeded, "failed": total_failed},
-            )
+        record.finish_recognition()
 
     def _recognize_many(
         self, record: Any, items: list[InputItem], options: Any

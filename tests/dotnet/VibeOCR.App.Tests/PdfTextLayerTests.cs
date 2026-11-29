@@ -332,11 +332,19 @@ public sealed class PdfTextLayerTests
     await model.OpenPathAsync("synthetic.pdf", CancellationToken.None);
     Task adding = model.StartOcrAsync([0], false, CancellationToken.None, true);
     model.Cancel();
+    Assert.True(model.IsCancellingRecognition);
+    Assert.Null(model.TerminalIssue);
     client.TerminalGate.SetResult();
     await adding;
     Assert.True(model.IsSettling);
+    Assert.Equal(PdfIssueKind.OwnershipUnknown, model.TerminalIssue);
+    Assert.Contains("job-1", model.Summary);
     Assert.Contains("终态未确认", model.Summary);
     Assert.Empty(client.Written);
+    await model.SaveAsync("must-not-write.pdf", TestContext.Current.CancellationToken);
+    await model.RotateAsync([0], 90, TestContext.Current.CancellationToken);
+    Assert.Equal(0, client.SaveCalls);
+    Assert.Equal(0, client.RotateCalls);
     client.FailClose = true;
     await Assert.ThrowsAsync<IOException>(() => model.CloseSessionAsync(CancellationToken.None));
     Assert.Equal("pdf", model.SessionId);
@@ -521,8 +529,8 @@ public sealed class PdfTextLayerTests
       if (BeforeObserve is { } before) await before(id);
       if (TerminalGate is not null)
       {
-        if (ct.CanBeCanceled) await Task.Delay(Timeout.Infinite, ct);
-        else { await TerminalGate.Task; if (FailTerminal) throw new IOException("terminal observation failed"); }
+        if (!JobCancelRequested) await Task.Delay(Timeout.Infinite, ct);
+        else { await TerminalGate.Task.WaitAsync(ct); if (FailTerminal) throw new IOException("terminal observation failed"); }
       }
       var items = _jobs[id];
       var update = new JobUpdate {
@@ -547,7 +555,8 @@ public sealed class PdfTextLayerTests
           throw new InferenceClientException(HttpV2ErrorCode.JobNotFound, "job was already released", retryable: false);
         Forgotten.Add(command.JobId);
       }
-      return Task.FromResult(new JobCommandResult(command.CommandId, command.Kind, null, null));
+      return Task.FromResult(new JobCommandResult(command.CommandId, command.Kind,
+        command.Kind == JobCommandKind.Cancel ? CancelMode.Cooperative : null, null));
     }
     private Dictionary<string, JsonElement> Payload(string key)
     {

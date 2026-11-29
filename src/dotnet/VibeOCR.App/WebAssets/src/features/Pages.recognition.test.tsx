@@ -99,6 +99,37 @@ function setup(withResultImage: boolean) {
 }
 
 describe("recognition page result actions", () => {
+  it("shows the pending cancellation and the request reference when terminal is unknown", () => {
+    const { actions, viewState } = setup(false);
+    const pending = {
+      ...viewState,
+      features: {
+        recognition: { isBusy: true, statusCode: "recognition.cancelling" },
+      },
+    };
+    const view = render(
+      <RecognitionPage actions={actions} viewState={pending} />,
+    );
+    expect(screen.getByText("正在等待识别任务结束")).toBeInTheDocument();
+    const message = "作业 job-1 的取消结果未确认（请求 request-1）";
+    view.rerender(
+      <RecognitionPage
+        actions={actions}
+        viewState={{
+          ...pending,
+          features: {
+            recognition: {
+              isBusy: false,
+              statusCode: "recognition.ownershipUnknown",
+              statusMessage: message,
+            },
+          },
+        }}
+      />,
+    );
+    expect(screen.getByText(message)).toBeInTheDocument();
+  });
+
   it("shows the asynchronous retired-mode terminal with a reselect instruction", () => {
     const { viewState, actions, run } = setup(false);
     render(

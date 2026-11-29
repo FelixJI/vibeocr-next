@@ -209,16 +209,33 @@ public sealed class BatchViewModelSupervisorTests
     }
 
     [Fact]
-    public async Task LocalCancellationUsesOneGenericCancelCommand()
+    public async Task CancellationBeforeBatchSubmitReceiptCancelsTheAcceptedJob()
     {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var files = new FakeBatchFileSource();
-        var fake = new FakeBatchInferenceClient();
+        var fake = new FakeBatchInferenceClient
+        {
+            BeforeSubmitReply = token =>
+            {
+                accepted.SetResult();
+                return reply.Task.WaitAsync(token);
+            },
+        };
         var viewModel = new BatchViewModel(fake, files);
         viewModel.AddFiles([CreateTempPng("a"), CreateTempPng("b")]);
-        using var cancellation = new CancellationTokenSource();
-        cancellation.Cancel();
-
-        await viewModel.StartAsync(cancellation.Token);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task run = viewModel.StartAsync(cancellation.Token);
+        try
+        {
+            await accepted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            cancellation.Cancel();
+            Assert.Null(fake.LastCommand);
+            Assert.False(run.IsCompleted);
+        }
+        finally { reply.TrySetResult(); }
+        await run.WaitAsync(TimeSpan.FromSeconds(5), ct);
 
         Assert.NotNull(fake.LastCommand);
         Assert.Equal(JobCommandKind.Cancel, fake.LastCommand!.Kind);
@@ -376,6 +393,61 @@ public sealed class BatchViewModelSupervisorTests
     }
 
     [Fact]
+    public async Task CancelledGroupPreservesCompletedFilesAndRetriesOnlyUnfinishedFiles()
+    {
+        string root = NewTempDirectory();
+        try
+        {
+            var fake = new FakeBatchInferenceClient
+            {
+                FirstCancelledJobOutcomes = item => item.Ordinal switch
+                {
+                    0 => ItemState.Succeeded,
+                    1 => ItemState.Cancelled,
+                    _ => ItemState.Failed,
+                },
+            };
+            var model = new BatchViewModel(fake, new FakeBatchFileSource());
+            model.SetRecognitionMode(DocumentMode("mineru_document", "MinerU", "process_keep_alive"),
+                new MineruConfig(MineruTier.Basic), mineruFlashTierAvailable: true);
+            model.AddFiles([
+                CreateTempInput(root, "done", ".xlsx"),
+                CreateTempInput(root, "cancelled", ".xlsx"),
+                CreateTempInput(root, "failed", ".xlsx"),
+                CreateTempInput(root, "unsent", ".pdf"),
+            ]);
+            CancellationToken ct = TestContext.Current.CancellationToken;
+
+            await model.StartAsync(ct);
+
+            SubmitRequest first = Assert.Single(fake.Jobs).Request;
+            Assert.Equal(new[] { "done.xlsx", "cancelled.xlsx", "failed.xlsx" },
+                first.Items.Select(item => item.DisplayName));
+            Assert.Equal(BatchItemState.Completed, model.Items[0].State);
+            Assert.Equal("ocr-done", model.Items[0].Result?.Text);
+            Assert.Equal(BatchItemState.Cancelled, model.Items[1].State);
+            Assert.Equal(BatchItemState.Failed, model.Items[2].State);
+            Assert.Equal(BatchItemState.Cancelled, model.Items[3].State);
+            Assert.Null(model.Items[3].Error);
+            Assert.Equal(1, model.CompletedCount);
+            Assert.Equal(1, model.FailedCount);
+            var completed = model.Items[0].Result;
+
+            await model.StartAsync(ct);
+
+            Assert.Equal(new[] { "cancelled.xlsx", "failed.xlsx", "unsent.pdf" },
+                fake.Jobs.Skip(1).SelectMany(job => job.Request.Items).Select(item => item.DisplayName));
+            Assert.Same(completed, model.Items[0].Result);
+            Assert.Equal(4, model.CompletedCount);
+            Assert.Equal(0, model.FailedCount);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task CancelledFirstGroupCancelsAllPendingItemsAcrossGroups()
     {
         // 第一组取消属于整次运行取消：剩余组不再提交，全部待跑项一起取消。
@@ -399,6 +471,48 @@ public sealed class BatchViewModelSupervisorTests
             Assert.Equal(0, viewModel.CompletedCount);
             Assert.Equal(0, viewModel.FailedCount);
             Assert.False(viewModel.IsRunning);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnknownMineruReceiptBelongsOnlyToTheSubmittedGroup(bool cancel)
+    {
+        string root = NewTempDirectory();
+        try
+        {
+            CancellationToken ct = TestContext.Current.CancellationToken;
+            var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var fake = new FakeBatchInferenceClient
+            {
+                BeforeSubmitReply = token => { accepted.SetResult(); return reply.Task.WaitAsync(token); },
+            };
+            var model = new BatchViewModel(fake, new FakeBatchFileSource());
+            model.SetRecognitionMode(DocumentMode("mineru_document", "MinerU", "process_keep_alive"),
+                new MineruConfig(MineruTier.Basic), mineruFlashTierAvailable: true);
+            model.AddFiles([CreateTempInput(root, "ledger", ".xlsx"), CreateTempInput(root, "report", ".pdf")]);
+            Task run = model.StartAsync(ct);
+            try
+            {
+                await accepted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                Assert.Equal(BatchItemState.Running, model.Items[0].State);
+                Assert.Equal(BatchItemState.Pending, model.Items[1].State);
+                if (cancel) model.CancelAll();
+            }
+            finally { reply.TrySetException(new IOException("Synthetic submit receipt lost")); }
+            await run.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Equal(1, fake.SubmitCalls);
+            Assert.Equal(BatchItemState.OwnershipUnknown, model.Items[0].State);
+            Assert.Contains(fake.LastRequest!.RequestId, model.Items[0].Error);
+            Assert.Equal(cancel ? BatchItemState.Cancelled : BatchItemState.Pending, model.Items[1].State);
+            Assert.Null(model.Items[1].Error);
+            Assert.Equal(0, model.FailedCount);
         }
         finally
         {
@@ -822,8 +936,10 @@ public sealed class BatchViewModelSupervisorTests
         public IReadOnlyDictionary<string, SubmitUpload>? LastUploads { get; private set; }
         public IReadOnlyList<SubmittedJob> Jobs { get; } = new List<SubmittedJob>();
         public JobCommand? LastCommand { get; private set; }
+        public Func<CancellationToken, Task>? BeforeSubmitReply { get; init; }
+        public Func<JobItem, ItemState>? FirstCancelledJobOutcomes { get; init; }
 
-        public override Task<JobRef> SubmitAsync(
+        public override async Task<JobRef> SubmitAsync(
             SubmitRequest request,
             IReadOnlyDictionary<string, SubmitUpload> uploads,
             CancellationToken cancellationToken)
@@ -840,11 +956,13 @@ public sealed class BatchViewModelSupervisorTests
                 DisplayName = item.DisplayName,
                 State = ItemState.Queued,
             }).ToArray();
-            return Task.FromResult(new JobRef
+            if (BeforeSubmitReply is not null)
+                await BeforeSubmitReply(cancellationToken);
+            return new JobRef
             {
                 JobId = $"batch-{SubmitCalls}",
                 Items = _items,
-            });
+            };
         }
 
         public override Task<JobUpdate> ObserveAsync(
@@ -852,7 +970,11 @@ public sealed class BatchViewModelSupervisorTests
             int afterSequence,
             CancellationToken cancellationToken)
         {
-            JobState state = _terminalState is JobState.Completed && _failures.Count > 0
+            var cancelledJobOutcomes = jobId == "batch-1" ? FirstCancelledJobOutcomes : null;
+            JobState state = cancelledJobOutcomes is not null ||
+                (LastCommand is { Kind: JobCommandKind.Cancel } && LastCommand.JobId == jobId)
+                ? JobState.Cancelled
+                : _terminalState is JobState.Completed && _failures.Count > 0
                 ? JobState.CompletedWithErrors
                 : _terminalState;
             ItemOutcome[] outcomes = _items
@@ -860,9 +982,9 @@ public sealed class BatchViewModelSupervisorTests
                 .Select(item =>
                 {
                     bool failed = _failures.Contains(item.Ordinal);
-                    ItemState itemState = state is JobState.Cancelled
+                    ItemState itemState = cancelledJobOutcomes?.Invoke(item) ?? (state is JobState.Cancelled
                         ? ItemState.Cancelled
-                        : failed ? ItemState.Failed : ItemState.Succeeded;
+                        : failed ? ItemState.Failed : ItemState.Succeeded);
                     string stem = Path.GetFileNameWithoutExtension(item.DisplayName);
                     return new ItemOutcome
                     {

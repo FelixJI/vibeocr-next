@@ -818,7 +818,8 @@ public sealed record RecognitionWorkbenchState(
   WorkbenchResourceReference? ResultImage = null,
   ImageEditImportState? Import = null,
   string? ImportError = null,
-  IReadOnlyList<ScreenshotRecognitionModeEntry>? RecognitionModes = null) : WorkbenchState
+  IReadOnlyList<ScreenshotRecognitionModeEntry>? RecognitionModes = null,
+  string? StatusMessage = null) : WorkbenchState
 {
   public override string Scope => "recognition";
 }
@@ -910,7 +911,8 @@ public sealed record RecognitionTextLayerState(
   string? ModeId,
   string? ServiceInstance,
   WorkbenchResourceReference? Image,
-  IReadOnlyList<RecognitionTextLayerLine>? Lines = null);
+  IReadOnlyList<RecognitionTextLayerLine>? Lines = null,
+  string? StatusMessage = null);
 
 /// <summary>One OCR text line: [0,1000] normalized line box, no char boxes.</summary>
 public sealed record RecognitionTextLayerLine(

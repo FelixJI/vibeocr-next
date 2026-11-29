@@ -44,18 +44,7 @@ class _NullExecutor:
 
     def execute(self, record, staged) -> None:  # type: ignore[no-untyped-def]
         # Immediately mark the job failed with a typed error: no backend.
-        from vibeocr.runtime_contracts import JobState
-
-        if record.state not in (
-            JobState.COMPLETED,
-            JobState.FAILED,
-            JobState.CANCELLED,
-        ):
-            try:
-                record.transition(JobState.FAILED)
-                record.append_event("no_backend", detail={"reason": "null-executor"})
-            except Exception:  # pragma: no cover - defensive
-                pass
+        record.fail_execution("inference backend unavailable", event="no_backend")
 
     def cancel_mode_for(self, record: JobRecord) -> CancelMode:
         from vibeocr.runtime_contracts import CancelMode

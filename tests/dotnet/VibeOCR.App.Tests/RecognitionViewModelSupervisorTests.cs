@@ -428,22 +428,142 @@ public sealed class RecognitionViewModelSupervisorTests
     Assert.Equal("sequenced", viewModel.ResultText);
   }
 
-  [Fact]
-  public async Task LocalCancellationUsesGenericCancelCommand()
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task CancellationBeforeSubmitReceiptRetainsImageAndScreenshotJobs(bool screenshot)
   {
-    var fakeInference = new FakeInferenceClient("ignored");
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var fakeInference = new FakeInferenceClient("ignored")
+    {
+      BeforeSubmitReply = token =>
+      {
+        accepted.SetResult();
+        return reply.Task.WaitAsync(token);
+      },
+    };
     var inputs = new StubInputService();
     var viewModel = new RecognitionViewModel(fakeInference, inputs);
-    using var cancellation = new CancellationTokenSource();
-    cancellation.Cancel();
-
-    await viewModel.RecognizeViaSupervisorAsync(
-        ct => inputs.PickFileAsync(ct),
-        cancellation.Token);
-
+    Task run = screenshot
+      ? viewModel.RecognizeCapturedInputAsync((await inputs.CaptureScreenAsync(ct))!, ct)
+      : viewModel.RecognizeViaSupervisorAsync(inputs.PickFileAsync, ct);
+    try
+    {
+      await accepted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      viewModel.Cancel();
+      Assert.Null(fakeInference.LastCommand);
+      Assert.False(run.IsCompleted);
+    }
+    finally { reply.TrySetResult(); }
+    await run.WaitAsync(TimeSpan.FromSeconds(5), ct);
     Assert.NotNull(fakeInference.LastCommand);
     Assert.Equal(JobCommandKind.Cancel, fakeInference.LastCommand!.Kind);
     Assert.Equal("job-1", fakeInference.LastCommand.JobId);
+    Assert.Equal(JobState.Cancelled, viewModel.TerminalState);
+    Assert.Equal(0, Assert.Single(fakeInference.ObservedAfterSequences));
+  }
+
+  [Fact]
+  public async Task CancellationWhileWaitingForSupervisorDoesNotSubmit()
+  {
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    var deferred = new DeferredInferenceClient();
+    deferred.MarkStartupPending();
+    var fake = new FakeInferenceClient("ignored");
+    var inputs = new StubInputService();
+    var viewModel = new RecognitionViewModel(deferred, inputs);
+    Task run = viewModel.RecognizeViaSupervisorAsync(inputs.PickFileAsync, ct);
+    viewModel.Cancel();
+    await run.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    deferred.Attach(fake);
+    Assert.Equal(0, fake.SubmitCalls);
+    Assert.Equal(JobState.Cancelled, viewModel.TerminalState);
+  }
+
+  [Fact]
+  public async Task CancellationKeepsJobOwnershipWhenInFlightObservationFails()
+  {
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+    var observing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var fail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var fake = new FakeInferenceClient("ignored")
+    {
+      ObserveBeforeCancel = () => { observing.SetResult(); return fail.Task; },
+    };
+    var jobs = new InferenceJobRunner(fake);
+    Task<InferenceJobRun> run = jobs.RunRecognitionAsync("OCR", JobPriority.Interactive,
+      [new("image", "synthetic.png", "image/png", [1])], null, cancel.Token);
+    try
+    {
+      await observing.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      cancel.Cancel();
+      Assert.Null(fake.LastCommand);
+    }
+    finally { fail.TrySetException(new HttpRequestException("Synthetic in-flight observation failed")); }
+
+    InferenceJobRun settled = await run.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    Assert.Equal("job-1", fake.LastCommand!.JobId);
+    Assert.Equal(JobCommandKind.Cancel, fake.LastCommand.Kind);
+    Assert.Equal(JobState.Cancelled, settled.Snapshot.State);
+    Assert.Equal(ItemState.Cancelled, settled.OutcomesByClientItemKey["image"].State);
+  }
+
+  [Fact]
+  public async Task SettlementDeadlineReturnsUnknownWithBothOwnershipIds()
+  {
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+    var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var receipt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var fake = new FakeInferenceClient("ignored")
+    {
+      BeforeSubmitReply = token => { accepted.SetResult(); return receipt.Task.WaitAsync(token); },
+      ObserveAfterCancel = token => Task.Delay(Timeout.InfiniteTimeSpan, token),
+    };
+    var jobs = new InferenceJobRunner(fake, cancellationSettlementTimeout: TimeSpan.FromMilliseconds(250));
+    Task<InferenceJobRun> run = jobs.RunRecognitionAsync("OCR", JobPriority.Interactive,
+      [new("image", "synthetic.png", "image/png", [1])], null, cancel.Token);
+    try
+    {
+      await accepted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      cancel.Cancel();
+    }
+    finally { receipt.TrySetResult(); }
+
+    var unknown = await Assert.ThrowsAsync<RecognitionJobOwnershipException>(
+      () => run.WaitAsync(TimeSpan.FromSeconds(5), ct));
+    Assert.Equal(fake.LastRequest!.RequestId, unknown.RequestId);
+    Assert.Equal("job-1", unknown.JobId);
+    Assert.Equal("job-1", fake.LastCommand!.JobId);
+  }
+
+  [Fact]
+  public async Task LostSubmitReceiptReportsRequestIdentityWithoutResubmitting()
+  {
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var fake = new FakeInferenceClient("ignored")
+    {
+      BeforeSubmitReply = _ => { accepted.SetResult(); return reply.Task; },
+    };
+    var inputs = new StubInputService();
+    var viewModel = new RecognitionViewModel(fake, inputs);
+    Task run = viewModel.RecognizeViaSupervisorAsync(inputs.PickFileAsync, ct);
+    try
+    {
+      await accepted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      viewModel.Cancel();
+    }
+    finally { reply.TrySetException(new TaskCanceledException("HTTP response timed out")); }
+    await run.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    Assert.Null(viewModel.TerminalState);
+    Assert.Contains(fake.LastRequest!.RequestId, viewModel.Status);
+    Assert.Equal(1, fake.SubmitCalls);
+    Assert.Null(fake.LastCommand);
   }
 
   [Fact]
@@ -584,10 +704,13 @@ public sealed class RecognitionViewModelSupervisorTests
     public IReadOnlyDictionary<string, SubmitUpload>? LastUploads { get; private set; }
     public JobCommand? LastCommand { get; private set; }
     public List<int> ObservedAfterSequences { get; } = [];
+    public Func<CancellationToken, Task>? BeforeSubmitReply { get; init; }
+    public Func<CancellationToken, Task>? ObserveAfterCancel { get; init; }
+    public Func<Task>? ObserveBeforeCancel { get; init; }
 
     public void QueueTerminalJob(string text) => _queuedTexts.Enqueue(text);
 
-    public override Task<JobRef> SubmitAsync(
+    public override async Task<JobRef> SubmitAsync(
         SubmitRequest request,
         IReadOnlyDictionary<string, SubmitUpload> uploads,
         CancellationToken cancellationToken)
@@ -613,25 +736,32 @@ public sealed class RecognitionViewModelSupervisorTests
         DisplayName = item.DisplayName,
         State = ItemState.Queued,
       }).ToArray();
-      return Task.FromResult(new JobRef
+      if (BeforeSubmitReply is not null)
+        await BeforeSubmitReply(cancellationToken);
+      return new JobRef
       {
         JobId = $"job-{SubmitCalls}",
         Items = _items,
-      });
+      };
     }
 
-    public override Task<JobUpdate> ObserveAsync(
+    public override async Task<JobUpdate> ObserveAsync(
         string jobId,
         int afterSequence,
         CancellationToken cancellationToken)
     {
       ObservedAfterSequences.Add(afterSequence);
-      bool running = _neverTerminal || _runningUpdatesRemaining > 0;
+      bool cancelled = LastCommand is { Kind: JobCommandKind.Cancel } && LastCommand.JobId == jobId;
+      if (cancelled && ObserveAfterCancel is { } observe)
+        await observe(cancellationToken);
+      else if (!cancelled && ObserveBeforeCancel is { } observeFirst)
+        await observeFirst();
+      bool running = !cancelled && (_neverTerminal || _runningUpdatesRemaining > 0);
       if (_runningUpdatesRemaining > 0)
       {
         _runningUpdatesRemaining--;
       }
-      JobState state = running ? JobState.Running : _terminalState;
+      JobState state = cancelled ? JobState.Cancelled : running ? JobState.Running : _terminalState;
       ItemOutcome[] outcomes = running
           ? Array.Empty<ItemOutcome>()
           :
@@ -658,7 +788,7 @@ public sealed class RecognitionViewModelSupervisorTests
                         ErrorCode = state is JobState.Failed ? "BACKEND_UNAVAILABLE" : null,
                     },
           ];
-      return Task.FromResult(new JobUpdate
+      return new JobUpdate
       {
         Snapshot = new JobSnapshot
         {
@@ -672,7 +802,7 @@ public sealed class RecognitionViewModelSupervisorTests
         Events = Array.Empty<StageEvent>(),
         Outcomes = outcomes,
         ThroughSequence = afterSequence + 1,
-      });
+      };
     }
 
     public override Task<JobCommandResult> CommandAsync(

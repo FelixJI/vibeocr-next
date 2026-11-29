@@ -200,6 +200,7 @@ import { DUPLICATE_MAX_IMAGE_PIXELS } from "./duplicate/duplicateMatch";
 export interface ScreenshotTextLayerState {
   readonly status: string;
   readonly reason?: string | null;
+  readonly statusMessage?: string | null;
   readonly binding?: {
     readonly sessionId: string;
     readonly revision: number;
@@ -8848,6 +8849,10 @@ function textLayerStatusLabel(
   switch (layer.status) {
     case "textlayer.preparing":
       return "正在准备原位文字层……可取消；复制/保存图片不受影响。";
+    case "textlayer.cancelling":
+      return "正在等待取字任务结束。";
+    case "textlayer.ownershipUnknown":
+      return layer.statusMessage ?? "取字任务状态未确认。";
     case "textlayer.ready":
       return "在图片上拖动选择文字：支持行内中英文子串与跨行；Ctrl+C 或“复制所选”仅复制所选内容。";
     case "textlayer.unavailable":

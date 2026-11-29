@@ -36,6 +36,10 @@ class _FakeRecord:
     def append_event(self, stage: str, *, detail: dict | None = None) -> None:
         self.events.append(stage)
 
+    def fail_execution(self, error: str, *, event: str) -> None:
+        self.transition(JobState.FAILED)
+        self.append_event(event)
+
 
 class _FakeExecutor:
     """Records execute() calls and returns canned residency."""

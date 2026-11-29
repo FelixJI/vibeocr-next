@@ -22,7 +22,9 @@ from vibeocr.runtime.host.composition import (
     _paddle_available,
     build_supervisor,
 )
+from vibeocr.runtime.jobs.registry import JobRecord, JobRegistry
 from vibeocr.runtime.jobs.staging import ManagedStaging
+from vibeocr.runtime_contracts import ItemState, JobItem, JobKind, JobPriority, JobState
 
 if TYPE_CHECKING:
     from os import stat_result
@@ -36,41 +38,55 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 
-def _record_factory(monkeypatch, *, state) -> Any:
-    """Build a minimal record-like object exposing the surface _NullExecutor uses."""
-    calls: list[str] = []
-
-    class _Rec:
-        def __init__(self) -> None:
-            self.state = state
-
-        def transition(self, target):  # type: ignore[no-untyped-def]
-            calls.append(
-                f"transition:{target.value if hasattr(target, 'value') else target}"
-            )
-            self.state = target
-
-        def append_event(self, stage, *, detail=None):  # type: ignore[no-untyped-def]
-            calls.append(f"event:{stage}")
-
-    return _Rec(), calls
+def _queued_record() -> JobRecord:
+    record = JobRegistry("composition-test").create(
+        kind=JobKind.RECOGNITION,
+        priority=JobPriority.INTERACTIVE,
+        items=[
+            JobItem(item_id="it", display_name="synthetic.png", state=ItemState.QUEUED)
+        ],
+        progress_total=1,
+    )
+    record.transition(JobState.QUEUED)
+    return record
 
 
 def test_null_executor_fails_non_terminal_job() -> None:
-    from vibeocr.runtime_contracts import JobState
-
-    rec, calls = _record_factory(None, state=JobState.QUEUED)
-    _NullExecutor().execute(rec, [])
-    assert any("transition:failed" in c for c in calls)
-    assert any("event:no_backend" in c for c in calls)
+    record = _queued_record()
+    _NullExecutor().execute(record, [])
+    update = record.observe()
+    snapshot = update.snapshot
+    assert snapshot.state is JobState.FAILED
+    assert snapshot.items[0].state is ItemState.FAILED
+    assert (
+        snapshot.summary.failed
+        == snapshot.progress_current
+        == snapshot.progress_total
+        == 1
+    )
+    assert tuple(event.stage for event in update.events) == (
+        "accepted",
+        "item_failed",
+        "no_backend",
+    )
+    (outcome,) = update.outcomes
+    assert outcome.item_id == "it"
+    assert outcome.state is ItemState.FAILED
+    assert outcome.error_code == "INTERNAL_ERROR"
+    assert outcome.error_detail == {"message": "inference backend unavailable"}
 
 
 def test_null_executor_skips_already_terminal_job() -> None:
-    from vibeocr.runtime_contracts import JobState
+    record = _queued_record()
+    assert record.try_start()
+    record.commit_item_success("it", payload_type="ocr", payload={"text": "kept"})
+    record.finish_recognition()
+    completed = record.observe()
+    assert completed.snapshot.state is JobState.COMPLETED
 
-    rec, calls = _record_factory(None, state=JobState.COMPLETED)
-    _NullExecutor().execute(rec, [])
-    assert calls == []
+    _NullExecutor().execute(record, [])
+
+    assert record.observe() == completed
 
 
 def test_null_executor_passthrough_methods_return_defaults() -> None:
@@ -88,21 +104,15 @@ def test_null_executor_passthrough_methods_return_defaults() -> None:
     ex.close()  # no-op, must not raise
 
 
-def test_null_executor_swallows_transition_error(monkeypatch) -> None:
-    """The defensive except in execute() must not leak a transition failure."""
-    from vibeocr.runtime_contracts import JobState
+def test_null_executor_does_not_repeat_failure_outcomes() -> None:
+    record = _queued_record()
+    executor = _NullExecutor()
+    executor.execute(record, [])
+    failed = record.observe()
 
-    class _BrokenRec:
-        state = JobState.QUEUED
+    executor.execute(record, [])
 
-        def transition(self, target):  # type: ignore[no-untyped-def]
-            raise RuntimeError("boom")
-
-        def append_event(self, *a, **k):  # type: ignore[no-untyped-def]
-            raise RuntimeError("boom")
-
-    # Must not raise.
-    _NullExecutor().execute(_BrokenRec(), [])
+    assert record.observe() == failed
 
 
 # ---------------------------------------------------------------------------
