@@ -8,6 +8,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from queue import Queue
 from typing import TYPE_CHECKING
 
 import httpx
@@ -35,6 +36,54 @@ if TYPE_CHECKING:
 
 RETENTION_SECONDS = 10.0
 SWEEP_SECONDS = 0.02
+
+
+async def test_retention_deadlines_stay_fixed_and_coalesce_overdue_passes(
+    pdf_module: SupervisorModule, supervisor_token: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loop = asyncio.get_running_loop()
+    now = [1000.0]
+    monkeypatch.setattr(loop, "time", lambda: now[0])
+    deadlines: Queue[float] = Queue()
+    passes: Queue[float] = Queue()
+    timeout_at = asyncio.timeout_at
+
+    def observe_deadline(deadline: float):
+        deadlines.put(deadline)
+        return timeout_at(deadline)
+
+    first, second = threading.Event(), threading.Event()
+    gates = iter((first, second))
+
+    def sweep() -> None:
+        gate = next(gates, None)
+        passes.put(now[0])
+        if gate is not None:
+            assert gate.wait(5)
+
+    monkeypatch.setattr(asyncio, "timeout_at", observe_deadline)
+    monkeypatch.setattr(pdf_module, "purge_expired_jobs", sweep)
+    pdf_module.options.retention_sweep_interval_seconds = 30
+    app = create_app(pdf_module, supervisor_token)
+    async with app.router.lifespan_context(app):
+        try:
+            assert await asyncio.to_thread(deadlines.get, True, 5) == 1030
+            now[0] = 1030
+            assert await asyncio.to_thread(passes.get, True, 5) == 1030
+            now[0] = 1031
+            first.set()
+            assert await asyncio.to_thread(deadlines.get, True, 5) == 1060
+            now[0] = 1060
+            assert await asyncio.to_thread(passes.get, True, 5) == 1060
+            now[0] = 1121
+            second.set()
+            assert await asyncio.to_thread(deadlines.get, True, 5) == 1090
+            assert await asyncio.to_thread(passes.get, True, 5) == 1121
+            assert await asyncio.to_thread(deadlines.get, True, 5) == 1150
+            assert passes.empty()
+        finally:
+            first.set()
+            second.set()
 
 
 class SyntheticExecutor:

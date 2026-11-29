@@ -299,13 +299,19 @@ def create_app(
 
         async def sweep(pool: ThreadPoolExecutor) -> None:
             loop = asyncio.get_running_loop()
+            interval = module.options.retention_sweep_interval_seconds
+            deadline = loop.time() + interval
             while not stop.is_set():
                 try:
-                    await asyncio.wait_for(
-                        stop.wait(),
-                        timeout=module.options.retention_sweep_interval_seconds,
-                    )
+                    async with asyncio.timeout_at(deadline):
+                        await stop.wait()
                 except TimeoutError:
+                    if stop.is_set():
+                        return
+                    # One pass covers all elapsed ticks. Disk I/O can delay a
+                    # pass, but it never shifts the next scheduled deadline.
+                    missed = max(0, (loop.time() - deadline) // interval)
+                    deadline += (missed + 1) * interval
                     await loop.run_in_executor(pool, module.purge_expired_jobs)
 
         with ThreadPoolExecutor(
