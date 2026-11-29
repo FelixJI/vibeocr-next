@@ -168,6 +168,8 @@ public sealed class ScreenshotSessionWorkbenchTests
       TaskCreationOptions.RunContinuationsAsynchronously);
 
     public Task Completion => completion.Task;
+    public TaskCompletionSource Accepted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource<JobCommand> SettledCancellation { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public void Complete() => completion.TrySetResult();
 
@@ -177,6 +179,7 @@ public sealed class ScreenshotSessionWorkbenchTests
       CancellationToken cancellationToken)
     {
       _ = await base.SubmitAsync(request, uploads, cancellationToken);
+      Accepted.TrySetResult();
       await completion.Task.WaitAsync(cancellationToken);
       return new JobRef
       {
@@ -193,6 +196,13 @@ public sealed class ScreenshotSessionWorkbenchTests
           },
         ],
       };
+    }
+
+    public override Task<JobCommandResult> CommandAsync(JobCommand command, CancellationToken cancellationToken)
+    {
+      SettledCancellation.TrySetResult(command);
+      return Task.FromException<JobCommandResult>(new InferenceClientException(
+        HttpV2ErrorCode.JobNotCancellable, "Synthetic job already completed", retryable: false));
     }
   }
 
@@ -2177,6 +2187,8 @@ public sealed class ScreenshotSessionWorkbenchTests
         }
 
         // 识别在途时内容修订：旧响应不得覆盖新内容。
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await inference.Accepted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
         WorkbenchCommandOutcome notify = await handler.ExecuteAsync(
           new NotifyScreenshotSessionRevisionCommand(sessionId, 1),
           TestContext.Current.CancellationToken);
@@ -2184,7 +2196,6 @@ public sealed class ScreenshotSessionWorkbenchTests
           Assert.Single(notify.States));
         Assert.Equal(1, notified.ScreenshotSession?.Revision);
         Assert.False(recognition.IsBusy);
-
         var published = new List<RecognitionWorkbenchState>();
         void OnStateChanged(WorkbenchState state)
         {
@@ -2194,11 +2205,21 @@ public sealed class ScreenshotSessionWorkbenchTests
         handler.StateChanged += OnStateChanged;
         try
         {
+          RecognitionWorkbenchState restated = Assert.IsType<RecognitionWorkbenchState>(
+            Assert.Single((await handler.ExecuteAsync(new SetTaskModelPresetCommand("small"), ct)).States));
+          Assert.Equal(1, restated.ScreenshotSession?.Revision);
+          Assert.Equal("recognition.session", restated.StatusCode);
+          Assert.False(restated.IsBusy);
+
           inference.Complete();
+          JobCommand cancel = await inference.SettledCancellation.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+          Assert.Equal(JobCommandKind.Cancel, cancel.Kind);
+          Assert.Equal("job-session", cancel.JobId);
           await handler.DisposeAsync();
         }
         finally
         {
+          inference.Complete();
           handler.StateChanged -= OnStateChanged;
         }
         Assert.DoesNotContain(published, state => state.Result is not null);

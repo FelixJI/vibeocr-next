@@ -579,8 +579,12 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   private static long AdvanceImageGeneration(ImageSessionChannel channel)
   {
     long generation = Interlocked.Increment(ref channel.Generation);
-    // 交接准备先于 VM activeRun；换图/修订/关闭也须撤销这段独立等待。
-    channel.RecognitionDemand?.Cancel();
+    // The superseded operation still owns settlement and disposal. It no
+    // longer owns the status projected for the current image.
+    var recognition = Interlocked.Exchange(ref channel.RecognitionDemand, null);
+    var capture = Interlocked.Exchange(ref channel.CaptureDemand, null);
+    recognition?.Cancel();
+    if (!ReferenceEquals(recognition, capture)) capture?.Cancel();
     return generation;
   }
 
@@ -1201,8 +1205,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     try
     {
       var demand = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operations.Token);
-      recognitionChannel.CaptureDemand = demand;
       long generation = AdvanceImageGeneration(recognitionChannel);
+      recognitionChannel.CaptureDemand = demand;
       // 框选取消或失败时保留旧图、标注、结果与修订；成功捕获才替换。
       ScreenshotCaptureStarting?.Invoke();
       return operations.Start(

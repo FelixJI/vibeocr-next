@@ -89,6 +89,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
     var preparation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operations.Token);
     batchPreparation = preparation;
     long generation = Interlocked.Increment(ref batchGeneration);
+    batchResultPublication?.Cancel();
     BatchWorkbenchState start = new(
       true,
       batch.Items.Count,
@@ -111,20 +112,12 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
       if (generation != Volatile.Read(ref batchGeneration)) return;
       SynchronizeBatchMode(requireUsable: true);
       await batch!.StartAsync(cancellationToken);
-      if (generation != Volatile.Read(ref batchGeneration)) return;
-      // 用户取消识别后仍要发布已成功的结果；清空或关闭会撤销发布。
-      using var publication = CancellationTokenSource.CreateLinkedTokenSource(operations.Token);
-      batchResultPublication = publication;
-      try { await BatchStateAsync(batch, publication.Token, generation); }
-      finally
-      {
-        if (ReferenceEquals(batchResultPublication, publication)) batchResultPublication = null;
-      }
     }
-    catch (OperationCanceledException) { }
+    catch (OperationCanceledException) { return; }
     catch (Exception error)
     {
       AppLog.Error("Batch workbench operation failed", error);
+      return;
     }
     finally
     {
@@ -132,6 +125,39 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
       if (ownsPreparation) batchPreparation = null;
       preparation.Dispose();
       if (ownsPreparation && !operations.IsDisposed) operations.PublishTerminal(BatchState(batch!));
+    }
+
+    // The queue is usable as soon as recognition settles. Structured assets
+    // have their own lifetime and can update the settled snapshot later.
+    if (generation == Volatile.Read(ref batchGeneration) && !operations.IsDisposed)
+      await PublishBatchResultsAsync(batch!, generation);
+  }
+
+  private async Task PublishBatchResultsAsync(BatchViewModel viewModel, long generation)
+  {
+    using var publication = CancellationTokenSource.CreateLinkedTokenSource(operations.Token);
+    batchResultPublication = publication;
+    CancellationToken token = publication.Token;
+    try
+    {
+      int windowStart;
+      do
+      {
+        windowStart = batchWindowStart;
+        bool published = await PublishVisibleStructuredResultsAsync(viewModel, token, generation);
+        if (token.IsCancellationRequested || generation != Volatile.Read(ref batchGeneration)) return;
+        if (published) operations.Publish(BatchState(viewModel));
+      }
+      while (windowStart != batchWindowStart);
+    }
+    catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    catch (Exception error)
+    {
+      AppLog.Error("Batch structured result publication failed", error);
+    }
+    finally
+    {
+      if (ReferenceEquals(batchResultPublication, publication)) batchResultPublication = null;
     }
   }
 
@@ -320,10 +346,17 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
   /// </summary>
   private async Task<BatchWorkbenchState> BatchStateAsync(
     BatchViewModel viewModel,
-    CancellationToken cancellationToken,
-    long? ownerGeneration = null)
+    CancellationToken cancellationToken)
   {
-    long generation = ownerGeneration ?? Volatile.Read(ref batchGeneration);
+    if (batchResultPublication is null)
+      await PublishVisibleStructuredResultsAsync(viewModel, cancellationToken, Volatile.Read(ref batchGeneration));
+    return BatchState(viewModel);
+  }
+
+  private async Task<bool> PublishVisibleStructuredResultsAsync(
+    BatchViewModel viewModel, CancellationToken cancellationToken, long generation)
+  {
+    bool published = false;
     batchWindowStart = DesktopWorkbenchCommandHandler.ClampWindowStart(batchWindowStart, viewModel.Items.Count, 40);
     foreach (BatchItemViewModel item in viewModel.Items.Skip(batchWindowStart).Take(40).ToArray())
     {
@@ -355,9 +388,13 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
         continue;
       }
       RemoveStructuredResult(item.Id);
-      if (reference is not null) batchStructured[item.Id] = (result, reference);
+      if (reference is not null)
+      {
+        batchStructured[item.Id] = (result, reference);
+        published = true;
+      }
     }
-    return BatchState(viewModel);
+    return published;
   }
 
   private void RemoveStructuredResult(Guid id)
