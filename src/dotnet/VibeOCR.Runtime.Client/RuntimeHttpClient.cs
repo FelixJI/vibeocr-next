@@ -235,6 +235,10 @@ public sealed class RuntimeHttpClient : IAsyncDisposable
         {
             throw;
         }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
         catch
         {
             // Preserve a stable typed boundary for malformed server responses.
