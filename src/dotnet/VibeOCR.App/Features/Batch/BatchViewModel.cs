@@ -388,11 +388,12 @@ public sealed class BatchViewModel(
     public void ResetTemporaryQueue()
     {
         Interlocked.Increment(ref _generation);
-        _run?.Cancel();
-        IsRunning = false;
+        CancellationTokenSource? run = _run;
         Items.Clear();
         CompletedCount = 0;
         FailedCount = 0;
+        IsRunning = false;
+        run?.Cancel();
         NotifyQueue();
     }
 

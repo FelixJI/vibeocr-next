@@ -198,6 +198,115 @@ public sealed class BatchCompletionWorkbenchTests
   }
 
   [Fact]
+  public async Task CancelledBatchPublishesTheCompletedItemsStructuredResult()
+  {
+    await CheckPartialCancellationAsync(clear: null);
+  }
+
+  [Theory]
+  [InlineData("beforeTerminal")]
+  [InlineData("duringPublication")]
+  public async Task ClearedBatchDoesNotPublishOldStructuredResults(string clear)
+  {
+    await CheckPartialCancellationAsync(clear);
+  }
+
+  private static async Task CheckPartialCancellationAsync(string? clear)
+  {
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    var settle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var fetch = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var asset = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var client = new BatchRunClient
+    {
+      ObserveGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+      CancelJob = command => Task.FromResult(new JobCommandResult(command.CommandId,
+        command.Kind, CancelMode.Cooperative, null)),
+      ObserveCancellation = async token =>
+      {
+        settle.TrySetResult();
+        await stopped.Task.WaitAsync(token);
+      },
+      PreserveFirstStructuredItemOnCancel = true,
+      FetchAsset = (jobId, itemId, assetId, token) =>
+      {
+        Assert.Equal(("job-batch-terminal", "it-0", "test-image"), (jobId, itemId, assetId));
+        fetch.TrySetResult(token);
+        return asset.Task;
+      },
+    };
+    await using var harness = await CompletionHarness.CreateAsync(client);
+    using var counter = new BatchTerminalCounter(harness.Handler);
+    int initialResources = harness.ActiveResourceCount;
+    try
+    {
+      Assert.True((await harness.AddDroppedFileAsync("completed", ct)).Ok);
+      Assert.True((await harness.AddDroppedFileAsync("cancelled", ct)).Ok);
+      Assert.True((await harness.StartAsync(ct)).Ok);
+      await client.WaitSubmittedAsync(ct);
+      Assert.True((await harness.Application.ExecuteAsync(
+        new WorkbenchCommandEnvelope(Guid.NewGuid(), new CancelBatchCommand()), ct)).Ok);
+      await settle.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      Assert.False(fetch.Task.IsCompleted);
+      Assert.Equal(0, counter.Count);
+
+      async Task ClearAsync() => Assert.True((await harness.Application.ExecuteAsync(
+        new WorkbenchCommandEnvelope(Guid.NewGuid(), new ClearBatchCommand()), ct)).Ok);
+
+      if (clear == "beforeTerminal") await ClearAsync();
+      stopped.TrySetResult();
+      if (clear != "beforeTerminal")
+      {
+        CancellationToken publication = await fetch.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.False(publication.IsCancellationRequested);
+        if (clear == "duringPublication")
+        {
+          await ClearAsync();
+          Assert.True(publication.IsCancellationRequested);
+        }
+      }
+      asset.TrySetResult(InferenceClientStub.TestPng);
+
+      BatchWorkbenchState terminal = await counter.FirstTerminal.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      Assert.False(terminal.IsRunning);
+      Assert.Equal(1, counter.Count);
+      if (clear is not null)
+      {
+        Assert.Empty(terminal.Items!);
+        if (clear == "beforeTerminal") Assert.False(fetch.Task.IsCompleted);
+        Assert.Equal(initialResources, harness.ActiveResourceCount);
+        return;
+      }
+
+      Assert.Equal(1, terminal.CompletedCount);
+      Assert.Collection(terminal.Items!,
+        completed =>
+        {
+          Assert.Equal("batch.item.completed", completed.StatusCode);
+          Assert.NotNull(completed.StructuredResult);
+        },
+        cancelled =>
+        {
+          Assert.Equal("batch.item.cancelled", cancelled.StatusCode);
+          Assert.Null(cancelled.StructuredResult);
+        });
+      using JsonDocument json = JsonDocument.Parse(
+        await harness.ReadResourceAsync(terminal.Items![0].StructuredResult!, ct));
+      Assert.Equal("image", json.RootElement[0].GetProperty("type").GetString());
+      Assert.True(json.RootElement[0].GetProperty("image").TryGetProperty("resource", out _));
+      Assert.Equal(initialResources + 2, harness.ActiveResourceCount);
+      await ClearAsync();
+      Assert.Equal(initialResources, harness.ActiveResourceCount);
+    }
+    finally
+    {
+      stopped.TrySetResult();
+      asset.TrySetResult(InferenceClientStub.TestPng);
+    }
+  }
+
+  [Fact]
   public async Task BatchInputReadFailurePublishesExactlyOneTerminalWithoutMailboxResync()
   {
     var client = new BatchRunClient();
@@ -445,6 +554,7 @@ public sealed class BatchCompletionWorkbenchTests
 
     public BatchViewModel Batch { get; }
 
+    public int ActiveResourceCount => broker.ActiveResourceCount;
     public string Root => root;
     public Task<WorkbenchAnnotationLease> StageImageAsync(byte[] bytes, CancellationToken token) => annotations.UploadPngAsync(new MemoryStream(bytes), token);
     public void TakeAnnotation(WorkbenchAnnotationLease lease) { using WorkbenchAnnotationFile image = annotations.Take(lease.ResourceUri); }
@@ -678,6 +788,8 @@ public sealed class BatchCompletionWorkbenchTests
 
     public Func<JobCommand, Task<JobCommandResult>>? CancelJob { get; init; }
     public Func<CancellationToken, Task>? ObserveCancellation { get; init; }
+    public bool PreserveFirstStructuredItemOnCancel { get; init; }
+    public Func<string, string, string, CancellationToken, Task<byte[]>>? FetchAsset { get; init; }
     private bool cancellationRequested;
 
     public int Submissions { get; private set; }
@@ -721,19 +833,26 @@ public sealed class BatchCompletionWorkbenchTests
           Items = items,
         },
         Events = [],
-        Outcomes = items.Select(item => new ItemOutcome
+        Outcomes = items.Select(item =>
         {
-          ItemId = item.ItemId,
-          Attempt = 1,
-          State = cancelled ? ItemState.Cancelled : OutcomeState,
-          PayloadType = "ocr.v1",
-          Payload = !cancelled && OutcomeState is ItemState.Succeeded
-            ? new Dictionary<string, JsonElement>
+          bool structured = cancelled && item.Ordinal == 0 && PreserveFirstStructuredItemOnCancel;
+          ItemState state = cancelled && !structured ? ItemState.Cancelled : OutcomeState;
+          return new ItemOutcome
+          {
+            ItemId = item.ItemId,
+            Attempt = 1,
+            State = state,
+            PayloadType = state == ItemState.Succeeded ? "ocr.v1" : null,
+            Payload = state == ItemState.Succeeded ? new Dictionary<string, JsonElement>
             {
               ["raw_text"] = JsonSerializer.SerializeToElement("批量识别结果"),
+              ["content_list"] = JsonSerializer.SerializeToElement(structured
+                ? new[] { new { type = "image", image = new { job_id = jobId, item_id = item.ItemId, asset_id = "test-image" } } }
+                : []),
             }
             : null,
-          ErrorCode = OutcomeState is ItemState.Succeeded ? null : "engine_failed",
+            ErrorCode = state == ItemState.Failed ? "engine_failed" : null,
+          };
         }).ToArray(),
         ThroughSequence = afterSequence + 1,
       };
@@ -741,6 +860,11 @@ public sealed class BatchCompletionWorkbenchTests
 
     public override Task<Wire.Health> GetHealthAsync(CancellationToken cancellationToken) =>
       Task.FromResult(Health);
+
+    public override Task<byte[]> FetchResultAssetAsync(
+      string jobId, string itemId, string assetId, CancellationToken cancellationToken) =>
+      FetchAsset?.Invoke(jobId, itemId, assetId, cancellationToken) ??
+      base.FetchResultAssetAsync(jobId, itemId, assetId, cancellationToken);
 
     public override Task<JobCommandResult> CommandAsync(JobCommand command, CancellationToken cancellationToken)
     {
