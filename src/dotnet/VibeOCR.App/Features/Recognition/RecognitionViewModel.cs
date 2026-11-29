@@ -250,6 +250,7 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
     /// <summary>清除旧识别结果及其关联（编辑修订/新会话/维护事件后调用）。</summary>
     public void InvalidateResult()
     {
+        JobOwnershipIssue = null;
         _result = null;
         ResultInput = null;
         ResultText = string.Empty;
@@ -327,6 +328,7 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
     /// 按既有稳定状态码文案路径投影，不扩散任意底层异常信息。
     /// </summary>
     public string? CaptureRefusalStatusCode { get; private set; }
+    internal string? JobOwnershipIssue { get; private set; }
 
     public Task RecognizeViaSupervisorAsync(
         Func<CancellationToken, Task<RecognitionInput?>> loadInput,
@@ -380,6 +382,7 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
             }
         }
         CaptureRefusalStatusCode = null;
+        JobOwnershipIssue = null;
         long generation = Interlocked.Increment(ref _generation);
         using CancellationTokenSource run = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         CancellationTokenSource? previous = Interlocked.Exchange(ref _activeRun, run);
@@ -567,7 +570,8 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
         {
             if (generation == Volatile.Read(ref _generation))
             {
-                TerminalState = JobState.Failed;
+                TerminalState = null;
+                JobOwnershipIssue = error.Message;
                 Status = error.Message;
             }
         }

@@ -167,7 +167,7 @@ class JobRecord:
                 complete()
 
     def request_cancel(
-        self, mode: CancelMode, *, only_if_queued: bool = False
+        self, mode: CancelMode, *, expected_state: JobState | None = None
     ) -> CancelMode | None:
         with self._lock:
             if self.purged:
@@ -176,7 +176,7 @@ class JobRecord:
                 return self.cancel_mode
             if self.state in TERMINAL_JOB_STATES:
                 return None
-            if only_if_queued and self.state is not JobState.QUEUED:
+            if expected_state is not None and self.state is not expected_state:
                 return None
             if mode is CancelMode.QUEUED_ONLY and self.state is JobState.RUNNING:
                 mode = CancelMode.COOPERATIVE

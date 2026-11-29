@@ -24,7 +24,9 @@ if TYPE_CHECKING:
     from vibeocr.runtime.jobs.staging import StagedInput
 
 
-@pytest.mark.parametrize("scenario", ["queued", "stale_queued", "forced"])
+@pytest.mark.parametrize(
+    "scenario", ["queued", "stale_cooperative", "stale_forced", "forced"]
+)
 def test_cancel_serializes_with_worker_start_and_releases_only_after_stop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str
 ) -> None:
@@ -55,10 +57,12 @@ def test_cancel_serializes_with_worker_start_and_releases_only_after_stop(
                 assert record.state is JobState.RUNNING
                 return CancelMode.FORCED
             if record.state is JobState.QUEUED:
-                if scenario == "stale_queued":
+                if scenario in {"stale_cooperative", "stale_forced"}:
                     start.set()
                     assert running.wait(5)
                 return CancelMode.QUEUED_ONLY
+            if scenario == "stale_forced":
+                return CancelMode.FORCED
             return CancelMode.COOPERATIVE
 
         def execute(self, record: JobRecord, staged: Iterable[StagedInput]) -> None:
@@ -133,7 +137,8 @@ def test_cancel_serializes_with_worker_start_and_releases_only_after_stop(
                     assert running.wait(5)
                 expected = {
                     "queued": "queued_only",
-                    "stale_queued": "cooperative",
+                    "stale_cooperative": "cooperative",
+                    "stale_forced": "forced",
                     "forced": "forced",
                 }[scenario]
                 command = {"command_id": "cancel", "kind": "cancel", "job_id": job_id}

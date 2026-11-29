@@ -268,7 +268,9 @@ class SupervisorModule:
             self._draining = True
         for record in list(self.registry):
             try:
-                record.request_cancel(CancelMode.QUEUED_ONLY, only_if_queued=True)
+                record.request_cancel(
+                    CancelMode.QUEUED_ONLY, expected_state=JobState.QUEUED
+                )
             except JobNotFoundError:
                 pass  # A retention sweep may have removed the record.
 
@@ -634,15 +636,18 @@ class SupervisorModule:
 
     def request_cancel(self, job_id: str) -> CancelMode:
         record = self.registry.get(job_id)
-        snapshot = record.snapshot()
-        if snapshot.cancel_mode is not None:
-            return snapshot.cancel_mode
-        if snapshot.state in TERMINAL_JOB_STATES:
-            raise ShutdownRequested("job is already terminal")
-        mode = record.request_cancel(self._executor.cancel_mode_for(record))
-        if mode is None:
-            raise ShutdownRequested("job is already terminal")
-        return mode
+        while True:
+            snapshot = record.snapshot()
+            if snapshot.cancel_mode is not None:
+                return snapshot.cancel_mode
+            if snapshot.state in TERMINAL_JOB_STATES:
+                raise ShutdownRequested("job is already terminal")
+            # Re-evaluate the provider policy if the worker started while it ran.
+            mode = record.request_cancel(
+                self._executor.cancel_mode_for(record), expected_state=snapshot.state
+            )
+            if mode is not None:
+                return mode
 
     def retry(
         self, job_id: str, *, cancelled: Callable[[], bool] | None = None

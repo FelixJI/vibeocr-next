@@ -1069,10 +1069,11 @@ public sealed class ScreenshotSessionWorkbenchTests
       await inference.Started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
       if (!dispose)
       {
-        var cancelled = await handler.ExecuteAsync(new CancelRecognitionCommand(),
-          TestContext.Current.CancellationToken);
-        Assert.Equal("recognition.cancelled",
-          Assert.IsType<RecognitionWorkbenchState>(Assert.Single(cancelled.States)).StatusCode);
+        using var settled = new RecognitionStateAwaiter(handler,
+          state => state.IsTerminal && state.StatusCode == "recognition.cancelled");
+        Assert.Null((await handler.ExecuteAsync(new CancelRecognitionCommand(),
+          TestContext.Current.CancellationToken)).Error);
+        Assert.False((await settled.Task).IsBusy);
         await UntilAsync(() => inference.SelectionCancelled);
         inference.BlockSelection = false;
         inference.Released.TrySetResult();
@@ -1140,6 +1141,8 @@ public sealed class ScreenshotSessionWorkbenchTests
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.True(sceneBridge.IsCancellationRequested);
         Assert.False(cancelled.Task.IsCompleted);
+        using var settled = new RecognitionStateAwaiter(handler,
+          state => state.IsTerminal && state.StatusCode == "recognition.cancelled");
         WorkbenchCommandOutcome? outcome = null;
         switch (action)
         {
@@ -1167,7 +1170,9 @@ public sealed class ScreenshotSessionWorkbenchTests
         Assert.Empty(inference.UploadedContent);
         if (outcome is not null)
         {
-          RecognitionWorkbenchState state = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(outcome.States));
+          RecognitionWorkbenchState state = action == "cancel"
+            ? await settled.Task
+            : Assert.IsType<RecognitionWorkbenchState>(Assert.Single(outcome.States));
           Assert.Equal(original.ScreenshotSession.SessionId, state.ScreenshotSession!.SessionId);
           Assert.NotNull(state.Input);
           Assert.False(state.IsBusy);
@@ -1302,11 +1307,15 @@ public sealed class ScreenshotSessionWorkbenchTests
       if (action == "dispose") await handler.DisposeAsync();
       else
       {
+        using var settled = new RecognitionStateAwaiter(handler,
+          state => state.IsTerminal && state.StatusCode == "recognition.cancelled");
         WorkbenchCommand command = action == "close"
           ? new CloseScreenshotSessionCommand() : new CancelRecognitionCommand();
         WorkbenchCommandOutcome outcome = await handler.ExecuteAsync(command, TestContext.Current.CancellationToken);
         Assert.Null(outcome.Error);
-        RecognitionWorkbenchState state = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(outcome.States));
+        RecognitionWorkbenchState state = action == "cancel"
+          ? await settled.Task
+          : Assert.IsType<RecognitionWorkbenchState>(Assert.Single(outcome.States));
         if (action == "close") Assert.Null(state.ScreenshotSession);
         else
         {
@@ -2820,6 +2829,79 @@ public sealed class ScreenshotSessionWorkbenchTests
     }
   }
 
+  [Theory]
+  [InlineData(false, false)]
+  [InlineData(false, true)]
+  [InlineData(true, false)]
+  [InlineData(true, true)]
+  public async Task WorkbenchCancellationWaitsForTerminalAndProjectsUnknown(
+    bool textLayer, bool confirmed)
+  {
+    string root = TemporaryRoot();
+    var client = new CancellationGatedTextLayerClient();
+    try
+    {
+      CancellationToken ct = TestContext.Current.CancellationToken;
+      var inputs = new FixedCaptureInput();
+      var model = new RecognitionViewModel(client, inputs);
+      using var broker = new WorkbenchResourceBroker(root);
+      using var annotations = new WorkbenchAnnotationStore(root);
+      await using var handler = CreateHandler(model, root, broker, annotations,
+        new SettingsViewModel(client), inferenceAttached: () => true,
+        textLayerRecognitionFactory: () => new RecognitionViewModel(client, inputs));
+      Guid sessionId = Guid.Empty;
+      WorkbenchCommand start = new SelectRecognitionImageCommand();
+      if (textLayer)
+      {
+        using var captured = new RecognitionStateAwaiter(handler,
+          state => !state.IsBusy && state.ScreenshotSession is not null);
+        await handler.ExecuteAsync(new CaptureScreenshotSessionCommand(), ct);
+        sessionId = Guid.Parse((await captured.Task).ScreenshotSession!.SessionId);
+        WorkbenchAnnotationLease image = UploadAnnotation(annotations, AnnotationPng);
+        start = new PrepareScreenshotTextLayerCommand(image.ResourceUri.AbsoluteUri, sessionId, 0);
+      }
+
+      using var terminal = new RecognitionStateAwaiter(handler, state => state.IsTerminal &&
+        (textLayer
+          ? state.TextLayer?.Status is "textlayer.cancelled" or "textlayer.ownershipUnknown"
+          : state.StatusCode is "recognition.cancelled" or "recognition.ownershipUnknown"));
+      using var pending = new RecognitionStateAwaiter(handler, state => textLayer
+        ? state.TextLayer?.Status == "textlayer.cancelling"
+        : state.StatusCode == "recognition.cancelling");
+      try
+      {
+        Assert.Null((await handler.ExecuteAsync(start, ct)).Error);
+        await client.Submitted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        WorkbenchCommand cancel = textLayer
+          ? new CancelScreenshotTextLayerCommand(sessionId, 0)
+          : new CancelRecognitionCommand();
+        WorkbenchCommandOutcome cancellation = await handler.ExecuteAsync(cancel, ct);
+        Assert.Null(cancellation.Error);
+        Assert.Empty(cancellation.States);
+        Assert.Equal(!textLayer, (await pending.Task).IsBusy);
+        Assert.False(terminal.Task.IsCompleted);
+        client.Receipt.SetResult();
+        await client.ObservedAfterCancel.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.False(terminal.Task.IsCompleted);
+      }
+      finally { client.Receipt.TrySetResult(); client.Stopped.TrySetResult(confirmed); }
+
+      RecognitionWorkbenchState settled = await terminal.Task;
+      Assert.False(settled.IsBusy);
+      Assert.Equal(textLayer
+          ? confirmed ? "textlayer.cancelled" : "textlayer.ownershipUnknown"
+          : confirmed ? "recognition.cancelled" : "recognition.ownershipUnknown",
+        textLayer ? settled.TextLayer?.Status : settled.StatusCode);
+      if (!confirmed)
+      {
+        string? message = textLayer ? settled.TextLayer?.StatusMessage : settled.StatusMessage;
+        Assert.Contains(Assert.Single(client.Requests).RequestId, message);
+        Assert.Contains("job-text", message);
+      }
+    }
+    finally { Directory.Delete(root, recursive: true); }
+  }
+
   [Fact]
   public async Task LateTextLayerAfterRevisionChangeIsDropped()
   {
@@ -3267,6 +3349,47 @@ public sealed class ScreenshotSessionWorkbenchTests
         ],
         ThroughSequence = afterSequence,
       });
+  }
+
+  private sealed class CancellationGatedTextLayerClient : TextLayerRecognitionClient
+  {
+    private bool cancelling;
+    public TaskCompletionSource Submitted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource Receipt { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource ObservedAfterCancel { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource<bool> Stopped { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public override async Task<JobRef> SubmitAsync(SubmitRequest request,
+      IReadOnlyDictionary<string, SubmitUpload> uploads, CancellationToken cancellationToken)
+    {
+      JobRef job = await base.SubmitAsync(request, uploads, cancellationToken);
+      Submitted.TrySetResult();
+      return job;
+    }
+
+    public override async Task<JobCommandResult> CommandAsync(JobCommand command, CancellationToken cancellationToken)
+    {
+      Assert.Equal(JobCommandKind.Cancel, command.Kind);
+      Assert.Equal("job-text", command.JobId);
+      Volatile.Write(ref cancelling, true);
+      await Receipt.Task.WaitAsync(cancellationToken);
+      return new(command.CommandId, command.Kind, CancelMode.Cooperative, null);
+    }
+
+    public override async Task<JobUpdate> ObserveAsync(string jobId, int afterSequence,
+      CancellationToken cancellationToken)
+    {
+      if (!Volatile.Read(ref cancelling)) await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+      ObservedAfterCancel.TrySetResult();
+      if (!await Stopped.Task.WaitAsync(cancellationToken))
+        throw new IOException("Synthetic terminal observation lost");
+      JobUpdate done = await base.ObserveAsync(jobId, afterSequence, cancellationToken);
+      return done with
+      {
+        Snapshot = done.Snapshot with { State = JobState.Cancelled },
+        Outcomes = [new ItemOutcome { ItemId = "it-0", State = ItemState.Cancelled, Attempt = 1 }],
+      };
+    }
   }
 
   private sealed class SubmitBlockingTextLayerClient : TextLayerRecognitionClient
@@ -4528,8 +4651,8 @@ public sealed class ScreenshotSessionWorkbenchTests
       RecognitionWorkbenchState result;
       if (outcome == "command")
       {
-        WorkbenchCommandOutcome cancelled = await handler.ExecuteAsync(new CancelRecognitionCommand(), cancellationToken);
-        result = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(cancelled.States));
+        Assert.Null((await handler.ExecuteAsync(new CancelRecognitionCommand(), cancellationToken)).Error);
+        result = await terminal.Task;
       }
       else if (outcome == "stale")
       {

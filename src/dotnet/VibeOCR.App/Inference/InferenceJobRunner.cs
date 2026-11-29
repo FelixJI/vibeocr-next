@@ -37,7 +37,10 @@ internal sealed class RecognitionJobOwnershipException(string requestId, string?
 /// events and outcome deltas, aligns server item ids back to client item keys,
 /// and propagates cancellation through the generic command seam.
 /// </summary>
-internal sealed class InferenceJobRunner(IInferenceClient inference, Func<CancellationToken, Task>? idleDelay = null)
+internal sealed class InferenceJobRunner(
+    IInferenceClient inference,
+    Func<CancellationToken, Task>? idleDelay = null,
+    TimeSpan? cancellationSettlementTimeout = null)
 {
     public async Task<InferenceJobRun> RunRecognitionAsync(
         string pipelineId,
@@ -107,80 +110,81 @@ internal sealed class InferenceJobRunner(IInferenceClient inference, Func<Cancel
             job = await SubmitOwnedAsync(request, uploads, cancellationToken);
             submitted?.Invoke(job);
             cancellationToken.ThrowIfCancellationRequested();
-            IReadOnlyDictionary<string, string> clientKeyByItemId =
-                ValidateAndIndexJobRef(job, inputs);
-            var outcomes = new Dictionary<string, ItemOutcome>(StringComparer.Ordinal);
-            int afterSequence = 0;
-            JobSnapshot? previous = null;
-
-            while (true)
+            return await ObserveUntilTerminalAsync(job, inputs, progress, terminalObserved, cancellationToken);
+        }
+        catch (OperationCanceledException) when (job is not null)
+        {
+            using var settlement = new CancellationTokenSource(
+                cancellationSettlementTimeout ?? (settleOnCancellation
+                    ? TimeSpan.FromMinutes(2) : TimeSpan.FromSeconds(15)));
+            Exception? commandFailure = await RequestCancellationAsync(job.JobId, settlement.Token);
+            InferenceJobRun run;
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                JobUpdate update = await inference.ObserveAsync(
-                    job.JobId,
-                    afterSequence,
-                    cancellationToken);
-                ValidateUpdate(job.JobId, afterSequence, update);
-                bool terminal = IsTerminal(update.Snapshot.State);
-                if (terminal && !update.More)
-                    terminalObserved?.Invoke(update.Snapshot);
-                progress?.Invoke(update.Snapshot);
-                AccumulateOutcomes(clientKeyByItemId, outcomes, update.Outcomes);
+                run = await ObserveUntilTerminalAsync(job, inputs, null, terminalObserved, settlement.Token);
+            }
+            catch (Exception error) when (IsUnconfirmedTransport(error) || error is InferenceClientException)
+            {
+                throw UnconfirmedOwnership(request.RequestId, job.JobId, commandFailure is null
+                    ? error : new AggregateException(commandFailure, error));
+            }
+            // PDF holds the document gate through settlement and skips all writes for this run.
+            if (settleOnCancellation) throw;
+            return run;
+        }
+    }
 
-                if (terminal && !update.More)
-                {
-                    if (outcomes.Count != inputs.Count)
-                    {
-                        throw ProtocolViolation(
-                            $"Terminal job '{job.JobId}' returned {outcomes.Count} outcomes "
-                            + $"for {inputs.Count} submitted items.");
-                    }
+    private async Task<InferenceJobRun> ObserveUntilTerminalAsync(
+        JobRef job,
+        IReadOnlyList<InferenceUploadInput> inputs,
+        Action<JobSnapshot>? progress,
+        Action<JobSnapshot>? terminalObserved,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyDictionary<string, string> clientKeyByItemId = ValidateAndIndexJobRef(job, inputs);
+        var outcomes = new Dictionary<string, ItemOutcome>(StringComparer.Ordinal);
+        int afterSequence = 0;
+        JobSnapshot? previous = null;
 
-                    return new InferenceJobRun(update.Snapshot, outcomes);
-                }
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            JobUpdate update = await inference.ObserveAsync(job.JobId, afterSequence, cancellationToken);
+            ValidateUpdate(job, afterSequence, update);
+            bool terminal = IsTerminal(update.Snapshot.State);
+            if (terminal && !update.More)
+                terminalObserved?.Invoke(update.Snapshot);
+            progress?.Invoke(update.Snapshot);
+            AccumulateOutcomes(clientKeyByItemId, outcomes, update.Outcomes);
 
-                if (update.More && update.ThroughSequence <= afterSequence)
+            if (terminal && !update.More)
+            {
+                if (outcomes.Count != inputs.Count)
                 {
                     throw ProtocolViolation(
-                        $"Job '{job.JobId}' reported more data without advancing its sequence.");
+                        $"Terminal job '{job.JobId}' returned {outcomes.Count} outcomes "
+                        + $"for {inputs.Count} submitted items.");
                 }
-
-                if (!terminal && !update.More && update.ThroughSequence == afterSequence &&
-                    update.Events.Count == 0 && update.Outcomes.Count == 0 && previous is not null &&
-                    previous.State == update.Snapshot.State && previous.Stage == update.Snapshot.Stage &&
-                    previous.ProgressCurrent == update.Snapshot.ProgressCurrent &&
-                    previous.ProgressTotal == update.Snapshot.ProgressTotal &&
-                    previous.Summary == update.Snapshot.Summary)
-                {
-                    await (idleDelay?.Invoke(cancellationToken) ?? Task.Delay(100, cancellationToken));
-                }
-                previous = update.Snapshot;
-                afterSequence = update.ThroughSequence;
+                return new InferenceJobRun(update.Snapshot, outcomes);
             }
-        }
-        catch (OperationCanceledException)
-        {
-            if (job is not null)
+
+            if (update.More && update.ThroughSequence <= afterSequence)
             {
-                await CancelAsync(request.RequestId, job.JobId, settleOnCancellation);
-                if (settleOnCancellation)
-                {
-                    // PDF 写门只在 supervisor 确认终态后释放。
-                    while (true)
-                    {
-                        JobUpdate terminal = await inference.ObserveAsync(job.JobId, 0, CancellationToken.None);
-                        ValidateUpdate(job.JobId, 0, terminal);
-                        if (IsTerminal(terminal.Snapshot.State))
-                        {
-                            terminalObserved?.Invoke(terminal.Snapshot);
-                            break;
-                        }
-                        await Task.Delay(250);
-                    }
-                }
+                throw ProtocolViolation(
+                    $"Job '{job.JobId}' reported more data without advancing its sequence.");
             }
 
-            throw;
+            if (!terminal && !update.More && update.ThroughSequence == afterSequence &&
+                update.Events.Count == 0 && update.Outcomes.Count == 0 && previous is not null &&
+                previous.State == update.Snapshot.State && previous.Stage == update.Snapshot.Stage &&
+                previous.ProgressCurrent == update.Snapshot.ProgressCurrent &&
+                previous.ProgressTotal == update.Snapshot.ProgressTotal &&
+                previous.Summary == update.Snapshot.Summary)
+            {
+                await (idleDelay?.Invoke(cancellationToken) ?? Task.Delay(100, cancellationToken));
+            }
+            previous = update.Snapshot;
+            afterSequence = update.ThroughSequence;
         }
     }
 
@@ -201,15 +205,14 @@ internal sealed class InferenceJobRunner(IInferenceClient inference, Func<Cancel
                 ? await inference.SubmitAsync(request, uploads, CancellationToken.None)
                 : await deferred.SubmitAttachedAsync(request, uploads, CancellationToken.None);
         }
-        catch (Exception error) when (error is HttpRequestException or IOException or
-            OperationCanceledException or JsonException || error is InferenceClientException
+        catch (Exception error) when (IsUnconfirmedTransport(error) || error is InferenceClientException
             { Code: HttpV2ErrorCode.AdapterProtocolViolation or HttpV2ErrorCode.InternalError })
         {
             throw UnconfirmedOwnership(request.RequestId, jobId: null, error);
         }
     }
 
-    private async Task CancelAsync(string requestId, string jobId, bool settleOnCancellation)
+    private async Task<Exception?> RequestCancellationAsync(string jobId, CancellationToken cancellationToken)
     {
         try
         {
@@ -220,21 +223,24 @@ internal sealed class InferenceJobRunner(IInferenceClient inference, Func<Cancel
                 JobId = jobId,
             };
             if (inference is DeferredInferenceClient deferred)
-                await deferred.CommandAttachedAsync(command, CancellationToken.None);
+                await deferred.CommandAttachedAsync(command, cancellationToken);
             else
-                await inference.CommandAsync(command, CancellationToken.None);
+                await inference.CommandAsync(command, cancellationToken);
+            return null;
         }
         catch (InferenceClientException error) when (error.Code == HttpV2ErrorCode.JobNotCancellable)
         {
-            // The supervisor has already published a terminal state.
+            return null;
         }
-        catch (Exception error)
+        catch (Exception error) when (IsUnconfirmedTransport(error) || error is InferenceClientException)
         {
-            if (!settleOnCancellation)
-                throw UnconfirmedOwnership(requestId, jobId, error);
-            // PDF continues observing under its document write gate.
+            return error;
         }
     }
+
+    private static bool IsUnconfirmedTransport(Exception error) =>
+        error is HttpRequestException or IOException or OperationCanceledException or TimeoutException
+            or JsonException or ObjectDisposedException or InferenceClientNotAttachedException;
 
     private static RecognitionJobOwnershipException UnconfirmedOwnership(string requestId, string? jobId, Exception cause)
     {
@@ -290,9 +296,10 @@ internal sealed class InferenceJobRunner(IInferenceClient inference, Func<Cancel
         return clientKeyByItemId;
     }
 
-    private static void ValidateUpdate(string jobId, int afterSequence, JobUpdate update)
+    private static void ValidateUpdate(JobRef job, int afterSequence, JobUpdate update)
     {
-        if (!string.Equals(update.Snapshot.JobId, jobId, StringComparison.Ordinal))
+        if (!string.Equals(update.Snapshot.JobId, job.JobId, StringComparison.Ordinal) ||
+            (job.InstanceId is not null && update.Snapshot.InstanceId != job.InstanceId))
         {
             throw ProtocolViolation("Observed snapshot belongs to a different job.");
         }

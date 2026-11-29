@@ -127,13 +127,14 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
     }
   }
 
-  private BatchWorkbenchState CancelBatch()
+  private BatchWorkbenchState? CancelBatch()
   {
     batch ??= batchFactory();
+    bool active = batchPreparation is not null || batch.IsRunning;
     Interlocked.Increment(ref batchGeneration);
     batchPreparation?.Cancel();
     batch.CancelAll();
-    return BatchState(batch);
+    return active ? null : BatchState(batch);
   }
 
   private BatchWorkbenchState ClearBatch()
@@ -280,7 +281,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
         $"batch.item.{item.State.ToString().ToLowerInvariant()}",
         item.Result is not null
           ? DesktopWorkbenchCommandHandler.Truncate(item.Result.Text, 120)
-          : item.State == BatchItemState.Failed && item.Error is not null
+          : item.State is BatchItemState.Failed or BatchItemState.OwnershipUnknown && item.Error is not null
             ? DesktopWorkbenchCommandHandler.Truncate(item.Error, 120)
             : null,
         item.State == BatchItemState.Completed && item.Result is not null

@@ -423,6 +423,48 @@ public sealed class BatchViewModelSupervisorTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnknownMineruReceiptBelongsOnlyToTheSubmittedGroup(bool cancel)
+    {
+        string root = NewTempDirectory();
+        try
+        {
+            CancellationToken ct = TestContext.Current.CancellationToken;
+            var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var fake = new FakeBatchInferenceClient
+            {
+                BeforeSubmitReply = token => { accepted.SetResult(); return reply.Task.WaitAsync(token); },
+            };
+            var model = new BatchViewModel(fake, new FakeBatchFileSource());
+            model.SetRecognitionMode(DocumentMode("mineru_document", "MinerU", "process_keep_alive"),
+                new MineruConfig(MineruTier.Basic), mineruFlashTierAvailable: true);
+            model.AddFiles([CreateTempInput(root, "ledger", ".xlsx"), CreateTempInput(root, "report", ".pdf")]);
+            Task run = model.StartAsync(ct);
+            try
+            {
+                await accepted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                Assert.Equal(BatchItemState.Running, model.Items[0].State);
+                Assert.Equal(BatchItemState.Pending, model.Items[1].State);
+                if (cancel) model.CancelAll();
+            }
+            finally { reply.TrySetException(new IOException("Synthetic submit receipt lost")); }
+            await run.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Equal(1, fake.SubmitCalls);
+            Assert.Equal(BatchItemState.OwnershipUnknown, model.Items[0].State);
+            Assert.Contains(fake.LastRequest!.RequestId, model.Items[0].Error);
+            Assert.Equal(cancel ? BatchItemState.Cancelled : BatchItemState.Pending, model.Items[1].State);
+            Assert.Null(model.Items[1].Error);
+            Assert.Equal(0, model.FailedCount);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task OfficeUsesWholeDocumentAndPdfInheritsDefaultPageRange()
     {
@@ -872,7 +914,9 @@ public sealed class BatchViewModelSupervisorTests
             int afterSequence,
             CancellationToken cancellationToken)
         {
-            JobState state = _terminalState is JobState.Completed && _failures.Count > 0
+            JobState state = LastCommand is { Kind: JobCommandKind.Cancel } && LastCommand.JobId == jobId
+                ? JobState.Cancelled
+                : _terminalState is JobState.Completed && _failures.Count > 0
                 ? JobState.CompletedWithErrors
                 : _terminalState;
             ItemOutcome[] outcomes = _items

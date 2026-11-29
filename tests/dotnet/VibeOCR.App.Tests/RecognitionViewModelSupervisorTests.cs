@@ -462,7 +462,7 @@ public sealed class RecognitionViewModelSupervisorTests
     Assert.Equal(JobCommandKind.Cancel, fakeInference.LastCommand!.Kind);
     Assert.Equal("job-1", fakeInference.LastCommand.JobId);
     Assert.Equal(JobState.Cancelled, viewModel.TerminalState);
-    Assert.Empty(fakeInference.ObservedAfterSequences);
+    Assert.Equal(0, Assert.Single(fakeInference.ObservedAfterSequences));
   }
 
   [Fact]
@@ -480,6 +480,35 @@ public sealed class RecognitionViewModelSupervisorTests
     deferred.Attach(fake);
     Assert.Equal(0, fake.SubmitCalls);
     Assert.Equal(JobState.Cancelled, viewModel.TerminalState);
+  }
+
+  [Fact]
+  public async Task SettlementDeadlineReturnsUnknownWithBothOwnershipIds()
+  {
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+    var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var receipt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var fake = new FakeInferenceClient("ignored")
+    {
+      BeforeSubmitReply = token => { accepted.SetResult(); return receipt.Task.WaitAsync(token); },
+      ObserveAfterCancel = token => Task.Delay(Timeout.InfiniteTimeSpan, token),
+    };
+    var jobs = new InferenceJobRunner(fake, cancellationSettlementTimeout: TimeSpan.FromMilliseconds(250));
+    Task<InferenceJobRun> run = jobs.RunRecognitionAsync("OCR", JobPriority.Interactive,
+      [new("image", "synthetic.png", "image/png", [1])], null, cancel.Token);
+    try
+    {
+      await accepted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      cancel.Cancel();
+    }
+    finally { receipt.TrySetResult(); }
+
+    var unknown = await Assert.ThrowsAsync<RecognitionJobOwnershipException>(
+      () => run.WaitAsync(TimeSpan.FromSeconds(5), ct));
+    Assert.Equal(fake.LastRequest!.RequestId, unknown.RequestId);
+    Assert.Equal("job-1", unknown.JobId);
+    Assert.Equal("job-1", fake.LastCommand!.JobId);
   }
 
   [Fact]
@@ -502,7 +531,7 @@ public sealed class RecognitionViewModelSupervisorTests
     }
     finally { reply.TrySetException(new TaskCanceledException("HTTP response timed out")); }
     await run.WaitAsync(TimeSpan.FromSeconds(5), ct);
-    Assert.Equal(JobState.Failed, viewModel.TerminalState);
+    Assert.Null(viewModel.TerminalState);
     Assert.Contains(fake.LastRequest!.RequestId, viewModel.Status);
     Assert.Equal(1, fake.SubmitCalls);
     Assert.Null(fake.LastCommand);
@@ -647,6 +676,7 @@ public sealed class RecognitionViewModelSupervisorTests
     public JobCommand? LastCommand { get; private set; }
     public List<int> ObservedAfterSequences { get; } = [];
     public Func<CancellationToken, Task>? BeforeSubmitReply { get; init; }
+    public Func<CancellationToken, Task>? ObserveAfterCancel { get; init; }
 
     public void QueueTerminalJob(string text) => _queuedTexts.Enqueue(text);
 
@@ -685,18 +715,21 @@ public sealed class RecognitionViewModelSupervisorTests
       };
     }
 
-    public override Task<JobUpdate> ObserveAsync(
+    public override async Task<JobUpdate> ObserveAsync(
         string jobId,
         int afterSequence,
         CancellationToken cancellationToken)
     {
       ObservedAfterSequences.Add(afterSequence);
-      bool running = _neverTerminal || _runningUpdatesRemaining > 0;
+      bool cancelled = LastCommand is { Kind: JobCommandKind.Cancel } && LastCommand.JobId == jobId;
+      if (cancelled && ObserveAfterCancel is { } observe)
+        await observe(cancellationToken);
+      bool running = !cancelled && (_neverTerminal || _runningUpdatesRemaining > 0);
       if (_runningUpdatesRemaining > 0)
       {
         _runningUpdatesRemaining--;
       }
-      JobState state = running ? JobState.Running : _terminalState;
+      JobState state = cancelled ? JobState.Cancelled : running ? JobState.Running : _terminalState;
       ItemOutcome[] outcomes = running
           ? Array.Empty<ItemOutcome>()
           :
@@ -723,7 +756,7 @@ public sealed class RecognitionViewModelSupervisorTests
                         ErrorCode = state is JobState.Failed ? "BACKEND_UNAVAILABLE" : null,
                     },
           ];
-      return Task.FromResult(new JobUpdate
+      return new JobUpdate
       {
         Snapshot = new JobSnapshot
         {
@@ -737,7 +770,7 @@ public sealed class RecognitionViewModelSupervisorTests
         Events = Array.Empty<StageEvent>(),
         Outcomes = outcomes,
         ThroughSequence = afterSequence + 1,
-      });
+      };
     }
 
     public override Task<JobCommandResult> CommandAsync(

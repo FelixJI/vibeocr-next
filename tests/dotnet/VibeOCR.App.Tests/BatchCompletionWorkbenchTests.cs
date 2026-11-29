@@ -127,12 +127,16 @@ public sealed class BatchCompletionWorkbenchTests
   }
 
   [Theory]
-  [InlineData(true)]
-  [InlineData(false)]
-  public async Task UserCancelledBatchPublishesExactlyOneTerminalWithoutMailboxResync(bool cancelAcknowledged)
+  [InlineData(true, true)]
+  [InlineData(false, true)]
+  [InlineData(true, false)]
+  public async Task UserCancelledBatchPublishesExactlyOneTerminalWithoutMailboxResync(
+    bool commandAcknowledged, bool terminalObserved)
   {
     var requested = new TaskCompletionSource<JobCommand>(TaskCreationOptions.RunContinuationsAsynchronously);
     var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var observing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var client = new BatchRunClient
     {
       ObserveGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
@@ -140,8 +144,14 @@ public sealed class BatchCompletionWorkbenchTests
       {
         requested.SetResult(command);
         await reply.Task;
-        if (!cancelAcknowledged) throw new IOException("Synthetic cancel reply lost");
+        if (!commandAcknowledged) throw new IOException("Synthetic cancel receipt lost");
         return new JobCommandResult(command.CommandId, command.Kind, CancelMode.Cooperative, null);
+      },
+      ObserveCancellation = async token =>
+      {
+        observing.TrySetResult();
+        await stopped.Task.WaitAsync(token);
+        if (!terminalObserved) throw new IOException("Synthetic terminal observation lost");
       },
     };
     await using var harness = await CompletionHarness.CreateAsync(client);
@@ -162,18 +172,22 @@ public sealed class BatchCompletionWorkbenchTests
       Assert.Equal("job-batch-terminal", command.JobId);
       Assert.Equal(BatchItemState.Running, Assert.Single(harness.Batch.Items).State);
       Assert.Equal(0, counter.Count);
+      reply.TrySetResult();
+      await observing.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+      Assert.Equal(BatchItemState.Running, Assert.Single(harness.Batch.Items).State);
+      Assert.Equal(0, counter.Count);
     }
-    finally { reply.TrySetResult(); }
+    finally { reply.TrySetResult(); stopped.TrySetResult(); }
     BatchWorkbenchState terminal = await counter.FirstTerminal.WaitAsync(
       TimeSpan.FromSeconds(5), cancellationToken);
 
     Assert.False(terminal.IsRunning);
     Assert.Equal(1, terminal.ItemCount);
     BatchWorkbenchItem item = Assert.Single(terminal.Items!);
-    Assert.Equal(cancelAcknowledged ? "batch.item.cancelled" : "batch.item.failed", item.StatusCode);
-    if (!cancelAcknowledged) Assert.Contains(client.LastRequest!.RequestId, item.ResultSummary);
+    Assert.Equal(terminalObserved ? "batch.item.cancelled" : "batch.item.ownershipunknown", item.StatusCode);
+    if (!terminalObserved) Assert.Contains(client.LastRequest!.RequestId, item.ResultSummary);
     Assert.Equal(0, terminal.CompletedCount);
-    Assert.Equal(cancelAcknowledged ? 0 : 1, terminal.FailedCount);
+    Assert.Equal(0, terminal.FailedCount);
     Assert.Equal(1, client.Submissions);
     Assert.Equal(1, counter.Count);
 
@@ -663,6 +677,8 @@ public sealed class BatchCompletionWorkbenchTests
     public TaskCompletionSource? ObserveGate { get; init; }
 
     public Func<JobCommand, Task<JobCommandResult>>? CancelJob { get; init; }
+    public Func<CancellationToken, Task>? ObserveCancellation { get; init; }
+    private bool cancellationRequested;
 
     public int Submissions { get; private set; }
 
@@ -689,7 +705,11 @@ public sealed class BatchCompletionWorkbenchTests
     public override async Task<JobUpdate> ObserveAsync(
       string jobId, int afterSequence, CancellationToken cancellationToken)
     {
-      if (ObserveGate is { } gate) await gate.Task.WaitAsync(cancellationToken);
+      bool cancelled = Volatile.Read(ref cancellationRequested);
+      if (cancelled && ObserveCancellation is { } settle)
+        await settle(cancellationToken);
+      else if (ObserveGate is { } gate)
+        await gate.Task.WaitAsync(cancellationToken);
       return new JobUpdate
       {
         Snapshot = new JobSnapshot
@@ -697,7 +717,7 @@ public sealed class BatchCompletionWorkbenchTests
           JobId = jobId,
           Kind = JobKind.Recognition,
           Priority = JobPriority.Background,
-          State = JobState.Completed,
+          State = cancelled ? JobState.Cancelled : JobState.Completed,
           Items = items,
         },
         Events = [],
@@ -705,9 +725,9 @@ public sealed class BatchCompletionWorkbenchTests
         {
           ItemId = item.ItemId,
           Attempt = 1,
-          State = OutcomeState,
+          State = cancelled ? ItemState.Cancelled : OutcomeState,
           PayloadType = "ocr.v1",
-          Payload = OutcomeState is ItemState.Succeeded
+          Payload = !cancelled && OutcomeState is ItemState.Succeeded
             ? new Dictionary<string, JsonElement>
             {
               ["raw_text"] = JsonSerializer.SerializeToElement("批量识别结果"),
@@ -722,10 +742,13 @@ public sealed class BatchCompletionWorkbenchTests
     public override Task<Wire.Health> GetHealthAsync(CancellationToken cancellationToken) =>
       Task.FromResult(Health);
 
-    public override Task<JobCommandResult> CommandAsync(JobCommand command, CancellationToken cancellationToken) =>
-      command.Kind == JobCommandKind.Cancel && CancelJob is not null
-        ? CancelJob(command)
-        : base.CommandAsync(command, cancellationToken);
+    public override Task<JobCommandResult> CommandAsync(JobCommand command, CancellationToken cancellationToken)
+    {
+      if (command.Kind != JobCommandKind.Cancel || CancelJob is null)
+        return base.CommandAsync(command, cancellationToken);
+      Volatile.Write(ref cancellationRequested, true);
+      return CancelJob(command).WaitAsync(cancellationToken);
+    }
 
     public override Task<SettingsSnapshot> GetSettingsAsync(CancellationToken cancellationToken) =>
       Task.FromResult(Settings);
