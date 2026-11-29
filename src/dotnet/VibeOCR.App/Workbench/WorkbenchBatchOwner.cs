@@ -40,6 +40,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
   private long batchGeneration;
   private CancellationTokenSource? batchPreparation;
   private CancellationTokenSource? batchResultPublication;
+  private long batchVisibleResultsRevision;
   private int batchWindowStart;
   private async Task<BatchWorkbenchState> AddBatchFilesAsync(
     CancellationToken cancellationToken)
@@ -141,14 +142,17 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
     try
     {
       int windowStart;
+      long visibleResultsRevision;
       do
       {
         windowStart = batchWindowStart;
+        visibleResultsRevision = Volatile.Read(ref batchVisibleResultsRevision);
         bool published = await PublishVisibleStructuredResultsAsync(viewModel, token, generation);
         if (token.IsCancellationRequested || generation != Volatile.Read(ref batchGeneration)) return;
         if (published) operations.Publish(BatchState(viewModel));
       }
-      while (windowStart != batchWindowStart);
+      while (windowStart != batchWindowStart ||
+        visibleResultsRevision != Volatile.Read(ref batchVisibleResultsRevision));
     }
     catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     catch (Exception error)
@@ -348,6 +352,8 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
     BatchViewModel viewModel,
     CancellationToken cancellationToken)
   {
+    // A removal or reorder can change the visible rows without moving the window.
+    Interlocked.Increment(ref batchVisibleResultsRevision);
     if (batchResultPublication is null)
       await PublishVisibleStructuredResultsAsync(viewModel, cancellationToken, Volatile.Read(ref batchGeneration));
     return BatchState(viewModel);

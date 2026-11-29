@@ -330,6 +330,67 @@ public sealed class BatchCompletionWorkbenchTests
   }
 
   [Fact]
+  public async Task RemovingVisibleBatchItemPublishesNewlyVisibleResultDuringAssetFetch()
+  {
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    var firstFetch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var visibleResult = new TaskCompletionSource<BatchWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var client = new BatchRunClient
+    {
+      StructuredOrdinals = new HashSet<int> { 0, 40 },
+      FetchAsset = async (_, itemId, _, token) =>
+      {
+        if (itemId == "it-0")
+        {
+          firstFetch.TrySetResult();
+          await releaseFirst.Task.WaitAsync(token);
+        }
+        else Assert.Equal("it-40", itemId);
+        return InferenceClientStub.TestPng;
+      },
+    };
+    await using var harness = await CompletionHarness.CreateAsync(client);
+    using var counter = new BatchTerminalCounter(harness.Handler);
+    void OnStateChanged(WorkbenchState state)
+    {
+      if (state is BatchWorkbenchState batch &&
+        batch.Items?.Any(item => item.Name == "page-41.png" && item.StructuredResult is not null) == true)
+        visibleResult.TrySetResult(batch);
+    }
+    harness.Handler.StateChanged += OnStateChanged;
+    try
+    {
+      string[] paths = Enumerable.Range(1, 41).Select(index => TempPng(harness.Root, $"page-{index:00}")).ToArray();
+      Assert.True((await harness.Application.ExecuteAsync(
+        new WorkbenchCommandEnvelope(Guid.NewGuid(), new AddDroppedBatchFilesCommand(paths)), ct)).Ok);
+      Assert.True((await harness.StartAsync(ct)).Ok);
+      BatchWorkbenchState terminal = await counter.FirstTerminal.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      await firstFetch.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      Assert.Equal(40, terminal.Items!.Count);
+      Assert.DoesNotContain(terminal.Items, item => item.Name == "page-41.png");
+
+      Assert.True((await harness.Application.ExecuteAsync(
+        new WorkbenchCommandEnvelope(Guid.NewGuid(), new RemoveBatchItemCommand(terminal.Items[1].Id)), ct)).Ok);
+      BatchWorkbenchState current = Assert.IsType<BatchWorkbenchState>(
+        Assert.Single((await harness.Application.BootstrapAsync(ct)).States, state => state.Scope == "batch").State);
+      Assert.Equal(terminal.WindowStart, current.WindowStart);
+      Assert.Null(Assert.Single(current.Items!, item => item.Name == "page-41.png").StructuredResult);
+
+      releaseFirst.TrySetResult();
+      BatchWorkbenchState enriched = await visibleResult.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      Assert.False(enriched.IsRunning);
+      Assert.False(enriched.IsTerminal);
+      Assert.Equal(1, counter.Count);
+    }
+    finally
+    {
+      releaseFirst.TrySetResult();
+      harness.Handler.StateChanged -= OnStateChanged;
+    }
+  }
+
+  [Fact]
   public async Task BatchInputReadFailurePublishesExactlyOneTerminalWithoutMailboxResync()
   {
     var client = new BatchRunClient();
@@ -812,6 +873,7 @@ public sealed class BatchCompletionWorkbenchTests
     public Func<JobCommand, Task<JobCommandResult>>? CancelJob { get; init; }
     public Func<CancellationToken, Task>? ObserveCancellation { get; init; }
     public bool PreserveFirstStructuredItemOnCancel { get; init; }
+    public IReadOnlySet<int>? StructuredOrdinals { get; init; }
     public Func<string, string, string, CancellationToken, Task<byte[]>>? FetchAsset { get; init; }
     private bool cancellationRequested;
 
@@ -859,8 +921,9 @@ public sealed class BatchCompletionWorkbenchTests
         Events = [],
         Outcomes = items.Select(item =>
         {
-          bool structured = cancelled && item.Ordinal == 0 && PreserveFirstStructuredItemOnCancel;
-          ItemState state = cancelled && !structured ? ItemState.Cancelled : OutcomeState;
+          bool preserved = cancelled && item.Ordinal == 0 && PreserveFirstStructuredItemOnCancel;
+          bool structured = preserved || StructuredOrdinals?.Contains(item.Ordinal) == true;
+          ItemState state = cancelled && !preserved ? ItemState.Cancelled : OutcomeState;
           return new ItemOutcome
           {
             ItemId = item.ItemId,
