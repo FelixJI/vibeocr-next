@@ -11,10 +11,11 @@ import os
 import shutil
 import tempfile
 from collections.abc import Callable
+from contextlib import closing
 from copy import copy
+from dataclasses import dataclass
 from html import escape
 from pathlib import Path
-from zipfile import ZipFile
 
 from vibeocr.runtime.documents.tables.blocks import table_model_from_block
 from vibeocr.runtime.documents.tables.contracts import TableModelV1
@@ -52,6 +53,13 @@ def _xlsx_append_row(ws, values: list) -> None:
             ws.cell(row=row, column=offset).data_type = "s"
 
 
+@dataclass(slots=True)
+class ExportImageReport:
+    """计入资产解析和格式写入阶段未能导出的图片。"""
+
+    missing: int = 0
+
+
 class ExportTargetExists(FileExistsError):
     """目标存在，调用方未授权覆盖。"""
 
@@ -71,6 +79,25 @@ def _publish_file(prepared: Path, target: Path, overwrite: bool) -> None:
             os.link(prepared, target)
     except FileExistsError as exc:
         raise ExportTargetExists() from exc
+
+
+def _validate_office_document(prepared: Path, fmt: str) -> None:
+    with prepared.open("rb") as stream:
+        if fmt == "docx":
+            from docx import Document
+
+            if Document(stream).element.body is None:
+                raise ValueError("prepared Word document has no body")
+        else:
+            from openpyxl import load_workbook
+
+            with closing(load_workbook(stream, read_only=True)) as workbook:
+                if not workbook.worksheets:
+                    raise ValueError("prepared workbook has no worksheets")
+                # 只读工作表延迟解析；读取所有行才能发现工作表尾部的损坏。
+                for sheet in workbook.worksheets:
+                    for _ in sheet.values:
+                        pass
 
 
 def _remove_export_dir(directory: Path) -> None:
@@ -107,14 +134,10 @@ class ExportService:
         *,
         overwrite: bool,
         cancelled: Callable[[], bool] | None = None,
+        image_report: ExportImageReport | None = None,
     ) -> int:
         """同卷准备主文件和独立配图，仅在主文件发布的一刻提交。"""
-        if fmt not in ExportService.SUPPORTED_FORMATS:
-            raise ValueError("unsupported export format")
-        if output_path.name in {"", ".", ".."} or ntpath.isreserved(output_path.name):
-            raise ValueError("invalid export filename")
-        if not overwrite and output_path.exists():
-            raise ExportTargetExists()
+        ExportService.check_target(output_path, fmt, overwrite)
 
         if any(
             isinstance(block, dict) and str(block.get("type", "")).lower() == "seal"
@@ -161,20 +184,20 @@ class ExportService:
                         )
                     )
                 ExportService._export_markdown(result, prepared, assets)
+            elif fmt == "docx":
+                skipped = ExportService._export_docx(result, prepared)
+                if image_report is not None:
+                    image_report.missing += skipped
             else:
                 writer = {
                     "html": ExportService._export_html,
                     "txt": ExportService._export_txt,
-                    "docx": ExportService._export_docx,
                     "xlsx": ExportService._export_xlsx,
                 }[fmt]
                 if not writer(result, prepared):
                     raise ValueError("export writer did not finish")
             if fmt in {"docx", "xlsx"}:
-                with ZipFile(prepared) as archive:
-                    archive.getinfo(
-                        "word/document.xml" if fmt == "docx" else "xl/workbook.xml"
-                    )
+                _validate_office_document(prepared, fmt)
             # 回执大小取自本次准备文件；提交之后目标可能已再次被替换。
             size = prepared.stat().st_size
             if cancelled is not None and cancelled():
@@ -186,6 +209,15 @@ class ExportService:
             if assets is not None and not committed:
                 _remove_export_dir(assets)
             _remove_export_dir(stage)
+
+    @staticmethod
+    def check_target(output_path: Path, fmt: str, overwrite: bool) -> None:
+        if fmt not in ExportService.SUPPORTED_FORMATS:
+            raise ValueError("unsupported export format")
+        if output_path.name in {"", ".", ".."} or ntpath.isreserved(output_path.name):
+            raise ValueError("invalid export filename")
+        if not overwrite and output_path.exists():
+            raise ExportTargetExists()
 
     @staticmethod
     def get_output_filename(source_name: str, fmt: str) -> str:
@@ -356,12 +388,18 @@ class ExportService:
         return blocks
 
     @staticmethod
-    def _export_docx(result: OCRResult, output_path: Path) -> bool:
-        """导出为 Word 文档"""
+    def _export_docx(result: OCRResult, output_path: Path) -> int:
+        """写入 Word 文档，返回无法嵌入的图像引用数。"""
         from docx import Document  # type: ignore[import-untyped]
+        from docx.image.exceptions import (
+            InvalidImageStreamError,
+            UnexpectedEndOfFileError,
+            UnrecognizedImageError,
+        )
         from docx.shared import Inches, Pt  # type: ignore[import-untyped]
 
         doc = Document()
+        skipped_images = 0
         content_list = ExportService._office_blocks(result)
         table_written = False
         written_table_htmls: set[str] = set()
@@ -418,14 +456,15 @@ class ExportService:
                     if img_path and img_path in images:
                         data = images[img_path]
                         if isinstance(data, bytes):
-                            # python-docx 对损坏/不支持的图片抛多种异常
-                            # (UnrecognizedImageError/ValueError/KeyError 等)，
-                            # 失败时降级为下方占位段落，故静默忽略
                             try:
                                 doc.add_picture(io.BytesIO(data), width=Inches(5))
                                 img_added = True
-                            except Exception:
-                                pass
+                            except (
+                                InvalidImageStreamError,
+                                UnexpectedEndOfFileError,
+                                UnrecognizedImageError,
+                            ):
+                                skipped_images += 1
                     if not img_added:
                         label = " ".join(caption) if caption else text
                         if label:
@@ -472,7 +511,7 @@ class ExportService:
 
         doc.save(str(output_path))
         logger.debug("导出 Word: %s", output_path)
-        return True
+        return skipped_images
 
     @staticmethod
     def _add_table_model_to_docx(doc, table_model: TableModelV1) -> bool:

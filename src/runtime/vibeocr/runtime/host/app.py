@@ -777,6 +777,8 @@ def create_app(
         )
         from vibeocr.runtime.documents.export_service import (
             ExportCancelled,
+            ExportImageReport,
+            ExportService,
             ExportTargetExists,
         )
 
@@ -791,12 +793,16 @@ def create_app(
                 detail={"reason": "invalid export request"},
             )
         try:
+            ExportService.check_target(req.output_path, req.format, req.overwrite)
             images, images_missing = resolve_export_images(
                 req.raw_blocks, module.resolve_result_asset
             )
             if req.format in {"txt", "xlsx"}:
                 images_missing += len(images)
-            bytes_written = write_export(req, images=images, cancelled=cancelled)
+            image_report = ExportImageReport(images_missing)
+            bytes_written = write_export(
+                req, images=images, cancelled=cancelled, image_report=image_report
+            )
         except ExportTargetExists:
             return _error_response(
                 ErrorCode.VALIDATION_ERROR,
@@ -819,8 +825,8 @@ def create_app(
             "instance_id": instance_id,
             "output_path": str(req.output_path),
             "bytes_written": bytes_written,
-            "incomplete": images_missing > 0,
-            "images_missing": images_missing,
+            "incomplete": image_report.missing > 0,
+            "images_missing": image_report.missing,
         }
 
     @app.post("/v2/export", response_model=wire.ExportResponse)

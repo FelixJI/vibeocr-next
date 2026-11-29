@@ -217,6 +217,105 @@ async def test_invalid_office_preparation_preserves_file(
     assert target.read_bytes() == b"previous"
 
 
+@pytest.mark.parametrize(
+    ("fmt", "member"),
+    [("docx", "word/document.xml"), ("xlsx", "xl/worksheets/sheet1.xml")],
+)
+async def test_corrupt_office_xml_never_replaces_readable_document(
+    client, tmp_path, monkeypatch, fmt, member
+):
+    from zipfile import ZipFile
+
+    target = tmp_path / f"result.{fmt}"
+    first = await client.post(
+        "/v2/export", json=payload(target, "original", format=fmt)
+    )
+    assert first.status_code == 200
+    original = target.read_bytes()
+
+    def malformed_xml(_result, stage):
+        with ZipFile(target) as source, ZipFile(stage, "w") as dest:
+            for name in source.namelist():
+                data = source.read(name)
+                if name == member:
+                    data = data.removesuffix(b">")
+                dest.writestr(name, data)
+        return True
+
+    monkeypatch.setattr(ExportService, f"_export_{fmt}", malformed_xml)
+    response = await client.post(
+        "/v2/export", json=payload(target, "new", format=fmt, overwrite=True)
+    )
+    assert response.status_code == 500 and target.read_bytes() == original
+    assert not list(tmp_path.glob(".vibeocr-export-*"))
+
+
+async def test_docx_damaged_image_adds_to_missing_count(client, pdf_module, tmp_path):
+    from docx import Document
+
+    target = tmp_path / "report.docx"
+    data = image_request(target, ["broken.png", "unavailable.png"])
+    data["format"] = "docx"
+    data["raw_blocks"][0]["image_caption"] = ["retained caption"]
+    pdf_module.resolve_result_asset = lambda job, item, asset: (
+        (b"not an image", "image/png") if asset == "a0" else None
+    )
+    response = await client.post("/v2/export", json=data)
+    assert response.status_code == 200
+    assert response.json()["images_missing"] == 2 and response.json()["incomplete"]
+    assert "[图片: retained caption]" in [p.text for p in Document(target).paragraphs]
+
+
+async def test_docx_picture_io_error_aborts_publication(
+    client, pdf_module, tmp_path, monkeypatch
+):
+    import io
+
+    from docx.document import Document
+    from PIL import Image
+
+    target = tmp_path / "report.docx"
+    initial = await client.post(
+        "/v2/export", json=payload(target, "original", format="docx")
+    )
+    assert initial.status_code == 200
+    original = target.read_bytes()
+    image = io.BytesIO()
+    Image.new("RGB", (2, 2)).save(image, format="PNG")
+    pdf_module.resolve_result_asset = lambda *_: (image.getvalue(), "image/png")
+
+    def fail_add(*_args, **_kwargs):
+        raise OSError(28, "synthetic I/O failure")
+
+    monkeypatch.setattr(Document, "add_picture", fail_add)
+    data = image_request(target, ["figure.png"])
+    data["format"] = "docx"
+    response = await client.post("/v2/export", json=data)
+    assert response.status_code == 500
+    assert response.json()["detail"]["errno"] == 28
+    assert target.read_bytes() == original
+
+
+async def test_existing_target_precedes_conflicting_image_references(
+    client, pdf_module, tmp_path
+):
+    target = tmp_path / "report.md"
+    target.write_bytes(b"original")
+    data = image_request(target, ["figure.png", "figure.png"])
+    data["overwrite"] = False
+    resolved = []
+
+    def resolve(job, item, asset):
+        resolved.append(asset)
+        return asset.encode(), "image/png"
+
+    pdf_module.resolve_result_asset = resolve
+    response = await client.post("/v2/export", json=data)
+    assert response.status_code == 400
+    assert response.json()["detail"]["reason_code"] == "target_exists"
+    assert not resolved and target.read_bytes() == b"original"
+
+
 async def test_delivery_failure_keeps_published_markdown_and_images(
     pdf_app, pdf_module, supervisor_token, tmp_path
 ):

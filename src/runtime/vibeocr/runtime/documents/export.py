@@ -9,7 +9,7 @@ from typing import Any
 
 from vibeocr.runtime.recognition.models.ocr_result import OCRResult
 
-from .export_service import ExportService
+from .export_service import ExportImageReport, ExportService
 from .tables.blocks import validate_table_blocks
 
 
@@ -102,6 +102,7 @@ def write_export(
     *,
     images: dict[str, bytes] | None = None,
     cancelled: Callable[[], bool] | None = None,
+    image_report: ExportImageReport | None = None,
 ) -> int:
     blocks = [
         dict(block) if isinstance(block, dict) else block
@@ -125,4 +126,5 @@ def write_export(
         request.format,
         overwrite=request.overwrite,
         cancelled=cancelled,
+        image_report=image_report,
     )
