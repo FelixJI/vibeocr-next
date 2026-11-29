@@ -80,17 +80,9 @@ class CompositeExecutor:
         if routed is None:
             # No child handles this kind: fail the job with a typed reason
             # rather than silently leaving it non-terminal.
-            from vibeocr.runtime_contracts import TERMINAL_JOB_STATES, JobState
-
-            if record.state not in TERMINAL_JOB_STATES:
-                try:
-                    record.transition(JobState.FAILED)
-                    record.append_event(
-                        "no_backend_for_kind",
-                        detail={"kind": str(getattr(record, "kind", None))},
-                    )
-                except Exception:  # pragma: no cover - defensive
-                    pass
+            record.fail_execution(
+                f"no backend for job kind {record.kind}", event="no_backend_for_kind"
+            )
             return
         self._dispatch[getattr(record, "job_id", "")] = routed
         routed.executor.execute(record, staged)

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -21,6 +22,7 @@ from vibeocr.runtime.jobs.module import (
     SupervisorModule,
     SupervisorOptions,
 )
+from vibeocr.runtime.recognition.paddle_executor import PaddleExecutor
 from vibeocr.runtime_contracts import (
     TERMINAL_JOB_STATES,
     CancelMode,
@@ -37,6 +39,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from pathlib import Path
 
+    from vibeocr.runtime.jobs.registry import JobRecord
     from vibeocr.runtime.jobs.staging import StagedInput
 
 
@@ -253,6 +256,76 @@ def test_managed_admission_releases_lease_when_retry_clone_or_dispatch_fails(
         managed.registry.get(job_id).state in TERMINAL_JOB_STATES
         for job_id in managed.registry.all_job_ids()
     )
+
+
+@pytest.mark.parametrize("failure_stage", ["staging", "adapter", "after_success"])
+def test_executor_failure_finishes_remaining_items_and_keeps_retry_inputs(
+    tmp_path: Path, failure_stage: str
+) -> None:
+    def prepare():
+        raise RuntimeError("adapter preparation failed")
+
+    class FailingExecutor(PaddleExecutor):
+        def reserve(self, record: JobRecord):
+            if failure_stage == "adapter":
+                return super().reserve(record)
+            return lambda: None
+
+        def execute(self, record: JobRecord, staged: Iterable[StagedInput]) -> None:
+            entries = list(staged)
+            if failure_stage == "staging":
+                # The failure is in the read performed by the normal adapter executor.
+                entries[0] = replace(entries[0], path=tmp_path / "missing.png")
+                super().execute(record, entries)
+                return
+            record.commit_item_success(
+                entries[0].item_id, payload_type="ocr", payload={"text": "persisted"}
+            )
+            record.transition_item(entries[1].item_id, ItemState.RUNNING)
+            raise RuntimeError("executor failed after committing first item")
+
+    class RetryExecutor(FakeExecutor):
+        def execute(self, record: JobRecord, staged: Iterable[StagedInput]) -> None:
+            for item in staged:
+                record.commit_item_success(
+                    item.item_id, payload_type="ocr", payload={"text": "retried"}
+                )
+            record.finish_recognition()
+
+    module = SupervisorModule(
+        options=SupervisorOptions(instance_id="executor-failure"),
+        stager_root=tmp_path / "stage",
+        executor=FailingExecutor(prepare),
+    )
+    ref = module.submit(
+        kind=JobKind.RECOGNITION,
+        priority=JobPriority.INTERACTIVE,
+        uploads=[("one.png", "image/png", b"one"), ("two.png", "image/png", b"two")],
+    )
+    _wait_for_terminal(module, ref.job_id)
+    observed = module.observe(ref.job_id)
+    succeeded = int(failure_stage == "after_success")
+    assert observed.snapshot.state is JobState.FAILED
+    assert observed.snapshot.summary.succeeded == succeeded
+    assert observed.snapshot.summary.failed == 2 - succeeded
+    assert observed.snapshot.progress_current == observed.snapshot.progress_total == 2
+    assert len(observed.outcomes) == 2
+    for outcome in observed.outcomes[succeeded:]:
+        assert outcome.state is ItemState.FAILED
+        assert outcome.error_code == "INTERNAL_ERROR"
+        assert outcome.error_detail and outcome.error_detail["message"]
+    if succeeded:
+        assert observed.outcomes[0].payload == {"text": "persisted"}
+        assert module.result(ref.job_id)[0].payload == {"text": "persisted"}
+
+    module._executor = RetryExecutor()
+    retry = module.retry(ref.job_id)
+    _wait_for_terminal(module, retry.job_id)
+    assert tuple(item.source_item_id for item in retry.items) == tuple(
+        item.item_id for item in ref.items[succeeded:]
+    )
+    assert module.status(retry.job_id).summary.succeeded == 2 - succeeded
+    assert module.observe(ref.job_id) == observed
 
 
 def test_result_preserves_input_order(module: SupervisorModule) -> None:

@@ -163,10 +163,11 @@ public sealed class BatchViewModel(
         BatchItemViewModel[] pending = [.. runnable];
         if (pending.Length == 0) { NotifyProgress(); return; }
         long generation = Interlocked.Increment(ref _generation);
-        _run = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using CancellationTokenSource run = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _run = run;
         if (generation == Volatile.Read(ref _generation)) IsRunning = true;
 
-        foreach (BatchItemViewModel item in pending) { if (generation == Volatile.Read(ref _generation)) { item.Reset(); item.State = BatchItemState.Running; } }
+        foreach (BatchItemViewModel item in pending) item.Reset();
 
         // 原生格式分组：原生 Office 仅 flash 档可整篇解析，PDF/图片全档可用。
         // 页码范围不同的文件分别提交，PDF/图片保持用户选定的档位。
@@ -193,14 +194,17 @@ public sealed class BatchViewModel(
             foreach ((MineruConfig? groupConfig, BatchItemViewModel[] groupItems) in groups)
             {
                 if (generation != Volatile.Read(ref _generation)) return;
+                run.Token.ThrowIfCancellationRequested();
                 var inputs = new List<InferenceUploadInput>();
                 var inputPages = new Dictionary<Guid, (string Key, int Page)[]>();
                 foreach (BatchItemViewModel item in groupItems)
                 {
+                    item.State = BatchItemState.Running;
                     try
                     {
                         (InferenceUploadInput Input, int Page)[] prepared = await PrepareInputsAsync(
-                            item, pipeline, EffectivePageRange(item), _run.Token);
+                            item, pipeline, EffectivePageRange(item), run.Token);
+                        run.Token.ThrowIfCancellationRequested();
                         inputs.AddRange(prepared.Select(entry => entry.Input));
                         inputPages[item.Id] = prepared.Select(entry => (entry.Input.ClientItemKey, entry.Page)).ToArray();
                     }
@@ -211,6 +215,7 @@ public sealed class BatchViewModel(
                         ArgumentException or InferenceClientException or InvalidDataException or
                         UnauthorizedAccessException)
                     {
+                        if (generation != Volatile.Read(ref _generation)) return;
                         item.Error = error is InferenceClientException clientError ? clientError.Code.ToString() : error.Message;
                         item.State = BatchItemState.Failed;
                         IncrementFailed();
@@ -223,21 +228,12 @@ public sealed class BatchViewModel(
                     JobPriority.Background,
                     inputs,
                     options: options,
-                    cancellationToken: _run.Token,
+                    cancellationToken: run.Token,
                     engine: engine,
                     mineru: pipeline == "MinerU" ? groupConfig : null);
                 JobSnapshot snapshot = job.Snapshot;
 
                 if (generation != Volatile.Read(ref _generation)) return;
-
-                if (snapshot.State is JobState.Cancelled)
-                {
-                    // 取消属于整次运行：后续组不再提交，全部待跑项一起取消，
-                    // 不能只取消当前组而把剩余项留在“处理中”。
-                    foreach (BatchItemViewModel item in pending) if (item.State is BatchItemState.Running) item.State = BatchItemState.Cancelled;
-                    NotifyProgress();
-                    return;
-                }
 
                 foreach (BatchItemViewModel item in groupItems)
                 {
@@ -263,16 +259,36 @@ public sealed class BatchViewModel(
                         IncrementFailed();
                     }
                 }
+                if (snapshot.State is JobState.Cancelled)
+                {
+                    // 先保留已提交组的真实结局；取消只补齐未提交的后续组。
+                    CancelUnfinished(pending);
+                    NotifyProgress();
+                    return;
+                }
             }
             NotifyProgress();
         }
         catch (OperationCanceledException)
         {
-            if (generation == Volatile.Read(ref _generation)) foreach (BatchItemViewModel item in pending) if (item.State is BatchItemState.Running) item.State = BatchItemState.Cancelled;
+            if (generation == Volatile.Read(ref _generation)) CancelUnfinished(pending);
         }
         catch (InferenceClientException error)
         {
             if (generation == Volatile.Read(ref _generation)) foreach (BatchItemViewModel item in pending) if (item.State is BatchItemState.Running) { item.Error = error.Code.ToString(); item.State = BatchItemState.Failed; IncrementFailed(); }
+        }
+        catch (RecognitionJobOwnershipException error)
+        {
+            if (generation == Volatile.Read(ref _generation))
+            {
+                foreach (BatchItemViewModel item in pending)
+                    if (item.State is BatchItemState.Running)
+                    {
+                        item.Error = error.Message;
+                        item.State = BatchItemState.OwnershipUnknown;
+                    }
+                if (run.IsCancellationRequested) CancelUnfinished(pending);
+            }
         }
         catch (Exception error) when (error is IOException)
         {
@@ -280,8 +296,16 @@ public sealed class BatchViewModel(
         }
         finally
         {
-            if (generation == Volatile.Read(ref _generation)) { IsRunning = false; if (ReferenceEquals(Interlocked.CompareExchange(ref _run, null, _run), _run)) _run?.Dispose(); }
+            Interlocked.CompareExchange(ref _run, null, run);
+            if (generation == Volatile.Read(ref _generation)) IsRunning = false;
         }
+    }
+
+    private static void CancelUnfinished(IEnumerable<BatchItemViewModel> items)
+    {
+        foreach (BatchItemViewModel item in items)
+            if (item.State is BatchItemState.Pending or BatchItemState.Running)
+                item.State = BatchItemState.Cancelled;
     }
 
     private async Task<(InferenceUploadInput Input, int Page)[]> PrepareInputsAsync(
@@ -353,8 +377,25 @@ public sealed class BatchViewModel(
             ? new MineruConfig(MineruTier.Flash)
             : new MineruConfig(MineruTier.Flash, config.OcrMode, MineruConfig.AllPages, config.Language);
 
-    public void CancelAll() { Interlocked.Increment(ref _generation); _run?.Cancel(); foreach (BatchItemViewModel item in Items.Where(item => item.State is BatchItemState.Running or BatchItemState.Pending)) item.State = BatchItemState.Cancelled; IsRunning = false; }
-    public void ResetTemporaryQueue() { CancelAll(); Items.Clear(); CompletedCount = 0; FailedCount = 0; NotifyQueue(); }
+    public void CancelAll()
+    {
+        _run?.Cancel();
+        // Running items settle when the recognition runner knows the cancel result.
+        foreach (BatchItemViewModel item in Items.Where(item => item.State is BatchItemState.Pending))
+            item.State = BatchItemState.Cancelled;
+    }
+
+    public void ResetTemporaryQueue()
+    {
+        Interlocked.Increment(ref _generation);
+        CancellationTokenSource? run = _run;
+        Items.Clear();
+        CompletedCount = 0;
+        FailedCount = 0;
+        IsRunning = false;
+        run?.Cancel();
+        NotifyQueue();
+    }
 
     public Task<byte[]> FetchResultAssetAsync(
         string jobId, string itemId, string assetId, CancellationToken cancellationToken) =>

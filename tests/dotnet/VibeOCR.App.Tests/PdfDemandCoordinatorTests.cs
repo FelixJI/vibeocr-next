@@ -377,11 +377,12 @@ public sealed class PdfDemandCoordinatorTests
     var remoteTerminal = NewGate();
     var cancelled = NewGate();
     int nativeReads = 0;
-    client.BeforeObserve = async (id, ct) =>
+    client.BeforeObserve = (id, ct) =>
+      id == "job-1" ? remoteTerminal.Task.WaitAsync(ct) : Task.CompletedTask;
+    client.BeforeCancel = id =>
     {
-      if (id != "job-1") return;
-      if (ct.CanBeCanceled) await remoteTerminal.Task.WaitAsync(ct);
-      else { cancelled.TrySetResult(); await remoteTerminal.Task; }
+      Assert.Equal("job-1", id);
+      cancelled.TrySetResult();
     };
     client.OnImage = async (_, kind, page) =>
     {
@@ -1264,6 +1265,7 @@ public sealed class PdfDemandCoordinatorTests
     internal ConcurrentQueue<Wire.PdfDemandLoadRequest> LoadRequests { get; } = [];
     internal HashSet<int> NativeTextPages { get; } = [];
     internal Func<string, CancellationToken, Task>? BeforeObserve;
+    internal Action<string>? BeforeCancel;
     internal Action<string>? BeforeForget;
     internal int OwnedJobs => jobs.Count;
     internal string? FailPage { get; set; }
@@ -1442,6 +1444,7 @@ public sealed class PdfDemandCoordinatorTests
 
     public override Task<JobCommandResult> CommandAsync(JobCommand command, CancellationToken ct)
     {
+      if (command.Kind == JobCommandKind.Cancel) BeforeCancel?.Invoke(command.JobId);
       if (command.Kind == JobCommandKind.Forget)
       {
         BeforeForget?.Invoke(command.JobId);

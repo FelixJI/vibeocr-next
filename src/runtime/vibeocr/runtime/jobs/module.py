@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -30,7 +31,7 @@ from vibeocr.runtime.environments.settings_store import (
     RuntimeSettings,
     RuntimeSettingsStoreError,
 )
-from vibeocr.runtime.jobs.registry import JobRecord, JobRegistry
+from vibeocr.runtime.jobs.registry import JobNotFoundError, JobRecord, JobRegistry
 from vibeocr.runtime.jobs.retention import RetentionPolicy
 from vibeocr.runtime.jobs.staging import (
     InputExpiredError,
@@ -75,7 +76,7 @@ class Executor(Protocol):
 
     Implementations run item processing in the background; they report
     progress by mutating the :class:`JobRecord` (thread-safe via the
-    registry lock) and must respect ``record.cancel_mode`` at microbatch
+    record lock) and must respect ``record.cancel_mode`` at microbatch
     boundaries.
     """
 
@@ -266,14 +267,12 @@ class SupervisorModule:
         with self._lock:
             self._draining = True
         for record in list(self.registry):
-            if record.state is JobState.QUEUED:
-                try:
-                    self.registry.request_cancel(
-                        record.job_id, mode=CancelMode.QUEUED_ONLY
-                    )
-                    record.transition(JobState.CANCELLED)
-                except Exception:  # pragma: no cover - defensive
-                    pass
+            try:
+                record.request_cancel(
+                    CancelMode.QUEUED_ONLY, expected_state=JobState.QUEUED
+                )
+            except JobNotFoundError:
+                pass  # A retention sweep may have removed the record.
 
     def shutdown_now(self) -> None:
         """Final shutdown: cancel queued, wait bounded for running, release staging."""
@@ -428,14 +427,22 @@ class SupervisorModule:
                         )
                 # The executor owns the record only after dispatch succeeds.
                 self._dispatch(record, staged)
-            except BaseException:
-                self._fail_before_dispatch(record)
+            except BaseException as exc:
+                self._fail_before_dispatch(record, str(exc))
                 raise
+            # Desktop-generated request identifiers are safe to log for receipt recovery.
+            if record.request_id and re.fullmatch("[0-9a-f]{32}", record.request_id):
+                logging.getLogger("uvicorn.error").info(
+                    "Recognition submitted: request_id=%s job_id=%s",
+                    record.request_id,
+                    record.job_id,
+                )
+            snapshot = record.snapshot()
             return JobRef(
                 job_id=record.job_id,
                 instance_id=self.options.instance_id,
-                state=record.state,
-                items=tuple(record.items),
+                state=snapshot.state,
+                items=snapshot.items,
             )
 
     def submit_request(
@@ -481,33 +488,36 @@ class SupervisorModule:
         HTTP handler is not blocked.
         """
 
-        reserve = getattr(self._executor, "reserve", None)
-        release = reserve(record) if callable(reserve) else lambda: None
+        executor = self._executor
+        record.begin_dispatch()
+        reserve = getattr(executor, "reserve", None)
+        try:
+            release = reserve(record) if callable(reserve) else lambda: None
+        except BaseException as exc:
+            record.end_dispatch(error=str(exc))
+            if not isinstance(exc, Exception):
+                raise
+            return
 
         def _run() -> None:
+            error = None
             try:
-                self._executor.execute(record, list(staged))
-            except Exception as exc:  # pragma: no cover - defensive
-                if record.state not in TERMINAL_JOB_STATES:
-                    try:
-                        record.transition(JobState.FAILED)
-                        record.append_event(
-                            "executor_failed", detail={"error": str(exc)}
-                        )
-                        self.retention.mark_terminal(record)
-                    except Exception:  # pragma: no cover
-                        pass
-
+                if record.try_start():
+                    executor.execute(record, list(staged))
+            except Exception as exc:
+                error = str(exc)
             finally:
                 release()
+                record.end_dispatch(error=error)
 
-        thread = threading.Thread(
-            target=_run, name=f"sup-job-{record.job_id[:8]}", daemon=True
-        )
         try:
+            thread = threading.Thread(
+                target=_run, name=f"sup-job-{record.job_id[:8]}", daemon=True
+            )
             thread.start()
         except BaseException:
             release()
+            record.end_dispatch()
             raise
 
     # ------------------------------------------------------------------
@@ -626,10 +636,18 @@ class SupervisorModule:
 
     def request_cancel(self, job_id: str) -> CancelMode:
         record = self.registry.get(job_id)
-        if record.state in TERMINAL_JOB_STATES:
-            raise ShutdownRequested("job is already terminal")
-        mode = self._executor.cancel_mode_for(record)
-        return self.registry.request_cancel(job_id, mode=mode)
+        while True:
+            snapshot = record.snapshot()
+            if snapshot.cancel_mode is not None:
+                return snapshot.cancel_mode
+            if snapshot.state in TERMINAL_JOB_STATES:
+                raise ShutdownRequested("job is already terminal")
+            # Re-evaluate the provider policy if the worker started while it ran.
+            mode = record.request_cancel(
+                self._executor.cancel_mode_for(record), expected_state=snapshot.state
+            )
+            if mode is not None:
+                return mode
 
     def retry(
         self, job_id: str, *, cancelled: Callable[[], bool] | None = None
@@ -682,26 +700,22 @@ class SupervisorModule:
                 new_record.transition(JobState.QUEUED)
                 new_record.append_event("retry_queued", detail={"source": job_id})
                 self._dispatch(new_record, staged)
-            except BaseException:
-                self._fail_before_dispatch(new_record)
+            except BaseException as exc:
+                self._fail_before_dispatch(new_record, str(exc))
                 raise
+            snapshot = new_record.snapshot()
             return JobRef(
                 job_id=new_record.job_id,
                 instance_id=self.options.instance_id,
-                state=new_record.state,
-                items=tuple(new_record.items),
+                state=snapshot.state,
+                items=snapshot.items,
             )
 
-    def _fail_before_dispatch(self, record: JobRecord) -> None:
+    def _fail_before_dispatch(self, record: JobRecord, error: str) -> None:
         try:
-            if record.state is JobState.ACCEPTED:
-                record.transition(JobState.QUEUED)
-            if record.state not in TERMINAL_JOB_STATES:
-                record.transition(JobState.FAILED)
-        finally:
-            if self._product_job_leases is not None:
-                self._product_job_leases.release(record.job_id)
             self.stager.release(record.job_id)
+        finally:
+            record.fail_execution(error)
 
     def delete(self, job_id: str) -> None:
         record = self.registry.get(job_id)

@@ -201,6 +201,10 @@ export function screenshotTextLayer(
   return {
     status: candidate.status,
     reason: typeof candidate.reason === "string" ? candidate.reason : undefined,
+    statusMessage:
+      typeof candidate.statusMessage === "string"
+        ? candidate.statusMessage
+        : undefined,
     binding,
     modeId: typeof candidate.modeId === "string" ? candidate.modeId : null,
     image,

@@ -39,6 +39,8 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
   private bool batchExportIncomplete;
   private long batchGeneration;
   private CancellationTokenSource? batchPreparation;
+  private CancellationTokenSource? batchResultPublication;
+  private long batchVisibleResultsRevision;
   private int batchWindowStart;
   private async Task<BatchWorkbenchState> AddBatchFilesAsync(
     CancellationToken cancellationToken)
@@ -88,6 +90,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
     var preparation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operations.Token);
     batchPreparation = preparation;
     long generation = Interlocked.Increment(ref batchGeneration);
+    batchResultPublication?.Cancel();
     BatchWorkbenchState start = new(
       true,
       batch.Items.Count,
@@ -110,41 +113,77 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
       if (generation != Volatile.Read(ref batchGeneration)) return;
       SynchronizeBatchMode(requireUsable: true);
       await batch!.StartAsync(cancellationToken);
-      // BatchStateAsync 只为发布/缓存结构化结果资源，终态由 finally 重算。
-      await BatchStateAsync(batch, cancellationToken);
     }
-    catch (OperationCanceledException) { }
+    catch (OperationCanceledException) { return; }
     catch (Exception error)
     {
       AppLog.Error("Batch workbench operation failed", error);
+      return;
     }
     finally
     {
       bool ownsPreparation = ReferenceEquals(batchPreparation, preparation);
       if (ownsPreparation) batchPreparation = null;
       preparation.Dispose();
-      if (ownsPreparation) operations.PublishTerminal(BatchState(batch!));
+      if (ownsPreparation && !operations.IsDisposed) operations.PublishTerminal(BatchState(batch!));
+    }
+
+    // The queue is usable as soon as recognition settles. Structured assets
+    // have their own lifetime and can update the settled snapshot later.
+    if (generation == Volatile.Read(ref batchGeneration) && !operations.IsDisposed)
+      await PublishBatchResultsAsync(batch!, generation);
+  }
+
+  private async Task PublishBatchResultsAsync(BatchViewModel viewModel, long generation)
+  {
+    using var publication = CancellationTokenSource.CreateLinkedTokenSource(operations.Token);
+    batchResultPublication = publication;
+    CancellationToken token = publication.Token;
+    try
+    {
+      int windowStart;
+      long visibleResultsRevision;
+      do
+      {
+        windowStart = batchWindowStart;
+        visibleResultsRevision = Volatile.Read(ref batchVisibleResultsRevision);
+        bool published = await PublishVisibleStructuredResultsAsync(viewModel, token, generation);
+        if (token.IsCancellationRequested || generation != Volatile.Read(ref batchGeneration)) return;
+        if (published) operations.Publish(BatchState(viewModel));
+      }
+      while (windowStart != batchWindowStart ||
+        visibleResultsRevision != Volatile.Read(ref batchVisibleResultsRevision));
+    }
+    catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    catch (Exception error)
+    {
+      AppLog.Error("Batch structured result publication failed", error);
+    }
+    finally
+    {
+      if (ReferenceEquals(batchResultPublication, publication)) batchResultPublication = null;
     }
   }
 
-  private BatchWorkbenchState CancelBatch()
+  private BatchWorkbenchState? CancelBatch()
   {
     batch ??= batchFactory();
-    Interlocked.Increment(ref batchGeneration);
+    bool active = batchPreparation is not null || batch.IsRunning;
     batchPreparation?.Cancel();
     batch.CancelAll();
-    return BatchState(batch);
+    return active ? null : BatchState(batch);
   }
 
   private BatchWorkbenchState ClearBatch()
   {
     batch ??= batchFactory();
     Interlocked.Increment(ref batchGeneration);
-    batchPreparation?.Cancel();
     batch.ResetTemporaryQueue();
     batchExportIncomplete = false;
     batchWindowStart = 0;
-    batchStructured.Clear();
+    Release();
+    batchPreparation?.Cancel();
+    batchResultPublication?.Cancel();
     return BatchState(batch);
   }
 
@@ -165,7 +204,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
   {
     batch ??= batchFactory();
     batch.SetPageRange(command.ItemId, command.PageRange);
-    batchStructured.Remove(command.ItemId);
+    RemoveStructuredResult(command.ItemId);
     return BatchState(batch);
   }
 
@@ -175,7 +214,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
   {
     batch ??= batchFactory();
     batch.Remove(command.ItemId);
-    batchStructured.Remove(command.ItemId);
+    RemoveStructuredResult(command.ItemId);
     return await BatchStateAsync(batch, cancellationToken);
   }
 
@@ -280,11 +319,12 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
         $"batch.item.{item.State.ToString().ToLowerInvariant()}",
         item.Result is not null
           ? DesktopWorkbenchCommandHandler.Truncate(item.Result.Text, 120)
-          : item.State == BatchItemState.Failed && item.Error is not null
+          : item.State is BatchItemState.Failed or BatchItemState.OwnershipUnknown && item.Error is not null
             ? DesktopWorkbenchCommandHandler.Truncate(item.Error, 120)
             : null,
-        item.State == BatchItemState.Completed && item.Result is not null
-          ? batchStructured.GetValueOrDefault(item.Id).Reference
+        item.State == BatchItemState.Completed &&
+          batchStructured.TryGetValue(item.Id, out var cached) && ReferenceEquals(cached.Result, item.Result)
+          ? cached.Reference
           : null,
         item.PageRange,
         !BatchCommands.IsNativeOfficeDocument(item.Path)))
@@ -312,36 +352,73 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
     BatchViewModel viewModel,
     CancellationToken cancellationToken)
   {
+    // A removal or reorder can change the visible rows without moving the window.
+    Interlocked.Increment(ref batchVisibleResultsRevision);
+    if (batchResultPublication is null)
+      await PublishVisibleStructuredResultsAsync(viewModel, cancellationToken, Volatile.Read(ref batchGeneration));
+    return BatchState(viewModel);
+  }
+
+  private async Task<bool> PublishVisibleStructuredResultsAsync(
+    BatchViewModel viewModel, CancellationToken cancellationToken, long generation)
+  {
+    bool published = false;
     batchWindowStart = DesktopWorkbenchCommandHandler.ClampWindowStart(batchWindowStart, viewModel.Items.Count, 40);
-    foreach (BatchItemViewModel item in viewModel.Items.Skip(batchWindowStart).Take(40))
+    foreach (BatchItemViewModel item in viewModel.Items.Skip(batchWindowStart).Take(40).ToArray())
     {
-      if (item.State != BatchItemState.Completed ||
-        item.Result?.ContentBlocks is not { Length: > 0 })
+      if (generation != Volatile.Read(ref batchGeneration)) break;
+      if (item.State != BatchItemState.Completed || item.Result is not { ContentBlocks.Length: > 0 } result)
       {
-        batchStructured.Remove(item.Id);
+        RemoveStructuredResult(item.Id);
         continue;
       }
       if (batchStructured.TryGetValue(item.Id, out var cached) &&
-        ReferenceEquals(cached.Result, item.Result))
+        ReferenceEquals(cached.Result, result))
       {
         continue;
       }
       WorkbenchResourceReference? reference = await resources.PublishStructuredResultAsync(
-        item.Result.ContentBlocks,
+        result.ContentBlocks,
         viewModel.FetchResultAssetAsync,
         cancellationToken);
-      if (reference is null)
+      if (generation != Volatile.Read(ref batchGeneration) || cancellationToken.IsCancellationRequested ||
+        item.State != BatchItemState.Completed || !ReferenceEquals(item.Result, result) || !viewModel.Items.Contains(item))
       {
-        batchStructured.Remove(item.Id);
+        if (reference is not null) resources.ReleaseResource(reference);
+        cancellationToken.ThrowIfCancellationRequested();
+        continue;
       }
-      else
+      if (batchStructured.TryGetValue(item.Id, out cached) && ReferenceEquals(cached.Result, result))
       {
-        batchStructured[item.Id] = (item.Result, reference);
+        if (reference is not null) resources.ReleaseResource(reference);
+        continue;
+      }
+      RemoveStructuredResult(item.Id);
+      if (reference is not null)
+      {
+        batchStructured[item.Id] = (result, reference);
+        published = true;
       }
     }
-    return BatchState(viewModel);
+    return published;
   }
 
-  internal void Stop() { Interlocked.Increment(ref batchGeneration); batchPreparation?.Cancel(); batch?.CancelAll(); }
-  internal void Release() { batchStructured.Clear(); }
+  private void RemoveStructuredResult(Guid id)
+  {
+    if (batchStructured.Remove(id, out var previous)) resources.ReleaseResource(previous.Reference);
+  }
+
+  internal void Stop()
+  {
+    Interlocked.Increment(ref batchGeneration);
+    batchPreparation?.Cancel();
+    batchResultPublication?.Cancel();
+    batch?.CancelAll();
+  }
+
+  internal void Release()
+  {
+    foreach (var cached in batchStructured.Values) resources.ReleaseResource(cached.Reference);
+    batchStructured.Clear();
+  }
 }

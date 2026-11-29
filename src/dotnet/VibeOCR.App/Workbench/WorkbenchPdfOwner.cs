@@ -226,9 +226,13 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
         operations.Publish(PdfState(viewModel));
     });
   }
-  private PdfWorkbenchState CancelPdf()
+  private PdfWorkbenchState? CancelPdf()
   {
-    pdf ??= CreatePdfViewModel(); pdf.Cancel(); return PdfState(pdf);
+    pdf ??= CreatePdfViewModel();
+    bool recognitionOwned = pdf.HasRecognitionRun;
+    pdf.Cancel();
+    // The model publishes pending and terminal changes while it owns the run.
+    return recognitionOwned ? null : PdfState(pdf);
   }
   private PdfWorkbenchState? StartPdfDeleteLayers(DeletePdfTextLayersCommand command, CancellationToken ct)
   {
@@ -340,8 +344,17 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
   {
     PdfDocumentEntry? entry = PdfEntry;
     if (entry is null) return EmptyPdfState();
-    if (await ClosePdfEntryAsync(entry, ct) && ActivePdf is { } active) return await PdfStateAsync(active, ct);
-    return ActivePdf is { } remaining ? PdfState(remaining) : EmptyPdfState();
+    bool closed = await ClosePdfEntryAsync(entry, ct);
+    PdfWorkbenchState state = ActivePdf is { } remaining
+      ? closed ? await PdfStateAsync(remaining, ct) : PdfState(remaining)
+      : EmptyPdfState();
+    return closed && entry.Model.TerminalIssue == PdfIssueKind.OwnershipUnknown
+      ? state with
+      {
+        StatusCode = ActivePdf is null ? "pdf.ownershipUnknown" : state.StatusCode,
+        Summary = entry.Model.Summary,
+      }
+      : state;
   }
   private async Task<bool> ClosePdfEntryAsync(PdfDocumentEntry entry, CancellationToken ct)
   {
@@ -727,7 +740,7 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
       pdfWindowStart,
       PdfEngines(),
       pdfTaskEngine, viewModel.Revision, viewModel.IsModified, viewModel.DetectedCount, viewModel.TextLayerCount,
-      viewModel.AddedCount, viewModel.Phase, viewModel.ProgressCurrent, viewModel.ProgressTotal, viewModel.Summary,
+      viewModel.AddedCount, viewModel.Phase, viewModel.ProgressCurrent, viewModel.ProgressTotal, viewModel.SummaryWithRecognitionOwnership,
       viewModel.CanAddTextLayer, viewModel.ProcessingSettings,
       demand is null ? pdfPagePreview : demand.Preview,
       demand is null ? pdfPageInspect : demand.Inspect,
@@ -774,6 +787,8 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
   /// </summary>
   private static string PdfStatusCode(PdfViewModel viewModel, bool? isBusy = null)
   {
+    if (viewModel.IsCancellingRecognition) return "pdf.cancelling";
+    if (viewModel.TerminalIssue == PdfIssueKind.OwnershipUnknown) return "pdf.ownershipUnknown";
     if (isBusy ?? viewModel.IsBusy)
     {
       return viewModel.PageCount > 0 ? "pdf.open" : "pdf.empty";

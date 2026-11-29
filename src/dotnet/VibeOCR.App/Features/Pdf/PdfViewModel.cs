@@ -67,10 +67,14 @@ public sealed class PdfViewModel(
   private void EndRun() { if (--_inflight == 0) { Phase = "idle"; _settlement?.TrySetResult(); } }
   private bool _modelAvailable;
   private bool _requiresReopen;
+  private RecognitionJobOwnershipException? _unconfirmedRecognition;
   private string? _unclosedSession;
   private string? _closedSessionForCleanup;
   internal bool HasPendingResultCleanup => _closedSessionForCleanup is not null;
   public bool IsSettling => _inflight > 0 || _requiresReopen || HasPendingResultCleanup;
+  internal bool HasRecognitionRun => _ocrUses > 0;
+  internal bool IsCancellingRecognition => HasRecognitionRun &&
+    _activeRun?.IsCancellationRequested == true && TerminalIssue is null;
   public long Revision { get; private set; }
   public IReadOnlyList<int?>? LastPageMapping { get; private set; }
   /// <summary>页结构重建后、任何携带新结构的发布前同步触发；宿主选择集须在此完成重映射。</summary>
@@ -83,6 +87,9 @@ public sealed class PdfViewModel(
   public int TextLayerCount => UsesDemand ? _textLayerCount : Pages.Count(page => page.Detected && page.HasTextLayer);
   public int AddedCount => UsesDemand ? _addedCount : Pages.Count(page => page.AddedThisSession);
   public string Summary { get; private set; } = "";
+  internal string SummaryWithRecognitionOwnership =>
+    _unconfirmedRecognition is { } issue && !Summary.Contains(issue.Message, StringComparison.Ordinal)
+      ? $"{Summary}。{issue.Message}" : Summary;
   public PdfProcessingSettings ProcessingSettings { get; private set; } = new();
   public bool CanInspectPage { get; private set; }
   public bool CanCorrectText { get; private set; }
@@ -217,7 +224,8 @@ public sealed class PdfViewModel(
       LastPageMapping = null;
       Pages.Clear(); _detectedCount = _textLayerCount = _addedCount = 0; for (int i = 0; i < PageCount; i++) Pages.Add(new PdfPageViewModel { Index = i, PageKey = NextPageKey(), DetectionState = PdfDetectionState.Unknown });
       SelectedPage = -1;
-      Revision++; IsModified = false; Summary = ""; _requiresReopen = false; _modelAvailable = result.Model is not null;
+      Revision++; IsModified = false; Summary = ""; _requiresReopen = false;
+      _unconfirmedRecognition = null; _modelAvailable = result.Model is not null;
       if (result.Model is not null) ApplyModel(result.Model);
       if (UsesDemand && _modelAvailable)
       {
@@ -640,7 +648,7 @@ public sealed class PdfViewModel(
           }
           completed++; Progress();
         }
-        catch (OperationCanceledException) { throw; }
+        catch (Exception error) when (error is OperationCanceledException or RecognitionJobOwnershipException) { throw; }
         catch (Exception)
         {
           failed++; completed++; Pages[index].State = PdfPageState.Failed;
@@ -653,6 +661,7 @@ public sealed class PdfViewModel(
       if (generation == Volatile.Read(ref _generation)) { TerminalIssue = failed > 0 ? PdfIssueKind.Failed : null; Status = "文字朝向处理完成"; }
     }
     catch (OperationCanceledException) { TerminalIssue = PdfIssueKind.Cancelled; detail = "；已取消，已完成页保留"; Progress(); }
+    catch (RecognitionJobOwnershipException error) { MarkUnconfirmedOcr(session, revision, error); }
     catch (Exception) { MarkUnconfirmedOcr(session, revision); TerminalIssue = PdfIssueKind.Failed; detail = "；方向操作失败"; Progress(); }
     finally
     {
@@ -881,6 +890,10 @@ public sealed class PdfViewModel(
       MarkUnconfirmedOcr(sessionId, revision);
       if (generation == Volatile.Read(ref _generation)) { TerminalIssue = IssueFromV2(e.Code); Status = LocalizeV2(e.Code); }
     }
+    catch (RecognitionJobOwnershipException error)
+    {
+      MarkUnconfirmedOcr(sessionId, revision, error);
+    }
     catch (Exception)
     {
       MarkUnconfirmedOcr(sessionId, revision);
@@ -1022,11 +1035,21 @@ public sealed class PdfViewModel(
     // 空闲读取不属于可取消任务；保留预览代次及已收尾的未确认写入状态。
     if (_inflight == 0 && _activeRun is null) return;
     if (Phase == "save") { Summary = "保存已进入不可取消的提交阶段，等待实际结果"; Changed(); return; }
+    if (HasRecognitionRun)
+    {
+      if (_activeRun is not { IsCancellationRequested: false } run) return;
+      Summary = "已请求取消，等待后台实际收尾；已完成写入保留";
+      Status = "正在等待识别任务结束";
+      if (SessionId is { } session) _cancelSignal = SignalCancelAsync(session, Volatile.Read(ref _generation));
+      run.Cancel();
+      Changed();
+      return;
+    }
     CancelActiveRun(); TerminalIssue = PdfIssueKind.Cancelled;
     Summary = IsSettling ? "已请求取消，等待后台实际收尾；已完成写入保留" : "已取消";
     Status = "已取消"; Changed();
   }
-  public void CloseSession() { RuntimePreparationIncomplete = false; CancelActiveRun(); SessionId = null; FilePath = null; PageCount = 0; Pages.Clear(); _detectedCount = _textLayerCount = _addedCount = 0; _requiresReopen = false; _modelAvailable = false; IsModified = false; Summary = ""; SelectedPage = -1; TerminalIssue = null; Status = "请选择 PDF"; }
+  public void CloseSession() { RuntimePreparationIncomplete = false; CancelActiveRun(); SessionId = null; FilePath = null; PageCount = 0; Pages.Clear(); _detectedCount = _textLayerCount = _addedCount = 0; _requiresReopen = false; _unconfirmedRecognition = null; _modelAvailable = false; IsModified = false; Summary = ""; SelectedPage = -1; TerminalIssue = null; Status = "请选择 PDF"; }
 
   public async Task CloseSessionAsync(CancellationToken ct)
   {
@@ -1066,7 +1089,18 @@ public sealed class PdfViewModel(
       }
       await ReleaseRetiredJobsAsync();
       if (generation == Volatile.Read(ref _generation))
+      {
+        // A recognition submission owns staged images, independent of the closed PDF.
+        // Without a receipt, retain its request ID for recovery through service logs.
+        var unidentified = _unconfirmedRecognition is { JobId: null } issue ? issue : null;
         CloseSession();
+        if (unidentified is not null)
+        {
+          TerminalIssue = PdfIssueKind.OwnershipUnknown;
+          Summary = $"PDF 文档已关闭。{unidentified.Message}。可用请求 ID 在诊断日志核实。";
+          Status = Summary;
+        }
+      }
     }
     catch (Exception)
     {
@@ -1074,6 +1108,7 @@ public sealed class PdfViewModel(
       {
         if (session is null || lease is not null) _requiresReopen = true;
         Summary = "文档关闭失败，保留会话以便重试释放";
+        if (_unconfirmedRecognition is { } issue) Summary += $"。{issue.Message}";
       }
       throw;
     }
@@ -1094,11 +1129,16 @@ public sealed class PdfViewModel(
     catch (Exception) { }
   }
 
-  private void MarkUnconfirmedOcr(string session, long revision)
+  private void MarkUnconfirmedOcr(string session, long revision, RecognitionJobOwnershipException? issue = null)
   {
     if (Phase != "ocr" || SessionId != session || Revision != revision) return;
     _requiresReopen = true;
     Summary = "识别后台终态未确认，请关闭并重新打开文档";
+    if (issue is null) return;
+    _unconfirmedRecognition = issue;
+    TerminalIssue = PdfIssueKind.OwnershipUnknown;
+    Status = issue.Message;
+    Summary += $"。{issue.Message}";
   }
 
   private async Task MutateAsync(Func<CancellationToken, Task<PdfMutateResult>> action, string runningStatus, CancellationToken ct,
@@ -1446,7 +1486,8 @@ public sealed class PdfViewModel(
       catch (Exception error)
       {
         Summary = "PDF 已关闭，识别任务释放未确认，请重试关闭";
-        TerminalIssue = PdfIssueKind.Failed;
+        TerminalIssue = _unconfirmedRecognition is null ? PdfIssueKind.Failed : PdfIssueKind.OwnershipUnknown;
+        if (_unconfirmedRecognition is { } issue) Summary += $"。{issue.Message}";
         Status = Summary;
         AppLog.Error("Could not release closed PDF recognition job.", error);
         throw new InvalidOperationException(Summary, error);
@@ -1482,7 +1523,7 @@ public sealed class PdfViewModel(
   private async Task SignalCancelAsync(string session, long generation)
   {
     try { await inference.CancelPdfAsync(session, CancellationToken.None); }
-    catch (Exception) { if (SessionId == session && generation == Volatile.Read(ref _generation)) { Summary = "取消请求未确认，等待后台实际收尾"; Changed(); } }
+    catch (Exception) { if (SessionId == session && generation == Volatile.Read(ref _generation) && _unconfirmedRecognition is null) { Summary = "取消请求未确认，等待后台实际收尾"; Changed(); } }
   }
   private async Task RefreshModelAsync(CancellationToken ct)
   {
@@ -1798,7 +1839,7 @@ public sealed class PdfViewModel(
 }
 
 /// <summary>PDF 操作的原生语义终态问题码；v2 错误映射与 <see cref="PdfViewModel"/> 的 LocalizeV2 一致。</summary>
-public enum PdfIssueKind { Cancelled, Failed, BackendUnavailable, OutOfMemory }
+public enum PdfIssueKind { Cancelled, Failed, BackendUnavailable, OutOfMemory, OwnershipUnknown }
 
 /// <summary>单块文字编辑提交结果：applied/noop 二选一，失败携带用户可读原因。</summary>
 public sealed record PdfBlockEditResult(bool Applied, bool Noop, string? Error);
