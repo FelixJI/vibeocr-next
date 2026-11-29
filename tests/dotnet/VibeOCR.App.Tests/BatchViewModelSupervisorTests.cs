@@ -3,6 +3,9 @@
 // Verifies plan §7B: "BatchViewModel 一次提交逻辑 job, 不在 UI 切 GPU 微批".
 // The v2 path submits ALL pending inputs in ONE generic recognition job, then
 // maps typed outcomes by client item key rather than response position.
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 using VibeOCR.App.Features.Batch;
 using VibeOCR.App.Features.Recognition;
@@ -98,6 +101,306 @@ public sealed class BatchViewModelSupervisorTests
         {
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task MineruBatchKeepsAllEffectiveSettingsWhenDefaultsChangeDuringTheFirstRead()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var read = new TaskCompletionSource<(byte[] Data, string MediaType)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var files = new FakeBatchFileSource { PendingRead = read.Task };
+        var client = new FakeBatchInferenceClient();
+        var model = new BatchViewModel(client, files);
+        var mode = DocumentMode("mineru_document", "MinerU", "remote_service");
+        var original = new MineruConfig(MineruTier.Basic, MineruOcrMode.Txt, "1-2", "en");
+        var updated = new MineruConfig(MineruTier.Advanced, MineruOcrMode.Ocr, "3", "ch");
+        model.SetRecognitionMode(mode, original);
+        model.AddFiles(["first.pdf", "second.pdf", "override.pdf"]);
+        model.SetPageRange(model.Items[2].Id, "2");
+        model.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName == nameof(BatchViewModel.IsRunning) && model.IsRunning && client.Jobs.Count == 0)
+                model.SetRecognitionMode(mode, updated with { PageRange = "4" });
+        };
+        Task running = model.StartAsync(ct);
+        await files.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        model.SetRecognitionMode(DocumentMode("paddle_table", "TABLE_RECOGNITION", "model_residency"));
+        model.SetRecognitionMode(mode, updated);
+        read.SetResult(([1], "application/pdf"));
+        await running.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        Assert.Equal(2, client.Jobs.Count);
+        Assert.All(client.Jobs, job => Assert.Equal("MinerU", job.Request.Pipeline.PipelineId));
+        Assert.Equal(original, client.Jobs[0].Request.Pipeline.Mineru);
+        Assert.Equal(new[] { "first.pdf", "second.pdf" }, client.Jobs[0].Request.Items.Select(item => item.DisplayName));
+        Assert.Equal(original with { PageRange = "2" }, client.Jobs[1].Request.Pipeline.Mineru);
+        model.AddFiles(["next.pdf"]);
+        await model.StartAsync(ct);
+        Assert.Equal(updated, client.Jobs[2].Request.Pipeline.Mineru);
+        Assert.Equal(4, model.CompletedCount);
+    }
+
+    [Theory]
+    [InlineData(false, "success")]
+    [InlineData(false, "io")]
+    [InlineData(false, "permission")]
+    [InlineData(true, "success")]
+    [InlineData(true, "io")]
+    [InlineData(true, "permission")]
+    public async Task LateFileReadCannotMutateACancelledOrClearedQueue(bool clear, string result)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var before = new TaskCompletionSource<(byte[] Data, string MediaType)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var after = new TaskCompletionSource<(byte[] Data, string MediaType)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken beforeToken = default;
+        CancellationToken afterToken = default;
+        var files = new FakeBatchFileSource
+        {
+            ReadFile = (path, token) =>
+            {
+                if (Path.GetFileName(path) == "before.png")
+                {
+                    beforeToken = token;
+                    return before.Task;
+                }
+                afterToken = token;
+                return after.Task;
+            },
+        };
+        var client = new FakeBatchInferenceClient();
+        var model = new BatchViewModel(client, files);
+        model.AddFiles(["before.png"]);
+        BatchItemViewModel oldItem = Assert.Single(model.Items);
+        Task oldRun = model.StartAsync(ct);
+        await files.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => model.StartAsync(ct));
+
+        Task? newRun = null;
+        if (clear)
+        {
+            model.ResetTemporaryQueue();
+            Assert.Empty(model.Items);
+            if (result != "permission")
+            {
+                model.AddFiles(["after.png"]);
+                newRun = model.StartAsync(ct);
+            }
+        }
+        else
+        {
+            model.CancelAll();
+            Assert.Equal(BatchItemState.Cancelled, oldItem.State);
+        }
+
+        if (result == "io") before.SetException(new IOException("Late file read"));
+        else if (result == "permission") before.SetException(new UnauthorizedAccessException("Late permission error"));
+        else before.SetResult(([1], "image/png"));
+        await oldRun.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        Assert.True(beforeToken.IsCancellationRequested);
+        Assert.Throws<ObjectDisposedException>(() => beforeToken.WaitHandle);
+        Assert.Equal(0, model.CompletedCount);
+        Assert.Equal(0, model.FailedCount);
+        Assert.Empty(client.Jobs);
+        if (clear && newRun is null)
+        {
+            Assert.Empty(model.Items);
+            Assert.False(model.IsRunning);
+            return;
+        }
+        BatchItemViewModel active = Assert.Single(model.Items);
+        Assert.Null(active.Error);
+        Assert.Null(active.Result);
+        if (newRun is null)
+        {
+            Assert.False(model.IsRunning);
+            Assert.Same(oldItem, active);
+            Assert.Equal(BatchItemState.Cancelled, active.State);
+            return;
+        }
+        Assert.True(model.IsRunning);
+        Assert.Equal(BatchItemState.Running, active.State);
+        Assert.False(afterToken.IsCancellationRequested);
+        if (result == "io")
+        {
+            model.CancelAll();
+            Assert.True(afterToken.IsCancellationRequested);
+        }
+        after.SetResult(([2], "image/png"));
+        await newRun.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(result == "io" ? BatchItemState.Cancelled : BatchItemState.Completed, active.State);
+        Assert.Equal(result == "io" ? 0 : 1, model.CompletedCount);
+        Assert.Equal(0, model.FailedCount);
+        Assert.Throws<ObjectDisposedException>(() => afterToken.WaitHandle);
+    }
+
+    [Theory]
+    [InlineData("refused", "BackendUnavailable")]
+    [InlineData("disconnected", "连接中断")]
+    [InlineData("timeout", "等待识别服务超时")]
+    [InlineData("malformed", "AdapterProtocolViolation")]
+    [InlineData("invalid-update", "ProtocolMismatch")]
+    public async Task HttpFailureSettlesAffectedItemsAndRetryExcludesObservedSuccess(
+        string failure, string diagnosis)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var submitted = new List<SubmitRequest>();
+        JobRef receipt = null!;
+        int firstJobObserves = 0;
+        await using var client = new InferenceHttpClient(new Uri("http://127.0.0.1:1"), "test",
+            new BatchHttpHandler(async (request, token) =>
+            {
+                if (request.Method == HttpMethod.Post)
+                {
+                    SubmitRequest submission = await ReadSubmissionAsync(request, token);
+                    submitted.Add(submission);
+                    if (submitted.Count == 1 && failure == "refused")
+                        throw new HttpRequestException(HttpRequestError.ConnectionError, "Synthetic refusal",
+                            new SocketException((int)SocketError.ConnectionRefused));
+                    receipt = Receipt(submission, $"job-{submitted.Count}");
+                    return JsonReply(receipt);
+                }
+                Assert.Equal(HttpMethod.Get, request.Method);
+                if (submitted.Count != 1)
+                    return JsonReply(Observed(receipt, JobState.Completed, receipt.Items, 1));
+                if (++firstJobObserves == 1)
+                    return JsonReply(Observed(receipt, JobState.Running, receipt.Items.Take(1), 1));
+                return failure switch
+                {
+                    "disconnected" => throw new HttpRequestException(HttpRequestError.ResponseEnded, "Synthetic disconnect"),
+                    "timeout" => throw new TaskCanceledException("Synthetic timeout", new TimeoutException()),
+                    "malformed" => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{") },
+                    "invalid-update" => JsonReply(Observed(receipt, JobState.Completed, [], 2) with { Outcomes = null! }),
+                    _ => throw new InvalidOperationException(failure),
+                };
+            }));
+        CancellationToken failedRunToken = default;
+        var files = new FakeBatchFileSource
+        {
+            ReadFile = (_, token) =>
+            {
+                failedRunToken = token;
+                return Task.FromResult<(byte[], string)>(([1], "image/png"));
+            },
+        };
+        var model = new BatchViewModel(client, files);
+        model.AddFiles(["first.png", "remove.png", "retry.png"]);
+
+        await model.StartAsync(ct);
+
+        Assert.Single(submitted);
+        Assert.False(model.IsRunning);
+        Assert.Throws<ObjectDisposedException>(() => failedRunToken.WaitHandle);
+        Assert.Equal(BatchItemState.Failed, model.Items[1].State);
+        Assert.Contains(diagnosis, model.Items[1].Error);
+        Assert.Equal(BatchItemState.Failed, model.Items[2].State);
+        Assert.Equal(failure == "refused" ? 3 : 2, model.FailedCount);
+        var completed = model.Items[0].Result;
+        if (failure != "refused")
+        {
+            Assert.NotNull(completed);
+            Assert.Equal(1, model.CompletedCount);
+        }
+        model.Remove(model.Items[1].Id);
+        Assert.Equal(failure == "refused" ? 2 : 1, model.FailedCount);
+        await model.StartAsync(ct);
+        Assert.Equal(failure == "refused" ? new[] { "first.png", "retry.png" } : ["retry.png"],
+            submitted[1].Items.Select(item => item.DisplayName));
+        if (completed is not null) Assert.Same(completed, model.Items[0].Result);
+        Assert.Equal(2, model.CompletedCount);
+        Assert.Equal(0, model.FailedCount);
+    }
+
+    [Fact]
+    public async Task MalformedSubmitReceiptRemainsUnknownEvenAfterPageRangeEdit()
+    {
+        int posts = 0;
+        await using var client = new InferenceHttpClient(new Uri("http://127.0.0.1:1"), "test",
+            new BatchHttpHandler((request, _) =>
+            {
+                Assert.Equal(HttpMethod.Post, request.Method);
+                posts++;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"job_id":null}"""),
+                });
+            }));
+        var files = new FakeBatchFileSource { PendingRead = Task.FromResult<(byte[], string)>(([1], "application/pdf")) };
+        var model = new BatchViewModel(client, files);
+        model.SetRecognitionMode(DocumentMode("mineru_document", "MinerU", "remote_service"),
+            new MineruConfig(MineruTier.Basic));
+        model.AddFiles(["document.pdf"]);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await model.StartAsync(ct);
+        BatchItemViewModel item = Assert.Single(model.Items);
+        Assert.Equal(BatchItemState.OwnershipUnknown, item.State);
+        Assert.Contains("无法确认", item.Error);
+        model.SetPageRange(item.Id, "1");
+        await model.StartAsync(ct);
+        Assert.Equal(1, posts);
+        Assert.Equal(BatchItemState.OwnershipUnknown, item.State);
+    }
+
+    [Fact]
+    public async Task CancelDuringHttpErrorBodySettlesTheAcceptedBatchJob()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        JobRef receipt = null!;
+        var body = new PendingErrorContent();
+        JobCommand? command = null;
+        await using var client = new InferenceHttpClient(new Uri("http://127.0.0.1:1"), "test",
+            new BatchHttpHandler(async (request, token) =>
+            {
+                if (request.RequestUri?.AbsolutePath == "/v2/jobs/command")
+                {
+                    command = HttpV2Json.Deserialize<JobCommand>(await request.Content!.ReadAsStringAsync(token));
+                    Assert.NotNull(command);
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(JsonSerializer.Serialize(new
+                        {
+                            schema_version = 2,
+                            instance_id = "runtime",
+                            command_id = command.CommandId,
+                            kind = "cancel",
+                            cancel_mode = "cooperative",
+                        })),
+                    };
+                }
+                if (request.Method == HttpMethod.Post)
+                {
+                    receipt = Receipt(await ReadSubmissionAsync(request, token), "accepted-job");
+                    return JsonReply(receipt);
+                }
+                if (command is null)
+                    return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = body };
+                return JsonReply(Observed(receipt, JobState.Cancelled, [], 1) with
+                {
+                    Outcomes = receipt.Items.Select(item => new ItemOutcome
+                    {
+                        ItemId = item.ItemId, Attempt = 1, State = ItemState.Cancelled,
+                    }).ToArray(),
+                });
+            }));
+        var files = new FakeBatchFileSource { PendingRead = Task.FromResult<(byte[], string)>(([1], "image/png")) };
+        var model = new BatchViewModel(client, files);
+        model.AddFiles(["cancel.png"]);
+        Task running = model.StartAsync(ct);
+        await body.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        model.CancelAll();
+        await running.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        Assert.Equal(JobCommandKind.Cancel, command?.Kind);
+        Assert.Equal("accepted-job", command?.JobId);
+        BatchItemViewModel item = Assert.Single(model.Items);
+        Assert.Equal(BatchItemState.Cancelled, item.State);
+        Assert.Null(item.Error);
+        Assert.Equal(0, model.FailedCount);
+        Assert.False(model.IsRunning);
     }
 
     [Fact]
@@ -847,6 +1150,82 @@ public sealed class BatchViewModelSupervisorTests
         return root;
     }
 
+    private static HttpResponseMessage JsonReply<T>(T payload) where T : class => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(HttpV2Json.Serialize(payload), Encoding.UTF8, "application/json"),
+    };
+
+    private static async Task<SubmitRequest> ReadSubmissionAsync(HttpRequestMessage request, CancellationToken token)
+    {
+        var multipart = Assert.IsType<MultipartFormDataContent>(request.Content);
+        HttpContent manifest = Assert.Single(multipart, part => part.Headers.ContentDisposition?.Name?.Trim('"') == "manifest");
+        return HttpV2Json.Deserialize<SubmitRequest>(await manifest.ReadAsStringAsync(token))!;
+    }
+
+    private static JobRef Receipt(SubmitRequest submission, string jobId) => new()
+    {
+        JobId = jobId,
+        Items = submission.Items.Select(item => new JobItem
+        {
+            ItemId = $"item-{item.Ordinal}",
+            ClientItemKey = item.ClientItemKey,
+            Ordinal = item.Ordinal,
+            DisplayName = item.DisplayName,
+            State = ItemState.Queued,
+        }).ToArray(),
+    };
+
+    private static JobUpdate Observed(JobRef receipt, JobState state, IEnumerable<JobItem> items, int sequence) => new()
+    {
+        Snapshot = new JobSnapshot
+        {
+            JobId = receipt.JobId,
+            Kind = JobKind.Recognition,
+            Priority = JobPriority.Background,
+            State = state,
+        },
+        ThroughSequence = sequence,
+        Events = [],
+        Outcomes = items.Select(item => new ItemOutcome
+        {
+            ItemId = item.ItemId,
+            Attempt = 1,
+            State = ItemState.Succeeded,
+            Payload = new Dictionary<string, JsonElement>
+            {
+                ["raw_text"] = JsonSerializer.SerializeToElement(item.DisplayName),
+            },
+        }).ToArray(),
+    };
+
+    private sealed class BatchHttpHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send)
+        : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken) => send(request, cancellationToken);
+    }
+
+    private sealed class PendingErrorContent : HttpContent
+    {
+        public TaskCompletionSource ReadEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            throw new InvalidOperationException("Expected a cancellable error body read.");
+
+        protected override Task SerializeToStreamAsync(
+            Stream stream, TransportContext? context, CancellationToken cancellationToken)
+        {
+            ReadEntered.SetResult();
+            return Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+    }
+
     private static RecognitionModeOption DocumentMode(
         string id,
         string pipeline,
@@ -879,13 +1258,15 @@ public sealed class BatchViewModelSupervisorTests
             => Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
 
         public Task<(byte[] Data, string MediaType)>? PendingRead { get; init; }
+        public Func<string, CancellationToken, Task<(byte[] Data, string MediaType)>>? ReadFile { get; init; }
         public TaskCompletionSource ReadEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task<(byte[] Data, string MediaType)> ReadAsync(string path, CancellationToken cancellationToken)
         {
             ReadEntered.TrySetResult();
             if (_readFailures.TryGetValue(path, out Exception? failure)) throw failure;
-            return PendingRead ?? Task.FromResult((File.ReadAllBytes(path), BatchCommands.MediaType(Path.GetExtension(path))));
+            return ReadFile?.Invoke(path, cancellationToken) ?? PendingRead ??
+                Task.FromResult((File.ReadAllBytes(path), BatchCommands.MediaType(Path.GetExtension(path))));
         }
     }
 

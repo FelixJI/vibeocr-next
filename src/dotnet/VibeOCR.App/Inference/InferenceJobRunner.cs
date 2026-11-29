@@ -53,7 +53,8 @@ internal sealed class InferenceJobRunner(
         bool settleOnCancellation = false,
         Action<JobSnapshot>? progress = null,
         Action<JobRef>? submitted = null,
-        Action<JobSnapshot>? terminalObserved = null)
+        Action<JobSnapshot>? terminalObserved = null,
+        Action<string, ItemOutcome>? outcomeObserved = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pipelineId);
         ArgumentNullException.ThrowIfNull(inputs);
@@ -110,10 +111,10 @@ internal sealed class InferenceJobRunner(
             job = await SubmitOwnedAsync(request, uploads, cancellationToken);
             submitted?.Invoke(job);
             cancellationToken.ThrowIfCancellationRequested();
-            return await ObserveUntilTerminalAsync(job, inputs, progress, terminalObserved, cancellationToken);
+            return await ObserveUntilTerminalAsync(job, inputs, progress, terminalObserved, outcomeObserved, cancellationToken);
         }
         catch (Exception error) when (job is not null &&
-            (error is OperationCanceledException || (cancellationToken.IsCancellationRequested &&
+            (error is OperationCanceledException { InnerException: not TimeoutException } || (cancellationToken.IsCancellationRequested &&
                 (IsUnconfirmedTransport(error) || error is InferenceClientException))))
         {
             using var settlement = new CancellationTokenSource(
@@ -123,7 +124,7 @@ internal sealed class InferenceJobRunner(
             InferenceJobRun run;
             try
             {
-                run = await ObserveUntilTerminalAsync(job, inputs, null, terminalObserved, settlement.Token);
+                run = await ObserveUntilTerminalAsync(job, inputs, null, terminalObserved, outcomeObserved, settlement.Token);
             }
             catch (Exception observationFailure) when (IsUnconfirmedTransport(observationFailure) ||
                 observationFailure is InferenceClientException)
@@ -146,6 +147,7 @@ internal sealed class InferenceJobRunner(
         IReadOnlyList<InferenceUploadInput> inputs,
         Action<JobSnapshot>? progress,
         Action<JobSnapshot>? terminalObserved,
+        Action<string, ItemOutcome>? outcomeObserved,
         CancellationToken cancellationToken)
     {
         IReadOnlyDictionary<string, string> clientKeyByItemId = ValidateAndIndexJobRef(job, inputs);
@@ -163,6 +165,9 @@ internal sealed class InferenceJobRunner(
                 terminalObserved?.Invoke(update.Snapshot);
             progress?.Invoke(update.Snapshot);
             AccumulateOutcomes(clientKeyByItemId, outcomes, update.Outcomes);
+            if (outcomeObserved is not null)
+                foreach (ItemOutcome outcome in update.Outcomes)
+                    outcomeObserved(clientKeyByItemId[outcome.ItemId], outcome);
 
             if (terminal && !update.More)
             {
@@ -208,9 +213,13 @@ internal sealed class InferenceJobRunner(
         // The transport timeout bounds receipt ownership once the request starts.
         try
         {
-            return deferred is null
+            JobRef job = deferred is null
                 ? await inference.SubmitAsync(request, uploads, CancellationToken.None)
                 : await deferred.SubmitAttachedAsync(request, uploads, CancellationToken.None);
+            if (job is null || string.IsNullOrWhiteSpace(job.JobId))
+                throw new InferenceClientException(HttpV2ErrorCode.AdapterProtocolViolation,
+                    "Job receipt did not contain a job id.", retryable: false);
+            return job;
         }
         catch (Exception error) when (IsUnconfirmedTransport(error) || error is InferenceClientException
             { Code: HttpV2ErrorCode.AdapterProtocolViolation or HttpV2ErrorCode.InternalError })
@@ -274,6 +283,8 @@ internal sealed class InferenceJobRunner(
         JobRef job,
         IReadOnlyList<InferenceUploadInput> inputs)
     {
+        if (job.Items is null)
+            throw ProtocolViolation("JobRef did not contain item mappings.");
         if (job.Items.Count != inputs.Count)
         {
             throw ProtocolViolation(
@@ -286,7 +297,7 @@ internal sealed class InferenceJobRunner(
         var clientKeyByItemId = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (JobItem item in job.Items)
         {
-            if (string.IsNullOrWhiteSpace(item.ItemId)
+            if (item is null || string.IsNullOrWhiteSpace(item.ItemId)
                 || string.IsNullOrWhiteSpace(item.ClientItemKey)
                 || !expectedKeys.Remove(item.ClientItemKey)
                 || !clientKeyByItemId.TryAdd(item.ItemId, item.ClientItemKey))
@@ -305,6 +316,9 @@ internal sealed class InferenceJobRunner(
 
     private static void ValidateUpdate(JobRef job, int afterSequence, JobUpdate update)
     {
+        if (update?.Snapshot is null || update.Events is null || update.Outcomes is null)
+            throw ProtocolViolation("Observed update did not contain a snapshot, events and outcomes.");
+
         if (!string.Equals(update.Snapshot.JobId, job.JobId, StringComparison.Ordinal) ||
             (job.InstanceId is not null && update.Snapshot.InstanceId != job.InstanceId))
         {
@@ -324,6 +338,11 @@ internal sealed class InferenceJobRunner(
     {
         foreach (ItemOutcome outcome in additions)
         {
+            if (outcome is null || string.IsNullOrWhiteSpace(outcome.ItemId) ||
+                outcome.State is not (ItemState.Succeeded or ItemState.Failed or ItemState.Cancelled) ||
+                (outcome.State == ItemState.Succeeded && outcome.Payload is null))
+                throw ProtocolViolation("Observed update contains an invalid item outcome.");
+
             if (!clientKeyByItemId.TryGetValue(outcome.ItemId, out string? clientKey))
             {
                 throw ProtocolViolation(
