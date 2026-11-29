@@ -17,6 +17,8 @@ class JobUploadParser(MultiPartParser):
             + (stager.max_file_count + 1) * 65536
         )
 
+        self.complete = False
+
         async def limited_stream() -> AsyncIterator[bytes]:
             received = 0
             async for chunk in request.stream():
@@ -24,6 +26,8 @@ class JobUploadParser(MultiPartParser):
                 if received > max_body:
                     raise StagingQuotaError("multipart body exceeds request limit")
                 yield chunk
+            if not self.complete:
+                raise MultiPartException("Incomplete multipart form.")
 
         super().__init__(
             request.headers,
@@ -36,6 +40,9 @@ class JobUploadParser(MultiPartParser):
         self.file_bytes = 0
         self.total_file_bytes = 0
         self.oversized: dict[str, OversizedUpload] = {}
+
+    def on_end(self) -> None:
+        self.complete = True
 
     def on_part_begin(self) -> None:
         super().on_part_begin()

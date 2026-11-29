@@ -157,3 +157,27 @@ async def test_disconnect_after_first_file_closes_spooled_upload(
     assert response.json()["code"] == "CANCELLED"
     assert uploads and all(upload.file.closed for upload in uploads)
     assert not list(pdf_module.stager.root.iterdir())
+
+
+async def test_incomplete_multipart_is_rejected(client, pdf_module):
+    request = client.build_request(
+        "POST", "/v2/jobs", data={"manifest": manifest("a")}, files={"a": ("a", b"one")}
+    )
+    body = request.read()
+    partial_body = body[: body.rindex(b"\r\n--")]
+    response = await client.post(
+        "/v2/jobs",
+        headers={"content-type": request.headers["content-type"]},
+        content=partial_body,
+    )
+    assert response.json()["code"] == "VALIDATION_ERROR"
+    assert not pdf_module.registry.all_job_ids()
+
+
+async def test_content_type_requires_multipart_media_type(client):
+    response = await client.post(
+        "/v2/jobs",
+        headers={"content-type": 'text/plain; description="multipart/form-data"'},
+        content=b"fixture",
+    )
+    assert response.json()["detail"] == {"field": "content-type"}

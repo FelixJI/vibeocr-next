@@ -336,7 +336,7 @@ def create_app(
     async def submit_job(request: Request) -> JsonResult:
         """Submit one strict logical job manifest plus named attachments."""
         content_type = request.headers.get("content-type", "")
-        if "multipart/form-data" not in content_type:
+        if content_type.partition(";")[0].strip().lower() != "multipart/form-data":
             return _error_response(
                 ErrorCode.VALIDATION_ERROR,
                 instance_id,
