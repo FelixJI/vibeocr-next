@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -14,7 +13,7 @@ from vibeocr.runtime.documents.export import (
     resolve_export_images,
     write_export,
 )
-from vibeocr.runtime.jobs.module import SupervisorModule
+from vibeocr.runtime.jobs.registry import JobNotFoundError
 from vibeocr.runtime.jobs.staging import InputStager, ManagedStaging
 from vibeocr.runtime.recognition.paddle_executor import AdapterExecutor
 from vibeocr.runtime.recognition.result_assets import (
@@ -23,14 +22,33 @@ from vibeocr.runtime.recognition.result_assets import (
     ResultAssetSink,
     sanitize_asset_name,
 )
-from vibeocr.runtime_contracts import ItemState
+from vibeocr.runtime_contracts import ItemState, JobItem, JobKind, JobPriority
+
+
+def _store_result(module, payloads, job_id="job-a"):
+    items = [
+        JobItem(item_id=item_id, display_name="synthetic", state=ItemState.SUCCEEDED)
+        for item_id in payloads
+    ]
+    record = module.registry.create(
+        job_id=job_id,
+        kind=JobKind.RECOGNITION,
+        priority=JobPriority.INTERACTIVE,
+        items=items,
+        progress_total=len(items),
+    )
+    record.results.update(payloads)
+    return record
+
+
+def _stage_asset_dir(module, job_id="job-a"):
+    staged = module.stager.stage_job(job_id, [("synthetic", None, b"input")])
+    return staged[0].path.parent / "results"
 
 
 @pytest.mark.parametrize("kind", ["image", "chart", "seal"])
-def test_result_asset_binding_read_and_export(tmp_path, kind):
-    job_dir = tmp_path / "job"
-    job_dir.mkdir()
-    results_dir = job_dir / "results"
+def test_result_asset_binding_read_and_export(tmp_path, kind, pdf_module):
+    results_dir = _stage_asset_dir(pdf_module)
     sink = ResultAssetSink(results_dir, "it-0000", ResultAssetBudget(results_dir))
     image = sink.save(Image.new("RGB", (2, 2), "red"), name="C:/private/fig.png")
     assert image["name"] == f"{image['asset_id']}.png"
@@ -39,17 +57,8 @@ def test_result_asset_binding_read_and_export(tmp_path, kind):
     payload = {"content_list": [block]}
     AdapterExecutor._bind_asset_refs(payload, "job-a", "it-0000")
 
-    record = SimpleNamespace(
-        items=[SimpleNamespace(item_id="it-0000", state=ItemState.SUCCEEDED)],
-        results={"it-0000": payload},
-    )
-    module = SimpleNamespace(
-        registry=SimpleNamespace(get=lambda _job_id: record),
-        stager=SimpleNamespace(job_dir=lambda _job_id: job_dir),
-    )
-
-    def resolve(job, item, asset):
-        return SupervisorModule.resolve_result_asset(module, job, item, asset)
+    _store_result(pdf_module, {"it-0000": payload})
+    resolve = pdf_module.resolve_result_asset
 
     asset_id = image["asset_id"]
     if kind == "seal":
@@ -59,7 +68,8 @@ def test_result_asset_binding_read_and_export(tmp_path, kind):
         return
     data, media_type = resolve("job-a", "it-0000", asset_id)
     assert media_type == "image/png" and data.startswith(b"\x89PNG")
-    assert resolve("job-b", "it-0000", asset_id) is None
+    with pytest.raises(JobNotFoundError):
+        resolve("job-b", "it-0000", asset_id)
     assert resolve("job-a", "it-9999", asset_id) is None
 
     images, missing = resolve_export_images([block], resolve)
@@ -77,11 +87,9 @@ def test_asset_name_rejects_traversal():
     assert sanitize_asset_name("a/../../secret", fallback="safe.png") == "safe.png"
 
 
-def test_reference_image_bind_and_authorized_fetch(tmp_path):
+def test_reference_image_bind_and_authorized_fetch(pdf_module):
     """纯文本 reference_image：adapter 落盘 → executor 绑定 → 仅本 item 可取。"""
-    job_dir = tmp_path / "job"
-    job_dir.mkdir()
-    results_dir = job_dir / "results"
+    results_dir = _stage_asset_dir(pdf_module)
     sink = ResultAssetSink(results_dir, "it-0000", ResultAssetBudget(results_dir))
     # 预处理图：6x3 横图旋转 90° 后的 3x6 竖图（真实旋转几何）。
     rotated = Image.new("RGB", (3, 6), (7, 77, 177))
@@ -96,20 +104,8 @@ def test_reference_image_bind_and_authorized_fetch(tmp_path):
     assert payload["reference_image"]["job_id"] == "job-a"
     assert payload["reference_image"]["item_id"] == "it-0000"
 
-    record = SimpleNamespace(
-        items=[
-            SimpleNamespace(item_id="it-0000", state=ItemState.SUCCEEDED),
-            SimpleNamespace(item_id="it-0001", state=ItemState.SUCCEEDED),
-        ],
-        results={"it-0000": payload, "it-0001": {"raw_text": "other"}},
-    )
-    module = SimpleNamespace(
-        registry=SimpleNamespace(get=lambda _job_id: record),
-        stager=SimpleNamespace(job_dir=lambda _job_id: job_dir),
-    )
-
-    def resolve(job, item, asset):
-        return SupervisorModule.resolve_result_asset(module, job, item, asset)
+    _store_result(pdf_module, {"it-0000": payload, "it-0001": {"raw_text": "other"}})
+    resolve = pdf_module.resolve_result_asset
 
     asset_id = reference["asset_id"]
     data, media_type = resolve("job-a", "it-0000", asset_id)
@@ -118,6 +114,10 @@ def test_reference_image_bind_and_authorized_fetch(tmp_path):
         assert fetched.size == (3, 6)
         assert fetched.convert("RGB").tobytes() == rotated.tobytes()
     # 跨 job / 跨 item / 未引用 id 一律拒绝。
+    other_results = _stage_asset_dir(pdf_module, "job-b")
+    other_results.mkdir()
+    (other_results / f"it-0000-{asset_id}.png").write_bytes(data)
+    _store_result(pdf_module, {"it-0000": payload}, "job-b")
     assert resolve("job-b", "it-0000", asset_id) is None
     assert resolve("job-a", "it-0001", asset_id) is None
     assert resolve("job-a", "it-0000", "deadbeef") is None
@@ -161,7 +161,7 @@ def test_late_asset_writer_cannot_recreate_closed_staging(
         stager.close()
 
 
-def test_reference_image_unavailable_marker_is_not_fetchable(tmp_path):
+def test_reference_image_unavailable_marker_is_not_fetchable(pdf_module):
     payload = {
         "raw_text": "文本",
         "text_blocks": [{"text": "文本", "score": 0.9, "bbox": [1, 2, 3, 4]}],
@@ -172,18 +172,8 @@ def test_reference_image_unavailable_marker_is_not_fetchable(tmp_path):
         "available": False,
         "reason": "asset_job_budget",
     }
-    record = SimpleNamespace(
-        items=[SimpleNamespace(item_id="it-0000", state=ItemState.SUCCEEDED)],
-        results={"it-0000": payload},
-    )
-    module = SimpleNamespace(
-        registry=SimpleNamespace(get=lambda _job_id: record),
-        stager=SimpleNamespace(job_dir=lambda _job_id: tmp_path / "job"),
-    )
-    assert (
-        SupervisorModule.resolve_result_asset(module, "job-a", "it-0000", "anyid")
-        is None
-    )
+    _store_result(pdf_module, {"it-0000": payload})
+    assert pdf_module.resolve_result_asset("job-a", "it-0000", "anyid") is None
 
 
 async def test_result_asset_route_reuses_auth(pdf_app, pdf_module, supervisor_token):
@@ -207,7 +197,7 @@ async def test_result_asset_route_reuses_auth(pdf_app, pdf_module, supervisor_to
         assert invalid.status_code == 400
 
 
-def test_result_read_projects_legacy_mixed_payload_without_changing_record():
+def test_result_read_projects_legacy_mixed_payload_without_changing_record(pdf_module):
     from copy import deepcopy
 
     payload = {
@@ -220,13 +210,8 @@ def test_result_read_projects_legacy_mixed_payload_without_changing_record():
         ],
     }
     saved = deepcopy(payload)
-    record = SimpleNamespace(
-        items=[SimpleNamespace(item_id="item", display_name="mixed")],
-        results={"item": payload},
-        item_errors={},
-    )
-    module = SimpleNamespace(registry=SimpleNamespace(get=lambda _job_id: record))
-    first = SupervisorModule.result(module, "job")[0].payload
-    assert first == SupervisorModule.result(module, "job")[0].payload
+    record = _store_result(pdf_module, {"item": payload})
+    first = pdf_module.result("job-a")[0].payload
+    assert first == pdf_module.result("job-a")[0].payload
     assert first["raw_text"] == "kept" and "stale-seal" not in first["markdown_text"]
     assert record.results["item"] == saved

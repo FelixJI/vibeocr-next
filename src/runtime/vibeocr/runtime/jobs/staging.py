@@ -237,11 +237,8 @@ class InputStager:
         uploads: list[tuple[str, str | None, bytes | OversizedUpload]],
     ) -> list[StagedInput]:
         """Stage ``uploads`` for ``job_id`` preserving input order."""
-        with self._lock:
-            staged, _items = self._stage_job_locked(
-                job_id, uploads, per_item_errors=False
-            )
-            return staged
+        staged, _items = self._stage_job(job_id, uploads, per_item_errors=False)
+        return staged
 
     def stage_job_with_item_errors(
         self,
@@ -249,10 +246,9 @@ class InputStager:
         uploads: list[tuple[str, str | None, bytes | OversizedUpload]],
     ) -> tuple[list[StagedInput], list[JobItem]]:
         """Stage with per-item isolation: oversized items fail alone."""
-        with self._lock:
-            return self._stage_job_locked(job_id, uploads, per_item_errors=True)
+        return self._stage_job(job_id, uploads, per_item_errors=True)
 
-    def _stage_job_locked(
+    def _stage_job(
         self,
         job_id: str,
         uploads: list[tuple[str, str | None, bytes | OversizedUpload]],
@@ -321,7 +317,8 @@ class InputStager:
         except BaseException:
             _safe_rmtree(job_dir)
             raise
-        self._staged_by_job[job_id] = {entry.item_id: entry for entry in staged}
+        with self._lock:
+            self._staged_by_job[job_id] = {entry.item_id: entry for entry in staged}
         return staged, items
 
     def clone_for_retry(
@@ -331,49 +328,48 @@ class InputStager:
         retry_job_id: str,
         source_to_retry_item_ids: list[tuple[str, str]],
     ) -> list[StagedInput]:
-        """Clone retained source inputs into a retry job, keyed by item id."""
+        """Clone retained inputs while the caller owns the source and retry jobs."""
         with self._lock:
             source = self._staged_by_job.get(source_job_id, {})
-            missing = [
-                source_id
-                for source_id, _retry_id in source_to_retry_item_ids
-                if source_id not in source or not source[source_id].path.exists()
-            ]
-            if missing:
-                raise StagingQuotaError(
-                    "retry input expired or unavailable: " + ", ".join(missing)
-                )
-            retry_dir = self.root / _safe_dir(retry_job_id)
-            retry_dir.mkdir(parents=True, exist_ok=False)
-            cloned: list[StagedInput] = []
-            try:
-                for ordinal, (source_id, retry_id) in enumerate(
-                    source_to_retry_item_ids
-                ):
-                    original = source[source_id]
-                    target = retry_dir / f"{ordinal:04d}-{uuid.uuid4().hex[:8]}"
-                    shutil.copy2(original.path, target)
-                    cloned.append(
-                        StagedInput(
-                            item_id=retry_id,
-                            display_name=original.display_name,
-                            path=target,
-                            size_bytes=original.size_bytes,
-                            content_type=original.content_type,
-                        )
+        missing = [
+            source_id
+            for source_id, _retry_id in source_to_retry_item_ids
+            if source_id not in source or not source[source_id].path.exists()
+        ]
+        if missing:
+            raise StagingQuotaError(
+                "retry input expired or unavailable: " + ", ".join(missing)
+            )
+        retry_dir = self.root / _safe_dir(retry_job_id)
+        retry_dir.mkdir(parents=True, exist_ok=False)
+        cloned: list[StagedInput] = []
+        try:
+            for ordinal, (source_id, retry_id) in enumerate(source_to_retry_item_ids):
+                original = source[source_id]
+                target = retry_dir / f"{ordinal:04d}-{uuid.uuid4().hex[:8]}"
+                shutil.copy2(original.path, target)
+                cloned.append(
+                    StagedInput(
+                        item_id=retry_id,
+                        display_name=original.display_name,
+                        path=target,
+                        size_bytes=original.size_bytes,
+                        content_type=original.content_type,
                     )
-            except Exception:
-                _safe_rmtree(retry_dir)
-                raise
+                )
+        except Exception:
+            _safe_rmtree(retry_dir)
+            raise
+        with self._lock:
             self._staged_by_job[retry_job_id] = {
                 entry.item_id: entry for entry in cloned
             }
-            return cloned
+        return cloned
 
     def has_staged_item(self, job_id: str, item_id: str) -> bool:
         with self._lock:
             entry = self._staged_by_job.get(job_id, {}).get(item_id)
-            return bool(entry is not None and entry.path.exists())
+        return entry is not None and entry.path.exists()
 
     def job_dir(self, job_id: str) -> Path | None:
         """返回 job 私有目录（未 stage/已释放时 None）。
@@ -393,9 +389,10 @@ class InputStager:
     # ------------------------------------------------------------------
 
     def release(self, job_id: str) -> None:
+        """Remove an exclusively owned job directory, then forget its inputs."""
+        # Other jobs can use the index while Windows retries deletion.
+        _safe_rmtree(self.root / _safe_dir(job_id))
         with self._lock:
-            job_dir = self.root / _safe_dir(job_id)
-            _safe_rmtree(job_dir)
             self._staged_by_job.pop(job_id, None)
 
     def release_all(self) -> int:
