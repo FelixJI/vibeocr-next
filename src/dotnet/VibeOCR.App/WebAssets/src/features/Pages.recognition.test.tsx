@@ -299,6 +299,33 @@ describe("recognition page result actions", () => {
     });
   });
 
+  it("omits textMode for raw export and sends it for a selected layout", async () => {
+    const { viewState, actions, run } = setup(false);
+    render(<RecognitionPage viewState={viewState} actions={actions} />);
+    await screen.findByText(/共 2 行/);
+
+    async function exportMarkdown() {
+      fireEvent.click(screen.getByRole("button", { name: "导出" }));
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: "Markdown" }),
+      );
+      return run.mock.lastCall?.[0];
+    }
+
+    expect(await exportMarkdown()).toStrictEqual({
+      type: "recognition.export",
+      format: "markdown",
+    });
+    fireEvent.change(screen.getByRole("combobox", { name: "排版模式" }), {
+      target: { value: "merged" },
+    });
+    expect(await exportMarkdown()).toStrictEqual({
+      type: "recognition.export",
+      format: "markdown",
+      textMode: "merged",
+    });
+  });
+
   it("does not hijack Ctrl+C when the user has a text selection", async () => {
     const { viewState, actions } = setup(true);
     render(<RecognitionPage viewState={viewState} actions={actions} />);

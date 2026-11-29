@@ -69,6 +69,8 @@ import { recognitionEngines } from "./TaskEngineValues";
 
 import { TaskEngineSelector } from "./TaskEngineSelection";
 
+type PdfDemandAction = Extract<AppAction, { type: "pdf.setDemand" }>;
+
 interface PdfPageState {
   readonly recognitionRevision?: number;
   readonly correctedAfterRecognition?: boolean;
@@ -501,7 +503,12 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
       demandPreviewEdgeRef.current?.identity === demandIdentityRef.current
         ? Math.max(1, Math.ceil(demandPreviewEdgeRef.current.maxEdge))
         : undefined;
-    const payload = { page, visiblePages, thumbnailSize, previewMaxEdge };
+    const payload = {
+      page,
+      visiblePages,
+      thumbnailSize,
+      previewMaxEdge,
+    } satisfies Omit<PdfDemandAction, "type">;
     return {
       ...payload,
       signature: JSON.stringify([
@@ -533,10 +540,16 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
         page: current.page,
         visiblePages: [...current.visiblePages],
         ...(current.thumbnailSize !== undefined
-          ? { thumbnailSize: current.thumbnailSize }
+          ? ({ thumbnailSize: current.thumbnailSize } satisfies Pick<
+              PdfDemandAction,
+              "thumbnailSize"
+            >)
           : {}),
         ...(current.previewMaxEdge !== undefined
-          ? { previewMaxEdge: current.previewMaxEdge }
+          ? ({ previewMaxEdge: current.previewMaxEdge } satisfies Pick<
+              PdfDemandAction,
+              "previewMaxEdge"
+            >)
           : {}),
       })
       .catch(() => false)

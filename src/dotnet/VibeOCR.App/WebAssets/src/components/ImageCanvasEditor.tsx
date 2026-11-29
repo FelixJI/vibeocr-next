@@ -5631,18 +5631,20 @@ export function ImageCanvasEditor({
       // 基准并自行生成白色遮罩 OCR 输入；普通基准绝不采用遮罩像素。
       const exported = await exportFinalImageIfUnchanged(false, true);
       if (!exported?.sessionId) return;
-      const started = await actions.run({
+      const command = {
         type: imageCommands.recognizeScreenshotImage,
-        ...(modeId !== undefined
-          ? { modeId }
-          : intent !== undefined
-            ? { intent }
-            : {}),
         resourceUri: exported.resourceUri,
         sessionId: exported.sessionId,
         revision: exported.revision,
         excludeBoxes: boxes,
-      });
+      } satisfies AppAction;
+      const started = await actions.run(
+        modeId !== undefined
+          ? { ...command, modeId }
+          : intent !== undefined
+            ? { ...command, intent }
+            : command,
+      );
       if (started) {
         // 宿主完成显式识别交接（scene 会话转移/主窗口导航）；结果由
         // 识别承载面展示，本编辑器不再常驻第二幅结果画面。

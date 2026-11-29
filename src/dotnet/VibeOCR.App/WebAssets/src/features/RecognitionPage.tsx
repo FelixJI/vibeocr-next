@@ -44,7 +44,7 @@ import {
 
 import { EmptyStage, Workspace } from "../components/Workspace";
 
-import type { AppActions } from "../app/types";
+import type { AppAction, AppActions } from "../app/types";
 
 import type { FeatureProps } from "./FeatureValues";
 
@@ -579,16 +579,17 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                         ).map(([format, label]) => (
                           <MenuItem
                             key={format}
-                            onClick={() =>
-                              void actions.run({
+                            onClick={() => {
+                              const command = {
                                 type: "recognition.export",
                                 format,
-                                ...(linesInfo?.hasLines &&
-                                effectiveMode !== "raw"
-                                  ? { textMode: effectiveMode }
-                                  : {}),
-                              })
-                            }
+                              } satisfies AppAction;
+                              void actions.run(
+                                linesInfo?.hasLines && effectiveMode !== "raw"
+                                  ? { ...command, textMode: effectiveMode }
+                                  : command,
+                              );
+                            }}
                           >
                             {label}
                           </MenuItem>

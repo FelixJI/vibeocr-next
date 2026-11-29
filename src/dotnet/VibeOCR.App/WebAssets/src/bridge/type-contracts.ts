@@ -85,3 +85,37 @@ export function checkPdfDocumentBinding(
   // @ts-expect-error opening a document has no existing document binding
   run({ type: "pdf.open", documentId: "active", documentRevision: 8 });
 }
+
+export function checkConditionalArguments(
+  run: (action: AppAction) => void,
+  include: boolean,
+): void {
+  const exportCommand = {
+    type: "recognition.export",
+    format: "docx",
+  } satisfies AppAction;
+  run(include ? { ...exportCommand, textMode: "smart" } : exportCommand);
+  run(
+    include
+      ? // @ts-expect-error a conditional export variant must use textMode
+        { ...exportCommand, texMode: "smart" }
+      : exportCommand,
+  );
+
+  type PdfDemandAction = Extract<AppAction, { type: "pdf.setDemand" }>;
+  run({
+    type: "pdf.setDemand",
+    page: 0,
+    visiblePages: [],
+    ...(include
+      ? ({ thumbnailSize: 120 } satisfies Pick<
+          PdfDemandAction,
+          "thumbnailSize"
+        >)
+      : {}),
+    ...(include
+      ? // @ts-expect-error a spread fragment must use the declared dimension name
+        ({ thumbailSize: 120 } satisfies Pick<PdfDemandAction, "thumbnailSize">)
+      : {}),
+  });
+}

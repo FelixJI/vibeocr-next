@@ -109,10 +109,11 @@ export function PaddleOptionsEditor({
                 value === "small" ||
                 value === "medium"
               ) {
-                void actions.run({
-                  type: `${scope}.setTaskModelPreset`,
-                  ...(value === "" ? {} : { preset: value }),
-                });
+                void actions.run(
+                  value === ""
+                    ? { type: `${scope}.setTaskModelPreset` }
+                    : { type: `${scope}.setTaskModelPreset`, preset: value },
+                );
               }
             }}
           >
