@@ -12,6 +12,7 @@ public sealed class WorkbenchApplication : IWorkbenchApplication
     new(StringComparer.Ordinal);
   private readonly HashSet<WorkbenchStateMailbox> _subscriptions = [];
   private readonly IWorkbenchCommandHandler? _commandHandler;
+  private readonly WorkbenchImageConversionOwner? _imageConversion;
   private WorkbenchRoute _route;
   private long _revision;
   private bool _disposed;
@@ -26,6 +27,8 @@ public sealed class WorkbenchApplication : IWorkbenchApplication
     _capabilities = capabilities.ToHashSet(StringComparer.Ordinal);
     _route = initialRoute;
     _commandHandler = commandHandler;
+    _imageConversion = (commandHandler as DesktopWorkbenchCommandHandler)?.ImageConversion;
+    _imageConversion?.SetRouteActive(initialRoute == WorkbenchRoute.ImageConversion);
     _snapshots["shell"] = ShellState(0);
     if (commandHandler is IWorkbenchStateSource stateSource)
     {
@@ -86,6 +89,15 @@ public sealed class WorkbenchApplication : IWorkbenchApplication
       ObjectDisposedException.ThrowIf(_disposed, this);
       if (envelope.Command is NavigateWorkbenchCommand navigate)
       {
+        if (_imageConversion is { } conversion && _route != navigate.Route)
+        {
+          if (navigate.Route == WorkbenchRoute.ImageConversion) conversion.SetRouteActive(true);
+          else if (_route == WorkbenchRoute.ImageConversion)
+          {
+            conversion.SetRouteActive(false);
+            OnHandlerStateChanged(conversion.CurrentState());
+          }
+        }
         _route = navigate.Route;
         _revision++;
         WorkbenchStateEnvelope state = ShellState(_revision);
@@ -114,14 +126,26 @@ public sealed class WorkbenchApplication : IWorkbenchApplication
       }
       foreach (WorkbenchState next in outcome.States)
       {
+        // Owner 的异步结果可能在等待应用锁时退休；在发布点重读权威投影。
+        WorkbenchState projected = next is ImageConversionWorkbenchState && _imageConversion is { } conversion
+          ? conversion.CurrentState() : next;
         _revision++;
         RecordAndPublish(new WorkbenchStateEnvelope(
           _revision,
-          next.Scope,
+          projected.Scope,
           WorkbenchStateChange.Replace,
-          next));
+          projected));
       }
       return new WorkbenchCommandReceipt(envelope.Id, _revision, null);
+    }
+  }
+
+  internal void RetireImageConversionDocument()
+  {
+    lock (_gate)
+    {
+      if (!_disposed && _imageConversion?.RetireDocument() is { } state)
+        OnHandlerStateChanged(state);
     }
   }
 

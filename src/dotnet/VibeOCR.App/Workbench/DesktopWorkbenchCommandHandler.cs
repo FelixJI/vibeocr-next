@@ -263,6 +263,12 @@ public sealed class DesktopWorkbenchCommandHandler :
     {
       throw;
     }
+    catch (WorkbenchImageConversionOwner.RetiredException)
+    {
+      return new WorkbenchCommandOutcome([], new WorkbenchProblem(
+        "image_conversion_retired", WorkbenchProblemCategory.Unavailable,
+        true, "workbench.error.desktopCommandFailed"));
+    }
     catch (RecognitionModeUnavailableException error)
     {
       AppLog.Warn($"Recognition mode override refused: {error.Message}");
@@ -447,7 +453,7 @@ public sealed class DesktopWorkbenchCommandHandler :
           "workbench.error.clipboardBusy"));
     }
     catch (Exception error) when (
-      command is (AddDroppedImageConversionFilesCommand or SavePresetImageCommand or PrepareImageConversionCommand or ExportConvertedImageCommand or PickImageOutputDirectoryCommand or SetEditorPreferencesCommand) &&
+      command is (AddDroppedImageConversionFilesCommand or StartImageConversionCommand or SavePresetImageCommand or PrepareImageConversionCommand or ExportConvertedImageCommand or PickImageOutputDirectoryCommand or SetEditorPreferencesCommand) &&
       error is (InvalidDataException or global::System.Text.Json.JsonException or global::System.Runtime.InteropServices.COMException))
     {
       return new WorkbenchCommandOutcome([], new WorkbenchProblem(
@@ -487,8 +493,9 @@ public sealed class DesktopWorkbenchCommandHandler :
   {
     if (!operations.BeginDispose()) return;
     Image.Stop(); Batch.Stop(); Pdf.Stop(); QrCode.Stop(); Settings.Stop(); System.Stop();
+    ImageConversion.SetRouteActive(false);
     await operations.DrainAsync().ConfigureAwait(false);
-    ImageConversion.Release(); Pdf.Release(); Resources.Release(); Batch.Release(); operations.Release();
+    Pdf.Release(); Resources.Release(); Batch.Release(); operations.Release();
   }
 
   private string? GetRecognitionTaskEngine() => Image.TaskEngine;

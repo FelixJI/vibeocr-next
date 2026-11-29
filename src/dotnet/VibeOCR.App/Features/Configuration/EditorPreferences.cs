@@ -97,7 +97,8 @@ internal static partial class EditorPreferencesStore
     return name + (preset.Format == "image/jpeg" ? ".jpg" : ".png");
   }
 
-  internal static async Task<string> WriteNewAsync(string source, string directory, string fileName, CancellationToken cancellationToken)
+  internal static async Task<string> WriteNewAsync(string source, string directory, string fileName, CancellationToken cancellationToken,
+    Action<string, string>? commit = null)
   {
     if (!Directory.Exists(directory)) throw new DirectoryNotFoundException("输出目录失效，请重新选择。");
     string temporary = Path.Combine(directory, $".vibeocr-{Guid.NewGuid():N}.tmp");
@@ -113,7 +114,12 @@ internal static partial class EditorPreferencesStore
       {
         cancellationToken.ThrowIfCancellationRequested();
         string candidate = Path.Combine(directory, index == 0 ? fileName : $"{Path.GetFileNameWithoutExtension(fileName)}_{index}{Path.GetExtension(fileName)}");
-        try { File.Move(temporary, candidate, overwrite: false); return candidate; }
+        try
+        {
+          if (commit is null) File.Move(temporary, candidate, overwrite: false);
+          else commit(temporary, candidate);
+          return candidate;
+        }
         catch (IOException) when (File.Exists(candidate) || Directory.Exists(candidate)) { }
       }
       throw new IOException("同名文件过多，未覆盖任何已有文件。");

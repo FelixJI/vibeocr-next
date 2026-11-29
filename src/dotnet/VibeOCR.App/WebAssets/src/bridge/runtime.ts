@@ -510,6 +510,8 @@ export class WorkbenchWebRuntime {
       const receipt = await this.bridge.execute(command);
       if (generation !== this.startGeneration) return "unconfirmed";
       if (!receipt.ok) {
+        if (receipt.problem?.code === "image_conversion_retired")
+          return "rejected";
         const messageKey = receipt.problem?.messageKey;
         this.reportCommandProblem(
           typeof messageKey === "string"

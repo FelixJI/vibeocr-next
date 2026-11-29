@@ -912,6 +912,8 @@ public sealed class WebWorkbenchHost : IAsyncDisposable
   internal void ResetWebDocument()
   {
     if (disposed) return;
+    if (applicationOwner && fixedRoute is null && application is WorkbenchApplication workbench)
+      workbench.RetireImageConversionDocument();
     importDocumentCancellation.Cancel();
     importDocumentCancellation.Dispose();
     importDocumentCancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);

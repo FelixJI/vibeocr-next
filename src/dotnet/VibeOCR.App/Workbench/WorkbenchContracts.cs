@@ -671,12 +671,16 @@ public sealed record ImageConversionItem(Guid Id, string Name);
 public sealed record ImageConversionWorkbenchState(int ItemCount, IReadOnlyList<ImageConversionItem> Items, int WindowStart = 0) : WorkbenchState
 {
   public override string Scope => "imageConversion";
+  public Guid? BatchId { get; init; }
+  public Guid? PrepareRequestId { get; init; }
   public WorkbenchResourceReference? ExportImage { get; init; }
   public Guid? ExportImageId { get; init; }
   public string? ExportImageError { get; init; }
 }
-public sealed record PrepareImageConversionCommand(int Index) : WorkbenchCommand;
-public sealed record ExportConvertedImageCommand(Guid ItemId, string ResourceUri, string PresetId, ImageOutputBinding? PresetBinding = null) : WorkbenchCommand;
+public sealed record StartImageConversionCommand(Guid BatchId, int ItemCount) : WorkbenchCommand;
+public sealed record CancelImageConversionCommand(Guid BatchId) : WorkbenchCommand;
+public sealed record PrepareImageConversionCommand(Guid BatchId, Guid RequestId, int Index) : WorkbenchCommand;
+public sealed record ExportConvertedImageCommand(Guid BatchId, Guid RequestId, Guid ItemId, string ResourceUri, string PresetId, ImageOutputBinding? PresetBinding = null) : WorkbenchCommand;
 
 public sealed record SetFloatingToolbarEnabledCommand(bool Enabled) : WorkbenchCommand;
 
