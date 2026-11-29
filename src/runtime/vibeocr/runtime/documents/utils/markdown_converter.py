@@ -91,6 +91,55 @@ HTML_STYLE = """
 """
 
 
+_DEFAULT_MARKDOWN_EXTENSIONS = ("tables", "fenced_code", "nl2br", "sane_lists")
+
+
+def relocate_markdown_images(text: str, directory: str, names: set[str]) -> str:
+    """仅在实际图片目标的源码位置插入目录，保留原有 Markdown 排版和转义。"""
+    import re
+    from urllib.parse import unquote
+
+    from markdown import Markdown
+    from markdown.treeprocessors import Treeprocessor
+
+    # Python-Markdown 不提供源码范围。给内联目标和引用定义的位置临时加标记，
+    # 由同一解析器判别哪些标记实际成为 img.src，再对原文做零长度插入。
+    offsets: dict[str, int] = {}
+    image_offsets: set[int] = set()
+
+    def mark(match: re.Match[str]) -> str:
+        marker = f"{directory}-{match.end()}"
+        offsets[marker] = match.end()
+        return match.group() + marker + "/"
+
+    marked = re.sub(r"\](?:\(\s*|:[ \t]*(?:\r?\n[ \t]*)?)<?", mark, text)
+    if not offsets:
+        return text
+
+    class CollectImageTargets(Treeprocessor):
+        def run(self, root):
+            for image in root.iter("img"):
+                marker, _, target = image.get("src", "").partition("/")
+                path = unquote(target.split("#", 1)[0].split("?", 1)[0]).removeprefix(
+                    "./"
+                )
+                if marker in offsets and path in names:
+                    image_offsets.add(offsets[marker])
+
+    parser = Markdown(extensions=list(_DEFAULT_MARKDOWN_EXTENSIONS))
+    parser.treeprocessors.register(
+        CollectImageTargets(parser), "export_image_targets", -1
+    )
+    parser.convert(marked)
+    result: list[str] = []
+    start = 0
+    for offset in sorted(image_offsets):
+        result.extend((text[start:offset], directory + "/"))
+        start = offset
+    result.append(text[start:])
+    return "".join(result)
+
+
 def markdown_to_html(
     markdown_text: str,
     *,
@@ -110,11 +159,8 @@ def markdown_to_html(
     if not markdown_text:
         return ""
 
-    # markdown 仅由 OCR/MinerU 子进程实际调用，主进程只用本模块的 HTML_STYLE
-    # 字符串常量。此处延迟 import，使主进程（PyInstaller 冻结 exe，已排除
-    # markdown）加载 markdown_converter 时不触发 ImportError。
+    # 普通文本/Office 导出也使用 HTML_STYLE，仅在实际解析 Markdown 时加载依赖。
     import markdown
-    from markdown.extensions.tables import TableExtension
 
     # 预处理：将 LaTeX 公式转换为 HTML span 标签
     processed_text = _process_latex_formulas(markdown_text)
@@ -125,12 +171,7 @@ def markdown_to_html(
 
     # 默认扩展：支持表格等
     if extensions is None:
-        extensions = [
-            TableExtension(),
-            "fenced_code",
-            "nl2br",  # 换行转 <br>
-            "sane_lists",  # 更严格的列表处理
-        ]
+        extensions = list(_DEFAULT_MARKDOWN_EXTENSIONS)
 
     try:
         # 转换 Markdown 为 HTML
