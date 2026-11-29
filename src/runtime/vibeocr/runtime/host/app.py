@@ -779,56 +779,86 @@ def create_app(
     # Export (plan §4.1 — bounded export capability)
     # ------------------------------------------------------------------
 
-    @app.post("/v2/export", response_model=wire.ExportResponse)
-    async def export_ocr(request: Request) -> JsonResult:
-        try:
-            body = _strict_wire_payload(
-                await request.json(),
-                wire.ExportRequest,
-            )
-        except (ValueError, TypeError):
-            return _error_response(ErrorCode.VALIDATION_ERROR, instance_id)
+    export_slots = asyncio.Semaphore(2)
+
+    def run_export(data: bytes, cancelled: Callable[[], bool]) -> JsonResult:
         from vibeocr.runtime.documents.export import (
             parse_export_request,
             resolve_export_images,
             write_export,
         )
+        from vibeocr.runtime.documents.export_service import (
+            ExportCancelled,
+            ExportImageReport,
+            ExportService,
+            ExportTargetExists,
+        )
 
         try:
-            req = parse_export_request(body)
-        except Exception:
+            req = parse_export_request(
+                _strict_wire_payload(json.loads(data), wire.ExportRequest)
+            )
+        except (KeyError, ValueError, TypeError, RecursionError):
             return _error_response(
                 ErrorCode.VALIDATION_ERROR,
                 instance_id,
                 detail={"reason": "invalid export request"},
             )
-        # 图像资产引用在 Runtime 本地解析（零字节回传）；未解析数必须上报，
-        # 不得用占位图声称完整成功。
-        images, images_missing = resolve_export_images(
-            req.raw_blocks, module.resolve_result_asset
-        )
-        if req.format.lower() in {"txt", "xlsx"}:
-            images_missing += len(images)
         try:
-            bytes_written = write_export(req, images=images)
-            if bytes_written is None:
-                return _error_response(
-                    ErrorCode.INTERNAL_ERROR,
-                    instance_id,
-                    detail={"reason": "export failed"},
-                )
-        except Exception as exc:
-            return _error_response(
-                ErrorCode.INTERNAL_ERROR, instance_id, detail={"error": str(exc)}
+            ExportService.check_target(req.output_path, req.format, req.overwrite)
+            images, images_missing = resolve_export_images(
+                req.raw_blocks, module.resolve_result_asset
             )
+            if req.format in {"txt", "xlsx"}:
+                images_missing += len(images)
+            image_report = ExportImageReport(images_missing)
+            bytes_written = write_export(
+                req, images=images, cancelled=cancelled, image_report=image_report
+            )
+        except ExportTargetExists:
+            return _error_response(
+                ErrorCode.VALIDATION_ERROR,
+                instance_id,
+                detail={"reason": "target_exists", "reason_code": "target_exists"},
+            )
+        except ExportCancelled:
+            return _error_response(ErrorCode.CANCELLED, instance_id)
+        except Exception as exc:
+            # 序列化库的异常文本可能携带 OCR 原文，仅报告异常类型和系统错误号。
+            detail: dict[str, str | int] = {
+                "reason": "export_failed",
+                "error_type": type(exc).__name__,
+            }
+            if isinstance(exc, OSError) and exc.errno is not None:
+                detail["errno"] = exc.errno
+            return _error_response(ErrorCode.INTERNAL_ERROR, instance_id, detail=detail)
         return {
             "schema_version": SCHEMA_VERSION,
             "instance_id": instance_id,
             "output_path": str(req.output_path),
             "bytes_written": bytes_written,
-            "incomplete": images_missing > 0,
-            "images_missing": images_missing,
+            "incomplete": image_report.missing > 0,
+            "images_missing": image_report.missing,
         }
+
+    @app.post("/v2/export", response_model=wire.ExportResponse)
+    async def export_ocr(request: Request) -> JsonResult:
+        await export_slots.acquire()
+        worker = None
+        try:
+            data = await request.body()
+            async with _request_cancellation(request) as cancelled:
+                worker = asyncio.get_running_loop().run_in_executor(
+                    None, run_export, data, cancelled
+                )
+                # HTTP 等待取消时写盘线程仍可能持有文件；只在线程实际退出时归还配额。
+                worker.add_done_callback(lambda _: export_slots.release())
+                return await asyncio.shield(worker)
+        except (ClientDisconnect, ValueError):
+            return _error_response(ErrorCode.CANCELLED, instance_id)
+        finally:
+            if worker is None:
+                export_slots.release()
 
     # ------------------------------------------------------------------
     # PDF session operations (plan §6 — bounded proxy to PDF child)

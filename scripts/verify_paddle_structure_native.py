@@ -40,7 +40,9 @@ def _check_exports(result, destination):
         if b.get("type") == "table"
     ]
     for fmt in ("html", "xlsx", "docx"):
-        assert ExportService.export(result, destination.with_suffix("." + fmt), fmt)
+        assert ExportService.export(
+            result, destination.with_suffix("." + fmt), fmt, overwrite=True
+        )
     workbook = load_workbook(destination.with_suffix(".xlsx"))
     doc = Document(destination.with_suffix(".docx"))
     assert len(doc.tables) == len(tables)

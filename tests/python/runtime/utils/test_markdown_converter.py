@@ -8,6 +8,7 @@ from vibeocr.runtime.documents.utils.markdown_converter import (
     _process_latex_formulas,
     extract_plain_text,
     markdown_to_html,
+    relocate_markdown_images,
 )
 
 
@@ -17,6 +18,19 @@ def test_html_style_preserves_chinese_and_nested_list_indentation() -> None:
     assert "text-indent" in HTML_STYLE
     assert "li p" in HTML_STYLE
     assert "margin-left" in HTML_STYLE
+
+
+def test_relocate_only_known_relative_markdown_assets() -> None:
+    source = (
+        "![local](./images/fig%31.png?q=1#detail) "
+        "![external](https://example.org/images/fig1.png) "
+        "![missing](missing.png) [plain](images/fig1.png)"
+    )
+    expected = source.replace("(./images/", "(export-images/./images/")
+    assert (
+        relocate_markdown_images(source, "export-images", {"images/fig1.png"})
+        == expected
+    )
 
 
 class TestProcessLatexFormulas:

@@ -974,13 +974,13 @@ async def test_export_rejects_invalid_request_shape(
 async def test_export_returns_internal_error_when_service_fails(
     pdf_app, supervisor_token: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Force ExportService.export to raise → INTERNAL_ERROR path (line 367-368)."""
+    """Preparation exceptions remain diagnosable without returning sensitive text."""
     from vibeocr.runtime.documents import export_service
 
     def boom(*a, **k):  # type: ignore[no-untyped-def]
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(export_service.ExportService, "export", boom)
+    monkeypatch.setattr(export_service.ExportService, "publish", boom)
     target = tmp_path / "out.md"
     async with _http(supervisor_token, pdf_app) as http:
         resp = await http.post(
@@ -998,10 +998,12 @@ async def test_export_returns_internal_error_when_service_fails(
 async def test_export_returns_internal_error_when_export_returns_false(
     pdf_app, supervisor_token: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """ExportService.export returning False → INTERNAL_ERROR (lines 362-365)."""
+    """A format writer declining the output must prevent publication."""
     from vibeocr.runtime.documents import export_service
 
-    monkeypatch.setattr(export_service.ExportService, "export", lambda *a, **k: False)
+    monkeypatch.setattr(
+        export_service.ExportService, "_export_txt", lambda *a, **k: False
+    )
     target = tmp_path / "out.md"
     async with _http(supervisor_token, pdf_app) as http:
         resp = await http.post(
@@ -1009,10 +1011,11 @@ async def test_export_returns_internal_error_when_export_returns_false(
             json={
                 "raw_text": "x",
                 "output_path": str(target),
-                "format": "markdown",
+                "format": "txt",
             },
         )
     assert resp.status_code == 500
+    assert not target.exists()
 
 
 # ---------------------------------------------------------------------------
