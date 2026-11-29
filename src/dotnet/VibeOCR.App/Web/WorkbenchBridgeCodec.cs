@@ -180,7 +180,7 @@ public static class WorkbenchBridgeCodec
       .Where(state => state.Scope != "shell")
       .ToDictionary(
         state => state.Scope,
-        state => state.State is ThemeWorkbenchState theme ? SerializeWorkbenchState(theme) : (object?)state.State,
+        state => SerializeWorkbenchState(state.State),
         StringComparer.Ordinal);
     string json = JsonSerializer.Serialize(new
     {
@@ -792,10 +792,8 @@ public static class WorkbenchBridgeCodec
       {
         // textMode 可选：lines 结果按选定排版模式重建导出文本（宿主权威）。
         bool withTextMode = arguments.TryGetProperty("textMode", out _);
-        EnsureObjectWithFields(
-          arguments,
-          withTextMode ? ExportArgumentFields : FormatArgumentFields,
-          "command arguments");
+        string exportFormat = ParseFormat(arguments, ["text", "markdown", "html", "docx", "xlsx"],
+          withTextMode ? ExportArgumentFields : FormatArgumentFields);
         string? textMode = null;
         if (withTextMode)
         {
@@ -805,7 +803,7 @@ public static class WorkbenchBridgeCodec
               "Workbench recognition export text mode is invalid.");
         }
         return new ExportRecognitionResultCommand(
-          ParseFormat(arguments, ["text", "markdown", "html", "docx", "xlsx"]),
+          exportFormat,
           textMode);
       }
       case ("recognition", "copyAnnotatedImage"):
@@ -1638,9 +1636,10 @@ public static class WorkbenchBridgeCodec
 
   private static string ParseFormat(
     JsonElement arguments,
-    string[] allowed)
+    string[] allowed,
+    HashSet<string>? fields = null)
   {
-    EnsureObjectWithFields(arguments, FormatArgumentFields, "command arguments");
+    EnsureObjectWithFields(arguments, fields ?? FormatArgumentFields, "command arguments");
     string? format = arguments.GetProperty("format").GetString();
     if (format is null || !allowed.Contains(format))
     {
@@ -1693,8 +1692,7 @@ public static class WorkbenchBridgeCodec
     }).ToArray(),
   };
 
-  /// <summary>#233 pending 工程打开投影：仅绑定与受控引用，与 bootstrap
-  /// 直接序列化 record 的线形状一致（camelCase 同策略）。</summary>
+  /// <summary>工程打开时仅向工作台投影绑定与受控引用。</summary>
   private static object SerializeProjectOpenState(WorkbenchProjectOpenState projectOpen) => new
   {
     projectOpen.PendingId,
@@ -1705,6 +1703,22 @@ public static class WorkbenchBridgeCodec
     source = projectOpen.Source,
     assets = projectOpen.Assets ?? [],
     patches = projectOpen.Patches ?? [],
+  };
+
+  private static object? SerializeTextLayerState(RecognitionTextLayerState? layer) => layer is null ? null : new
+  {
+    layer.Status,
+    layer.Reason,
+    binding = layer.Binding is null ? null : new
+    {
+      layer.Binding.SessionId,
+      layer.Binding.Revision,
+    },
+    layer.ModeId,
+    layer.ServiceInstance,
+    layer.Image,
+    lines = layer.Lines ?? [],
+    layer.StatusMessage,
   };
 
   private static object? SerializeWorkbenchState(WorkbenchState? state) => state switch
@@ -1724,20 +1738,7 @@ public static class WorkbenchBridgeCodec
         sceneEditing = imageEdit.ScreenshotSession.SceneEditing,
         excludeBoxes = imageEdit.ScreenshotSession.ExcludeBoxes ?? [],
       },
-      textLayer = imageEdit.TextLayer is null ? null : new
-      {
-        status = imageEdit.TextLayer.Status,
-        reason = imageEdit.TextLayer.Reason,
-        binding = imageEdit.TextLayer.Binding is null ? null : new
-        {
-          sessionId = imageEdit.TextLayer.Binding.SessionId,
-          revision = imageEdit.TextLayer.Binding.Revision,
-        },
-        modeId = imageEdit.TextLayer.ModeId,
-        serviceInstance = imageEdit.TextLayer.ServiceInstance,
-        image = imageEdit.TextLayer.Image,
-        lines = imageEdit.TextLayer.Lines ?? [],
-      },
+      textLayer = SerializeTextLayerState(imageEdit.TextLayer),
       import = imageEdit.Import is null ? null : SerializeImportState(imageEdit.Import),
       importError = imageEdit.ImportError,
       projectOpen = imageEdit.ProjectOpen is null ? null : SerializeProjectOpenState(imageEdit.ProjectOpen),
@@ -1781,6 +1782,7 @@ public static class WorkbenchBridgeCodec
     {
       recognition.IsBusy,
       recognition.StatusCode,
+      recognition.StatusMessage,
       recognitionModes = recognition.RecognitionModes ?? [],
       recognition.Input,
       recognition.Result,
@@ -1794,20 +1796,7 @@ public static class WorkbenchBridgeCodec
         sceneEditing = recognition.ScreenshotSession.SceneEditing,
         excludeBoxes = recognition.ScreenshotSession.ExcludeBoxes ?? [],
       },
-      textLayer = recognition.TextLayer is null ? null : new
-      {
-        status = recognition.TextLayer.Status,
-        reason = recognition.TextLayer.Reason,
-        binding = recognition.TextLayer.Binding is null ? null : new
-        {
-          sessionId = recognition.TextLayer.Binding.SessionId,
-          revision = recognition.TextLayer.Binding.Revision,
-        },
-        modeId = recognition.TextLayer.ModeId,
-        serviceInstance = recognition.TextLayer.ServiceInstance,
-        image = recognition.TextLayer.Image,
-        lines = recognition.TextLayer.Lines ?? [],
-      },
+      textLayer = SerializeTextLayerState(recognition.TextLayer),
       structuredResult = recognition.StructuredResult,
       resultImage = recognition.ResultImage,
       import = recognition.Import is null ? null : SerializeImportState(recognition.Import),
@@ -1963,6 +1952,7 @@ public static class WorkbenchBridgeCodec
       diagnostics.IsReady,
       diagnostics.Milestones,
       diagnostics.DeviceEvidence,
+      workers = diagnostics.Workers ?? [],
     },
     ThemeWorkbenchState theme => theme.EditorPreferences is null
       ? (object)new { theme = theme.Theme.ToString().ToLowerInvariant() }

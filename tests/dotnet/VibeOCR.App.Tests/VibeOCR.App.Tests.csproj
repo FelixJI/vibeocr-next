@@ -27,5 +27,9 @@
       Include="../../../src/dotnet/VibeOCR.App/WebAssets/src/components/project/fixtures/host-plain-composition.json"
       Link="fixtures/host-plain-composition.json"
       CopyToOutputDirectory="PreserveNewest" />
+    <None
+      Include="../../../src/dotnet/VibeOCR.App/WebAssets/src/bridge/fixtures/host-workbench-state.json"
+      Link="fixtures/host-workbench-state.json"
+      CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

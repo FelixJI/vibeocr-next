@@ -1,6 +1,7 @@
 import { Button, Select } from "@fluentui/react-components";
 import { useState } from "react";
-import type { AppActions } from "../app/types";
+import type { PaddleOptions, TaskScope } from "../app/actions";
+import type { TaskControls } from "../app/types";
 
 // #270：独立公式识别与 PaddleOCR-VL 模式已退役；本编辑器只保留仍可
 // 选择模式的公开选项（历史记录中的退役字段由宿主 PaddleModeOptions
@@ -15,10 +16,6 @@ const BOOLEAN_OPTIONS = {
 } as const;
 
 type BooleanOption = keyof typeof BOOLEAN_OPTIONS;
-type Options = Partial<Record<BooleanOption, boolean>> & {
-  model_preset?: string;
-  device?: string;
-};
 
 // 模型档位的唯一标签映射：任务级选择、跟随默认括号与保存回显共用，
 // 不再向用户暴露裸英文枚举。
@@ -33,10 +30,10 @@ function modelPresetLabel(preset: string | null | undefined): string {
   return MODEL_PRESET_LABELS[preset] ?? preset;
 }
 
-function readOptions(value: unknown): Options {
+function readOptions(value: unknown): PaddleOptions {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const source = value as Record<string, unknown>;
-  const result: Options = {};
+  const result: PaddleOptions = {};
   for (const key of Object.keys(BOOLEAN_OPTIONS) as BooleanOption[]) {
     if (typeof source[key] === "boolean") result[key] = source[key];
   }
@@ -46,9 +43,9 @@ function readOptions(value: unknown): Options {
   return result;
 }
 
-export function PaddleOptionsEditor({
+export function PaddleOptionsEditor<Scope extends TaskScope>({
   modeId,
-  scope = "recognition",
+  scope,
   supportedOptions,
   values,
   // 任务级档位：null/undefined 表示“跟随默认”；选择立即经
@@ -61,7 +58,7 @@ export function PaddleOptionsEditor({
   actions,
 }: {
   readonly modeId: string;
-  readonly scope?: "recognition" | "batch" | "pdf";
+  readonly scope: Scope;
   readonly supportedOptions: readonly string[];
   readonly values: unknown;
   readonly taskModelPreset?: string | null;
@@ -69,7 +66,7 @@ export function PaddleOptionsEditor({
   readonly enabled?: boolean;
   readonly reasonCode?: string | null;
   readonly lifecycleNote?: string | null;
-  readonly actions: AppActions;
+  readonly actions: TaskControls<NoInfer<Scope>>;
 }) {
   const [options, setOptions] = useState(() => readOptions(values));
   const [dirty, setDirty] = useState(false);
@@ -105,12 +102,20 @@ export function PaddleOptionsEditor({
             id={`${modeId}-model-preset`}
             value={taskModelPreset ?? ""}
             disabled={!enabled}
-            onChange={(_, data) =>
-              actions.run({
-                type: `${scope}.setTaskModelPreset`,
-                ...(data.value === "" ? {} : { preset: String(data.value) }),
-              })
-            }
+            onChange={(_, { value }) => {
+              if (
+                value === "" ||
+                value === "tiny" ||
+                value === "small" ||
+                value === "medium"
+              ) {
+                void actions.run(
+                  value === ""
+                    ? { type: `${scope}.setTaskModelPreset` }
+                    : { type: `${scope}.setTaskModelPreset`, preset: value },
+                );
+              }
+            }}
           >
             <option value="">
               {`跟随默认（${modelPresetLabel(
@@ -135,7 +140,10 @@ export function PaddleOptionsEditor({
             disabled={!enabled}
             onChange={(_, data) => {
               setDirty(true);
-              setOptions((current) => ({ ...current, device: data.value }));
+              setOptions((current): PaddleOptions => ({
+                ...current,
+                device: data.value,
+              }));
             }}
           >
             <option value="auto">跟随运行环境</option>
@@ -161,7 +169,7 @@ export function PaddleOptionsEditor({
               onChange={(_, data) => {
                 setDirty(true);
                 setOptions((current) => {
-                  const next = { ...current };
+                  const next: PaddleOptions = { ...current };
                   if (data.value === "default") delete next[key];
                   else next[key] = data.value === "true";
                   return next;
@@ -178,6 +186,12 @@ export function PaddleOptionsEditor({
         <Button
           disabled={saving || !enabled}
           onClick={async () => {
+            if (
+              modeId !== "paddle_text" &&
+              modeId !== "paddle_table" &&
+              modeId !== "paddle_structure"
+            )
+              return;
             setSaving(true);
             try {
               const saved = await actions.run({

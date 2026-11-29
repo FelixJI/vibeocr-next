@@ -1,20 +1,22 @@
 import { Button, Tooltip } from "@fluentui/react-components";
 import { useId, type ReactElement, type ReactNode } from "react";
 
-import type { AppAction, AppActions } from "../app/types";
+import type { AppAction, PdfActionIntent } from "../app/actions";
 
-interface CapabilityGateProps {
+interface CapabilityGateProps<Command> {
   readonly capability: string;
   readonly capabilities: readonly string[];
-  readonly action: AppAction;
-  readonly actions: AppActions;
+  readonly action: NoInfer<Command>;
+  readonly actions: { readonly run: (command: Command) => Promise<boolean> };
   readonly appearance?: "primary" | "secondary" | "subtle" | "transparent";
   readonly icon?: ReactElement;
   readonly children: ReactNode;
   readonly disabled?: boolean;
 }
 
-export function CapabilityGate({
+export function CapabilityGate<
+  Command extends AppAction | PdfActionIntent = AppAction,
+>({
   capability,
   capabilities,
   action,
@@ -22,7 +24,7 @@ export function CapabilityGate({
   children,
   disabled,
   ...buttonProps
-}: CapabilityGateProps) {
+}: CapabilityGateProps<Command>) {
   // 原因按需展示并保留键盘访问；同一能力的多个入口使用独立描述 id。
   const noteId = useId();
   const available = capabilities.includes(capability);

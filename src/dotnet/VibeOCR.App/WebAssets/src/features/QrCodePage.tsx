@@ -13,6 +13,7 @@ import {
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import type { QrFormat, QrCaptionMode } from "../app/actions";
 import { CapabilityGate } from "../components/CapabilityGate";
 
 import { EmptyStage, Workspace } from "../components/Workspace";
@@ -54,8 +55,8 @@ function qrResults(value: unknown): readonly QrResultState[] {
 export function QrCodePage({ viewState, actions }: FeatureProps) {
   const [tab, setTab] = useState<"generate" | "decode">("generate");
   const [qrText, setQrText] = useState("");
-  const [format, setFormat] = useState("qrcode");
-  const [captionMode, setCaptionMode] = useState("off");
+  const [format, setFormat] = useState<QrFormat>("qrcode");
+  const [captionMode, setCaptionMode] = useState<QrCaptionMode>("off");
   const [captionText, setCaptionText] = useState("");
   const autoDecoded = useRef(0);
   const [composing, setComposing] = useState(false);
@@ -181,7 +182,14 @@ export function QrCodePage({ viewState, actions }: FeatureProps) {
               <Select
                 id="qr-format"
                 value={format}
-                onChange={(_, data) => setFormat(data.value)}
+                onChange={(_, { value }) => {
+                  if (
+                    value === "qrcode" ||
+                    value === "code128" ||
+                    value === "ean13"
+                  )
+                    setFormat(value);
+                }}
               >
                 <option value="qrcode">QR Code</option>
                 <option value="code128">Code 128</option>
@@ -217,7 +225,14 @@ export function QrCodePage({ viewState, actions }: FeatureProps) {
                     id="qr-caption-mode"
                     aria-label="底部文字"
                     value={captionMode}
-                    onChange={(_, data) => setCaptionMode(data.value)}
+                    onChange={(_, { value }) => {
+                      if (
+                        value === "off" ||
+                        value === "payload" ||
+                        value === "custom"
+                      )
+                        setCaptionMode(value);
+                    }}
                   >
                     <option value="off">关闭</option>
                     <option value="payload">显示编码内容</option>
