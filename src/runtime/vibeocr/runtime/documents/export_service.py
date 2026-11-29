@@ -22,13 +22,41 @@ from vibeocr.runtime.documents.tables.contracts import TableModelV1
 from vibeocr.runtime.documents.tables.projections import table_model_to_grid
 from vibeocr.runtime.documents.tables.reducer import build_result_projections
 from vibeocr.runtime.documents.utils.html_tables import tables_from_result
-from vibeocr.runtime.documents.utils.markdown_converter import HTML_STYLE
+from vibeocr.runtime.documents.utils.markdown_converter import (
+    HTML_STYLE,
+    relocate_markdown_images,
+)
 from vibeocr.runtime.recognition.models.ocr_result import (
     DISCARDED_BLOCK_TYPES,
     OCRResult,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _add_docx_picture(doc, data: bytes) -> bool:
+    """仅损坏或无法识别的输入图片可降级；写 Word 文档时的 I/O 错误向上传递。"""
+    from docx.image.exceptions import (
+        InvalidImageStreamError,
+        UnexpectedEndOfFileError,
+        UnrecognizedImageError,
+    )
+    from docx.shared import Inches
+
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        from PIL import Image
+
+        try:
+            with Image.open(io.BytesIO(data), formats=["PNG"]) as image:
+                image.load()
+        except (OSError, SyntaxError, ValueError):
+            return False
+
+    try:
+        doc.add_picture(io.BytesIO(data), width=Inches(5))
+    except (InvalidImageStreamError, UnexpectedEndOfFileError, UnrecognizedImageError):
+        return False
+    return True
 
 
 def _xlsx_text_cell(ws, row: int, column: int, value: str) -> None:
@@ -254,6 +282,7 @@ class ExportService:
         """图片在本次独占目录完整写入后，把引用写入待发布的 Markdown。"""
         content = result.markdown_text or result.raw_text
         if assets is not None:
+            written_names: set[str] = set()
             for name, data in result.images.items():
                 if not isinstance(data, bytes):
                     continue
@@ -267,7 +296,8 @@ class ExportService:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 with dest.open("xb") as stream:
                     stream.write(data)
-                content = content.replace(f"]({name})", f"]({assets.name}/{name})")
+                written_names.add(name)
+            content = relocate_markdown_images(content, assets.name, written_names)
         output_path.write_text(content, encoding="utf-8")
 
     @staticmethod
@@ -391,12 +421,7 @@ class ExportService:
     def _export_docx(result: OCRResult, output_path: Path) -> int:
         """写入 Word 文档，返回无法嵌入的图像引用数。"""
         from docx import Document  # type: ignore[import-untyped]
-        from docx.image.exceptions import (
-            InvalidImageStreamError,
-            UnexpectedEndOfFileError,
-            UnrecognizedImageError,
-        )
-        from docx.shared import Inches, Pt  # type: ignore[import-untyped]
+        from docx.shared import Pt  # type: ignore[import-untyped]
 
         doc = Document()
         skipped_images = 0
@@ -456,14 +481,8 @@ class ExportService:
                     if img_path and img_path in images:
                         data = images[img_path]
                         if isinstance(data, bytes):
-                            try:
-                                doc.add_picture(io.BytesIO(data), width=Inches(5))
-                                img_added = True
-                            except (
-                                InvalidImageStreamError,
-                                UnexpectedEndOfFileError,
-                                UnrecognizedImageError,
-                            ):
+                            img_added = _add_docx_picture(doc, data)
+                            if not img_added:
                                 skipped_images += 1
                     if not img_added:
                         label = " ".join(caption) if caption else text

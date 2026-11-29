@@ -172,6 +172,32 @@ async def test_markdown_preserves_prior_assets(
         ] == [b"a0", b"a1"]
 
 
+async def test_markdown_rewrites_only_rendered_image_destinations(
+    client, pdf_module, tmp_path
+):
+    target = tmp_path / "markup.md"
+    data = image_request(target, ["figure.png"])
+    template = (
+        "![figure](<@figure.png>)\n"
+        "![title](  @figure.png 'the title')\n"
+        '![nested [label]](<@figure.png> "the title")\n'
+        '![ref][diagram]\n\n[diagram]: <@figure.png> "reference title"\n\n'
+        "普通链接 [figure](figure.png) 和字面量 ](figure.png)\n"
+        "转义 \\![figure](figure.png) 与 `![code](figure.png)`\n\n"
+        "    ![indented](figure.png)\n\n"
+        "```markdown\n![example](figure.png)\n```\n"
+    )
+    data["markdown_text"] = template.replace("@", "")
+    pdf_module.resolve_result_asset = lambda *_: (b"synthetic", "image/png")
+    response = await client.post("/v2/export", json=data)
+    assert response.status_code == 200 and not response.json()["incomplete"]
+    (asset,) = tmp_path.glob("vibeocr-images-*/figure.png")
+    assert asset.read_bytes() == b"synthetic"
+    assert target.read_text(encoding="utf-8") == template.replace(
+        "@", asset.parent.name + "/"
+    )
+
+
 async def test_missing_source_image_commits_incomplete(client, pdf_module, tmp_path):
     data = image_request(tmp_path / "missing.md", ["missing.png"])
     pdf_module.resolve_result_asset = lambda *_: None
@@ -250,20 +276,41 @@ async def test_corrupt_office_xml_never_replaces_readable_document(
     assert not list(tmp_path.glob(".vibeocr-export-*"))
 
 
-async def test_docx_damaged_image_adds_to_missing_count(client, pdf_module, tmp_path):
+@pytest.mark.parametrize("broken_kind", ["unknown", "png_pixels"])
+async def test_docx_damaged_image_adds_to_missing_count(
+    client, pdf_module, tmp_path, broken_kind
+):
+    import io
+    import zlib
+
     from docx import Document
+    from PIL import Image
+
+    broken = b"not an image"
+    if broken_kind == "png_pixels":
+        stream = io.BytesIO()
+        Image.new("RGB", (2, 2)).save(stream, format="PNG")
+        # 保留头部、尺寸和合法的块 CRC，仅破坏 IDAT 的压缩像素流。
+        png = bytearray(stream.getvalue())
+        chunk = png.index(b"IDAT")
+        end = chunk + 4 + int.from_bytes(png[chunk - 4 : chunk], "big")
+        png[chunk + 4 : chunk + 6] = b"\x00\x00"
+        png[end : end + 4] = zlib.crc32(png[chunk:end]).to_bytes(4, "big")
+        broken = bytes(png)
 
     target = tmp_path / "report.docx"
     data = image_request(target, ["broken.png", "unavailable.png"])
     data["format"] = "docx"
     data["raw_blocks"][0]["image_caption"] = ["retained caption"]
     pdf_module.resolve_result_asset = lambda job, item, asset: (
-        (b"not an image", "image/png") if asset == "a0" else None
+        (broken, "image/png") if asset == "a0" else None
     )
     response = await client.post("/v2/export", json=data)
     assert response.status_code == 200
     assert response.json()["images_missing"] == 2 and response.json()["incomplete"]
-    assert "[图片: retained caption]" in [p.text for p in Document(target).paragraphs]
+    saved = Document(target)
+    assert not saved.inline_shapes
+    assert "[图片: retained caption]" in [p.text for p in saved.paragraphs]
 
 
 async def test_docx_picture_io_error_aborts_publication(
