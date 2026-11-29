@@ -586,82 +586,79 @@ export interface InpaintDrawLayer {
  * recognition.*，宿主命令约定同步演进）。 */
 export type EditorCommandScope = "recognition" | "imageEdit" | "pinEdit";
 
-/** 编辑器命令后缀：与 AppActionType 中两个 scope 的同名后缀一致。 */
 type EditorCommandSuffix =
   | "notifyScreenshotRevision"
   | "closeScreenshotSession"
   | "copyScreenshotImage"
   | "saveScreenshotImage"
-  | "pinScreenshotImage"
-  | "recognizeScreenshotImage"
-  | "prepareScreenshotTextLayer"
-  | "cancelScreenshotTextLayer"
-  | "copyScreenshotSelection"
   | "copyAnnotatedImage"
   | "saveAnnotatedImage"
   | "ackImport"
   | "rejectImport"
   | "releaseAssets";
 
-type EditorCommandMap = Readonly<
-  Record<EditorCommandSuffix, `${EditorCommandScope}.${EditorCommandSuffix}`>
->;
+type RecognitionCommandSuffix =
+  | "pinScreenshotImage"
+  | "recognizeScreenshotImage"
+  | "prepareScreenshotTextLayer"
+  | "cancelScreenshotTextLayer"
+  | "copyScreenshotSelection";
 
-/** 静态全量映射：模板字面量类型保证每个命令名都是 AppActionType 的
- * 合法成员，不需要宽泛断言。 */
-const EDITOR_COMMANDS: Readonly<Record<EditorCommandScope, EditorCommandMap>> =
-  {
-    recognition: {
-      notifyScreenshotRevision: "recognition.notifyScreenshotRevision",
-      closeScreenshotSession: "recognition.closeScreenshotSession",
-      copyScreenshotImage: "recognition.copyScreenshotImage",
-      saveScreenshotImage: "recognition.saveScreenshotImage",
-      pinScreenshotImage: "recognition.pinScreenshotImage",
-      recognizeScreenshotImage: "recognition.recognizeScreenshotImage",
-      prepareScreenshotTextLayer: "recognition.prepareScreenshotTextLayer",
-      cancelScreenshotTextLayer: "recognition.cancelScreenshotTextLayer",
-      copyScreenshotSelection: "recognition.copyScreenshotSelection",
-      copyAnnotatedImage: "recognition.copyAnnotatedImage",
-      saveAnnotatedImage: "recognition.saveAnnotatedImage",
-      ackImport: "recognition.ackImport",
-      rejectImport: "recognition.rejectImport",
-      releaseAssets: "recognition.releaseAssets",
-    },
-    imageEdit: {
-      notifyScreenshotRevision: "imageEdit.notifyScreenshotRevision",
-      closeScreenshotSession: "imageEdit.closeScreenshotSession",
-      copyScreenshotImage: "imageEdit.copyScreenshotImage",
-      saveScreenshotImage: "imageEdit.saveScreenshotImage",
-      pinScreenshotImage: "imageEdit.pinScreenshotImage",
-      recognizeScreenshotImage: "imageEdit.recognizeScreenshotImage",
-      prepareScreenshotTextLayer: "imageEdit.prepareScreenshotTextLayer",
-      cancelScreenshotTextLayer: "imageEdit.cancelScreenshotTextLayer",
-      copyScreenshotSelection: "imageEdit.copyScreenshotSelection",
-      copyAnnotatedImage: "imageEdit.copyAnnotatedImage",
-      saveAnnotatedImage: "imageEdit.saveAnnotatedImage",
-      ackImport: "imageEdit.ackImport",
-      rejectImport: "imageEdit.rejectImport",
-      releaseAssets: "imageEdit.releaseAssets",
-    },
-    // #238 钉图内编辑：宿主只实现真实消费者动作（C6）；映射保持全量
-    // 类型形状，未消费动作在 pin 模式 UI 不可达且宿主 fail-closed 拒绝。
-    pinEdit: {
-      notifyScreenshotRevision: "pinEdit.notifyScreenshotRevision",
-      closeScreenshotSession: "pinEdit.closeScreenshotSession",
-      copyScreenshotImage: "pinEdit.copyScreenshotImage",
-      saveScreenshotImage: "pinEdit.saveScreenshotImage",
-      pinScreenshotImage: "pinEdit.pinScreenshotImage",
-      recognizeScreenshotImage: "pinEdit.recognizeScreenshotImage",
-      prepareScreenshotTextLayer: "pinEdit.prepareScreenshotTextLayer",
-      cancelScreenshotTextLayer: "pinEdit.cancelScreenshotTextLayer",
-      copyScreenshotSelection: "pinEdit.copyScreenshotSelection",
-      copyAnnotatedImage: "pinEdit.copyAnnotatedImage",
-      saveAnnotatedImage: "pinEdit.saveAnnotatedImage",
-      ackImport: "pinEdit.ackImport",
-      rejectImport: "pinEdit.rejectImport",
-      releaseAssets: "pinEdit.releaseAssets",
-    },
-  };
+type EditorCommandMap<Scope extends EditorCommandScope> = {
+  readonly [
+    Suffix in
+      | EditorCommandSuffix
+      | (Scope extends "pinEdit" ? never : RecognitionCommandSuffix)
+  ]: `${Scope}.${Suffix}`;
+};
+
+const EDITOR_COMMANDS: {
+  readonly [Scope in EditorCommandScope]: EditorCommandMap<Scope>;
+} = {
+  recognition: {
+    notifyScreenshotRevision: "recognition.notifyScreenshotRevision",
+    closeScreenshotSession: "recognition.closeScreenshotSession",
+    copyScreenshotImage: "recognition.copyScreenshotImage",
+    saveScreenshotImage: "recognition.saveScreenshotImage",
+    pinScreenshotImage: "recognition.pinScreenshotImage",
+    recognizeScreenshotImage: "recognition.recognizeScreenshotImage",
+    prepareScreenshotTextLayer: "recognition.prepareScreenshotTextLayer",
+    cancelScreenshotTextLayer: "recognition.cancelScreenshotTextLayer",
+    copyScreenshotSelection: "recognition.copyScreenshotSelection",
+    copyAnnotatedImage: "recognition.copyAnnotatedImage",
+    saveAnnotatedImage: "recognition.saveAnnotatedImage",
+    ackImport: "recognition.ackImport",
+    rejectImport: "recognition.rejectImport",
+    releaseAssets: "recognition.releaseAssets",
+  },
+  imageEdit: {
+    notifyScreenshotRevision: "imageEdit.notifyScreenshotRevision",
+    closeScreenshotSession: "imageEdit.closeScreenshotSession",
+    copyScreenshotImage: "imageEdit.copyScreenshotImage",
+    saveScreenshotImage: "imageEdit.saveScreenshotImage",
+    pinScreenshotImage: "imageEdit.pinScreenshotImage",
+    recognizeScreenshotImage: "imageEdit.recognizeScreenshotImage",
+    prepareScreenshotTextLayer: "imageEdit.prepareScreenshotTextLayer",
+    cancelScreenshotTextLayer: "imageEdit.cancelScreenshotTextLayer",
+    copyScreenshotSelection: "imageEdit.copyScreenshotSelection",
+    copyAnnotatedImage: "imageEdit.copyAnnotatedImage",
+    saveAnnotatedImage: "imageEdit.saveAnnotatedImage",
+    ackImport: "imageEdit.ackImport",
+    rejectImport: "imageEdit.rejectImport",
+    releaseAssets: "imageEdit.releaseAssets",
+  },
+  pinEdit: {
+    notifyScreenshotRevision: "pinEdit.notifyScreenshotRevision",
+    closeScreenshotSession: "pinEdit.closeScreenshotSession",
+    copyScreenshotImage: "pinEdit.copyScreenshotImage",
+    saveScreenshotImage: "pinEdit.saveScreenshotImage",
+    copyAnnotatedImage: "pinEdit.copyAnnotatedImage",
+    saveAnnotatedImage: "pinEdit.saveAnnotatedImage",
+    ackImport: "pinEdit.ackImport",
+    rejectImport: "pinEdit.rejectImport",
+    releaseAssets: "pinEdit.releaseAssets",
+  },
+};
 
 /** #235 通用百分比输入：内部草稿，blur/Enter 提交 0-100 整数；空/越界/非整数不写回。 */
 function PercentInputControl({
@@ -1175,6 +1172,8 @@ export function ImageCanvasEditor({
   inactive = false,
 }: ImageCanvasEditorProps) {
   const commands = EDITOR_COMMANDS[commandScope];
+  const imageCommands =
+    commandScope === "pinEdit" ? undefined : EDITOR_COMMANDS[commandScope];
   const preferences = editorPreferences(editorSettings.editorPreferences);
   const [compositionOpen, setCompositionOpen] = useState(false);
   const lastCaptureRadius = useRef(16);
@@ -2705,7 +2704,12 @@ export function ImageCanvasEditor({
   const [prepareCompletion, setPrepareCompletion] = useState(0);
 
   async function prepareTextLayer(attemptKey: string, nonce: number) {
-    if (!session || prepareInFlight.current || exportInProgressRef.current) {
+    if (
+      !imageCommands ||
+      !session ||
+      prepareInFlight.current ||
+      exportInProgressRef.current
+    ) {
       return;
     }
     prepareInFlight.current = true;
@@ -2714,9 +2718,9 @@ export function ImageCanvasEditor({
       if (refuseIfFullyMasked("textLayer")) return;
       // 文字层与识别同源：屏蔽区写入白色像素，被屏蔽文字不可进入可选层。
       const exported = await exportFinalImageIfUnchanged(true);
-      if (!exported) return;
+      if (!exported?.sessionId) return;
       const command: AppAction = {
-        type: commands.prepareScreenshotTextLayer,
+        type: imageCommands.prepareScreenshotTextLayer,
         sessionId: exported.sessionId,
         revision: exported.revision,
         resourceUri: exported.resourceUri,
@@ -5026,13 +5030,14 @@ export function ImageCanvasEditor({
     validateExclusions = false,
     forcePng = false,
   ): Promise<
-    | {
+    | ({
         resourceUri: string;
-        sessionId?: string;
-        revision?: number;
         mediaType: OutputImageFormat;
         byteLength: number;
-      }
+      } & (
+        | { sessionId: string; revision: number }
+        | { sessionId?: never; revision?: never }
+      ))
     | undefined
   > {
     if (textEdit) {
@@ -5056,13 +5061,16 @@ export function ImageCanvasEditor({
       );
       return undefined;
     }
-    return {
-      resourceUri,
-      sessionId: frozen.sessionId,
-      revision: frozen.sessionId ? frozen.contentVersion : undefined,
-      mediaType: blob.type === "image/jpeg" ? "image/jpeg" : "image/png",
-      byteLength: blob.size,
-    };
+    const mediaType: OutputImageFormat =
+      blob.type === "image/jpeg" ? "image/jpeg" : "image/png";
+    const exported = { resourceUri, mediaType, byteLength: blob.size };
+    return frozen.sessionId
+      ? {
+          ...exported,
+          sessionId: frozen.sessionId,
+          revision: frozen.contentVersion,
+        }
+      : exported;
   }
 
   async function copyAnnotatedImage(masked = false) {
@@ -5145,27 +5153,22 @@ export function ImageCanvasEditor({
         setOperationMessage("导出期间内容已变化，请重试。");
         return;
       }
-      // pinEdit 预设输出与会话强绑定：无会话时直接拒绝，不发送会被宿主
-      // fail-closed 拒绝的命令；其余两通道沿用可选绑定兼容契约。
-      if (commandScope === "pinEdit" && !frozen.sessionId) {
-        await discardAnnotatedImage(resourceUri);
-        setOperationMessage("钉图会话已失效，本次预设输出未发送，请重试。");
-        return;
+      const payload = { resourceUri, presetId: preset.id, presetBinding };
+      const binding = frozen.sessionId
+        ? { sessionId: frozen.sessionId, revision: frozen.contentVersion }
+        : undefined;
+      let command: AppAction;
+      if (commandScope === "pinEdit") {
+        if (!binding) {
+          await discardAnnotatedImage(resourceUri);
+          setOperationMessage("钉图会话已失效，本次预设输出未发送，请重试。");
+          return;
+        }
+        command = { type: "pinEdit.savePresetImage", ...payload, ...binding };
+      } else {
+        const imagePayload = binding ? { ...payload, ...binding } : payload;
+        command = { type: `${commandScope}.savePresetImage`, ...imagePayload };
       }
-      const command: AppAction = {
-        type:
-          commandScope === "imageEdit"
-            ? "imageEdit.savePresetImage"
-            : commandScope === "pinEdit"
-              ? "pinEdit.savePresetImage"
-              : "recognition.savePresetImage",
-        resourceUri,
-        presetId: preset.id,
-        presetBinding,
-        ...(frozen.sessionId
-          ? { sessionId: frozen.sessionId, revision: frozen.contentVersion }
-          : {}),
-      };
       const receipt = actions.runWithReceipt
         ? await actions.runWithReceipt(command)
         : (await actions.run(command))
@@ -5543,7 +5546,8 @@ export function ImageCanvasEditor({
   }
 
   async function pinCurrentImage() {
-    if (!session || !canExport || exportInProgressRef.current) return;
+    if (!imageCommands || !session || !canExport || exportInProgressRef.current)
+      return;
     exportInProgressRef.current = true;
     setIsExporting(true);
     try {
@@ -5556,7 +5560,7 @@ export function ImageCanvasEditor({
       const exported = await exportFinalImageIfUnchanged(false, true, true);
       if (!exported?.sessionId) return;
       const pinned = await actions.run({
-        type: commands.pinScreenshotImage,
+        type: imageCommands.pinScreenshotImage,
         resourceUri: exported.resourceUri,
         sessionId: exported.sessionId,
         revision: exported.revision,
@@ -5608,7 +5612,13 @@ export function ImageCanvasEditor({
   }
 
   async function recognizeCurrentImage(modeId?: string, intent?: 0 | 1) {
-    if (!session || !canRecognize || exportInProgressRef.current) return;
+    if (
+      !imageCommands ||
+      !session ||
+      !canRecognize ||
+      exportInProgressRef.current
+    )
+      return;
     if (refuseIfFullyMasked("recognition")) return;
     exportInProgressRef.current = true;
     setIsExporting(true);
@@ -5620,11 +5630,14 @@ export function ImageCanvasEditor({
       // 上传未烘焙遮罩的普通最终像素 + 归一化排除框：宿主冻结普通显示
       // 基准并自行生成白色遮罩 OCR 输入；普通基准绝不采用遮罩像素。
       const exported = await exportFinalImageIfUnchanged(false, true);
-      if (!exported) return;
+      if (!exported?.sessionId) return;
       const started = await actions.run({
-        type: commands.recognizeScreenshotImage,
-        ...(modeId === undefined ? {} : { modeId }),
-        ...(intent === undefined ? {} : { intent }),
+        type: imageCommands.recognizeScreenshotImage,
+        ...(modeId !== undefined
+          ? { modeId }
+          : intent !== undefined
+            ? { intent }
+            : {}),
         resourceUri: exported.resourceUri,
         sessionId: exported.sessionId,
         revision: exported.revision,
@@ -6181,7 +6194,7 @@ export function ImageCanvasEditor({
         ? frozen.text
         : ""
       : readLayerSelection();
-    if (!session || !text || !layerSelectionKey) return;
+    if (!imageCommands || !session || !text || !layerSelectionKey) return;
     setCopyMenu(undefined);
     // 浮层按钮即将卸载：把焦点还给始终可见且可聚焦的图片视口容器
     // （layerReady 时画布 display:none 不可聚焦），避免焦点落到 body 后
@@ -6189,7 +6202,7 @@ export function ImageCanvasEditor({
     viewportRef.current?.focus({ preventScroll: true });
     try {
       const copied = await actions.run({
-        type: commands.copyScreenshotSelection,
+        type: imageCommands.copyScreenshotSelection,
         sessionId: session.sessionId,
         revision: localRevision,
         text,
@@ -7098,6 +7111,7 @@ export function ImageCanvasEditor({
     <>
       {(tool === "select" || tool === "textSelect") &&
         textLayer?.status === "textlayer.preparing" &&
+        imageCommands &&
         session && (
           <ToolbarButton
             aria-label="取消准备文字层"
@@ -7105,7 +7119,7 @@ export function ImageCanvasEditor({
             title="取消准备文字层"
             onClick={() =>
               void actions.run({
-                type: commands.cancelScreenshotTextLayer,
+                type: imageCommands.cancelScreenshotTextLayer,
                 sessionId: session.sessionId,
                 revision: localRevision,
               })

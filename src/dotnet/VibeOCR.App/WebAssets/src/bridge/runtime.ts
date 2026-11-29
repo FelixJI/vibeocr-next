@@ -1,4 +1,5 @@
 import type {
+  AppAction,
   AppActions,
   AppCommandReceipt,
   AppViewState,
@@ -122,11 +123,11 @@ export class WorkbenchWebRuntime {
       this.commitProjectOpen(descriptor, install),
     consumeProjectOpen: (token, sessionId, revision, install) =>
       this.consumeProjectOpen(token, sessionId, revision, install),
-    run: ({ type, ...payload }) => this.runCommand(type, payload),
-    runWithReceipt: ({ type, ...payload }) =>
-      this.runCommandWithReceipt(type, payload),
+    run: (action) => this.runCommand(action),
+    runWithReceipt: (action) => this.runCommandWithReceipt(action),
     navigate: (route) => void this.navigateAfterPdfPreview(route),
-    setTheme: (theme) => void this.runCommand("settings.setTheme", { theme }),
+    setTheme: (theme) =>
+      void this.runCommand({ type: "settings.setTheme", theme }),
   };
 
   constructor(
@@ -468,23 +469,20 @@ export class WorkbenchWebRuntime {
       ) {
         if (!(await this.flushPdfPreview(pdf.documentId))) return;
       }
-      await this.runCommand("shell.navigate", { route });
+      await this.runCommand({ type: "shell.navigate", route });
     } catch {
       this.reportCommandProblem("workbench.error.commandFailed");
     }
   }
 
-  private async runCommand(
-    type: string,
-    args: Record<string, unknown>,
-  ): Promise<boolean> {
-    return (await this.runCommandWithReceipt(type, args)) === "succeeded";
+  private async runCommand(action: AppAction): Promise<boolean> {
+    return (await this.runCommandWithReceipt(action)) === "succeeded";
   }
 
   private async runCommandWithReceipt(
-    type: string,
-    args: Record<string, unknown>,
+    action: AppAction,
   ): Promise<AppCommandReceipt> {
+    const { type, ...args } = action;
     if (
       this.projectOpen &&
       type.startsWith("imageEdit.") &&
@@ -502,9 +500,9 @@ export class WorkbenchWebRuntime {
     try {
       if (
         type === "pdf.activateDocument" &&
-        typeof args.documentId === "string"
+        typeof action.documentId === "string"
       )
-        await this.drainRetiringPdfPreview(args.documentId);
+        await this.drainRetiringPdfPreview(action.documentId);
       const receipt = await this.bridge.execute(command);
       if (generation !== this.startGeneration) return "unconfirmed";
       if (!receipt.ok) {

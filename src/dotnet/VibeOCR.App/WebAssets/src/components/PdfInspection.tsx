@@ -1,3 +1,4 @@
+import type { PdfPreviewPosition } from "../app/actions";
 import {
   Button,
   Checkbox,
@@ -98,17 +99,7 @@ function blockLabel(block: Block): string {
 }
 
 // 预览位置（纯预览状态）：高频滚动/击键只保留单个在途命令与最新待发送值。
-interface PreviewPositionUpdate {
-  readonly zoom: number | null;
-  readonly left: number;
-  readonly top: number;
-  readonly showBoxes: boolean;
-  readonly block: number | null;
-  readonly draft: string;
-  readonly originalText: string | null;
-  readonly revision: number;
-  readonly page: number;
-}
+type PreviewPositionUpdate = Required<PdfPreviewPosition>;
 
 export function PdfInspection({
   position,

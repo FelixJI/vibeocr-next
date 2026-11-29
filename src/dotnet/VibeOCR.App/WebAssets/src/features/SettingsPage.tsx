@@ -13,6 +13,7 @@ import { Eye, EyeOff, RefreshCw, RotateCcw, Save, X } from "lucide-react";
 
 import { useRef, useState } from "react";
 
+import type { MineruOcrMode, ToolbarEdge } from "../app/actions";
 import type { AppActions } from "../app/types";
 
 import { CapabilityGate } from "../components/CapabilityGate";
@@ -94,7 +95,7 @@ interface FloatingToolbarOptionState {
   readonly peekPixels?: number;
   readonly theme: "system" | "light" | "dark";
   readonly enabled: boolean;
-  readonly edge: string;
+  readonly edge: ToolbarEdge;
   readonly autoHide: boolean;
   readonly visibility: string;
   readonly error?: string | null;
@@ -111,7 +112,7 @@ function toolbarState(value: unknown): FloatingToolbarOptionState | undefined {
       option.theme === "light" ||
       option.theme === "dark") &&
     typeof option.enabled === "boolean" &&
-    typeof option.edge === "string" &&
+    isToolbarEdge(option.edge) &&
     typeof option.autoHide === "boolean" &&
     typeof option.visibility === "string" &&
     (option.error === undefined ||
@@ -121,7 +122,16 @@ function toolbarState(value: unknown): FloatingToolbarOptionState | undefined {
     : undefined;
 }
 
-const TOOLBAR_EDGES = ["top", "bottom", "left", "right"] as const;
+const TOOLBAR_EDGES: readonly ToolbarEdge[] = [
+  "top",
+  "bottom",
+  "left",
+  "right",
+];
+const isToolbarEdge = (value: unknown): value is ToolbarEdge =>
+  TOOLBAR_EDGES.some((edge) => edge === value);
+const isMineruOcrMode = (value: unknown): value is MineruOcrMode =>
+  value === "auto" || value === "txt" || value === "ocr";
 
 const TOOLBAR_EDGE_LABELS: Readonly<Record<string, string>> = {
   top: "顶部",
@@ -188,7 +198,7 @@ interface MineruRecognitionState {
   readonly supported: boolean;
   readonly stored: boolean;
   readonly tier: string | null;
-  readonly ocrMode: string | null;
+  readonly ocrMode: MineruOcrMode | null;
   readonly pageRange: string | null;
   readonly language: string | null;
   readonly invalid: boolean;
@@ -214,7 +224,7 @@ function mineruRecognition(value: unknown): MineruRecognitionState | undefined {
     supported: candidate.supported,
     stored: candidate.stored,
     tier: candidate.tier ?? null,
-    ocrMode: candidate.ocrMode ?? null,
+    ocrMode: isMineruOcrMode(candidate.ocrMode) ? candidate.ocrMode : null,
     pageRange: candidate.pageRange ?? null,
     language: candidate.language ?? null,
     invalid: candidate.invalid === true,
@@ -317,7 +327,7 @@ function WorkerIdleEditor({
     }
   };
   const submit = async (restore: boolean) => {
-    if (busy || inFlight.current) return;
+    if (!loaded || busy || inFlight.current) return;
     inFlight.current = true;
     setPending(true);
     try {
@@ -555,12 +565,18 @@ export function SettingsPage({ viewState, actions }: FeatureProps) {
                   "settings.recognition-device",
                 ) || booleanValue(state.isBusy)
               }
-              onChange={(_, data) =>
-                actions.run({
-                  type: "settings.setRecognitionDevice",
-                  device: data.value,
-                })
-              }
+              onChange={(_, { value }) => {
+                if (
+                  value === "auto" ||
+                  value === "cpu" ||
+                  value === "directml"
+                ) {
+                  void actions.run({
+                    type: "settings.setRecognitionDevice",
+                    device: value,
+                  });
+                }
+              }}
             >
               <option value="" disabled>
                 尚未读取
@@ -845,7 +861,9 @@ function MineruRecognitionEditor({
           id="mineru-ocr-mode"
           value={ocrMode}
           disabled={locked}
-          onChange={(_, data) => setOcrMode(data.value)}
+          onChange={(_, { value }) => {
+            if (isMineruOcrMode(value)) setOcrMode(value);
+          }}
         >
           <option value="auto">自动（推荐）</option>
           <option value="txt">优先文本层</option>
@@ -1536,13 +1554,15 @@ function FloatingToolbarPanel({
           id="toolbar-edge"
           value={toolbar.edge}
           disabled={!enabled}
-          onChange={(_, data) =>
-            dispatch.run({
-              type: "settings.setFloatingToolbarLayout",
-              edge: String(data.value),
-              autoHide: toolbar.autoHide,
-            })
-          }
+          onChange={(_, { value }) => {
+            if (isToolbarEdge(value)) {
+              void dispatch.run({
+                type: "settings.setFloatingToolbarLayout",
+                edge: value,
+                autoHide: toolbar.autoHide,
+              });
+            }
+          }}
         >
           {TOOLBAR_EDGES.map((edge) => (
             <option key={edge} value={edge}>
@@ -1629,12 +1649,14 @@ function FloatingToolbarPanel({
           id="toolbar-theme"
           value={toolbar.theme}
           disabled={!enabled}
-          onChange={(_, data) =>
-            dispatch.run({
-              type: "settings.setFloatingToolbarPreferences",
-              theme: String(data.value),
-            })
-          }
+          onChange={(_, { value }) => {
+            if (value === "system" || value === "light" || value === "dark") {
+              void dispatch.run({
+                type: "settings.setFloatingToolbarPreferences",
+                theme: value,
+              });
+            }
+          }}
         >
           <option value="system">跟随系统</option>
           <option value="light">亮色</option>

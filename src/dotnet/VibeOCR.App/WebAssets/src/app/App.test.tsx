@@ -379,7 +379,7 @@ describe("AppShell", () => {
     const input = screen.getByLabelText("剪贴板识别新快捷键");
     await user.click(input);
     const start = vi.mocked(actions.run).mock.calls.at(-1)![0];
-    expect(start.type).toBe("settings.beginHotkeyRecording");
+    expect.assert(start.type === "settings.beginHotkeyRecording");
     fireEvent.keyDown(input, { key: "Control", ctrlKey: true });
     expect(input).toHaveValue("Ctrl");
     expect(

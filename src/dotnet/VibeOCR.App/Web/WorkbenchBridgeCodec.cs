@@ -180,7 +180,7 @@ public static class WorkbenchBridgeCodec
       .Where(state => state.Scope != "shell")
       .ToDictionary(
         state => state.Scope,
-        state => state.State is ThemeWorkbenchState theme ? SerializeWorkbenchState(theme) : (object?)state.State,
+        state => SerializeWorkbenchState(state.State),
         StringComparer.Ordinal);
     string json = JsonSerializer.Serialize(new
     {
@@ -792,10 +792,8 @@ public static class WorkbenchBridgeCodec
       {
         // textMode 可选：lines 结果按选定排版模式重建导出文本（宿主权威）。
         bool withTextMode = arguments.TryGetProperty("textMode", out _);
-        EnsureObjectWithFields(
-          arguments,
-          withTextMode ? ExportArgumentFields : FormatArgumentFields,
-          "command arguments");
+        string exportFormat = ParseFormat(arguments, ["text", "markdown", "html", "docx", "xlsx"],
+          withTextMode ? ExportArgumentFields : FormatArgumentFields);
         string? textMode = null;
         if (withTextMode)
         {
@@ -805,7 +803,7 @@ public static class WorkbenchBridgeCodec
               "Workbench recognition export text mode is invalid.");
         }
         return new ExportRecognitionResultCommand(
-          ParseFormat(arguments, ["text", "markdown", "html", "docx", "xlsx"]),
+          exportFormat,
           textMode);
       }
       case ("recognition", "copyAnnotatedImage"):
@@ -1638,9 +1636,10 @@ public static class WorkbenchBridgeCodec
 
   private static string ParseFormat(
     JsonElement arguments,
-    string[] allowed)
+    string[] allowed,
+    HashSet<string>? fields = null)
   {
-    EnsureObjectWithFields(arguments, FormatArgumentFields, "command arguments");
+    EnsureObjectWithFields(arguments, fields ?? FormatArgumentFields, "command arguments");
     string? format = arguments.GetProperty("format").GetString();
     if (format is null || !allowed.Contains(format))
     {
@@ -1963,6 +1962,7 @@ public static class WorkbenchBridgeCodec
       diagnostics.IsReady,
       diagnostics.Milestones,
       diagnostics.DeviceEvidence,
+      workers = diagnostics.Workers ?? [],
     },
     ThemeWorkbenchState theme => theme.EditorPreferences is null
       ? (object)new { theme = theme.Theme.ToString().ToLowerInvariant() }

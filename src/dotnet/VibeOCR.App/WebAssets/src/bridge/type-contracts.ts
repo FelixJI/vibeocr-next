@@ -17,3 +17,51 @@ export type ValidAction = Assert<
 export type InvalidAction = Assert<
   "recognition.deleteAll" extends AppAction["type"] ? false : true
 >;
+
+export function checkActionArguments(run: (action: AppAction) => void): void {
+  run({ type: "qrcode.generate", text: "hello" });
+  run({
+    type: "qrcode.generate",
+    text: "hello",
+    format: "qrcode",
+    captionMode: "off",
+    captionText: "",
+  });
+  run({
+    type: "settings.setMineruConnection",
+    mode: "remote",
+    apiUrl: "https://example.com",
+  });
+  run({
+    type: "settings.setMineruConnection",
+    mode: "remote",
+    apiUrl: "https://example.com",
+    apiKey: "",
+  });
+  run({ type: "settings.setFloatingToolbarPreferences", theme: "light" });
+  run({ type: "pdf.rotate" });
+  run({ type: "pdf.rotate", degrees: 90, range: "all" });
+
+  // @ts-expect-error text is required
+  run({ type: "qrcode.generate" });
+  // @ts-expect-error caption options must be supplied as a group
+  run({ type: "qrcode.generate", text: "hello", format: "qrcode" });
+  // @ts-expect-error remote mode requires apiUrl
+  run({ type: "settings.setMineruConnection", mode: "remote" });
+  // @ts-expect-error local mode accepts only mode
+  run({ type: "settings.setMineruConnection", mode: "local", apiKey: "" });
+  // @ts-expect-error the enabled flag is boolean
+  run({ type: "settings.setStartup", enabled: "true" });
+  run({
+    type: "settings.setFloatingToolbarPreferences",
+    lingerMs: 500,
+    // @ts-expect-error the preference name is peekPixels
+    peekPixel: 2,
+  });
+  // @ts-expect-error refresh has no arguments
+  run({ type: "diagnostics.refresh", force: true });
+  // @ts-expect-error pin editing has no recognition command
+  run({ type: "pinEdit.recognizeScreenshotImage" });
+  // @ts-expect-error range requires degrees
+  run({ type: "pdf.rotate", range: "all" });
+}

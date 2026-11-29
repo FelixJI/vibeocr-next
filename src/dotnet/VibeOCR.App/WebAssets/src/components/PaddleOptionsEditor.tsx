@@ -1,5 +1,6 @@
 import { Button, Select } from "@fluentui/react-components";
 import { useState } from "react";
+import type { PaddleOptions } from "../app/actions";
 import type { AppActions } from "../app/types";
 
 // #270：独立公式识别与 PaddleOCR-VL 模式已退役；本编辑器只保留仍可
@@ -15,10 +16,6 @@ const BOOLEAN_OPTIONS = {
 } as const;
 
 type BooleanOption = keyof typeof BOOLEAN_OPTIONS;
-type Options = Partial<Record<BooleanOption, boolean>> & {
-  model_preset?: string;
-  device?: string;
-};
 
 // 模型档位的唯一标签映射：任务级选择、跟随默认括号与保存回显共用，
 // 不再向用户暴露裸英文枚举。
@@ -33,10 +30,10 @@ function modelPresetLabel(preset: string | null | undefined): string {
   return MODEL_PRESET_LABELS[preset] ?? preset;
 }
 
-function readOptions(value: unknown): Options {
+function readOptions(value: unknown): PaddleOptions {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const source = value as Record<string, unknown>;
-  const result: Options = {};
+  const result: PaddleOptions = {};
   for (const key of Object.keys(BOOLEAN_OPTIONS) as BooleanOption[]) {
     if (typeof source[key] === "boolean") result[key] = source[key];
   }
@@ -105,12 +102,19 @@ export function PaddleOptionsEditor({
             id={`${modeId}-model-preset`}
             value={taskModelPreset ?? ""}
             disabled={!enabled}
-            onChange={(_, data) =>
-              actions.run({
-                type: `${scope}.setTaskModelPreset`,
-                ...(data.value === "" ? {} : { preset: String(data.value) }),
-              })
-            }
+            onChange={(_, { value }) => {
+              if (
+                value === "" ||
+                value === "tiny" ||
+                value === "small" ||
+                value === "medium"
+              ) {
+                void actions.run({
+                  type: `${scope}.setTaskModelPreset`,
+                  ...(value === "" ? {} : { preset: value }),
+                });
+              }
+            }}
           >
             <option value="">
               {`跟随默认（${modelPresetLabel(
@@ -178,6 +182,12 @@ export function PaddleOptionsEditor({
         <Button
           disabled={saving || !enabled}
           onClick={async () => {
+            if (
+              modeId !== "paddle_text" &&
+              modeId !== "paddle_table" &&
+              modeId !== "paddle_structure"
+            )
+              return;
             setSaving(true);
             try {
               const saved = await actions.run({

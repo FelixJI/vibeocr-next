@@ -87,6 +87,75 @@ public sealed class WebWorkbenchCommandDeliveryTests
   }
 
   [Fact]
+  public async Task LargeBootstrapAndSingleScopeDeliveryProjectEveryStateIdentically()
+  {
+    Guid session = Guid.NewGuid();
+    await using HostFixture fixture = new(session);
+    fixture.Host.RegisterBridge(fixture.Document, fixture.Posted.Add, callback => { callback(); return true; });
+    var screenshot = new RecognitionScreenshotSessionState("capture-session", 3, SceneEditing: true);
+    var shell = new ShellWorkbenchState(WorkbenchRoute.Recognition);
+    WorkbenchState[] states =
+    [
+      shell,
+      new RecognitionWorkbenchState(false, new string('r', 34_000), ScreenshotSession: screenshot),
+      new ImageEditWorkbenchState(false, new string('i', 34_000), ScreenshotSession: screenshot),
+      new ImageConversionWorkbenchState(0, []),
+      new PinEditWorkbenchState(false, "pinEdit.ready", ScreenshotSession: screenshot),
+      new BatchWorkbenchState(false, 0, 0, 0),
+      new PdfWorkbenchState(false, "pdf.ready", 0, -1),
+      new QrCodeWorkbenchState(false, "qrcode.ready", [], null),
+      new SettingsWorkbenchState(WorkbenchTheme.Dark, false, "settings.ready", null, false),
+      new UpdateWorkbenchState(false, "update.ready", null, false),
+      new AboutWorkbenchState("test", "MIT", "https://example.com"),
+      new DiagnosticsWorkbenchState("ready", "v2", true, [],
+        Workers: [new("PaddleOCR", 8, "busy", null, 360, null, 2, null, null)]),
+    ];
+    fixture.Application.InitialStates = states.Select(state => new WorkbenchStateEnvelope(
+      0, state.Scope, WorkbenchStateChange.Replace, state)).ToArray();
+    Assert.True(WorkbenchStateMailbox.AllScopes.SetEquals(states.Select(state => state.Scope)));
+
+    await fixture.Host.ReceiveWebMessageAsync(Bootstrap(Guid.NewGuid()), fixture.Document);
+
+    Assert.Empty(fixture.Violations);
+    JsonElement[] payloads = fixture.Posted.Select(json =>
+      JsonSerializer.Deserialize<JsonElement>(json).GetProperty("payload")).ToArray();
+    Assert.Equal(states.Length + 3, payloads.Length);
+    JsonElement control = payloads[0];
+    Assert.Equal("snapshot", control.GetProperty("stateTransfer").GetString());
+    Assert.Equal("dark", control.GetProperty("theme").GetString());
+    Assert.Equal("reset", payloads[1].GetProperty("change").GetString());
+    Assert.Equal("ready", payloads[^1].GetProperty("change").GetString());
+    Assert.All(payloads, payload =>
+    {
+      Assert.Equal(session, payload.GetProperty("sessionId").GetGuid());
+      Assert.Equal(0, payload.GetProperty("revision").GetInt64());
+    });
+
+    for (int index = 0; index < fixture.Application.InitialStates.Count; index++)
+    {
+      WorkbenchStateEnvelope state = fixture.Application.InitialStates[index];
+      JsonElement snapshot = payloads[index + 2];
+      Assert.Equal(state.Scope, snapshot.GetProperty("scope").GetString());
+      Assert.Equal("replace", snapshot.GetProperty("change").GetString());
+      using JsonDocument replace = JsonDocument.Parse(WorkbenchBridgeCodec.SerializeState(session, state with { Revision = 1 }));
+      JsonElement incremental = replace.RootElement.GetProperty("payload").GetProperty("state");
+      Assert.True(JsonElement.DeepEquals(snapshot.GetProperty("state"), incremental), state.Scope);
+
+      var small = new WorkbenchBootstrap(2, session, 0, shell.Route, state.Scope == "shell"
+        ? [state]
+        : [fixture.Application.InitialStates[0], state], new HashSet<string>());
+      var response = WorkbenchBridgeCodec.SerializeBootstrapResponse(Guid.NewGuid(), small);
+      Assert.False(response.RequiresSnapshot);
+      using JsonDocument bootstrap = JsonDocument.Parse(response.Json);
+      JsonElement payload = bootstrap.RootElement.GetProperty("payload");
+      if (state.Scope == "shell")
+        Assert.Equal(incremental.GetProperty("route").GetString(), payload.GetProperty("route").GetString());
+      else
+        Assert.True(JsonElement.DeepEquals(payload.GetProperty("features").GetProperty(state.Scope), incremental), state.Scope);
+    }
+  }
+
+  [Fact]
   public async Task AcceptedCommandStillDeliversOneReceiptAfterBootstrapChangesSession()
   {
     Guid first = Guid.NewGuid(), second = Guid.NewGuid();
@@ -580,6 +649,7 @@ public sealed class WebWorkbenchCommandDeliveryTests
   {
     private readonly Queue<Guid> sessions;
     public int Bootstraps;
+    public IReadOnlyList<WorkbenchStateEnvelope> InitialStates = [];
     public readonly List<WorkbenchCommandEnvelope> Executions = [];
     public readonly List<Guid> ReturnedSessions = [];
     public TaskCompletionSource<WorkbenchCommandReceipt>? ExecuteGate;
@@ -598,7 +668,7 @@ public sealed class WebWorkbenchCommandDeliveryTests
         session,
         0,
         WorkbenchRoute.Recognition,
-        [],
+        InitialStates,
         new HashSet<string>());
     }
 

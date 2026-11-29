@@ -28,6 +28,7 @@ import {
   useState,
 } from "react";
 
+import type { PdfRange } from "../app/actions";
 import type { AppAction, AppActions } from "../app/types";
 
 import { shouldRunDocumentCommand } from "../app/keyboard";
@@ -159,13 +160,15 @@ function PdfParameters({
         onSubmit={(event) => {
           event.preventDefault();
           const values = new FormData(event.currentTarget);
-          const next = Object.fromEntries(
-            parameters.map(([name]) => [name, Number(values.get(name))]),
-          );
           actions.run({
             type: "pdf.setProcessingSettings",
             settings: {
-              ...next,
+              renderDpi: Number(values.get("renderDpi")),
+              maxPixels: Number(values.get("maxPixels")),
+              fontSizeRatio: Number(values.get("fontSizeRatio")),
+              fontSizeRetryCount: Number(values.get("fontSizeRetryCount")),
+              fontSizeShrinkFactor: Number(values.get("fontSizeShrinkFactor")),
+              minFontSize: Number(values.get("minFontSize")),
               compressOnSave: values.has("compressOnSave"),
               cleanOnSave: values.has("cleanOnSave"),
             },
@@ -224,7 +227,7 @@ export function PdfPage(props: FeatureProps) {
 }
 
 function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
-  const [operationRange, setOperationRange] = useState("selected");
+  const [operationRange, setOperationRange] = useState<PdfRange>("selected");
   const [insertAfter, setInsertAfter] = useState(1);
   const [pageWidth, setPageWidth] = useState(612);
   const [pageHeight, setPageHeight] = useState(792);
@@ -278,8 +281,10 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
   };
   const documents = Array.isArray(state.documents)
     ? state.documents.filter(
-        (value): value is Record<string, unknown> =>
-          !!value && typeof value === "object",
+        (value): value is Record<string, unknown> & { documentId: string } =>
+          !!value &&
+          typeof value === "object" &&
+          typeof value.documentId === "string",
       )
     : [];
   const exports = Array.isArray(state.exportItems)
@@ -923,7 +928,10 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
                   id="pdf-operation-range"
                   value={operationRange}
                   disabled={busy}
-                  onChange={(_, data) => setOperationRange(data.value)}
+                  onChange={(_, { value }) => {
+                    if (value === "selected" || value === "all")
+                      setOperationRange(value);
+                  }}
                 >
                   <option value="selected">选中页</option>
                   <option value="all">全文件</option>
