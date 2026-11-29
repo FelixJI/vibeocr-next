@@ -103,8 +103,9 @@ class TestExportMarkdown:
         out = tmp_path / "report.md"
         assert ExportService.export(result, out, "markdown")
 
-        img_file = tmp_path / "report_images" / "images" / "test.png"
-        assert img_file.exists()
+        link = out.read_text(encoding="utf-8").removeprefix("![img](").removesuffix(")")
+        img_file = tmp_path / link
+        assert img_file.is_relative_to(tmp_path) and img_file.is_file()
         assert img_file.read_bytes() == img_bytes
 
 
