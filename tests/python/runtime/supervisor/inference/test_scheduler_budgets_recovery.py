@@ -147,6 +147,31 @@ def test_transport_plan_groups_under_all_caps() -> None:
     assert flat == [f"i{i}" for i in range(10)]
 
 
+def test_transport_splits_on_bytes_and_pixels_independently() -> None:
+    planner = BudgetPlanner(max_encoded_bytes=5, max_decoded_pixels=100)
+    items = [
+        _item("a", encoded=3, pixels=20),
+        _item("b", encoded=2, pixels=20),
+        _item("c", encoded=1, pixels=60),
+        _item("d", encoded=1, pixels=50),
+        _item("e", encoded=1, pixels=101),
+        _item("f", encoded=1, pixels=10),
+    ]
+    batches = planner.plan_transport(items)
+    assert [([i.item_id for i in b.items], b.oversized) for b in batches] == [
+        (["a", "b"], False),
+        (["c"], False),
+        (["d"], False),
+        (["e"], True),
+        (["f"], False),
+    ]
+
+
+def test_default_transport_groups_a4_300dpi_pages() -> None:
+    items = [_item(str(i), pixels=8_700_000) for i in range(8)]
+    assert [len(b.items) for b in BudgetPlanner().plan_transport(items)] == [7, 1]
+
+
 def test_transport_default_pixel_cap_is_64m() -> None:
     assert BudgetPlanner().max_decoded_pixels == 64_000_000
 
