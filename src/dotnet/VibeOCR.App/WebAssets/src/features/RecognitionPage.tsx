@@ -332,6 +332,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
           )}
       </StatusLine>
       <TaskEngineSelector
+        scope="recognition"
         engines={recognitionEngines(state.engines)}
         taskEngine={stringValue(state.taskEngine)}
         enabled={viewState.capabilities.includes("recognition.engine")}

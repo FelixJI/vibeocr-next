@@ -366,7 +366,10 @@ test("PDF selection, delete and save remain clickable in a compact workspace", a
   await page.setViewportSize({ width: 640, height: 480 });
   await mountHost(page, snapshot);
   await page.getByRole("link", { name: "PDF", exact: true }).click();
+  const documentId = "abcdef0123456789abcdef0123456789";
   const pdf = {
+    documentId,
+    revision: 9,
     isBusy: false,
     statusCode: "pdf.open",
     pageCount: 2,
@@ -383,7 +386,7 @@ test("PDF selection, delete and save remain clickable in a compact workspace", a
   await expectCommand(page, {
     scope: "pdf",
     action: "selectPage",
-    arguments: { page: 1, selected: true },
+    arguments: { documentId, documentRevision: 9, page: 1, selected: true },
   });
   await sendState(page, "pdf", { ...pdf, selectedPages: [0, 1] });
   await expect(
@@ -393,14 +396,14 @@ test("PDF selection, delete and save remain clickable in a compact workspace", a
   await expectCommand(page, {
     scope: "pdf",
     action: "selectPage",
-    arguments: { page: 0, selected: false },
+    arguments: { documentId, documentRevision: 9, page: 0, selected: false },
   });
   await sendState(page, "pdf", { ...pdf, selectedPage: 1, selectedPages: [1] });
   await page.getByRole("button", { name: "删除选中页" }).click();
   await expectCommand(page, {
     scope: "pdf",
     action: "deletePages",
-    arguments: {},
+    arguments: { documentId, documentRevision: 9 },
   });
   await sendState(page, "pdf", {
     ...pdf,
@@ -412,7 +415,11 @@ test("PDF selection, delete and save remain clickable in a compact workspace", a
     0,
   );
   await page.getByRole("button", { name: "保存", exact: true }).click();
-  await expectCommand(page, { scope: "pdf", action: "save", arguments: {} });
+  await expectCommand(page, {
+    scope: "pdf",
+    action: "save",
+    arguments: { documentId, documentRevision: 9 },
+  });
   expect(
     await page
       .getByRole("main")
@@ -432,7 +439,11 @@ test("PDF selection, delete and save remain clickable in a compact workspace", a
   await page
     .getByRole("button", { name: "取消 PDF 操作", exact: true })
     .click();
-  await expectCommand(page, { scope: "pdf", action: "cancel", arguments: {} });
+  await expectCommand(page, {
+    scope: "pdf",
+    action: "cancel",
+    arguments: { documentId, documentRevision: 9 },
+  });
   expect(
     await page
       .getByRole("main")

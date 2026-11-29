@@ -304,6 +304,7 @@ describe("WorkbenchWebRuntime", () => {
     const returning = runtime.actions.run({
       type: "pdf.activateDocument",
       documentId: a,
+      documentRevision: 3,
     });
     await Promise.resolve();
     expect(complete).toBe(false);
@@ -344,6 +345,7 @@ describe("WorkbenchWebRuntime", () => {
       await runtime.actions.run({
         type: "pdf.activateDocument",
         documentId: a,
+        documentRevision: 3,
       }),
     ).toBe(false);
     expect(bridge.commands).toHaveLength(0);
@@ -470,13 +472,18 @@ describe("WorkbenchWebRuntime", () => {
     ]);
   });
 
-  it("reports navigation and preserves extensible action payload fields", async () => {
+  it("reports navigation and serializes the required document binding and operation arguments", async () => {
     const bridge = new FakeHostBridge();
     const runtime = new WorkbenchWebRuntime(bridge);
     await runtime.start(() => undefined);
 
     runtime.actions.navigate("pdf");
-    await runtime.actions.run({ type: "pdf.rotate", degrees: 90 });
+    await runtime.actions.run({
+      type: "pdf.rotate",
+      degrees: 90,
+      documentId: "11111111111111111111111111111111",
+      documentRevision: 3,
+    });
 
     expect(bridge.commands).toEqual([
       {
@@ -487,7 +494,11 @@ describe("WorkbenchWebRuntime", () => {
       {
         scope: "pdf",
         action: "rotate",
-        arguments: { degrees: 90 },
+        arguments: {
+          degrees: 90,
+          documentId: "11111111111111111111111111111111",
+          documentRevision: 3,
+        },
       },
     ]);
   });

@@ -1,6 +1,13 @@
 import type { CaptureScene, CapturePixelFailure } from "../bridge/captureScene";
 import type { AppRoute } from "../bridge/client";
-import type { AppAction } from "./actions";
+import type {
+  AppAction,
+  PdfActionIntent,
+  SetPaddleOptionsAction,
+  SetTaskEngineAction,
+  SetTaskModelPresetAction,
+  TaskScope,
+} from "./actions";
 
 import type { EditorProjectInstall } from "../components/ImageCanvasEditor";
 import type { ProjectOpenWire } from "../components/project/projectWire";
@@ -59,3 +66,20 @@ export interface AppActions {
   readonly navigate: (route: AppRoute) => void;
   readonly setTheme: (theme: ThemePreference) => void;
 }
+
+export type PdfPageActions = Omit<AppActions, "run" | "runWithReceipt"> & {
+  readonly run: (action: PdfActionIntent) => Promise<boolean>;
+  readonly runWithReceipt?: (
+    action: PdfActionIntent,
+  ) => Promise<AppCommandReceipt>;
+};
+
+export type TaskControls<Scope extends TaskScope> = {
+  readonly run: (
+    action:
+      | SetTaskEngineAction<Scope>
+      | SetTaskModelPresetAction<Scope>
+      | SetPaddleOptionsAction,
+  ) => Promise<boolean>;
+  readonly navigate: AppActions["navigate"];
+};

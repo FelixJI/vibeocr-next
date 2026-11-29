@@ -1,7 +1,7 @@
 import { Button, Select } from "@fluentui/react-components";
 import { useState } from "react";
-import type { PaddleOptions } from "../app/actions";
-import type { AppActions } from "../app/types";
+import type { PaddleOptions, TaskScope } from "../app/actions";
+import type { TaskControls } from "../app/types";
 
 // #270：独立公式识别与 PaddleOCR-VL 模式已退役；本编辑器只保留仍可
 // 选择模式的公开选项（历史记录中的退役字段由宿主 PaddleModeOptions
@@ -43,9 +43,9 @@ function readOptions(value: unknown): PaddleOptions {
   return result;
 }
 
-export function PaddleOptionsEditor({
+export function PaddleOptionsEditor<Scope extends TaskScope>({
   modeId,
-  scope = "recognition",
+  scope,
   supportedOptions,
   values,
   // 任务级档位：null/undefined 表示“跟随默认”；选择立即经
@@ -58,7 +58,7 @@ export function PaddleOptionsEditor({
   actions,
 }: {
   readonly modeId: string;
-  readonly scope?: "recognition" | "batch" | "pdf";
+  readonly scope: Scope;
   readonly supportedOptions: readonly string[];
   readonly values: unknown;
   readonly taskModelPreset?: string | null;
@@ -66,7 +66,7 @@ export function PaddleOptionsEditor({
   readonly enabled?: boolean;
   readonly reasonCode?: string | null;
   readonly lifecycleNote?: string | null;
-  readonly actions: AppActions;
+  readonly actions: TaskControls<NoInfer<Scope>>;
 }) {
   const [options, setOptions] = useState(() => readOptions(values));
   const [dirty, setDirty] = useState(false);
@@ -140,7 +140,10 @@ export function PaddleOptionsEditor({
             disabled={!enabled}
             onChange={(_, data) => {
               setDirty(true);
-              setOptions((current) => ({ ...current, device: data.value }));
+              setOptions((current): PaddleOptions => ({
+                ...current,
+                device: data.value,
+              }));
             }}
           >
             <option value="auto">跟随运行环境</option>
@@ -166,7 +169,7 @@ export function PaddleOptionsEditor({
               onChange={(_, data) => {
                 setDirty(true);
                 setOptions((current) => {
-                  const next = { ...current };
+                  const next: PaddleOptions = { ...current };
                   if (data.value === "default") delete next[key];
                   else next[key] = data.value === "true";
                   return next;

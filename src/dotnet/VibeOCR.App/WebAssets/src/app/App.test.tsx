@@ -832,6 +832,8 @@ describe("AppShell", () => {
       capabilities: ["pdf.open", "pdf.rotate", "pdf.edit", "pdf.save"],
       features: {
         pdf: {
+          documentId: "abcdef0123456789abcdef0123456789",
+          revision: 8,
           pageCount: 2,
           selectedPage: 0,
           selectedPages: [0],
@@ -866,6 +868,8 @@ describe("AppShell", () => {
     await user.click(screen.getByRole("checkbox", { name: "选择第 2 页" }));
     expect(actions.run).toHaveBeenCalledWith({
       type: "pdf.selectPage",
+      documentId: "abcdef0123456789abcdef0123456789",
+      documentRevision: 8,
       page: 1,
       selected: true,
     });
@@ -1094,6 +1098,8 @@ describe("AppShell", () => {
           capabilities: ["pdf.open"],
           features: {
             pdf: {
+              documentId: "abcdef0123456789abcdef0123456789",
+              revision: 0,
               pageCount: 130,
               windowStart: 0,
               pages: [{ index: 0, statusCode: "pdf.page.none" }],
@@ -1105,6 +1111,8 @@ describe("AppShell", () => {
     await user.click(await screen.findByRole("button", { name: "下一组" }));
     expect(actions.run).toHaveBeenCalledWith({
       type: "pdf.setWindow",
+      documentId: "abcdef0123456789abcdef0123456789",
+      documentRevision: 0,
       start: 64,
     });
     unmount();

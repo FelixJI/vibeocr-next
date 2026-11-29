@@ -13,7 +13,7 @@ it("explains a missing capability on keyboard focus without running its command"
       capability="imageConversion.convert"
       capabilities={[]}
       action={{ type: "imageConversion.addFiles" }}
-      actions={{ run, navigate: vi.fn(), setTheme: vi.fn() }}
+      actions={{ run }}
     >
       添加图片
     </CapabilityGate>,

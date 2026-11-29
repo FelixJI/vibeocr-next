@@ -13,7 +13,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import type { AppActions } from "../app/types";
+import type { AppActions, PdfPageActions } from "../app/types";
 
 import { progressivePreviewDecoder } from "./progressivePreviewDecoder";
 
@@ -131,7 +131,7 @@ export function PdfInspection({
   readonly status: string;
   readonly busy: boolean;
   readonly canEdit: boolean;
-  readonly actions: AppActions;
+  readonly actions: PdfPageActions;
   readonly documentId?: string;
   readonly registerNativePositionFlush?: AppActions["registerPdfPreviewFlush"];
   readonly registerPositionFlush?: (

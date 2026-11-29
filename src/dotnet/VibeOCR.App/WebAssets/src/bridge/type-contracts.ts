@@ -1,5 +1,9 @@
-import type { PdfBoundAction } from "../app/actions";
-import type { AppAction } from "../app/types";
+import type {
+  PaddleOptions,
+  PdfActionIntent,
+  PdfBoundAction,
+} from "../app/actions";
+import type { AppAction, AppActions, PdfPageActions } from "../app/types";
 import type { AppRoute, BridgeEnvelope } from "./client";
 
 // tsc 编译期契约：放宽桥接版本、路由或动作类型会使反例约束失败。
@@ -40,8 +44,15 @@ export function checkActionArguments(run: (action: AppAction) => void): void {
     apiKey: "",
   });
   run({ type: "settings.setFloatingToolbarPreferences", theme: "light" });
-  run({ type: "pdf.rotate" });
-  run({ type: "pdf.rotate", degrees: 90, range: "all" });
+  run({ type: "pdf.open" });
+  run({ type: "pdf.rotate", documentId: "active", documentRevision: 8 });
+  run({
+    type: "pdf.rotate",
+    degrees: 90,
+    range: "all",
+    documentId: "active",
+    documentRevision: 8,
+  });
 
   // @ts-expect-error text is required
   run({ type: "qrcode.generate" });
@@ -64,7 +75,12 @@ export function checkActionArguments(run: (action: AppAction) => void): void {
   // @ts-expect-error pin editing has no recognition command
   run({ type: "pinEdit.recognizeScreenshotImage" });
   // @ts-expect-error range requires degrees
-  run({ type: "pdf.rotate", range: "all" });
+  run({
+    type: "pdf.rotate",
+    range: "all",
+    documentId: "active",
+    documentRevision: 8,
+  });
 }
 
 export function checkPdfDocumentBinding(
@@ -88,6 +104,7 @@ export function checkPdfDocumentBinding(
 
 export function checkConditionalArguments(
   run: (action: AppAction) => void,
+  runPdf: PdfPageActions["run"],
   include: boolean,
 ): void {
   const exportCommand = {
@@ -102,8 +119,8 @@ export function checkConditionalArguments(
       : exportCommand,
   );
 
-  type PdfDemandAction = Extract<AppAction, { type: "pdf.setDemand" }>;
-  run({
+  type PdfDemandAction = Extract<PdfActionIntent, { type: "pdf.setDemand" }>;
+  runPdf({
     type: "pdf.setDemand",
     page: 0,
     visiblePages: [],
@@ -119,3 +136,25 @@ export function checkConditionalArguments(
       : {}),
   });
 }
+
+export function checkPdfHostEntry(
+  entry: AppActions,
+  pdf: PdfPageActions,
+): void {
+  const save = { type: "pdf.save" } satisfies PdfActionIntent;
+  void pdf.run(save);
+  void pdf.runWithReceipt?.(save);
+  void entry.run({ ...save, documentId: "active", documentRevision: 8 });
+  // @ts-expect-error an unbound PDF page intent cannot be sent to the host
+  void entry.run(save);
+  // @ts-expect-error requesting a receipt cannot bypass the document binding
+  void entry.runWithReceipt?.(save);
+  // @ts-expect-error document activation needs a revision even with its target ID
+  void entry.run({ type: "pdf.activateDocument", documentId: "target" });
+}
+
+export const updatePaddleDevice = (current: PaddleOptions): PaddleOptions => ({
+  ...current,
+  // @ts-expect-error device has a fixed name even in a state updater
+  devcie: "cpu",
+});

@@ -28,12 +28,8 @@ import {
   useState,
 } from "react";
 
-import type {
-  PdfBoundAction,
-  PdfDocumentAction,
-  PdfRange,
-} from "../app/actions";
-import type { AppAction, AppActions } from "../app/types";
+import type { PdfActionIntent, PdfRange } from "../app/actions";
+import type { AppAction, PdfPageActions } from "../app/types";
 
 import { shouldRunDocumentCommand } from "../app/keyboard";
 
@@ -69,7 +65,7 @@ import { recognitionEngines } from "./TaskEngineValues";
 
 import { TaskEngineSelector } from "./TaskEngineSelection";
 
-type PdfDemandAction = Extract<AppAction, { type: "pdf.setDemand" }>;
+type PdfDemandAction = Extract<PdfActionIntent, { type: "pdf.setDemand" }>;
 
 interface PdfPageState {
   readonly recognitionRevision?: number;
@@ -143,7 +139,7 @@ function PdfParameters({
   busy,
 }: {
   readonly state: Readonly<Record<string, unknown>>;
-  readonly actions: AppActions;
+  readonly actions: PdfPageActions;
   readonly busy: boolean;
 }) {
   const settings =
@@ -232,10 +228,6 @@ export function PdfPage(props: FeatureProps) {
   );
 }
 
-function isPdfDocumentAction(action: AppAction): action is PdfDocumentAction {
-  return action.type.startsWith("pdf.") && action.type !== "pdf.open";
-}
-
 function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
   const [operationRange, setOperationRange] = useState<PdfRange>("selected");
   const [insertAfter, setInsertAfter] = useState(1);
@@ -250,6 +242,8 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
   const state = feature(viewState, "pdf");
   const documentId =
     typeof state.documentId === "string" ? state.documentId : undefined;
+  const documentRevision =
+    typeof state.revision === "number" ? state.revision : undefined;
   // 当前检查组件的预览状态排空接缝：切换/关闭前 await 最后位置/草稿在宿主
   // 完成提交，再发送后续命令（关闭可能取消/失败，文档保留时草稿不丢）。
   const positionFlush = useRef<(() => Promise<void>) | null>(null);
@@ -260,35 +254,54 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
     [],
   );
   const registerNativePreviewFlush = parentActions.registerPdfPreviewFlush;
-  const actions: AppActions = {
+  const bind = (action: PdfActionIntent): AppAction | undefined => {
+    if (
+      action.type === "pdf.open" ||
+      action.type === "recognition.setOptions" ||
+      action.type === "recognition.copyStructured"
+    )
+      return action;
+    const target =
+      action.type === "pdf.activateDocument" ? action.documentId : documentId;
+    if (!target || documentRevision === undefined) return undefined;
+    return {
+      ...action,
+      documentId: target,
+      documentRevision,
+    };
+  };
+
+  function send<Result>(
+    action: PdfActionIntent,
+    run: (command: AppAction) => Promise<Result>,
+    unavailable: Result,
+  ): Promise<Result> {
+    const bound = bind(action);
+    if (!bound) return Promise.resolve(unavailable);
+    const flush =
+      documentId &&
+      documentRevision !== undefined &&
+      (action.type === "pdf.activateDocument" ||
+        action.type === "pdf.close" ||
+        action.type === "pdf.open")
+        ? positionFlush.current
+        : null;
+    // 切换/关闭前等待最后位置与草稿提交。失败时保留检查组件的待发送值。
+    return flush
+      ? flush().then(
+          () => run(bound),
+          () => unavailable,
+        )
+      : run(bound);
+  }
+
+  const runWithReceipt = parentActions.runWithReceipt;
+  const actions: PdfPageActions = {
     ...parentActions,
-    run: (action) => {
-      const bound =
-        documentId !== undefined && isPdfDocumentAction(action)
-          ? ({
-              ...action,
-              documentId:
-                action.type === "pdf.activateDocument"
-                  ? action.documentId
-                  : documentId,
-              documentRevision: numberValue(state.revision),
-            } satisfies PdfBoundAction)
-          : action;
-      if (
-        action.type !== "pdf.activateDocument" &&
-        action.type !== "pdf.close" &&
-        action.type !== "pdf.open"
-      )
-        return parentActions.run(bound);
-      // 切换/关闭前等待最后位置/草稿在宿主确认提交；未确认时不发出该命令，
-      // 待发送值保留在检查组件中供重试。
-      const flush = positionFlush.current;
-      if (!flush) return parentActions.run(bound);
-      return flush().then(
-        () => parentActions.run(bound),
-        () => false,
-      );
-    },
+    run: (action) => send(action, parentActions.run, false),
+    runWithReceipt: runWithReceipt
+      ? (action) => send(action, runWithReceipt, "unconfirmed")
+      : undefined,
   };
   const documents = Array.isArray(state.documents)
     ? state.documents.filter(
@@ -347,7 +360,7 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
       const key = event.key.toLowerCase();
       const closeEnabled =
         pageCount > 0 || busy || activeDocument?.closeFailed === true;
-      const command: AppAction | null =
+      const command: PdfActionIntent | null =
         key === "o" &&
         !event.shiftKey &&
         viewState.capabilities.includes("pdf.open")

@@ -13,7 +13,7 @@ type Action<Name extends string, Arguments = object> = {
 
 type ImageScope = "recognition" | "imageEdit";
 type EditorScope = ImageScope | "pinEdit";
-type TaskScope = "recognition" | "batch" | "pdf";
+export type TaskScope = "recognition" | "batch" | "pdf";
 type ExportFormat = "text" | "markdown" | "html" | "docx" | "xlsx";
 export type PdfRange = "selected" | "all";
 type SessionRevision = { sessionId: string; revision: number };
@@ -84,7 +84,22 @@ type ToolbarPreferences = {
 type ToolbarPreferenceUpdate = ToolbarPreferences &
   ({ lingerMs: number } | { theme: ThemePreference } | { peekPixels: number });
 
-export type AppAction =
+export type SetTaskEngineAction<Scope extends TaskScope> = Action<
+  `${Scope}.setTaskEngine`,
+  { engine?: string }
+>;
+export type SetTaskModelPresetAction<Scope extends TaskScope> = Action<
+  `${Scope}.setTaskModelPreset`,
+  { preset?: ModelPreset }
+>;
+export type SetPaddleOptionsAction = Action<
+  "recognition.setOptions",
+  { modeId: PaddleModeId; options: Readonly<PaddleOptions> }
+>;
+
+type PdfOpenAction = Action<"pdf.open">;
+
+type NonDocumentAction =
   | Action<"shell.navigate", { route: AppRoute }>
   | Action<"settings.setTheme", { theme: ThemePreference }>
   | Action<`${ImageScope}.${"selectImage" | "readClipboard" | "pasteSystemContent"}`>
@@ -168,12 +183,9 @@ export type AppAction =
       "recognition.export",
       { format: ExportFormat; textMode?: ResultTextMode }
     >
-  | Action<
-      "recognition.setOptions",
-      { modeId: PaddleModeId; options: Readonly<PaddleOptions> }
-    >
-  | Action<`${TaskScope}.setTaskEngine`, { engine?: string }>
-  | Action<`${TaskScope}.setTaskModelPreset`, { preset?: ModelPreset }>
+  | SetPaddleOptionsAction
+  | SetTaskEngineAction<Exclude<TaskScope, "pdf">>
+  | SetTaskModelPresetAction<Exclude<TaskScope, "pdf">>
   | Action<`${"batch" | "imageConversion"}.${"addFiles" | "clear"}`>
   | Action<"imageConversion.prepareImageExport", { index: number }>
   | Action<"imageConversion.exportImage", PresetResource & { itemId: string }>
@@ -182,69 +194,12 @@ export type AppAction =
       { itemId: string; delta: -1 | 1 }
     >
   | Action<`${"batch" | "imageConversion"}.removeItem`, { itemId: string }>
-  | Action<
-      `${"batch" | "imageConversion" | "pdf"}.setWindow`,
-      { start: number }
-    >
+  | Action<`${"batch" | "imageConversion"}.setWindow`, { start: number }>
   | Action<"batch.start" | "batch.cancel">
   | Action<"batch.exportAll", { format: ExportFormat }>
   | Action<
       "batch.setItemPageRange",
       { itemId: string; pageRange: string | null }
-    >
-  | Action<"pdf.activateDocument", { documentId: string }>
-  | Action<`pdf.${"saveAs" | "cancelExport" | "open" | "close" | "deletePages" | "ocrPages" | "cancel" | "save" | "retryPageInspect"}`>
-  | Action<"pdf.exportDocuments", { modifiedOnly: boolean; retry: boolean }>
-  | Action<"pdf.setPreviewPosition", { position: PdfPreviewPosition }>
-  | Action<
-      "pdf.rotate",
-      | { degrees: 90 | -90; range?: PdfRange }
-      | { degrees?: never; range?: never }
-    >
-  | Action<"pdf.orient", { range: PdfRange; landscape: boolean }>
-  | Action<"pdf.correctOrientation", { range: PdfRange }>
-  | Action<
-      "pdf.insertBlank",
-      { afterIndex: number; revision: number; width: number; height: number }
-    >
-  | Action<"pdf.insertFrom", { afterIndex: number; revision: number }>
-  | Action<
-      "pdf.movePage",
-      { fromIndex: number; toIndex: number; revision: number }
-    >
-  | Action<
-      "pdf.addTextLayers",
-      { range: PdfRange | "unlayered"; overwrite: boolean }
-    >
-  | Action<
-      "pdf.deleteTextLayers",
-      { pages: readonly number[]; revision: number; confirmed: true }
-    >
-  | Action<
-      "pdf.setProcessingSettings",
-      { settings: Readonly<PdfProcessingSettings> }
-    >
-  | Action<"pdf.selectPages", { pages: readonly number[] }>
-  | Action<"pdf.selectAll", { selected: boolean }>
-  | Action<"pdf.selectPage", { page: number; selected: boolean }>
-  | Action<"pdf.setCurrentPage", { page: number }>
-  | Action<
-      "pdf.setDemand",
-      {
-        page: number;
-        visiblePages: readonly number[];
-        thumbnailSize?: number | null;
-        previewMaxEdge?: number | null;
-      }
-    >
-  | Action<
-      "pdf.updateBlockText",
-      SessionRevision & {
-        page: number;
-        blockIndex: number;
-        newText: string;
-        expectedOldText: string;
-      }
     >
   | Action<"qrcode.generate", QrGenerate>
   | Action<"qrcode.decodeCurrent", { force: boolean }>
@@ -308,14 +263,75 @@ export type AppAction =
     >
   | Action<"diagnostics.refresh" | "diagnostics.export" | "diagnostics.copy">;
 
-export type PdfDocumentAction = AppAction & {
-  readonly type: Exclude<
-    Extract<AppAction["type"], `pdf.${string}`>,
-    "pdf.open"
-  >;
-};
+export type PdfDocumentAction =
+  | Action<"pdf.activateDocument", { documentId: string }>
+  | Action<`pdf.${"saveAs" | "cancelExport" | "close" | "deletePages" | "ocrPages" | "cancel" | "save" | "retryPageInspect"}`>
+  | Action<"pdf.exportDocuments", { modifiedOnly: boolean; retry: boolean }>
+  | Action<"pdf.setPreviewPosition", { position: PdfPreviewPosition }>
+  | Action<
+      "pdf.rotate",
+      | { degrees: 90 | -90; range?: PdfRange }
+      | { degrees?: never; range?: never }
+    >
+  | Action<"pdf.orient", { range: PdfRange; landscape: boolean }>
+  | Action<"pdf.correctOrientation", { range: PdfRange }>
+  | Action<
+      "pdf.insertBlank",
+      { afterIndex: number; revision: number; width: number; height: number }
+    >
+  | Action<"pdf.insertFrom", { afterIndex: number; revision: number }>
+  | Action<
+      "pdf.movePage",
+      { fromIndex: number; toIndex: number; revision: number }
+    >
+  | Action<
+      "pdf.addTextLayers",
+      { range: PdfRange | "unlayered"; overwrite: boolean }
+    >
+  | Action<
+      "pdf.deleteTextLayers",
+      { pages: readonly number[]; revision: number; confirmed: true }
+    >
+  | Action<
+      "pdf.setProcessingSettings",
+      { settings: Readonly<PdfProcessingSettings> }
+    >
+  | Action<"pdf.selectPages", { pages: readonly number[] }>
+  | Action<"pdf.selectAll", { selected: boolean }>
+  | Action<"pdf.selectPage", { page: number; selected: boolean }>
+  | Action<"pdf.setCurrentPage", { page: number }>
+  | Action<
+      "pdf.setDemand",
+      {
+        page: number;
+        visiblePages: readonly number[];
+        thumbnailSize?: number | null;
+        previewMaxEdge?: number | null;
+      }
+    >
+  | Action<
+      "pdf.updateBlockText",
+      SessionRevision & {
+        page: number;
+        blockIndex: number;
+        newText: string;
+        expectedOldText: string;
+      }
+    >
+  | SetTaskEngineAction<"pdf">
+  | SetTaskModelPresetAction<"pdf">
+  | Action<"pdf.setWindow", { start: number }>;
 
 export type PdfBoundAction = PdfDocumentAction & {
   readonly documentId: string;
   readonly documentRevision: number;
 };
+
+// PDF 页面先处理本地意图，再补上宿主所需的文档身份和修订。
+export type PdfActionIntent =
+  | PdfOpenAction
+  | PdfDocumentAction
+  | SetPaddleOptionsAction
+  | Extract<NonDocumentAction, { type: "recognition.copyStructured" }>;
+
+export type AppAction = NonDocumentAction | PdfOpenAction | PdfBoundAction;
