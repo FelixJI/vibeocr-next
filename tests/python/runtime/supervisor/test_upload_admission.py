@@ -124,3 +124,36 @@ async def test_extra_attachment_and_first_stage_io_failure_leave_no_job(
         "/v2/jobs", data={"manifest": manifest("a", "b")}, files=files
     )
     assert response.is_success, response.text
+
+
+async def test_disconnect_after_first_file_closes_spooled_upload(
+    client, pdf_module, monkeypatch
+):
+    from starlette.requests import ClientDisconnect
+
+    uploads = []
+    original = UploadFile.write
+
+    async def track(self, data):
+        uploads.append(self)
+        return await original(self, data)
+
+    monkeypatch.setattr(UploadFile, "write", track)
+    complete = client.build_request(
+        "POST",
+        "/v2/jobs",
+        data={"manifest": manifest("a", "b")},
+        files={"a": ("a", b"first"), "b": ("b", b"second")},
+    )
+    body = complete.read()
+
+    async def interrupted():
+        yield body[: body.index(b"second")]
+        raise ClientDisconnect()
+
+    response = await client.post(
+        "/v2/jobs", headers=complete.headers, content=interrupted()
+    )
+    assert response.json()["code"] == "CANCELLED"
+    assert uploads and all(upload.file.closed for upload in uploads)
+    assert not list(pdf_module.stager.root.iterdir())
