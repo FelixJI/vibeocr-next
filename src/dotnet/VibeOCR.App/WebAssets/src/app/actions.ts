@@ -187,8 +187,16 @@ type NonDocumentAction =
   | SetTaskEngineAction<Exclude<TaskScope, "pdf">>
   | SetTaskModelPresetAction<Exclude<TaskScope, "pdf">>
   | Action<`${"batch" | "imageConversion"}.${"addFiles" | "clear"}`>
-  | Action<"imageConversion.prepareImageExport", { index: number }>
-  | Action<"imageConversion.exportImage", PresetResource & { itemId: string }>
+  | Action<"imageConversion.start", { batchId: string; itemCount: number }>
+  | Action<"imageConversion.cancel", { batchId: string }>
+  | Action<
+      "imageConversion.prepareImageExport",
+      { batchId: string; requestId: string; index: number }
+    >
+  | Action<
+      "imageConversion.exportImage",
+      PresetResource & { batchId: string; requestId: string; itemId: string }
+    >
   | Action<
       `${"batch" | "imageConversion"}.moveItem`,
       { itemId: string; delta: -1 | 1 }

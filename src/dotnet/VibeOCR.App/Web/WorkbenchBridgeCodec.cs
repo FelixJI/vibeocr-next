@@ -401,12 +401,19 @@ public static class WorkbenchBridgeCodec
         EnsureObjectWithFields(arguments, new HashSet<string>(["resourceUri", "presetId", "presetBinding", "sessionId", "revision"]), "command arguments");
         return new SavePresetImageCommand(ReadAnnotationResourceUri(arguments), arguments.GetProperty("presetId").GetString() ?? "", "pinEdit",
           ParseGuidArgument(arguments, "sessionId"), ParseContentRevision(arguments), ReadPresetBinding(arguments));
+      case ("imageConversion", "start"):
+        EnsureObjectWithFields(arguments, new HashSet<string>(["batchId", "itemCount"]), "command arguments");
+        return new StartImageConversionCommand(ParseGuidArgument(arguments, "batchId"), arguments.GetProperty("itemCount").GetInt32());
+      case ("imageConversion", "cancel"):
+        EnsureObjectWithFields(arguments, new HashSet<string>(["batchId"]), "command arguments");
+        return new CancelImageConversionCommand(ParseGuidArgument(arguments, "batchId"));
       case ("imageConversion", "prepareImageExport"):
-        EnsureObjectWithFields(arguments, new HashSet<string>(["index"]), "command arguments");
-        return new PrepareImageConversionCommand(arguments.GetProperty("index").GetInt32());
+        EnsureObjectWithFields(arguments, new HashSet<string>(["batchId", "requestId", "index"]), "command arguments");
+        return new PrepareImageConversionCommand(ParseGuidArgument(arguments, "batchId"), ParseGuidArgument(arguments, "requestId"), arguments.GetProperty("index").GetInt32());
       case ("imageConversion", "exportImage"):
-        EnsureObjectWithFields(arguments, new HashSet<string>(["itemId", "resourceUri", "presetId", "presetBinding"]), "command arguments");
-        return new ExportConvertedImageCommand(ParseGuidArgument(arguments, "itemId"), ReadAnnotationResourceUri(arguments), arguments.GetProperty("presetId").GetString() ?? "", ReadPresetBinding(arguments));
+        EnsureObjectWithFields(arguments, new HashSet<string>(["batchId", "requestId", "itemId", "resourceUri", "presetId", "presetBinding"]), "command arguments");
+        return new ExportConvertedImageCommand(ParseGuidArgument(arguments, "batchId"), ParseGuidArgument(arguments, "requestId"),
+          ParseGuidArgument(arguments, "itemId"), ReadAnnotationResourceUri(arguments), arguments.GetProperty("presetId").GetString() ?? "", ReadPresetBinding(arguments));
       case ("shell", "navigate"):
         EnsureObjectWithFields(arguments, RouteArgumentFields, "command arguments");
         return new NavigateWorkbenchCommand(
@@ -1802,7 +1809,7 @@ public static class WorkbenchBridgeCodec
       import = recognition.Import is null ? null : SerializeImportState(recognition.Import),
       importError = recognition.ImportError,
     },
-    ImageConversionWorkbenchState conversion => new { conversion.ItemCount, conversion.Items, conversion.WindowStart, conversion.ExportImage, conversion.ExportImageId, conversion.ExportImageError },
+    ImageConversionWorkbenchState conversion => new { conversion.ItemCount, conversion.Items, conversion.WindowStart, conversion.BatchId, conversion.PrepareRequestId, conversion.ExportImage, conversion.ExportImageId, conversion.ExportImageError },
     BatchWorkbenchState batch => new
     {
       batch.IsRunning,

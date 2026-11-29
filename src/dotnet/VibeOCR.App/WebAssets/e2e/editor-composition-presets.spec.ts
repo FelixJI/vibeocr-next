@@ -532,6 +532,38 @@ test("常用预设绑定语义快照，复制失败不关闭，成功 ack 后关
   });
 });
 
+async function conversionPreparation(
+  page: Page,
+  sequence: number,
+  index: number,
+) {
+  const prepareCommands = async () =>
+    (await commands(page)).filter(
+      (command) =>
+        command.scope === "imageConversion" &&
+        command.action === "prepareImageExport",
+    );
+  await expect
+    .poll(async () => (await prepareCommands()).length)
+    .toBe(sequence + 1);
+  const {
+    batchId,
+    requestId,
+    index: requestedIndex,
+  } = (await prepareCommands())[sequence]!.arguments;
+  expect(requestedIndex).toBe(index);
+  if (typeof batchId !== "string" || typeof requestId !== "string")
+    throw new Error("Image preparation requires both identities");
+  return { batchId, prepareRequestId: requestId };
+}
+
+function conversionExportBinding(binding: {
+  batchId: string;
+  prepareRequestId: string;
+}) {
+  return { batchId: binding.batchId, requestId: binding.prepareRequestId };
+}
+
 test("批量逐张复用预设，JPEG 白底，部分失败保留成功并保留文本导出", async ({
   page,
 }) => {
@@ -575,14 +607,11 @@ test("批量逐张复用预设，JPEG 白底，部分失败保留成功并保留
   });
   await page.getByRole("button", { name: "开始转换", exact: true }).click();
   for (const index of [0, 1, 2]) {
-    await expectCommand(page, {
-      scope: "imageConversion",
-      action: "prepareImageExport",
-      arguments: { index },
-    });
+    const binding = await conversionPreparation(page, index, index);
     if (index === 2) {
       await sendState(page, "imageConversion", {
         ...batch,
+        ...binding,
         exportImageId: "33333333333333333333333333333333",
         exportImageError: "decode_unavailable",
       });
@@ -591,6 +620,7 @@ test("批量逐张复用预设，JPEG 白底，部分失败保留成功并保留
     if (index === 1) await rejectNextCommand(page);
     await sendState(page, "imageConversion", {
       ...batch,
+      ...binding,
       exportImage: {
         url: `/batch-preset.png?item=${index}`,
         mediaType: "image/png",
@@ -602,6 +632,7 @@ test("批量逐张复用预设，JPEG 白底，部分失败保留成功并保留
       scope: "imageConversion",
       action: "exportImage",
       arguments: {
+        ...conversionExportBinding(binding),
         itemId: index === 0 ? SESSION : ASSET,
         resourceUri: annotation,
         presetId: "default",
@@ -688,13 +719,10 @@ test("批量同项重试立即分类解码不可用，无关 batch 快照不被�
   // （非 prepare 路径的 BatchState 不携带导出瞬态字段，仅有显式 null），
   // 它不得被消费，exportImage 仍须绑定本次 prepare 结果的 item。
   await button.click();
-  await expectCommand(page, {
-    scope: "imageConversion",
-    action: "prepareImageExport",
-    arguments: { index: 0 },
-  });
+  let binding = await conversionPreparation(page, 0, 0);
   await sendState(page, "imageConversion", {
     ...batch,
+    batchId: binding.batchId,
     taskEngine: "paddle_text",
     exportImage: null,
     exportImageId: null,
@@ -702,6 +730,7 @@ test("批量同项重试立即分类解码不可用，无关 batch 快照不被�
   });
   await sendState(page, "imageConversion", {
     ...batch,
+    ...binding,
     exportImage: {
       url: "/batch-preset.png?item=0",
       mediaType: "image/png",
@@ -713,6 +742,7 @@ test("批量同项重试立即分类解码不可用，无关 batch 快照不被�
     scope: "imageConversion",
     action: "exportImage",
     arguments: {
+      ...conversionExportBinding(binding),
       itemId: ITEM_A,
       resourceUri: annotation,
       presetId: "default",
@@ -722,17 +752,15 @@ test("批量同项重试立即分类解码不可用，无关 batch 快照不被�
   // 宿主 exportImage 回执后瞬态字段被清除：等待中的下一项不得消费它。
   await sendState(page, "imageConversion", {
     ...batch,
+    batchId: binding.batchId,
     exportImage: null,
     exportImageId: null,
     exportImageError: null,
   });
-  await expectCommand(page, {
-    scope: "imageConversion",
-    action: "prepareImageExport",
-    arguments: { index: 1 },
-  });
+  binding = await conversionPreparation(page, 1, 1);
   await sendState(page, "imageConversion", {
     ...batch,
+    ...binding,
     exportImage: {
       url: "/batch-preset.png?item=1",
       mediaType: "image/png",
@@ -744,20 +772,18 @@ test("批量同项重试立即分类解码不可用，无关 batch 快照不被�
     scope: "imageConversion",
     action: "exportImage",
     arguments: {
+      ...conversionExportBinding(binding),
       itemId: ITEM_B,
       resourceUri: annotation,
       presetId: "default",
       presetBinding: { preset: output, directory: "C:/authorized-output" },
     },
   });
-  await expectCommand(page, {
-    scope: "imageConversion",
-    action: "prepareImageExport",
-    arguments: { index: 2 },
-  });
+  binding = await conversionPreparation(page, 2, 2);
   // 轮末项 decode_unavailable：状态残留 exportImageId/error。
   await sendState(page, "imageConversion", {
     ...batch,
+    ...binding,
     exportImageId: ITEM_C,
     exportImageError: "decode_unavailable",
   });
@@ -771,30 +797,18 @@ test("批量同项重试立即分类解码不可用，无关 batch 快照不被�
   // 第二轮：首项为上轮末项（同 id 同 error，仅快照对象更新）——须立即
   // 分类为解码不可用，不得等 15s 超时记成通用失败。
   await button.click();
-  await expect
-    .poll(
-      async () =>
-        (await commands(page)).filter(
-          (command) => command.action === "prepareImageExport",
-        ).length,
-    )
-    .toBe(4);
+  binding = await conversionPreparation(page, 3, 0);
   await sendState(page, "imageConversion", {
     ...batch,
+    ...binding,
     exportImageId: ITEM_C,
     exportImageError: "decode_unavailable",
   });
   await expect(page.getByText(/正在输出图片 2\/3/)).toBeVisible();
-  await expect
-    .poll(
-      async () =>
-        (await commands(page)).filter(
-          (command) => command.action === "prepareImageExport",
-        ).length,
-    )
-    .toBe(5);
+  binding = await conversionPreparation(page, 4, 1);
   await sendState(page, "imageConversion", {
     ...batch,
+    ...binding,
     exportImage: {
       url: "/batch-preset.png?item=r2",
       mediaType: "image/png",
@@ -812,21 +826,16 @@ test("批量同项重试立即分类解码不可用，无关 batch 快照不被�
     .toBe(3);
   await sendState(page, "imageConversion", {
     ...batch,
+    batchId: binding.batchId,
     exportImage: null,
     exportImageId: null,
     exportImageError: null,
   });
   // 第二轮末项：另一项同样解码不可用，须与同项重试一样立即分类。
-  await expect
-    .poll(
-      async () =>
-        (await commands(page)).filter(
-          (command) => command.action === "prepareImageExport",
-        ).length,
-    )
-    .toBe(6);
+  binding = await conversionPreparation(page, 5, 2);
   await sendState(page, "imageConversion", {
     ...batch,
+    ...binding,
     exportImageId: "4".repeat(32),
     exportImageError: "decode_unavailable",
   });
@@ -888,13 +897,10 @@ test("停止图片导出后上传完成也不写入", async ({ page }) => {
     },
   });
   await page.getByRole("button", { name: "开始转换", exact: true }).click();
-  await expectCommand(page, {
-    scope: "imageConversion",
-    action: "prepareImageExport",
-    arguments: { index: 0 },
-  });
+  const binding = await conversionPreparation(page, 0, 0);
   await sendState(page, "imageConversion", {
     ...batch,
+    ...binding,
     exportImage: {
       url: "/batch-preset.png?item=0",
       mediaType: "image/png",
@@ -974,15 +980,11 @@ test("上传中离开再启动批量导出，旧上传返回不写入也不干�
     exportImageId: SESSION,
   };
   await start.click();
-  await expectCommand(page, {
-    scope: "imageConversion",
-    action: "prepareImageExport",
-    arguments: { index: 0 },
-  });
-  await sendState(page, "imageConversion", ready);
+  const oldBinding = await conversionPreparation(page, 0, 0);
+  await sendState(page, "imageConversion", { ...ready, ...oldBinding });
   await expect.poll(() => releases.length).toBe(1);
   await page.getByRole("button", { name: "停止图片导出", exact: true }).click();
-  await expect(start).toBeDisabled();
+  await expect(start).toBeEnabled();
   await sendState(page, "shell", { route: "settings" });
   await expect(
     page.getByRole("region", { name: "批量图片预设输出" }),
@@ -990,15 +992,8 @@ test("上传中离开再启动批量导出，旧上传返回不写入也不干�
   await sendState(page, "shell", { route: "imageConversion" });
   await expect(start).toBeEnabled();
   await start.click();
-  await expect
-    .poll(
-      async () =>
-        (await commands(page)).filter(
-          (command) => command.action === "prepareImageExport",
-        ).length,
-    )
-    .toBe(2);
-  await sendState(page, "imageConversion", ready);
+  const newBinding = await conversionPreparation(page, 1, 0);
+  await sendState(page, "imageConversion", { ...ready, ...newBinding });
   await expect.poll(() => releases.length).toBe(2);
   const oldResponse = page.waitForResponse("**/__annotation");
   const discarded = page.waitForRequest(
@@ -1022,6 +1017,7 @@ test("上传中离开再启动批量导出，旧上传返回不写入也不干�
       scope: "imageConversion",
       action: "exportImage",
       arguments: {
+        ...conversionExportBinding(newBinding),
         itemId: SESSION,
         resourceUri: newAnnotation,
         presetId: "default",
@@ -1033,6 +1029,158 @@ test("上传中离开再启动批量导出，旧上传返回不写入也不干�
     },
   ]);
 });
+test("图像转换重入只消费新批次对应的 prepare 结果", async ({ page }) => {
+  const source = await png(page, 80, 40);
+  const fetched: string[] = [];
+  await page.route("**/batch-preset.png*", async (route) => {
+    fetched.push(new URL(route.request().url()).search);
+    await route.fulfill({ contentType: "image/png", body: source });
+  });
+  await recordAnnotationUploads(page, annotation);
+  const batch = { itemCount: 1, batchId: null, items: [] };
+  await mountHost(page, {
+    ...snapshot,
+    route: "imageConversion",
+    capabilities: ["imageConversion.convert"],
+    features: {
+      imageConversion: batch,
+      settings: {
+        editorPreferences: DEFAULT_EDITOR_PREFERENCES,
+        imageOutputDirectory: "C:/authorized-output",
+      },
+    },
+  });
+  const start = page.getByRole("button", { name: "开始转换", exact: true });
+  await deferCommand(page, "prepareImageExport");
+  await start.click();
+  const old = await conversionPreparation(page, 0, 0);
+  await sendState(page, "shell", { route: "settings" });
+  await expect(
+    page.getByRole("heading", { name: "设置", exact: true }),
+  ).toBeVisible();
+  await sendState(page, "shell", { route: "imageConversion" });
+  await start.click();
+  const current = await conversionPreparation(page, 1, 0);
+  expect(current.batchId).not.toBe(old.batchId);
+
+  async function sendPrepared(
+    binding: typeof current,
+    itemCount: number,
+    version: string,
+  ) {
+    await sendState(page, "imageConversion", {
+      ...batch,
+      ...binding,
+      itemCount,
+      exportImageId: SESSION,
+      exportImage: {
+        url: `/batch-preset.png?${version}`,
+        mediaType: "image/png",
+        byteLength: source.length,
+      },
+    });
+    await expect(
+      page.getByText(`${itemCount} 张图片`, { exact: true }),
+    ).toBeVisible();
+  }
+
+  await sendPrepared(old, 2, "old-batch");
+  await releaseCommand(page);
+  await sendPrepared(
+    { ...current, prepareRequestId: old.prepareRequestId },
+    3,
+    "old-request",
+  );
+  await sendPrepared(current, 1, "current");
+  await expect(
+    page.getByText(/输出完成：成功 1，失败\/非图片 0/),
+  ).toBeVisible();
+  expect(fetched).toEqual(["?current"]);
+  const exports = (await commands(page)).filter(
+    (command) => command.action === "exportImage",
+  );
+  expect(exports).toHaveLength(1);
+  expect(exports[0]!.arguments).toMatchObject({
+    ...conversionExportBinding(current),
+    itemId: SESSION,
+  });
+});
+
+test("停止后的导出回执只结算原批次", async ({ page }) => {
+  const source = await png(page, 80, 40);
+  await page.route("**/batch-preset.png*", (route) =>
+    route.fulfill({ contentType: "image/png", body: source }),
+  );
+  const uploads = await recordAnnotationUploads(page, "imageConversion");
+  const batch = { itemCount: 1, batchId: null, items: [] };
+  await mountHost(page, {
+    ...snapshot,
+    route: "imageConversion",
+    capabilities: ["imageConversion.convert"],
+    features: {
+      imageConversion: batch,
+      settings: {
+        editorPreferences: DEFAULT_EDITOR_PREFERENCES,
+        imageOutputDirectory: "C:/authorized-output",
+      },
+    },
+  });
+  const start = page.getByRole("button", { name: "开始转换", exact: true });
+  const stop = page.getByRole("button", { name: "停止图片导出", exact: true });
+  const status = page
+    .getByRole("region", { name: "批量图片预设输出" })
+    .getByRole("status");
+
+  async function publish(
+    binding: Awaited<ReturnType<typeof conversionPreparation>>,
+  ) {
+    await sendState(page, "imageConversion", {
+      ...batch,
+      ...binding,
+      exportImageId: SESSION,
+      exportImage: {
+        url: "/batch-preset.png",
+        mediaType: "image/png",
+        byteLength: source.length,
+      },
+    });
+  }
+
+  async function stopWhileSaving(sequence: number) {
+    await deferCommand(page, "exportImage");
+    await start.click();
+    const binding = await conversionPreparation(page, sequence, 0);
+    await publish(binding);
+    await uploads.submitted("exportImage", sequence);
+    await stop.click();
+    await expect(start).toBeEnabled();
+    await expect(status).toContainText(
+      "已停止：成功 0，失败/非图片 0。1 项输出等待宿主确认。",
+    );
+  }
+
+  await stopWhileSaving(0);
+  await releaseCommand(page);
+  await expect(status).toContainText("已停止：成功 1，失败/非图片 0。");
+  await expect(status).not.toContainText("等待宿主确认");
+
+  await stopWhileSaving(1);
+  await releaseCommand(page, false);
+  await expect(status).toContainText("已停止：成功 0，失败/非图片 1。");
+  await expect(status).not.toContainText("等待宿主确认");
+
+  await stopWhileSaving(2);
+  await start.click();
+  const replacement = await conversionPreparation(page, 3, 0);
+  await releaseCommand(page, false);
+  await expect(status).toContainText(
+    "正在输出图片 1/1；已成功 0，失败/非图片 0",
+  );
+  await expect(page.getByText("操作未完成", { exact: true })).toHaveCount(0);
+  await publish(replacement);
+  await expect(status).toContainText("输出完成：成功 1，失败/非图片 0。");
+});
+
 test("先拼接后图像背景同步拼接列表，换背景资产互换且离开时插回", async ({
   page,
 }) => {

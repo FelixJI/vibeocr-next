@@ -501,6 +501,7 @@ export class WorkbenchWebRuntime {
     if (separator < 1 || separator === type.length - 1) return "unconfirmed";
     const command = toHostCommand(action);
     const generation = this.startGeneration;
+    const reportGlobally = type !== "imageConversion.exportImage";
     try {
       if (
         type === "pdf.activateDocument" &&
@@ -510,6 +511,11 @@ export class WorkbenchWebRuntime {
       const receipt = await this.bridge.execute(command);
       if (generation !== this.startGeneration) return "unconfirmed";
       if (!receipt.ok) {
+        if (
+          !reportGlobally ||
+          receipt.problem?.code === "image_conversion_retired"
+        )
+          return "rejected";
         const messageKey = receipt.problem?.messageKey;
         this.reportCommandProblem(
           typeof messageKey === "string"
@@ -518,14 +524,15 @@ export class WorkbenchWebRuntime {
         );
         return "rejected";
       }
-      this.clearCommandProblem();
+      if (reportGlobally) this.clearCommandProblem();
       return "succeeded";
     } catch (error: unknown) {
       if (generation !== this.startGeneration) return "unconfirmed";
       const normalized =
         error instanceof Error ? error : new Error(String(error));
       this.onError(normalized);
-      this.reportCommandProblem("workbench.error.bridgeUnavailable");
+      if (reportGlobally)
+        this.reportCommandProblem("workbench.error.bridgeUnavailable");
       return "unconfirmed";
     }
   }

@@ -598,7 +598,8 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
       throw new InvalidDataException("导出期间输出预设或授权目录已变化，本次未保存；请重试。");
   }
 
-  internal async Task SavePresetImageAsync(WorkbenchAnnotationFile image, string presetId, string sourceName, int index, CancellationToken token)
+  internal async Task SavePresetImageAsync(WorkbenchAnnotationFile image, string presetId, string sourceName, int index, CancellationToken token,
+    Func<string, string, Task>? commit = null)
   {
     ImageOutputPreset preset = EditorSettings.Preferences.Output;
     if (presetId != preset.Id) throw new InvalidDataException("输出预设不存在。");
@@ -608,7 +609,7 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
       (long)image.Width * image.Height > VibpProjectLimits.MaximumResizePixels ||
       preset.Width > 0 && (image.Width != preset.Width || image.Height != preset.Height))
       throw new InvalidDataException("上传尺寸与输出预设或像素预算不一致。");
-    await EditorPreferencesStore.WriteNewAsync(image.Path, directory, EditorPreferencesStore.FileName(preset, sourceName, index), token);
+    await EditorPreferencesStore.WriteNewAsync(image.Path, directory, EditorPreferencesStore.FileName(preset, sourceName, index), token, commit);
   }
 
   internal SettingsWorkbenchState CurrentState() => settings is null ? SettingsShellState() : SettingsState(settings);

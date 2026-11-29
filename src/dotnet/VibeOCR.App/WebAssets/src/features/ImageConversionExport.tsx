@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@fluentui/react-components";
-import type { AppActions } from "../app/types";
+import type { AppAction, AppActions, AppCommandReceipt } from "../app/types";
 import { EditorPreferencesPanel } from "../components/EditorPreferencesPanel";
 import { editorPreferences } from "../components/editorPreferences";
 import { encodeImagePreset } from "../components/imagePresetEncoding";
@@ -10,8 +10,36 @@ import {
 } from "../components/annotationHandoff";
 import { resource } from "./FeatureValues";
 
-type ImageReady =
-  { url: string; id: string } | { unavailable: true } | undefined;
+type ImageReady = { url: string; id: string } | { unavailable: true };
+
+interface ConversionRun {
+  batchId: string;
+  controller: AbortController;
+  observed: boolean;
+  finished: boolean;
+  pending?: {
+    requestId: string;
+    resolve: (image: ImageReady) => void;
+  };
+}
+
+async function untilStopped<T>(
+  signal: AbortSignal,
+  operation: Promise<T>,
+): Promise<T | undefined> {
+  let stop!: () => void;
+  const cancelled = new Promise<undefined>((resolve) => {
+    stop = () => resolve(undefined);
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+  });
+  try {
+    return await Promise.race([cancelled, operation]);
+  } finally {
+    signal.removeEventListener("abort", stop);
+  }
+}
+
 export function ImageConversionExport({
   state,
   settings,
@@ -28,128 +56,183 @@ export function ImageConversionExport({
   readonly onBusy: (value: boolean) => void;
 }) {
   const preferences = editorPreferences(settings.editorPreferences);
-  const waiting = useRef<((image: ImageReady) => void) | undefined>(undefined);
-  const cancelled = useRef(false);
-  const mounted = useRef(true);
-  // 会话令牌：新一轮开始时旧循环（含停止后仍在途的上传/命令）立即失效，
-  // 避免共享 cancel 标志被新运行重置后旧请求复活。
-  const runSession = useRef(0);
+  const active = useRef<ConversionRun | undefined>(undefined);
   const [executing, setExecuting] = useState(false);
   const [progress, setProgress] = useState("");
-  // 请求生命周期：每个 prepareImageExport 回执都重发一份新转换快照
-  // （即使 exportImageId/error 值与上轮相同）；以快照到达驱动消费，同项重试
-  // decode_unavailable 即时分类；非 prepare 路径的 转换状态 不携带导出
-  // 瞬态字段，不会误消费无关快照。
+
   useEffect(() => {
-    if (!waiting.current) return;
-    const resolve = waiting.current;
-    const image = resource(state.exportImage);
-    const imageId =
-      typeof state.exportImageId === "string" ? state.exportImageId : undefined;
-    if (state.exportImageError === "decode_unavailable" && imageId) {
-      waiting.current = undefined;
-      resolve({ unavailable: true });
-    } else if (image && imageId) {
-      waiting.current = undefined;
-      resolve({ url: image.url, id: imageId });
+    const run = active.current;
+    if (!run || run.finished) return;
+    if (state.batchId === null && run.observed) {
+      run.controller.abort();
+      return;
     }
+    if (state.batchId !== run.batchId) return;
+    run.observed = true;
+    const pending = run.pending;
+    if (!pending || state.prepareRequestId !== pending.requestId) return;
+    const id = state.exportImageId;
+    if (typeof id !== "string") return;
+    const image = resource(state.exportImage);
+    if (state.exportImageError === "decode_unavailable")
+      pending.resolve({ unavailable: true });
+    else if (image) pending.resolve({ url: image.url, id });
   }, [state]);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      cancelled.current = true;
-      waiting.current?.(undefined);
-      waiting.current = undefined;
-    };
-  }, []);
+
+  useEffect(
+    () => () => {
+      const previous = active.current;
+      active.current = undefined;
+      previous?.controller.abort();
+    },
+    [],
+  );
+
   async function start() {
-    if (busy || count === 0) return;
-    const session = ++runSession.current;
-    cancelled.current = false;
+    if (busy || count === 0 || (active.current && !active.current.finished))
+      return;
+    const run: ConversionRun = {
+      batchId: crypto.randomUUID(),
+      controller: new AbortController(),
+      observed: false,
+      finished: false,
+    };
+    active.current = run;
+    const { batchId, controller } = run;
+    const { signal } = controller;
     onBusy(true);
     setExecuting(true);
-    const stopped = () =>
-      cancelled.current || runSession.current !== session || !mounted.current;
-    let succeeded = 0,
-      failed = 0,
-      unavailable = 0;
-    let cleanupError = "";
+    setProgress("正在准备转换队列…");
+    let succeeded = 0;
+    let failed = 0;
+    let unavailable = 0;
+    let unconfirmed = 0;
+    let pendingExport = false;
+    let startupFailed = false;
+
+    function showSummary() {
+      if (active.current !== run) return;
+      setProgress(
+        startupFailed
+          ? "无法开始转换，请检查队列后重试。"
+          : `${signal.aborted ? "已停止" : "输出完成"}：成功 ${succeeded}，失败/非图片 ${failed}。${pendingExport ? "1 项输出等待宿主确认。" : ""}${unconfirmed ? `${unconfirmed} 项输出结果未确认。` : ""}${unavailable ? `其中 ${unavailable} 项格式解码不可用或图片内容损坏。` : ""}已成功文件保留；原图与已有文件未覆盖。`,
+      );
+    }
+
+    function settleExport(receipt: AppCommandReceipt) {
+      pendingExport = false;
+      if (receipt === "succeeded") succeeded++;
+      else if (receipt === "rejected") failed++;
+      else unconfirmed++;
+      // 停止可以先解锁界面；已经发出的保存由原批次的回执结算。
+      if (run.finished) showSummary();
+    }
+
     try {
-      for (let index = 0; index < count && !stopped(); index++) {
+      const started = await untilStopped(
+        signal,
+        actions.run({
+          type: "imageConversion.start",
+          batchId,
+          itemCount: count,
+        }),
+      );
+      if (!started) {
+        startupFailed = !signal.aborted;
+        return;
+      }
+      for (let index = 0; index < count && !signal.aborted; index++) {
         setProgress(
           `正在输出图片 ${index + 1}/${count}；已成功 ${succeeded}，失败/非图片 ${failed}`,
         );
+        const requestId = crypto.randomUUID();
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           const ready = new Promise<ImageReady>((resolve) => {
-            waiting.current = resolve;
-            timer = setTimeout(() => {
-              waiting.current = undefined;
-              resolve(undefined);
-            }, 15_000);
+            run.pending = { requestId, resolve };
           });
-          const prepared = await actions.run({
-            type: "imageConversion.prepareImageExport",
-            index,
+          const deadline = new Promise<undefined>((resolve) => {
+            timer = setTimeout(() => resolve(undefined), 15_000);
           });
-          if (!prepared) {
-            waiting.current?.(undefined);
-            waiting.current = undefined;
-          }
-          const next = await ready;
+          const prepared = actions
+            .run({
+              type: "imageConversion.prepareImageExport",
+              batchId,
+              requestId,
+              index,
+            })
+            .then((ok) => (ok ? ready : undefined));
+          const next = await untilStopped(
+            signal,
+            Promise.race([prepared, deadline]),
+          );
+          if (signal.aborted) break;
           if (!next) throw new Error("队列图片未准备完成");
           if ("unavailable" in next) {
             unavailable++;
             throw new Error("格式解码不可用或图片内容损坏");
           }
-          if (stopped()) break;
-          const blob = await encodeImagePreset(next.url, preferences.output);
-          if (stopped()) break;
-          const resourceUri = await uploadAnnotatedImage(blob);
-          // 停止/卸载/会话更替后不再写入：上传返回后才检查，不发 imageConversion.exportImage。
-          if (stopped()) {
+          const blob = await untilStopped(
+            signal,
+            encodeImagePreset(next.url, preferences.output),
+          );
+          if (!blob || signal.aborted) break;
+          const uploaded = uploadAnnotatedImage(blob).then(async (uri) => {
+            if (!signal.aborted) return uri;
+            // 上传请求可能已到达宿主；迟到的租约仍由这一次上传释放。
             try {
-              await discardAnnotatedImage(resourceUri);
-            } catch (error) {
-              cleanupError =
-                error instanceof Error
-                  ? error.message
-                  : "取消上传后的图片租约释放失败";
-              throw error;
+              await discardAnnotatedImage(uri);
+            } catch {
+              if (active.current === run)
+                setProgress((text) => `${text}取消上传后的图片租约释放失败。`);
             }
+            return undefined;
+          });
+          const resourceUri = await untilStopped(signal, uploaded);
+          if (!resourceUri) break;
+          if (signal.aborted) {
+            await discardAnnotatedImage(resourceUri);
             break;
           }
-          if (
-            await actions.run({
-              type: "imageConversion.exportImage",
-              itemId: next.id,
-              resourceUri,
-              presetId: preferences.output.id,
-              presetBinding: {
-                preset: preferences.output,
-                directory:
-                  typeof settings.imageOutputDirectory === "string"
-                    ? settings.imageOutputDirectory
-                    : "",
-              },
-            })
-          )
-            succeeded++;
-          else failed++;
+          const exportAction: AppAction = {
+            type: "imageConversion.exportImage",
+            batchId,
+            requestId,
+            itemId: next.id,
+            resourceUri,
+            presetId: preferences.output.id,
+            presetBinding: {
+              preset: preferences.output,
+              directory:
+                typeof settings.imageOutputDirectory === "string"
+                  ? settings.imageOutputDirectory
+                  : "",
+            },
+          };
+          const exported =
+            actions.runWithReceipt?.(exportAction) ??
+            actions
+              .run(exportAction)
+              .then((ok) => (ok ? "succeeded" : "rejected"));
+          pendingExport = true;
+          await untilStopped(
+            signal,
+            exported.then(settleExport, () => settleExport("unconfirmed")),
+          );
         } catch {
-          failed++;
+          if (!signal.aborted) failed++;
         } finally {
-          if (timer) clearTimeout(timer);
-          waiting.current = undefined;
+          clearTimeout(timer);
+          run.pending = undefined;
         }
       }
-      if (mounted.current)
-        setProgress(
-          `${stopped() ? "已停止" : "输出完成"}：成功 ${succeeded}，失败/非图片 ${failed}。${unavailable ? `其中 ${unavailable} 项格式解码不可用或图片内容损坏。` : ""}${cleanupError}已成功文件保留；原图与已有文件未覆盖。`,
-        );
+    } catch {
+      startupFailed = !signal.aborted;
     } finally {
-      if (mounted.current) {
+      if (active.current === run) {
+        run.finished = true;
+        void actions.run({ type: "imageConversion.cancel", batchId });
+        showSummary();
         onBusy(false);
         setExecuting(false);
       }
@@ -164,11 +247,7 @@ export function ImageConversionExport({
         开始转换
       </Button>
       {executing && (
-        <Button
-          onClick={() => {
-            cancelled.current = true;
-          }}
-        >
+        <Button onClick={() => active.current?.controller.abort()}>
           停止图片导出
         </Button>
       )}

@@ -81,7 +81,26 @@ public sealed class WorkbenchBridgeCodecTests
   {
     Guid session = Guid.NewGuid();
     Assert.IsType<AddImageConversionFilesCommand>(ParseForTest(CommandJson(session, "imageConversion", "addFiles", "{}"), session).Command);
-    Assert.IsType<PrepareImageConversionCommand>(ParseForTest(CommandJson(session, "imageConversion", "prepareImageExport", "{\"index\":0}"), session).Command);
+    Guid batchId = Guid.NewGuid(), requestId = Guid.NewGuid(), itemId = Guid.NewGuid();
+    string start = JsonSerializer.Serialize(new { batchId, itemCount = 2 });
+    Assert.Equal(new StartImageConversionCommand(batchId, 2),
+      ParseForTest(CommandJson(session, "imageConversion", "start", start), session).Command);
+    string cancel = JsonSerializer.Serialize(new { batchId });
+    Assert.Equal(new CancelImageConversionCommand(batchId),
+      ParseForTest(CommandJson(session, "imageConversion", "cancel", cancel), session).Command);
+    string prepare = JsonSerializer.Serialize(new { batchId, requestId, index = 0 });
+    Assert.Equal(new PrepareImageConversionCommand(batchId, requestId, 0),
+      ParseForTest(CommandJson(session, "imageConversion", "prepareImageExport", prepare), session).Command);
+    string resourceUri = "https://app.vibeocr/__annotation/0123456789abcdef0123456789abcdef";
+    var presetBinding = new ImageOutputBinding(new(), "C:/authorized-output");
+    string export = JsonSerializer.Serialize(new { batchId, requestId, itemId, resourceUri, presetId = "default", presetBinding }, EditorPreferencesStore.Json);
+    Assert.Equal(new ExportConvertedImageCommand(batchId, requestId, itemId, resourceUri, "default", presetBinding),
+      ParseForTest(CommandJson(session, "imageConversion", "exportImage", export), session).Command);
+    Assert.Throws<WorkbenchBridgeProtocolException>(() =>
+      ParseForTest(CommandJson(session, "imageConversion", "prepareImageExport", "{\"index\":0}"), session));
+    string unboundExport = JsonSerializer.Serialize(new { itemId, resourceUri, presetId = "default", presetBinding }, EditorPreferencesStore.Json);
+    Assert.Throws<WorkbenchBridgeProtocolException>(() =>
+      ParseForTest(CommandJson(session, "imageConversion", "exportImage", unboundExport), session));
     Assert.Equal(WorkbenchRoute.ImageConversion, Assert.IsType<NavigateWorkbenchCommand>(ParseForTest(CommandJson(session, "shell", "navigate", "{\"route\":\"imageConversion\"}"), session).Command).Route);
     Assert.Throws<WorkbenchBridgeProtocolException>(() => ParseForTest(CommandJson(session, "imageConversion", "addFiles", "{\"path\":\"C:/private.png\"}"), session));
     Assert.Throws<WorkbenchBridgeProtocolException>(() => ParseForTest(CommandJson(session, "batch", "prepareImageExport", "{\"index\":0}"), session));
@@ -129,8 +148,12 @@ public sealed class WorkbenchBridgeCodecTests
   {
     // F239-R3-01：批量图片预设的 decode_unavailable 必须经真实 bridge 进
     // wire，否则前端等不到状态只能逐项等 15s 超时。
+    Guid batchId = Guid.NewGuid(), prepareRequestId = Guid.NewGuid(), itemId = Guid.NewGuid();
     var state = new ImageConversionWorkbenchState(2, [])
     {
+      BatchId = batchId,
+      PrepareRequestId = prepareRequestId,
+      ExportImageId = itemId,
       ExportImageError = "decode_unavailable",
     };
     string json = WorkbenchBridgeCodec.SerializeState(
@@ -138,6 +161,9 @@ public sealed class WorkbenchBridgeCodecTests
       new WorkbenchStateEnvelope(3, "imageConversion", WorkbenchStateChange.Replace, state));
     using JsonDocument document = JsonDocument.Parse(json);
     JsonElement batch = document.RootElement.GetProperty("payload").GetProperty("state");
+    Assert.Equal(batchId, batch.GetProperty("batchId").GetGuid());
+    Assert.Equal(prepareRequestId, batch.GetProperty("prepareRequestId").GetGuid());
+    Assert.Equal(itemId, batch.GetProperty("exportImageId").GetGuid());
     Assert.Equal(
       "decode_unavailable",
       batch.GetProperty("exportImageError").GetString());
