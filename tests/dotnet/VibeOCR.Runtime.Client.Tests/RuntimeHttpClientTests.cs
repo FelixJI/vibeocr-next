@@ -73,6 +73,23 @@ public sealed class RuntimeHttpClientTests
         Assert.Equal(7, error.RetryAfter);
     }
 
+    [Fact]
+    public async Task CancellationWhileReadingAnErrorBodyRemainsCancellation()
+    {
+        var body = new PendingErrorContent();
+        using var response = new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = body };
+        await using var client = new RuntimeHttpClient(new Uri("http://127.0.0.1:1"), "test");
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+
+        Task read = client.EnsureSuccessAsync(response, cancel.Token);
+        await body.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        cancel.Cancel();
+
+        OperationCanceledException error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
+        Assert.Equal(cancel.Token, error.CancellationToken);
+    }
+
 
 
     [Fact]
@@ -273,6 +290,27 @@ public sealed class RuntimeHttpClientTests
             }
 
             throw new InvalidOperationException("unreachable");
+        }
+    }
+
+    private sealed class PendingErrorContent : HttpContent
+    {
+        public TaskCompletionSource ReadEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            throw new InvalidOperationException("Expected a cancellable error body read.");
+
+        protected override Task SerializeToStreamAsync(
+            Stream stream, TransportContext? context, CancellationToken cancellationToken)
+        {
+            ReadEntered.SetResult();
+            return Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
         }
     }
 }

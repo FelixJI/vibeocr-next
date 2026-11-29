@@ -3,6 +3,7 @@
 // Uses the source-generated HttpV2JsonContext for typed (de)serialisation and
 // pins the base URL to loopback (defence in depth — the server also enforces
 // loopback). All requests carry the Bearer session token.
+using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using VibeOCR.Contracts.HttpV2;
@@ -90,11 +91,23 @@ public sealed class InferenceHttpClient : IInferenceClient
                 },
                 StringComparer.Ordinal));
 
-        using HttpResponseMessage response = await _runtime.PostAsync(
-            RuntimeOperationPaths.SubmitJob, form, cancellationToken)
-            .ConfigureAwait(false);
-        await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
-        return await ReadAsync<JobRef>(response, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            using HttpResponseMessage response = await _runtime.PostAsync(
+                RuntimeOperationPaths.SubmitJob, form, cancellationToken)
+                .ConfigureAwait(false);
+            await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
+            return await ReadAsync<JobRef>(response, cancellationToken).ConfigureAwait(false);
+        }
+        catch (HttpRequestException error) when (error is
+            {
+                HttpRequestError: HttpRequestError.ConnectionError,
+                InnerException: SocketException { SocketErrorCode: SocketError.ConnectionRefused },
+            })
+        {
+            throw new InferenceClientException(
+                HttpV2ErrorCode.BackendUnavailable, "Supervisor refused the job submission connection.", retryable: true);
+        }
     }
 
     public async Task<JobUpdate> ObserveAsync(
@@ -328,6 +341,11 @@ public sealed class InferenceHttpClient : IInferenceClient
         {
             throw new InferenceClientException(
                 exc.Code, exc.Message, exc.Retryable, exc.Detail);
+        }
+        catch (JsonException)
+        {
+            throw new InferenceClientException(
+                HttpV2ErrorCode.AdapterProtocolViolation, "Runtime API returned invalid JSON.", retryable: false);
         }
     }
 

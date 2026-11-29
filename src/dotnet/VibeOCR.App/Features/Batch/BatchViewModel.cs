@@ -18,7 +18,7 @@ public sealed class BatchViewModel(
 {
     private readonly InferenceJobRunner _jobs = new(inference);
     private readonly object _counterLock = new();
-    private CancellationTokenSource? _run;
+    private BatchRun? _run;
     private long _generation;
     private bool _isRunning;
     private int _completedCount;
@@ -28,6 +28,11 @@ public sealed class BatchViewModel(
     private string? _taskModeId;
     private PaddleModeOptions? _options;
     private bool _mineruFlashTierAvailable;
+
+    private sealed record BatchRun(CancellationTokenSource Cancellation)
+    {
+        public bool AwaitingJob { get; set; }
+    }
 
     /// <summary>队列中是否存在原生 Office 文档（决定是否需要 flash 组）。</summary>
     public bool HasNativeOfficeInputs => Items.Any(item => BatchCommands.IsNativeOfficeDocument(item.Path));
@@ -86,41 +91,45 @@ public sealed class BatchViewModel(
             throw new ArgumentException("Office 文档由 MinerU 整篇解析；如需按页识别，请先转换为 PDF。");
         if (item.PageRange == selected) return;
         item.PageRange = selected;
+        if (item.State == BatchItemState.OwnershipUnknown) return;
         item.Reset();
         CompletedCount = Items.Count(entry => entry.State == BatchItemState.Completed);
         FailedCount = Items.Count(entry => entry.State == BatchItemState.Failed);
         NotifyQueue();
     }
 
-    private string EffectivePageRange(BatchItemViewModel item) => item.PageRange ??
-        (_recognitionMode?.PipelineId == "MinerU" &&
-         Path.GetExtension(item.Path).Equals(".pdf", StringComparison.OrdinalIgnoreCase)
-            ? _mineruConfig?.PageRange : null) ?? "all";
-
     public async Task PickFilesAsync(CancellationToken cancellationToken) => AddFiles(await files.PickFilesAsync(cancellationToken));
     public void Move(Guid id, int delta) { int from = Items.ToList().FindIndex(item => item.Id == id); int to = Math.Clamp(from + delta, 0, Items.Count - 1); if (from >= 0 && from != to) Items.Move(from, to); }
-    public void Remove(Guid id) { BatchItemViewModel? item = Items.FirstOrDefault(entry => entry.Id == id); if (item is not null && item.State != BatchItemState.Running) Items.Remove(item); NotifyQueue(); }
+    public void Remove(Guid id)
+    {
+        BatchItemViewModel? item = Items.FirstOrDefault(entry => entry.Id == id);
+        if (item is null || item.State == BatchItemState.Running) return;
+        Items.Remove(item);
+        CompletedCount = Items.Count(entry => entry.State == BatchItemState.Completed);
+        FailedCount = Items.Count(entry => entry.State == BatchItemState.Failed);
+        NotifyQueue();
+    }
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
-        if (IsRunning) throw new InvalidOperationException("A batch is already running.");
+        if (_run is not null || IsRunning) throw new InvalidOperationException("A batch is already running.");
         if (_taskModeId is not null && _recognitionMode is null)
         {
             throw new RecognitionModeUnavailableException(
                 $"批量任务识别模式 {_taskModeId} 在当前环境不可用，已拒绝按通用文字识别执行；请在设置中检查运行环境后重试。");
         }
-        string pipeline = _recognitionMode?.PipelineId ?? "OCR";
-        OcrEngine? engine = _recognitionMode?.Engine;
+        RecognitionModeOption? mode = _recognitionMode;
+        string pipeline = mode?.PipelineId ?? "OCR";
+        OcrEngine? engine = mode?.Engine;
+        MineruConfig? mineru = _mineruConfig;
+        bool flashAvailable = _mineruFlashTierAvailable;
         // 提交冻结点（读取文件 await 前）：按绑定的模式对原始 typed 选项
         // 严格 ToWire；不支持或越界字段明确拒绝整批提交并按既有条目失败
         // seam 呈现精确原因，不静默丢弃后仍提交（#110 AC2）。
-        IReadOnlyDictionary<string, System.Text.Json.JsonElement>? options;
+        IReadOnlyDictionary<string, JsonElement>? options;
         try
         {
-            var merged = new Dictionary<string, System.Text.Json.JsonElement>(StringComparer.Ordinal);
-            if (_options is not null)
-                foreach (var pair in _options.ToWire(_recognitionMode!)) merged.Add(pair.Key, pair.Value);
-            options = merged.Count == 0 ? null : merged;
+            options = _options?.ToWire(mode!);
         }
         catch (ArgumentException error)
         {
@@ -140,17 +149,20 @@ public sealed class BatchViewModel(
         // 提交冻结点按文件门禁：文档不进图片解码引擎，原生 Office 仅在
         // flash 档可用且无页范围限制时可提交，未知扩展名按文件失败；拖放
         // 路径没有挑选器过滤，单个坏输入不能炸掉整批。
-        List<BatchItemViewModel> runnable = [];
+        List<(BatchItemViewModel Item, string Range, bool Pdf, bool Office)> runnable = [];
         foreach (BatchItemViewModel item in candidates)
         {
+            bool pdf = Path.GetExtension(item.Path).Equals(".pdf", StringComparison.OrdinalIgnoreCase);
+            bool office = BatchCommands.IsNativeOfficeDocument(item.Path);
+            string range = item.PageRange ?? (pipeline == "MinerU" && pdf ? mineru?.PageRange : null) ?? "all";
             string? rejection = BatchCommands.DescribeInputRejection(
                 item.Path,
                 pipeline,
-                pipeline == "MinerU" ? EffectiveMineruTier(item.Path) : null,
-                pipeline == "MinerU" ? EffectivePageRange(item) : null);
+                office && flashAvailable ? MineruTier.Flash : mineru?.Tier,
+                range);
             if (rejection is null)
             {
-                runnable.Add(item);
+                runnable.Add((item, range, pdf, office));
             }
             else
             {
@@ -160,106 +172,82 @@ public sealed class BatchViewModel(
                 IncrementFailed();
             }
         }
-        BatchItemViewModel[] pending = [.. runnable];
-        if (pending.Length == 0) { NotifyProgress(); return; }
-        long generation = Interlocked.Increment(ref _generation);
-        using CancellationTokenSource run = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        _run = run;
-        if (generation == Volatile.Read(ref _generation)) IsRunning = true;
-
-        foreach (BatchItemViewModel item in pending) item.Reset();
+        if (runnable.Count == 0) { NotifyProgress(); return; }
+        BatchItemViewModel[] pending = runnable.Select(input => input.Item).ToArray();
 
         // 原生格式分组：原生 Office 仅 flash 档可整篇解析，PDF/图片全档可用。
         // 页码范围不同的文件分别提交，PDF/图片保持用户选定的档位。
-        List<(MineruConfig? Config, BatchItemViewModel[] Items)> groups = [];
-        if (pipeline == "MinerU")
-        {
-            foreach (var group in pending.GroupBy(item => (
-                Office: BatchCommands.IsNativeOfficeDocument(item.Path),
-                Range: Path.GetExtension(item.Path).Equals(".pdf", StringComparison.OrdinalIgnoreCase)
-                    ? EffectivePageRange(item) : "all")))
-            {
-                MineruConfig? config = group.Key.Office ? WithFlashTier(_mineruConfig) : _mineruConfig;
-                if (config is not null) config = config with { PageRange = group.Key.Range };
-                groups.Add((config, [.. group]));
-            }
-        }
-        else
-        {
-            groups.Add((null, pending));
-        }
+        var groups = runnable.GroupBy(input => (
+            Office: pipeline == "MinerU" && input.Office,
+            Range: pipeline == "MinerU" && input.Pdf ? input.Range : "all")).ToArray();
 
+        long generation = Interlocked.Increment(ref _generation);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var run = new BatchRun(cancellation);
+        bool IsCurrentRun() => generation == Volatile.Read(ref _generation);
+        CancellationToken token = cancellation.Token;
+        _run = run;
         try
         {
-            foreach ((MineruConfig? groupConfig, BatchItemViewModel[] groupItems) in groups)
+            IsRunning = true;
+            if (!IsCurrentRun()) return;
+            foreach (BatchItemViewModel item in pending) item.Reset();
+            foreach (var group in groups)
             {
-                if (generation != Volatile.Read(ref _generation)) return;
-                run.Token.ThrowIfCancellationRequested();
+                if (!IsCurrentRun()) return;
+                token.ThrowIfCancellationRequested();
+                MineruConfig? config = group.Key.Office ? WithFlashTier(mineru) : mineru;
+                if (config is not null) config = config with { PageRange = group.Key.Range };
                 var inputs = new List<InferenceUploadInput>();
                 var inputPages = new Dictionary<Guid, (string Key, int Page)[]>();
-                foreach (BatchItemViewModel item in groupItems)
+                foreach (var (item, range, _, _) in group)
                 {
+                    if (!IsCurrentRun()) return;
+                    token.ThrowIfCancellationRequested();
                     item.State = BatchItemState.Running;
                     try
                     {
                         (InferenceUploadInput Input, int Page)[] prepared = await PrepareInputsAsync(
-                            item, pipeline, EffectivePageRange(item), run.Token);
-                        run.Token.ThrowIfCancellationRequested();
+                            item, pipeline, range, token);
+                        if (!IsCurrentRun()) return;
+                        token.ThrowIfCancellationRequested();
                         inputs.AddRange(prepared.Select(entry => entry.Input));
                         inputPages[item.Id] = prepared.Select(entry => (entry.Input.ClientItemKey, entry.Page)).ToArray();
                     }
-                    // 单文件确定性读失败（超限 InvalidDataException、
-                    // 无权限 UnauthorizedAccessException）只标记该文件，
-                    // 不中断整批，也不让 item 停畑Running 而无法移除。
-                    catch (Exception error) when (error is IOException or
-                        ArgumentException or InferenceClientException or InvalidDataException or
-                        UnauthorizedAccessException)
+                    catch (Exception error) when (IsJobFailure(error) ||
+                        error is ArgumentException or InvalidDataException or UnauthorizedAccessException)
                     {
-                        if (generation != Volatile.Read(ref _generation)) return;
-                        item.Error = error is InferenceClientException clientError ? clientError.Code.ToString() : error.Message;
-                        item.State = BatchItemState.Failed;
-                        IncrementFailed();
+                        if (!IsCurrentRun()) return;
+                        token.ThrowIfCancellationRequested();
+                        FailItem(item, error is IOException or ArgumentException or InvalidDataException or
+                            UnauthorizedAccessException ? error.Message : JobFailureMessage(error));
                     }
                 }
                 if (inputs.Count == 0) continue;
 
-                InferenceJobRun job = await _jobs.RunRecognitionAsync(
-                    pipeline,
-                    JobPriority.Background,
-                    inputs,
-                    options: options,
-                    cancellationToken: run.Token,
-                    engine: engine,
-                    mineru: pipeline == "MinerU" ? groupConfig : null);
-                JobSnapshot snapshot = job.Snapshot;
-
-                if (generation != Volatile.Read(ref _generation)) return;
-
-                foreach (BatchItemViewModel item in groupItems)
+                var outcomes = new Dictionary<string, ItemOutcome>(StringComparer.Ordinal);
+                InferenceJobRun job;
+                run.AwaitingJob = true;
+                try
                 {
-                    if (generation != Volatile.Read(ref _generation)) return;
-                    if (!inputPages.TryGetValue(item.Id, out var pages)) continue;
-                    ItemOutcome[] outcomes = pages.Select(page => job.OutcomesByClientItemKey[page.Key]).ToArray();
-                    ItemOutcome outcome = outcomes.FirstOrDefault(entry => entry.State != ItemState.Succeeded) ?? outcomes[0];
-                    if (outcome.State is ItemState.Succeeded)
+                    job = await _jobs.RunRecognitionAsync(
+                        pipeline, JobPriority.Background, inputs, options, token, engine,
+                        mineru: pipeline == "MinerU" ? config : null,
+                        outcomeObserved: (key, outcome) => outcomes[key] = outcome);
+                }
+                finally
+                {
+                    run.AwaitingJob = false;
+                    foreach (var input in group)
                     {
-                        item.Result = MergePageResults(outcomes, pages.Select(page => page.Page).ToArray(), pipeline);
-                        item.State = BatchItemState.Completed;
-                        IncrementCompleted();
-                    }
-                    else if (outcome.State is ItemState.Cancelled)
-                    {
-                        item.State = BatchItemState.Cancelled;
-                    }
-                    else
-                    {
-                        item.Error = BatchCommands.DescribeFailure(
-                            outcome.ErrorCode, OutcomeReason(outcome));
-                        item.State = BatchItemState.Failed;
-                        IncrementFailed();
+                        if (!IsCurrentRun()) break;
+                        if (inputPages.TryGetValue(input.Item.Id, out var pages) &&
+                            pages.All(page => outcomes.ContainsKey(page.Key)))
+                            ApplyFileOutcomes(input.Item, pages, outcomes, pipeline);
                     }
                 }
-                if (snapshot.State is JobState.Cancelled)
+                if (!IsCurrentRun()) return;
+                if (job.Snapshot.State is JobState.Cancelled)
                 {
                     // 先保留已提交组的真实结局；取消只补齐未提交的后续组。
                     CancelUnfinished(pending);
@@ -269,37 +257,83 @@ public sealed class BatchViewModel(
             }
             NotifyProgress();
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException error) when (token.IsCancellationRequested || error.InnerException is not TimeoutException)
         {
-            if (generation == Volatile.Read(ref _generation)) CancelUnfinished(pending);
-        }
-        catch (InferenceClientException error)
-        {
-            if (generation == Volatile.Read(ref _generation)) foreach (BatchItemViewModel item in pending) if (item.State is BatchItemState.Running) { item.Error = error.Code.ToString(); item.State = BatchItemState.Failed; IncrementFailed(); }
+            if (IsCurrentRun()) CancelUnfinished(pending);
         }
         catch (RecognitionJobOwnershipException error)
         {
-            if (generation == Volatile.Read(ref _generation))
+            if (!IsCurrentRun()) return;
+            foreach (BatchItemViewModel item in pending.Where(item => item.State == BatchItemState.Running))
             {
-                foreach (BatchItemViewModel item in pending)
-                    if (item.State is BatchItemState.Running)
-                    {
-                        item.Error = error.Message;
-                        item.State = BatchItemState.OwnershipUnknown;
-                    }
-                if (run.IsCancellationRequested) CancelUnfinished(pending);
+                item.Error = error.Message;
+                item.State = BatchItemState.OwnershipUnknown;
             }
+            if (token.IsCancellationRequested) CancelUnfinished(pending);
         }
-        catch (Exception error) when (error is IOException)
+        catch (Exception error) when (IsJobFailure(error))
         {
-            if (generation == Volatile.Read(ref _generation)) foreach (BatchItemViewModel item in pending) if (item.State is BatchItemState.Running) { item.Error = error.GetType().Name; item.State = BatchItemState.Failed; IncrementFailed(); }
+            if (!IsCurrentRun()) return;
+            if (token.IsCancellationRequested) CancelUnfinished(pending);
+            else
+                foreach (BatchItemViewModel item in pending.Where(item => item.State == BatchItemState.Running))
+                    FailItem(item, JobFailureMessage(error));
         }
         finally
         {
             Interlocked.CompareExchange(ref _run, null, run);
-            if (generation == Volatile.Read(ref _generation)) IsRunning = false;
+            if (IsCurrentRun()) IsRunning = false;
         }
     }
+
+    private void ApplyFileOutcomes(
+        BatchItemViewModel item, (string Key, int Page)[] pages,
+        IReadOnlyDictionary<string, ItemOutcome> available, string pipeline)
+    {
+        ItemOutcome[] outcomes = pages.Select(page => available[page.Key]).ToArray();
+        ItemOutcome outcome = outcomes.FirstOrDefault(entry => entry.State != ItemState.Succeeded) ?? outcomes[0];
+        if (outcome.State == ItemState.Cancelled)
+        {
+            item.State = BatchItemState.Cancelled;
+            return;
+        }
+        if (outcome.State != ItemState.Succeeded)
+        {
+            FailItem(item, BatchCommands.DescribeFailure(outcome.ErrorCode, OutcomeReason(outcome)));
+            return;
+        }
+        try
+        {
+            item.Result = MergePageResults(outcomes, pages.Select(page => page.Page).ToArray(), pipeline);
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException)
+        {
+            FailItem(item, nameof(HttpV2ErrorCode.ProtocolMismatch));
+            return;
+        }
+        item.State = BatchItemState.Completed;
+        IncrementCompleted();
+    }
+
+    private void FailItem(BatchItemViewModel item, string message)
+    {
+        item.Error = message;
+        item.State = BatchItemState.Failed;
+        IncrementFailed();
+    }
+
+    private static bool IsJobFailure(Exception error) =>
+        error is InferenceClientException or HttpRequestException or IOException or JsonException or
+            TimeoutException or OperationCanceledException { InnerException: TimeoutException } or
+            ObjectDisposedException or InferenceClientNotAttachedException;
+
+    private static string JobFailureMessage(Exception error) => error switch
+    {
+        InferenceClientException clientError => clientError.Code.ToString(),
+        JsonException => nameof(HttpV2ErrorCode.AdapterProtocolViolation),
+        TimeoutException or OperationCanceledException => "等待识别服务超时，请重试。",
+        _ => "与识别服务的连接中断，请重试。",
+    };
 
     private static void CancelUnfinished(IEnumerable<BatchItemViewModel> items)
     {
@@ -321,6 +355,7 @@ public sealed class BatchViewModel(
                 var inputs = new List<(InferenceUploadInput, int)>();
                 foreach (int page in pages)
                 {
+                    token.ThrowIfCancellationRequested();
                     byte[] image = await inference.RenderPdfPageAsync(session.SessionId, page, 2048, token);
                     inputs.Add((new InferenceUploadInput($"{key}-page-{page}",
                         $"{Path.GetFileNameWithoutExtension(item.Name)}-page-{page + 1}.png", "image/png", image), page));
@@ -341,7 +376,8 @@ public sealed class BatchViewModel(
         JsonElement[] Blocks(Func<RecognizeResponse, JsonElement[]?> select) => results
             .SelectMany((result, index) => (select(result) ?? []).Select(block =>
             {
-                JsonObject value = JsonNode.Parse(block.GetRawText())!.AsObject();
+                if (JsonNode.Parse(block.GetRawText()) is not JsonObject value)
+                    throw new JsonException("Expected a recognition result block object.");
                 value["page_idx"] = pages[index];
                 if (value["block_id"] is JsonValue id)
                     value["block_id"] = $"page-{pages[index]}-{id.GetValue<string>()}";
@@ -360,16 +396,10 @@ public sealed class BatchViewModel(
 
     /// <summary>outcome 失败详情里的 message 字段（服务端 reason）。</summary>
     private static string? OutcomeReason(ItemOutcome outcome) =>
-        outcome.ErrorDetail.TryGetValue("message", out System.Text.Json.JsonElement value) &&
+        outcome.ErrorDetail?.TryGetValue("message", out System.Text.Json.JsonElement value) == true &&
         value.ValueKind == System.Text.Json.JsonValueKind.String
             ? value.GetString()
             : null;
-
-    /// <summary>该文件按原生格式分组后实际将执行的 MinerU 档位。</summary>
-    private MineruTier? EffectiveMineruTier(string path) =>
-        BatchCommands.IsNativeOfficeDocument(path) && _mineruFlashTierAvailable
-            ? MineruTier.Flash
-            : _mineruConfig?.Tier;
 
     /// <summary>flash 组配置：原生 Office 整篇解析，不带页范围。</summary>
     private static MineruConfig WithFlashTier(MineruConfig? config) =>
@@ -379,21 +409,26 @@ public sealed class BatchViewModel(
 
     public void CancelAll()
     {
-        _run?.Cancel();
-        // Running items settle when the recognition runner knows the cancel result.
-        foreach (BatchItemViewModel item in Items.Where(item => item.State is BatchItemState.Pending))
-            item.State = BatchItemState.Cancelled;
+        BatchRun? run = _run;
+        // Only a group awaiting a job receipt or terminal outcome still has remote ownership to settle.
+        if (run?.AwaitingJob == true)
+        {
+            foreach (BatchItemViewModel item in Items.Where(item => item.State is BatchItemState.Pending))
+                item.State = BatchItemState.Cancelled;
+        }
+        else CancelUnfinished(Items);
+        run?.Cancellation.Cancel();
     }
 
     public void ResetTemporaryQueue()
     {
         Interlocked.Increment(ref _generation);
-        CancellationTokenSource? run = _run;
+        BatchRun? run = Interlocked.Exchange(ref _run, null);
+        run?.Cancellation.Cancel();
         Items.Clear();
         CompletedCount = 0;
         FailedCount = 0;
         IsRunning = false;
-        run?.Cancel();
         NotifyQueue();
     }
 
