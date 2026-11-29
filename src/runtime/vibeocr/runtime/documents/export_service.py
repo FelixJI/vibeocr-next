@@ -6,7 +6,15 @@
 import base64
 import io
 import logging
+import ntpath
+import os
+import shutil
+import tempfile
+from collections.abc import Callable
+from contextlib import closing
 from copy import copy
+from dataclasses import dataclass
+from html import escape
 from pathlib import Path
 
 from vibeocr.runtime.documents.tables.blocks import table_model_from_block
@@ -14,13 +22,41 @@ from vibeocr.runtime.documents.tables.contracts import TableModelV1
 from vibeocr.runtime.documents.tables.projections import table_model_to_grid
 from vibeocr.runtime.documents.tables.reducer import build_result_projections
 from vibeocr.runtime.documents.utils.html_tables import tables_from_result
-from vibeocr.runtime.documents.utils.markdown_converter import HTML_STYLE
+from vibeocr.runtime.documents.utils.markdown_converter import (
+    HTML_STYLE,
+    relocate_markdown_images,
+)
 from vibeocr.runtime.recognition.models.ocr_result import (
     DISCARDED_BLOCK_TYPES,
     OCRResult,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _add_docx_picture(doc, data: bytes) -> bool:
+    """仅损坏或无法识别的输入图片可降级；写 Word 文档时的 I/O 错误向上传递。"""
+    from docx.image.exceptions import (
+        InvalidImageStreamError,
+        UnexpectedEndOfFileError,
+        UnrecognizedImageError,
+    )
+    from docx.shared import Inches
+
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        from PIL import Image
+
+        try:
+            with Image.open(io.BytesIO(data), formats=["PNG"]) as image:
+                image.load()
+        except (OSError, SyntaxError, ValueError):
+            return False
+
+    try:
+        doc.add_picture(io.BytesIO(data), width=Inches(5))
+    except (InvalidImageStreamError, UnexpectedEndOfFileError, UnrecognizedImageError):
+        return False
+    return True
 
 
 def _xlsx_text_cell(ws, row: int, column: int, value: str) -> None:
@@ -45,6 +81,62 @@ def _xlsx_append_row(ws, values: list) -> None:
             ws.cell(row=row, column=offset).data_type = "s"
 
 
+@dataclass(slots=True)
+class ExportImageReport:
+    """计入资产解析和格式写入阶段未能导出的图片。"""
+
+    missing: int = 0
+
+
+class ExportTargetExists(FileExistsError):
+    """目标存在，调用方未授权覆盖。"""
+
+
+class ExportCancelled(Exception):
+    """准备工作已取消，尚未发布主文件。"""
+
+
+def _publish_file(prepared: Path, target: Path, overwrite: bool) -> None:
+    if overwrite:
+        os.replace(prepared, target)
+        return
+    try:
+        if os.name == "nt":
+            os.rename(prepared, target)
+        else:
+            os.link(prepared, target)
+    except FileExistsError as exc:
+        raise ExportTargetExists() from exc
+
+
+def _validate_office_document(prepared: Path, fmt: str) -> None:
+    with prepared.open("rb") as stream:
+        if fmt == "docx":
+            from docx import Document
+
+            if Document(stream).element.body is None:
+                raise ValueError("prepared Word document has no body")
+        else:
+            from openpyxl import load_workbook
+
+            with closing(load_workbook(stream, read_only=True)) as workbook:
+                if not workbook.worksheets:
+                    raise ValueError("prepared workbook has no worksheets")
+                # 只读工作表延迟解析；读取所有行才能发现工作表尾部的损坏。
+                for sheet in workbook.worksheets:
+                    for _ in sheet.values:
+                        pass
+
+
+def _remove_export_dir(directory: Path) -> None:
+    try:
+        shutil.rmtree(directory)
+    except OSError as exc:
+        logger.warning(
+            "无法清理导出临时目录: %s (errno=%s)", type(exc).__name__, exc.errno
+        )
+
+
 class ExportService:
     """OCR 结果导出服务"""
 
@@ -52,67 +144,108 @@ class ExportService:
 
     @staticmethod
     def export(
+        result: OCRResult, output_path: Path, fmt: str, *, overwrite: bool = False
+    ) -> bool:
+        """保留直接调用方的布尔返回约定。HTTP 用例使用 publish 的精确结果。"""
+        try:
+            ExportService.publish(result, output_path, fmt, overwrite=overwrite)
+        except Exception as exc:
+            logger.error("导出失败 [%s]: %s", fmt, type(exc).__name__)
+            return False
+        return True
+
+    @staticmethod
+    def publish(
         result: OCRResult,
         output_path: Path,
         fmt: str,
-    ) -> bool:
-        """导出单个结果到文件
+        *,
+        overwrite: bool,
+        cancelled: Callable[[], bool] | None = None,
+        image_report: ExportImageReport | None = None,
+    ) -> int:
+        """同卷准备主文件和独立配图，仅在主文件发布的一刻提交。"""
+        ExportService.check_target(output_path, fmt, overwrite)
 
-        Args:
-            result: OCR 结果
-            output_path: 输出文件路径（含文件名）
-            fmt: 导出格式 (markdown, html, txt, docx, xlsx)
+        if any(
+            isinstance(block, dict) and str(block.get("type", "")).lower() == "seal"
+            for block in result.content_list
+        ) or any(block.label.lower() == "seal" for block in result.text_blocks):
+            from vibeocr.runtime.recognition.models.ocr_result_serializer import (
+                ocr_result_from_payload,
+                ocr_result_to_payload,
+            )
 
-        Returns:
-            是否成功
-        """
-        exporters = {
-            "markdown": ExportService._export_markdown,
-            "html": ExportService._export_html,
-            "txt": ExportService._export_txt,
-            "docx": ExportService._export_docx,
-            "xlsx": ExportService._export_xlsx,
-        }
+            payload = ocr_result_to_payload(result)
+            projected = ocr_result_from_payload(payload)
+            result = copy(result)
+            for field in (
+                "content_list",
+                "text_blocks",
+                "raw_text",
+                "markdown_text",
+                "html_text",
+                "text_with_scores",
+                "low_confidence_items",
+                "avg_score",
+            ):
+                setattr(result, field, getattr(projected, field))
+            result.images = {
+                name: value
+                for name, value in result.images.items()
+                if name in payload["images"]
+            }
 
-        exporter = exporters.get(fmt)
-        if not exporter:
-            logger.error("不支持的导出格式: %s", fmt)
-            return False
-
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        stage = Path(
+            tempfile.mkdtemp(prefix=".vibeocr-export-", dir=output_path.parent)
+        )
+        assets: Path | None = None
+        committed = False
         try:
-            if any(
-                isinstance(block, dict) and str(block.get("type", "")).lower() == "seal"
-                for block in result.content_list
-            ) or any(block.label.lower() == "seal" for block in result.text_blocks):
-                from vibeocr.runtime.recognition.models.ocr_result_serializer import (
-                    ocr_result_from_payload,
-                    ocr_result_to_payload,
-                )
+            prepared = stage / output_path.name
+            if fmt == "markdown":
+                if any(isinstance(value, bytes) for value in result.images.values()):
+                    assets = Path(
+                        tempfile.mkdtemp(
+                            prefix="vibeocr-images-", dir=output_path.parent
+                        )
+                    )
+                ExportService._export_markdown(result, prepared, assets)
+            elif fmt == "docx":
+                skipped = ExportService._export_docx(result, prepared)
+                if image_report is not None:
+                    image_report.missing += skipped
+            else:
+                writer = {
+                    "html": ExportService._export_html,
+                    "txt": ExportService._export_txt,
+                    "xlsx": ExportService._export_xlsx,
+                }[fmt]
+                if not writer(result, prepared):
+                    raise ValueError("export writer did not finish")
+            if fmt in {"docx", "xlsx"}:
+                _validate_office_document(prepared, fmt)
+            # 回执大小取自本次准备文件；提交之后目标可能已再次被替换。
+            size = prepared.stat().st_size
+            if cancelled is not None and cancelled():
+                raise ExportCancelled()
+            _publish_file(prepared, output_path, overwrite)
+            committed = True
+            return size
+        finally:
+            if assets is not None and not committed:
+                _remove_export_dir(assets)
+            _remove_export_dir(stage)
 
-                payload = ocr_result_to_payload(result)
-                projected = ocr_result_from_payload(payload)
-                result = copy(result)
-                for field in (
-                    "content_list",
-                    "text_blocks",
-                    "raw_text",
-                    "markdown_text",
-                    "html_text",
-                    "text_with_scores",
-                    "low_confidence_items",
-                    "avg_score",
-                ):
-                    setattr(result, field, getattr(projected, field))
-                result.images = {
-                    name: value
-                    for name, value in result.images.items()
-                    if name in payload["images"]
-                }
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            return exporter(result, output_path)
-        except Exception as e:
-            logger.error("导出失败 [%s -> %s]: %s", fmt, output_path, e)
-            return False
+    @staticmethod
+    def check_target(output_path: Path, fmt: str, overwrite: bool) -> None:
+        if fmt not in ExportService.SUPPORTED_FORMATS:
+            raise ValueError("unsupported export format")
+        if output_path.name in {"", ".", ".."} or ntpath.isreserved(output_path.name):
+            raise ValueError("invalid export filename")
+        if not overwrite and output_path.exists():
+            raise ExportTargetExists()
 
     @staticmethod
     def get_output_filename(source_name: str, fmt: str) -> str:
@@ -143,34 +276,34 @@ class ExportService:
             counter += 1
 
     @staticmethod
-    def _export_markdown(result: OCRResult, output_path: Path) -> bool:
-        """导出为 Markdown"""
+    def _export_markdown(
+        result: OCRResult, output_path: Path, assets: Path | None
+    ) -> None:
+        """图片在本次独占目录完整写入后，把引用写入待发布的 Markdown。"""
         content = result.markdown_text or result.raw_text
-        for name, data in result.images.items():
-            if not isinstance(data, bytes):
-                continue
-            content = content.replace(
-                f"]({name})", f"]({output_path.stem}_images/{name})"
-            )
-        output_path.write_text(content, encoding="utf-8")
-
-        # 保存图片到 images 子目录
-        if result.images:
-            img_dir = output_path.parent / (output_path.stem + "_images")
-            img_dir.mkdir(parents=True, exist_ok=True)
+        if assets is not None:
+            written_names: set[str] = set()
             for name, data in result.images.items():
-                if isinstance(data, bytes):
-                    dest = img_dir / name
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    dest.write_bytes(data)
-
-        logger.debug("导出 Markdown: %s", output_path)
-        return True
+                if not isinstance(data, bytes):
+                    continue
+                parts = name.split("/")
+                if any(
+                    part in {"", ".", ".."} or ntpath.isreserved(part) or "\\" in part
+                    for part in parts
+                ):
+                    raise ValueError("invalid export image name")
+                dest = assets.joinpath(*parts)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with dest.open("xb") as stream:
+                    stream.write(data)
+                written_names.add(name)
+            content = relocate_markdown_images(content, assets.name, written_names)
+        output_path.write_text(content, encoding="utf-8")
 
     @staticmethod
     def _export_html(result: OCRResult, output_path: Path) -> bool:
         """导出为 HTML（内嵌 base64 图片）"""
-        html_body = result.html_text or result.raw_text
+        html_body = result.html_text or f"<pre>{escape(result.raw_text)}</pre>"
         content_list = list(getattr(result, "content_list", []) or [])
         has_structured_table = any(
             isinstance(block, dict)
@@ -214,7 +347,7 @@ class ExportService:
             "<!DOCTYPE html>\n<html lang='zh-CN'>\n<head>\n"
             "<meta charset='utf-8'>\n"
             "<meta name='viewport' content='width=device-width, initial-scale=1'>\n"
-            f"<title>{output_path.stem}</title>\n"
+            f"<title>{escape(output_path.stem)}</title>\n"
             f"{HTML_STYLE}\n"
             f"</head>\n<body>\n{html_body}\n</body>\n</html>"
         )
@@ -285,12 +418,13 @@ class ExportService:
         return blocks
 
     @staticmethod
-    def _export_docx(result: OCRResult, output_path: Path) -> bool:
-        """导出为 Word 文档"""
+    def _export_docx(result: OCRResult, output_path: Path) -> int:
+        """写入 Word 文档，返回无法嵌入的图像引用数。"""
         from docx import Document  # type: ignore[import-untyped]
-        from docx.shared import Inches, Pt  # type: ignore[import-untyped]
+        from docx.shared import Pt  # type: ignore[import-untyped]
 
         doc = Document()
+        skipped_images = 0
         content_list = ExportService._office_blocks(result)
         table_written = False
         written_table_htmls: set[str] = set()
@@ -347,14 +481,9 @@ class ExportService:
                     if img_path and img_path in images:
                         data = images[img_path]
                         if isinstance(data, bytes):
-                            # python-docx 对损坏/不支持的图片抛多种异常
-                            # (UnrecognizedImageError/ValueError/KeyError 等)，
-                            # 失败时降级为下方占位段落，故静默忽略
-                            try:
-                                doc.add_picture(io.BytesIO(data), width=Inches(5))
-                                img_added = True
-                            except Exception:
-                                pass
+                            img_added = _add_docx_picture(doc, data)
+                            if not img_added:
+                                skipped_images += 1
                     if not img_added:
                         label = " ".join(caption) if caption else text
                         if label:
@@ -401,7 +530,7 @@ class ExportService:
 
         doc.save(str(output_path))
         logger.debug("导出 Word: %s", output_path)
-        return True
+        return skipped_images
 
     @staticmethod
     def _add_table_model_to_docx(doc, table_model: TableModelV1) -> bool:
