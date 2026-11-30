@@ -15,6 +15,10 @@ public sealed class CaptureUiSmokeTests : IDisposable
   public Task DisabledCaptureActionShowsRepairOnHover() =>
       RunUiSmokeAsync(nameof(DisabledCaptureActionShowsRepairOnHover));
 
+  [Fact]
+  public Task FloatingToolbarHighlightsOnlyHoveredButton() =>
+      RunUiSmokeAsync(nameof(FloatingToolbarHighlightsOnlyHoveredButton));
+
   private readonly string _root = Path.Combine(Path.GetTempPath(), $"vibeocr-capture-ui-{Guid.NewGuid():N}");
 
   // 两个功能组各自保留原 30 秒进程上限，避免累积自检挤占退出预算。

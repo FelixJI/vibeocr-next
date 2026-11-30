@@ -3,6 +3,7 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
+using VibeOCR.App.Features.FloatingToolbar;
 using VibeOCR.App.Features.Recognition;
 using VibeOCR.Platform.Bootstrap;
 using VibeOCR.Platform.Windows;
@@ -37,6 +38,9 @@ public sealed partial class App
       CaptureUiSmokeTrace.Stage("scenario.begin");
       switch (scenario)
       {
+        case "FloatingToolbarHighlightsOnlyHoveredButton":
+          await VerifyFloatingToolbarHoverAsync();
+          break;
         case "DisabledCaptureActionShowsRepairOnHover":
           await VerifyDisabledCaptureActionHintAsync();
           break;
@@ -131,6 +135,65 @@ public sealed partial class App
       CaptureUiSmokeTrace.Stage("result-written.exit-1");
       Environment.ExitCode = 1;
       Exit();
+    }
+  }
+
+  private static async Task VerifyFloatingToolbarHoverAsync()
+  {
+    using var toolbar = new FloatingToolbarWindow();
+    await using var capture = new ScreenCaptureService(Guid.NewGuid());
+    var monitor = DesktopScreenQuery.GetPrimaryMonitor();
+    toolbar.ApplyTheme(FloatingToolbarTheme.Light);
+    var size = toolbar.GetPreferredSize();
+    toolbar.ShowAt(size with { X = monitor.X + (monitor.Width - size.Width) / 2, Y = monitor.Y });
+    var bounds = toolbar.GetBounds();
+    double scale = bounds.Width / FloatingToolbarWindow.DesignWidthDip;
+    int X(int dip) => bounds.X + (int)Math.Round(dip * scale);
+    int Y(int dip) => bounds.Y + (int)Math.Round(dip * scale);
+    Check(GetCursorPos(out PointL original), "Cannot read cursor before toolbar smoke.");
+    PointL target = original;
+    try
+    {
+      foreach (var theme in new[] { FloatingToolbarTheme.Light, FloatingToolbarTheme.Dark })
+      {
+        toolbar.ApplyTheme(theme);
+        foreach (int hovered in new[] { 0, 1, 2, 3, 4, 5, -1 })
+        {
+          // 48 和 88 是前两个按钮的中心，16 位于把手。采样点避开图标和圆角。
+          target = new PointL { X = X(hovered < 0 ? 16 : 48 + hovered * 40), Y = Y(22) };
+          await WaitForCaptureUiAsync(() =>
+          {
+            MainWindow.PaddleSmokeNative.GetWindowThreadProcessId(WindowFromPoint(target), out uint owner);
+            return owner == Environment.ProcessId;
+          },
+              "Toolbar hover point is outside the owned window.");
+          Check(SetCursorPos(target.X, target.Y), "Cannot move cursor to toolbar.");
+          bool HasExpectedOutline()
+          {
+            var frame = capture.Capture(bounds, TimeSpan.Zero);
+            int Offset(int x, int y) => (Y(y) - bounds.Y) * frame.Stride + (X(x) - bounds.X) * 4;
+            int Difference(int x) => Enumerable.Range(0, 3).Max(channel =>
+                Math.Abs(frame.Pixels[Offset(x, 5) + channel] - frame.Pixels[Offset(x, 8) + channel]));
+            return Enumerable.Range(0, 6).All(i => i == hovered
+                ? Difference(48 + i * 40) >= 35 : Difference(48 + i * 40) < 8);
+          }
+          await WaitForCaptureUiAsync(HasExpectedOutline, $"Toolbar did not visibly highlight only button {hovered} in {theme}.");
+          if (hovered == 0)
+          {
+            long until = Environment.TickCount64 + 6000;
+            while (Environment.TickCount64 < until)
+            {
+              await Task.Delay(50);
+              Check(HasExpectedOutline(), $"Stationary hover outline disappeared in {theme}.");
+            }
+          }
+        }
+      }
+    }
+    finally
+    {
+      if (GetCursorPos(out PointL current) && current.X == target.X && current.Y == target.Y)
+        SetCursorPos(original.X, original.Y);
     }
   }
 
