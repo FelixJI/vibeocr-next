@@ -231,9 +231,13 @@ public sealed partial class App
     {
       Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent),
     };
+    bool movedOnBackground = false;
     grid.AddHandler(UIElement.PointerMovedEvent,
       new Microsoft.UI.Xaml.Input.PointerEventHandler((_, args) =>
-        CaptureUiSmokeTrace.Stage($"disabled-hint.moved point={args.GetCurrentPoint(grid).Position}, source={args.OriginalSource.GetType().Name}")),
+      {
+        if (ReferenceEquals(args.OriginalSource, grid)) movedOnBackground = true;
+        CaptureUiSmokeTrace.Stage($"disabled-hint.moved point={args.GetCurrentPoint(grid).Position}, source={args.OriginalSource.GetType().Name}");
+      }),
       handledEventsToo: true);
     grid.Children.Add(host);
     var window = new Window { Title = "Owned disabled capture hint", Content = grid };
@@ -248,14 +252,29 @@ public sealed partial class App
       await WaitForCaptureUiAsync(() => host.IsLoaded && host.ActualWidth > 0);
       PhysicalRectangle client = ScreenTargetQuery.TryGetClientBounds(handle)
           ?? throw new InvalidOperationException("Hint smoke has no client bounds.");
-      Check(SetCursorPos(client.X + 8, client.Y + 8), "Cannot leave hint target.");
-      await Task.Delay(100);
+      double scale = host.XamlRoot.RasterizationScale;
+      double hostBottom = host.TransformToVisual(grid).TransformPoint(new Windows.Foundation.Point(0, host.ActualHeight)).Y;
+      target = new PointL
+      {
+        X = client.X + (int)Math.Round(grid.ActualWidth * scale / 2),
+        Y = client.Y + (int)Math.Round((hostBottom + grid.ActualHeight) * scale / 2),
+      };
+      int frames = 0;
+      void OnRendering(object? sender, object args) => frames++;
+      Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += OnRendering;
+      try { await WaitForCaptureUiAsync(() => frames >= 2, "The owned hint window did not present its first frame."); }
+      finally { Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= OnRendering; }
+      if (GetCursorPos(out PointL current) && current.X == target.X && current.Y == target.Y)
+        target.X += 4;
+      movedOnBackground = false;
+      MovePointer(target);
+      await WaitForCaptureUiAsync(() => movedOnBackground, "XAML did not acknowledge the background move before hover.");
+      pointerEntered = false;
       Windows.Foundation.Point center = button.TransformToVisual(grid).TransformPoint(
           new Windows.Foundation.Point(button.ActualWidth / 2, button.ActualHeight / 2));
       var hits = Microsoft.UI.Xaml.Media.VisualTreeHelper.FindElementsInHostCoordinates(center, grid).ToArray();
       CaptureUiSmokeTrace.Stage($"disabled-hint.hit-test point={center}, elements={string.Join(',', hits.Select(element => element.GetType().Name))}");
       Check(hits.Contains(host), "The disabled action must hit its enabled hint container.");
-      double scale = host.XamlRoot.RasterizationScale;
       target = new PointL
       {
         X = client.X + (int)Math.Round(center.X * scale),
@@ -264,19 +283,10 @@ public sealed partial class App
       CaptureUiSmokeTrace.Stage($"disabled-hint.geometry client={client}, center={center}, scale={scale}, target=({target.X},{target.Y})");
       Check(GetAncestor(WindowFromPoint(target), 2) == handle, "Hint target is covered by another window.");
       Check(ScreenTargetQuery.GetForegroundWindowHandle() == handle, "Hint window lost foreground before mouse input.");
-      // Use the same real pointer injection as the native smoke fixture, not just cursor repositioning.
-      var move = new SmokeInput
-      {
-        MouseX = (int)((((long)target.X - GetSystemMetrics(76)) * 65536 + 32768) / GetSystemMetrics(78)),
-        MouseY = (int)((((long)target.Y - GetSystemMetrics(77)) * 65536 + 32768) / GetSystemMetrics(79)),
-        MouseFlags = 0x0001 | 0x4000 | 0x8000,
-      };
-      Check(SendInput(1, [move], Marshal.SizeOf<SmokeInput>()) == 1, "Cannot deliver hover input.");
-      Check(GetCursorPos(out PointL positioned) && positioned.X == target.X && positioned.Y == target.Y,
-          "Hover input did not reach the owned target.");
+      MovePointer(target);
       var tooltip = (Microsoft.UI.Xaml.Controls.ToolTip)Microsoft.UI.Xaml.Controls.ToolTipService.GetToolTip(host);
       tooltip.Opened += (_, _) => CaptureUiSmokeTrace.Stage("disabled-hint.opened");
-      await WaitForCaptureUiAsync(() => pointerEntered);
+      await WaitForCaptureUiAsync(() => pointerEntered, "XAML acknowledged the background move but did not enter the hint target.");
       await WaitForScrollUiAsync(() => tooltip.IsOpen, CancellationToken.None);
       Check(!button.IsEnabled && Equals(tooltip.Content, message) && message.Contains("完整安装包修复", StringComparison.Ordinal),
           "Disabled capture action must show the product repair hint without becoming clickable.");
@@ -288,6 +298,20 @@ public sealed partial class App
       if (GetCursorPos(out PointL current) && current.X == target.X && current.Y == target.Y)
         SetCursorPos(original.X, original.Y);
       window.Close();
+    }
+
+    void MovePointer(PointL point)
+    {
+      Check(GetAncestor(WindowFromPoint(point), 2) == handle, "Pointer target is outside the owned hint window.");
+      var move = new SmokeInput
+      {
+        MouseX = (int)((((long)point.X - GetSystemMetrics(76)) * 65536 + 32768) / GetSystemMetrics(78)),
+        MouseY = (int)((((long)point.Y - GetSystemMetrics(77)) * 65536 + 32768) / GetSystemMetrics(79)),
+        MouseFlags = 0x0001 | 0x4000 | 0x8000,
+      };
+      Check(SendInput(1, [move], Marshal.SizeOf<SmokeInput>()) == 1, "Cannot deliver hover input.");
+      Check(GetCursorPos(out PointL positioned) && positioned.X == point.X && positioned.Y == point.Y,
+          "Hover input did not reach the owned target.");
     }
   }
 
@@ -327,42 +351,50 @@ public sealed partial class App
       PhysicalRectangle client = ScreenTargetQuery.TryGetClientBounds(sourceHandle)
           ?? throw new InvalidOperationException("Owned scroll source has no client bounds.");
       var bounds = new PhysicalRectangle(client.X + 16, client.Y + 16, client.Width - 32, client.Height - 32);
-      var session = new ScrollCaptureSession.Session(ownerHandle, bounds, cancellation.Token);
-      capture = session.RunAsync();
-      nint controllerHandle = WinRT.Interop.WindowNative.GetWindowHandle(session.ControlWindow);
-      var root = (DependencyObject)session.ControlWindow.Content;
-      await WaitForScrollUiAsync(() => root is FrameworkElement { IsLoaded: true }, cancellation.Token);
-      // Loaded/foreground do not prove that XAML pixels have reached desktop capture.
-      await using (var probe = new ScreenCaptureService(Guid.NewGuid()))
+      var expectedColors = rows.Children.Cast<Microsoft.UI.Xaml.Controls.Border>()
+        .Select(row => ((Microsoft.UI.Xaml.Media.SolidColorBrush)row.Background).Color)
+        .Select(color => (color.R << 16) | (color.G << 8) | color.B).ToHashSet();
+      var strip = new PhysicalRectangle(bounds.Right - 8, bounds.Y, 1, bounds.Height);
+      await using var probe = new ScreenCaptureService(Guid.NewGuid());
+      async Task VerifySourceStripAsync(string phase, nint controller)
       {
-        var expectedColors = rows.Children.Cast<Microsoft.UI.Xaml.Controls.Border>()
-          .Select(row => ((Microsoft.UI.Xaml.Media.SolidColorBrush)row.Background).Color)
-          .Select(color => (color.R << 16) | (color.G << 8) | color.B).ToHashSet();
-        var strip = new PhysicalRectangle(bounds.Right - 8, bounds.Y, 1, bounds.Height);
+        var observed = new HashSet<int>();
         int matchingColors = 0;
-        int firstColor = 0;
         try
         {
           await WaitForScrollUiAsync(() =>
           {
             nint foreground = ScreenTargetQuery.GetForegroundWindowHandle();
-            Check(foreground == sourceHandle || foreground == controllerHandle,
-                $"Synthetic scroll source was covered by foreground {foreground}.");
+            Check(foreground == sourceHandle || (controller != 0 && foreground == controller),
+                "Synthetic source or controller lost foreground.");
             CapturedFrame frame = probe.Capture(strip, TimeSpan.FromSeconds(1));
-            var observed = new HashSet<int>();
+            observed.Clear();
             for (int offset = 0; offset < frame.Pixels.Length; offset += 4)
               observed.Add((frame.Pixels[offset + 2] << 16) | (frame.Pixels[offset + 1] << 8) | frame.Pixels[offset]);
-            firstColor = observed.First();
             matchingColors = observed.Count(expectedColors.Contains);
             return matchingColors >= 2;
           }, cancellation.Token);
+          CaptureUiSmokeTrace.Stage($"scroll.source-strip {phase} matches={matchingColors}");
         }
-        catch (Exception error)
+        catch (InvalidOperationException error)
         {
+          var midpoint = new PointL { X = strip.X, Y = strip.Y + strip.Height / 2 };
+          bool hitsSource = GetAncestor(WindowFromPoint(midpoint), 2) == sourceHandle;
+          bool hasAffinity = GetWindowDisplayAffinity(sourceHandle, out uint affinity);
+          string xaml = await DescribeScrollSourceAsync(viewer, client, strip, expectedColors);
           throw new InvalidOperationException(
-            $"Synthetic scroll rows were not rendered into desktop capture: colors={matchingColors}, first=#{firstColor:X6}, bounds={bounds}.", error);
+              $"Synthetic scroll strip {phase}: matches={matchingColors}, distinct={observed.Count}, allBlack={observed.SetEquals([0])}, " +
+              $"midpointHitsSource={hitsSource}, sourceAffinity={(hasAffinity ? affinity : null)}, {xaml}, strip={strip}.", error);
         }
       }
+      // Establish the same desktop-pixel baseline before showing any capture masks.
+      await VerifySourceStripAsync("before-controller", 0);
+      var session = new ScrollCaptureSession.Session(ownerHandle, bounds, cancellation.Token);
+      capture = session.RunAsync();
+      nint controllerHandle = WinRT.Interop.WindowNative.GetWindowHandle(session.ControlWindow);
+      var root = (DependencyObject)session.ControlWindow.Content;
+      await WaitForScrollUiAsync(() => root is FrameworkElement { IsLoaded: true }, cancellation.Token);
+      await VerifySourceStripAsync("with-controller", controllerHandle);
       Microsoft.UI.Xaml.Controls.Button Button(string id) =>
           FindScrollSmokeControl<Microsoft.UI.Xaml.Controls.Button>(root, id);
       void Invoke(string id)
@@ -470,6 +502,34 @@ public sealed partial class App
       catch (KeyNotFoundException) { }
     }
     throw new KeyNotFoundException($"Owned scroll control was not found: {id}");
+  }
+
+  private static async Task<string> DescribeScrollSourceAsync(UIElement source, PhysicalRectangle client,
+      PhysicalRectangle strip, HashSet<int> expectedColors)
+  {
+    try
+    {
+      var bitmap = new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap();
+      await bitmap.RenderAsync(source).AsTask().WaitAsync(TimeSpan.FromSeconds(1));
+      if (bitmap.PixelWidth == 0 || bitmap.PixelHeight == 0) return "XAML raster empty";
+      using var reader = Windows.Storage.Streams.DataReader.FromBuffer(
+          await bitmap.GetPixelsAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(1)));
+      byte[] pixels = new byte[reader.UnconsumedBufferLength];
+      reader.ReadBytes(pixels);
+      var colors = new HashSet<int>();
+      int column = (strip.X - client.X) * bitmap.PixelWidth / client.Width;
+      for (int screenY = strip.Y; screenY < strip.Bottom; screenY++)
+      {
+        int row = (screenY - client.Y) * bitmap.PixelHeight / client.Height;
+        int i = (row * bitmap.PixelWidth + column) * 4;
+        colors.Add((pixels[i + 2] << 16) | (pixels[i + 1] << 8) | pixels[i]);
+      }
+      return $"XAML distinct={colors.Count}, matches={colors.Count(expectedColors.Contains)}";
+    }
+    catch (Exception error) when (error is COMException or InvalidOperationException or ArgumentException or TimeoutException)
+    {
+      return $"XAML raster unavailable ({error.GetType().Name})";
+    }
   }
 
   private static async Task WaitForScrollUiAsync(Func<bool> ready, CancellationToken cancellationToken)
@@ -794,6 +854,8 @@ public sealed partial class App
       // 新窗口呈现后才会参与命中测试；只等待就绪，不重复发送点击。
       await WaitForCaptureUiAsync(() => HitRoot() == handle);
       Check(HeldKeys().Length == 0, $"User input is held during smoke activation: {string.Join(',', HeldKeys())}.");
+      // Activate() may already have handed the foreground to this window.
+      if (ScreenTargetQuery.GetForegroundWindowHandle() == handle) return;
       Check(SetCursorPos(target.X, target.Y), "Cannot position the cursor for smoke activation.");
       moved = true;
       nint hit = HitRoot();
@@ -861,14 +923,14 @@ public sealed partial class App
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
   private static extern int GetWindowTextW(nint window, System.Text.StringBuilder text, int capacity);
 
-  private static async Task WaitForCaptureUiAsync(Func<bool> ready)
+  private static async Task WaitForCaptureUiAsync(Func<bool> ready, string failure = "Capture UI did not reach its expected state.")
   {
     for (int attempt = 0; attempt < 40; attempt++)
     {
       if (ready()) return;
       await Task.Delay(25);
     }
-    throw new InvalidOperationException("Capture UI did not reach its expected state.");
+    throw new InvalidOperationException(failure);
   }
 
   private static void CloseSmokeDialog(CaptureOptionsDialog dialog)
@@ -879,6 +941,10 @@ public sealed partial class App
   [DllImport("user32.dll")]
   [return: MarshalAs(UnmanagedType.Bool)]
   private static extern bool IsWindowVisible(nint window);
+
+  [DllImport("user32.dll")]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  private static extern bool GetWindowDisplayAffinity(nint window, out uint affinity);
 
   private static void Check(bool condition, string message)
   {
