@@ -58,6 +58,7 @@ internal sealed class FloatingToolbarWindow : IFloatingToolbarView
   private readonly Border _grip;
   private readonly Grid _root = new();
   private readonly List<Button> _commandButtons = [];
+  private int _hoveredButton = -1;
   private readonly Popup _popup = new()
   {
     ShouldConstrainToRootBounds = false,
@@ -316,6 +317,7 @@ internal sealed class FloatingToolbarWindow : IFloatingToolbarView
     _pointerTimer.Stop();
     _pointerOver = null;
     SetMenuHold(false);
+    SetHoveredButton(-1);
     // 隐藏瞬间按钮可能停在 PointerOver/Pressed 或命令脉冲：popup 关闭会
     // 丢弃待发的指针事件，避让重开后残留冻结态；这里显式归位并清脉冲。
     for (int index = 0; index < _commandButtons.Count; index++)
@@ -378,9 +380,10 @@ internal sealed class FloatingToolbarWindow : IFloatingToolbarView
     foreach (Button button in _commandButtons)
     {
       // 图标绑定自身 Foreground，须与背景使用同一次主题解析结果。
-      if (button.Content is ContentControl icon)
+      if (button.Content is Border { Child: ContentControl icon } feedback)
       {
         icon.Foreground = foregroundBrush;
+        feedback.BorderBrush = foregroundBrush;
       }
     }
   }
@@ -527,7 +530,13 @@ internal sealed class FloatingToolbarWindow : IFloatingToolbarView
       Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0)),
       BorderThickness = new Thickness(0),
       AllowFocusOnInteraction = false,
-      Content = ScreenshotToolbarIcons.CreateIcon(iconName),
+      HorizontalContentAlignment = HorizontalAlignment.Stretch,
+      VerticalContentAlignment = VerticalAlignment.Stretch,
+      Content = new Border
+      {
+        CornerRadius = new CornerRadius(5),
+        Child = ScreenshotToolbarIcons.CreateIcon(iconName),
+      },
     };
     AutomationProperties.SetName(button, tooltip);
     ToolTipService.SetToolTip(button, tooltip);
@@ -575,6 +584,7 @@ internal sealed class FloatingToolbarWindow : IFloatingToolbarView
             new Windows.Foundation.Rect(0, 0, button.ActualWidth, button.ActualHeight)))
         .ToArray();
     int hovered = HitTestButton(rects, x, y);
+    SetHoveredButton(hovered);
     bool pressed = (GetAsyncKeyState(VkLButton) & 0x8000) != 0;
     long now = Environment.TickCount64;
     for (int index = 0; index < _commandButtons.Count; index++)
@@ -595,6 +605,17 @@ internal sealed class FloatingToolbarWindow : IFloatingToolbarView
           : "Normal",
           useTransitions: true);
     }
+  }
+
+  // 在按钮内容内绘制轮廓，避免 Popup 中的 Fluent 模板覆盖坐标命中的提示。
+  private void SetHoveredButton(int index)
+  {
+    if (_hoveredButton == index) return;
+    if (_hoveredButton >= 0)
+      ((Border)_commandButtons[_hoveredButton].Content).BorderThickness = default;
+    _hoveredButton = index;
+    if (index >= 0)
+      ((Border)_commandButtons[index].Content).BorderThickness = new Thickness(2);
   }
 
   /// <summary>
