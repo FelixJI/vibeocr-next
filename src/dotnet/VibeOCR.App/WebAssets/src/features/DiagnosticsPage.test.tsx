@@ -76,6 +76,20 @@ describe("DiagnosticsPage 关于信息", () => {
 });
 
 describe("DiagnosticsPage 更新状态", () => {
+  it("显示宿主报告的下载进度", () => {
+    setup({
+      update: {
+        isBusy: true,
+        statusCode: "update.downloading",
+        downloadPercent: 37,
+      },
+    });
+    expect(
+      screen.getByRole("progressbar", { name: "更新下载进度" }),
+    ).toHaveAttribute("aria-valuenow", "37");
+    expect(screen.getByText("37%")).toBeVisible();
+  });
+
   it("未检查状态如实显示未检查，不误报已是最新", () => {
     setup({
       about: { version: "0.8.5" },

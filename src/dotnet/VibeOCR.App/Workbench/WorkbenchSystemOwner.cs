@@ -224,7 +224,8 @@ internal sealed class WorkbenchSystemOwner(VibeOCR.App.ViewModels.DiagnosticsVie
     update.StatusMessage,
     update.DetectionEndpoint,
     update.Sources?.Select(option => new UpdateSourceOptionState(
-      option.Id, option.Kind, option.DisplayName, option.Endpoint, option.Selected)).ToArray());
+      option.Id, option.Kind, option.DisplayName, option.Endpoint, option.Selected)).ToArray(),
+    update.DownloadPercent);
 
   /// <summary>
   /// 初始更新快照：更新 VM 尚未接线（宿主壳初始化前）时仍发布基础
@@ -247,7 +248,8 @@ internal sealed class WorkbenchSystemOwner(VibeOCR.App.ViewModels.DiagnosticsVie
   internal void OnUpdatePropertyChanged(object? sender, PropertyChangedEventArgs args)
   {
     if (!operations.IsDisposed &&
-      args.PropertyName == nameof(UpdateViewModel.CanCancelRuntimeMaintenance))
+      (args.PropertyName == nameof(UpdateViewModel.CanCancelRuntimeMaintenance) ||
+       (args.PropertyName == nameof(UpdateViewModel.DownloadPercent) && update.DownloadPercent.HasValue)))
     {
       operations.Publish(UpdateState());
     }

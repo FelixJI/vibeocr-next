@@ -1934,6 +1934,7 @@ public static class WorkbenchBridgeCodec
       update.StatusCode,
       update.LatestVersion,
       update.UpdateAvailable,
+      update.DownloadPercent,
       update.CanCancelRuntimeMaintenance,
       update.StatusMessage,
       update.DetectionEndpoint,

@@ -247,9 +247,12 @@ public sealed class UpdateWorkbenchBootstrapTests
         new SettingsViewModel(inference), attached: false, coordinator: coordinator);
       var terminal = new TaskCompletionSource<UpdateWorkbenchState>(
         TaskCreationOptions.RunContinuationsAsynchronously);
+      var progressReported = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
       string expectedStatus = downloading ? "update.downloaded" : "update.current";
       fixture.Handler.StateChanged += state =>
       {
+        if (state is UpdateWorkbenchState { StatusCode: "update.downloading", IsBusy: true, DownloadPercent: 37 })
+          progressReported.TrySetResult();
         if (state is UpdateWorkbenchState { IsBusy: false } update &&
             update.StatusCode == expectedStatus)
           terminal.TrySetResult(update);
@@ -259,6 +262,9 @@ public sealed class UpdateWorkbenchBootstrapTests
       if (downloading)
         await fixture.Handler.ExecuteAsync(new DownloadUpdateCommand(), TestContext.Current.CancellationToken);
       await coordinator.Started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+      if (downloading)
+        await progressReported.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
       WorkbenchCommandOutcome duplicate = await fixture.Handler.ExecuteAsync(
         requestDownload ? new DownloadUpdateCommand() : new CheckUpdateCommand(),
@@ -270,6 +276,7 @@ public sealed class UpdateWorkbenchBootstrapTests
       UpdateWorkbenchState completed = await terminal.Task.WaitAsync(
         TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
       Assert.Equal(expectedStatus, completed.StatusCode);
+      Assert.Null(completed.DownloadPercent);
     }
     finally
     {
@@ -670,6 +677,7 @@ public sealed class UpdateWorkbenchBootstrapTests
     {
       if (blockDownload)
       {
+        progress?.Report(37);
         Started.TrySetResult();
         await _release.Task.WaitAsync(cancellationToken);
       }
