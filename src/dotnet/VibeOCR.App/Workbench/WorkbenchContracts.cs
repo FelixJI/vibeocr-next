@@ -1156,7 +1156,8 @@ public sealed record UpdateWorkbenchState(
   bool CanCancelRuntimeMaintenance = false,
   string StatusMessage = "",
   string DetectionEndpoint = "",
-  IReadOnlyList<UpdateSourceOptionState>? Sources = null) : WorkbenchState
+  IReadOnlyList<UpdateSourceOptionState>? Sources = null,
+  int? DownloadPercent = null) : WorkbenchState
 {
   public override string Scope => "update";
 }

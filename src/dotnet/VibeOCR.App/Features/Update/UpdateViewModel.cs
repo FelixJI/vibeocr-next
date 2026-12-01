@@ -26,6 +26,7 @@ public sealed class UpdateViewModel : INotifyPropertyChanged, IDisposable
     private string _statusCode = UncheckedStatusCode;
     private string? _latestVersion;
     private bool _updateAvailable;
+    private int? _downloadPercent;
     private IReadOnlyList<UpdateSourceOption>? _sources;
     private string _detectionEndpoint = string.Empty;
     private int _disposed;
@@ -59,6 +60,7 @@ public sealed class UpdateViewModel : INotifyPropertyChanged, IDisposable
     public string StatusCode { get => _statusCode; private set => SetField(ref _statusCode, value); }
     public string? LatestVersion { get => _latestVersion; private set => SetField(ref _latestVersion, value); }
     public bool UpdateAvailable { get => _updateAvailable; private set => SetField(ref _updateAvailable, value); }
+    public int? DownloadPercent { get => _downloadPercent; private set => SetField(ref _downloadPercent, value); }
     /// <summary>宿主侧状态详情（含具体失败原因），随状态码一起投影到前端。</summary>
     public string StatusMessage => Status;
     public IReadOnlyList<UpdateSourceOption>? Sources { get => _sources; private set => SetField(ref _sources, value); }
@@ -123,12 +125,19 @@ public sealed class UpdateViewModel : INotifyPropertyChanged, IDisposable
         using var run = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _activeRun = run;
         IsBusy = true;
-        Status = "正在下载";
+        StatusCode = "update.downloading";
+        Status = string.Empty;
+        DownloadPercent = 0;
         try
         {
             using IDisposable productLease = _productMaintenance.Acquire(
                 ProductMaintenanceOwner.AppUpdate);
-            UpdateApplyResult result = await _coordinator.DownloadAndApplyAsync(null, run.Token);
+            var progress = new Progress<int>(percent =>
+            {
+                if (ReferenceEquals(_activeRun, run) && StatusCode == "update.downloading")
+                    DownloadPercent = Math.Clamp(percent, 0, 100);
+            });
+            UpdateApplyResult result = await _coordinator.DownloadAndApplyAsync(progress, run.Token);
             switch (result.Status)
             {
                 case UpdateApplyStatus.Downloaded:
@@ -173,6 +182,7 @@ public sealed class UpdateViewModel : INotifyPropertyChanged, IDisposable
         {
             Interlocked.CompareExchange(ref _activeRun, null, run);
             IsBusy = false;
+            DownloadPercent = null;
         }
     }
 

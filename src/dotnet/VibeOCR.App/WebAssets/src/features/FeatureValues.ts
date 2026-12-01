@@ -140,6 +140,7 @@ export function statusLabel(value: unknown, fallback: string): string {
     "update.current": "已是最新版本",
     "update.error": "更新检查或下载失败",
     "update.cancelled": "更新已取消",
+    "update.downloading": "正在下载更新",
     "update.downloaded": "更新已下载",
     "update.applying": "更新器已就绪，应用即将退出",
     "update.runtimeBusy": "运行时维护进行中，暂不能更新",

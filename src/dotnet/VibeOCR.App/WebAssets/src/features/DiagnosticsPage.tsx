@@ -1,4 +1,10 @@
-import { Badge, Button, Select, Input } from "@fluentui/react-components";
+import {
+  Badge,
+  Button,
+  Select,
+  Input,
+  ProgressBar,
+} from "@fluentui/react-components";
 
 import {
   Copy,
@@ -154,6 +160,17 @@ export function DiagnosticsPage({ viewState, actions }: FeatureProps) {
               ? ` · 最新版本 ${update.latestVersion}`
               : ""}
           </p>
+          {update.statusCode === "update.downloading" &&
+            typeof update.downloadPercent === "number" && (
+              <div>
+                <span>{update.downloadPercent}%</span>
+                <ProgressBar
+                  aria-label="更新下载进度"
+                  max={100}
+                  value={update.downloadPercent}
+                />
+              </div>
+            )}
           {statusMessage ? <p className="form-note">{statusMessage}</p> : null}
           <UpdateSourceControl
             connected={viewState.connected}
