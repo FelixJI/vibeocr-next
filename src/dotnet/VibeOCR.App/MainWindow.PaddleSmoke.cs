@@ -549,8 +549,8 @@ public sealed partial class MainWindow
     if (structurePages)
     {
       await OpenPdfToolsSmokeAsync();
-      await WorkbenchWebView.CoreWebView2.ExecuteScriptAsync(
-        "(() => { const e=document.querySelector('input[name=renderDpi]'); e.closest('details').open=true; })()");
+      await WaitForSmokeDomAsync(
+        "!!document.querySelector('.pdf-tools-sheet input[name=renderDpi]:enabled')", TimeSpan.FromSeconds(30));
       await EnterSmokeTextAsync("input[name=renderDpi]", "216");
       await ClickWorkbenchSmokeButtonAsync("保存 PDF 参数");
       opened = await WaitForPaddlePdfAsync(
@@ -943,10 +943,23 @@ public sealed partial class MainWindow
     RecordPaddleSmokeStage("PDF add text layer click returned");
     await WaitForPaddlePdfAsync(state => !state.IsBusy && state.Revision > revision && state.AddedCount == 1, TimeSpan.FromMinutes(timeoutMinutes));
     await SelectPageAsync(1);
+    PdfWorkbenchState beforeDelete = await WaitForPaddlePdfAsync(state =>
+      state.SelectedPage == 1 && state.PagePreview is not null && state.PageInspect is not null,
+      TimeSpan.FromSeconds(30));
+    await WaitForSmokeDomAsync("!!document.querySelector('.pdf-text-box')", TimeSpan.FromSeconds(30));
     await OpenPdfToolsSmokeAsync();
     await ClickWorkbenchSmokeButtonAsync("删除选中文字层");
-    // 删除文字层不再弹确认框：按钮直接下发 confirmed 命令。
-    await WaitForPaddlePdfAsync(state => !state.IsBusy && state.Pages?.FirstOrDefault(page => page.Index == 1)?.HasTextLayer == false, TimeSpan.FromSeconds(30));
+    await WaitForPaddlePdfAsync(state =>
+      !state.IsBusy && state.Revision > beforeDelete.Revision && state.SelectedPage == 1 &&
+      state.Pages?.FirstOrDefault(page => page.Index == 1)?.HasTextLayer == false &&
+      state.PageInspectStatusCode == "pdf.inspect.ready" &&
+      state.PagePreview is not null && state.PagePreview.Url != beforeDelete.PagePreview!.Url &&
+      state.PageInspect is not null && state.PageInspect.Url != beforeDelete.PageInspect!.Url,
+      TimeSpan.FromSeconds(30));
+    string previousPreview = JsonSerializer.Serialize(beforeDelete.PagePreview!.Url);
+    await WaitForSmokeDomAsync(
+      $"(() => {{ const image = document.querySelector('.pdf-inspection-sheet img'); return image?.naturalWidth > 0 && image.src !== {previousPreview} && !document.querySelector('.pdf-text-box'); }})()",
+      TimeSpan.FromSeconds(30));
     await SelectPageAsync(0);
     await OpenPdfToolsSmokeAsync();
     await ClickWorkbenchSmokeButtonAsync("自动文字朝向");

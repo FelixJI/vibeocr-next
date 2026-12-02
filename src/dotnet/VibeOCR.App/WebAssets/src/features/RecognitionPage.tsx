@@ -106,6 +106,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   const [proofreadBindingKey, setProofreadBindingKey] = useState<string>();
   // 排版模式为结果单一状态：唯一的一组复制/导出按钮按它提交，避免
   // 结果区再叠一套全局输出按钮。
+  const [editingResult, setEditingResult] = useState(false);
   const [resultTextMode, setResultTextMode] = useState<ResultTextMode>("raw");
   // OCR 双向高亮：左侧图上行框与右侧结果行悬停任一侧，两侧同步加亮。
   const [hoveredLine, setHoveredLine] = useState<number | undefined>(undefined);
@@ -183,6 +184,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
           // lines 区块时 line 模式必发布），再发起跳转请求；图上不再原位
           // 打开编辑器。
           onActivateLine: (index: number) => {
+            if (editingResult) return;
             setResultTextMode("line");
             setActivateLineRequest({ index });
           },
@@ -517,6 +519,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                       排版模式{" "}
                       <select
                         aria-label="排版模式"
+                        disabled={editingResult}
                         value={effectiveMode}
                         onChange={(event) =>
                           setResultTextMode(
@@ -605,6 +608,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
               {structured && (
                 <StructuredResult
                   key={structured.url}
+                  onEditingChange={setEditingResult}
                   source={structuredText}
                   mode={effectiveMode}
                   highlightLineIndex={hoveredLine}

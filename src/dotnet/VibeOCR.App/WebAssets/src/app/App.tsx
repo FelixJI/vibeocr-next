@@ -1,3 +1,4 @@
+import "../features/PdfPage.css";
 import {
   FluentProvider,
   MessageBar,

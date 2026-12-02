@@ -72,13 +72,8 @@ public enum ScreenshotSelectionAction
 }
 
 /// <summary>
-/// 动作栏识别图标的一条宿主动态 typed 目录投影：识别区固定三类语义
-/// （文字/表格/公式），任意目录状态下都恰好呈现三个条目；picker 不复制
-/// 引擎支持表或高级配方。DisplayName 是稳定的可访问名称（三分类），
-/// 引擎名等细节放 Hint（仅 Tooltip）；文字条目的 ModeId 为设置已提交的
-/// 持久默认模式 id，禁用时不携带可提交的 id（空串）且 availability 使用
-/// default_missing/default_invalid/catalog_unavailable 稳定词汇；IconKey
-/// 保留为宿主投影的稳定语义键；选区动作栏以中文文字呈现。
+/// 动作栏识别命令及其可用性。文字/表格是稳定分类；当前默认文字模式不可用时，
+/// 宿主还提供绑定到具体模式的当次选项。名称与提示供原生和 Web 编辑入口共享。
 /// </summary>
 public sealed record ScreenshotRecognitionModeEntry(
     string ModeId,
@@ -607,15 +602,15 @@ public sealed class ScreenRegionPicker(
     }).ToArray();
     foreach (Rectangle handle in handles) canvas.Children.Add(handle);
     var sizeLabel = new TextBlock();
-    // 所有工具与操作同排；选中工具进入 Web 编辑后，才出现对应的下排属性。
-    var toolbarRowMain = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+    // 控件依可用宽度换行；选中工具进入 Web 编辑后，才出现对应属性。
+    var toolbarRowMain = new SelectionToolbarPanel();
     var toolbarScroll = new ScrollViewer
     {
       Content = toolbarRowMain,
-      HorizontalScrollMode = ScrollMode.Enabled,
-      HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-      VerticalScrollMode = ScrollMode.Disabled,
-      VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+      HorizontalScrollMode = ScrollMode.Disabled,
+      HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+      VerticalScrollMode = ScrollMode.Enabled,
+      VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
     };
     var panelBorder = new Border
     {
@@ -628,11 +623,11 @@ public sealed class ScreenRegionPicker(
     canvas.Children.Add(sizeLabel);
     sizeLabel.IsHitTestVisible = false;
     canvas.Children.Add(panelBorder);
-    Button AddButton(string name, Action action, StackPanel row, string? tooltip = null)
+    Button AddButton(string name, Action action, Panel row, string? tooltip = null)
     {
       var button = new Button
       {
-        Content = new TextBlock { Text = name },
+        Content = new TextBlock { Text = name, TextTrimming = TextTrimming.CharacterEllipsis },
         Height = 32,
         FontSize = 14,
         CornerRadius = new CornerRadius(6),
@@ -645,13 +640,13 @@ public sealed class ScreenRegionPicker(
       row.Children.Add(button);
       return button;
     }
-    void AddSeparator(StackPanel row)
+    void AddSeparator(Panel row)
     {
       row.Children.Add(new Rectangle
       {
         Width = 1,
         Height = 18,
-        Margin = new Thickness(5, 0, 5, 0),
+        Margin = new Thickness(5, 7, 5, 7),
         Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(110, 128, 128, 128)),
         IsHitTestVisible = false,
       });
@@ -1067,7 +1062,7 @@ public sealed class ScreenRegionPicker(
       AddSeparator(toolbarRowMain);
       if (modeEntries.Count == 0)
       {
-        // 防御性兜底：宿主始终下发三个分类条目，此分支不应被走到。
+        // 防御性兜底：宿主正常下发文字与表格两个分类条目。
         var unavailable = AddButton("识别模式未就绪", () => { }, toolbarRowMain);
         unavailable.IsEnabled = false;
       }
@@ -1251,6 +1246,7 @@ public sealed class ScreenRegionPicker(
         redo.IsEnabled = session.CanRedo;
       }
       panelBorder.MaxWidth = Math.Max(1, w - 16);
+      panelBorder.MaxHeight = Math.Max(1, h - 16);
       panelBorder.Measure(new Windows.Foundation.Size(w, h));
       double pw = panelBorder.DesiredSize.Width, ph = panelBorder.DesiredSize.Height;
       Canvas.SetLeft(panelBorder, Math.Clamp(left, 0, Math.Max(0, w - pw)));
@@ -1547,10 +1543,44 @@ public sealed class ScreenRegionPicker(
       return host;
     }
 
-    // 只映射目录/投影 availability 的稳定词汇，不复制引擎/配方表；准备类
-    // 条目禁用并解释，不自动下载。default_missing/default_invalid 为文字
-    // 图标专用：指向设置 · 默认识别类型，不静默改选其他文字引擎；
-    // catalog_unavailable 为目录未加载时三类图标的统一指引。
+    private sealed class SelectionToolbarPanel : Panel
+    {
+      private const double Spacing = 4;
+
+      protected override Windows.Foundation.Size MeasureOverride(Windows.Foundation.Size availableSize) =>
+        LayoutRows(availableSize.Width, arrange: false);
+
+      protected override Windows.Foundation.Size ArrangeOverride(Windows.Foundation.Size finalSize)
+      {
+        LayoutRows(finalSize.Width, arrange: true);
+        return finalSize;
+      }
+
+      private Windows.Foundation.Size LayoutRows(double width, bool arrange)
+      {
+        double rowWidth = 0, rowHeight = 0, maxWidth = 0, y = 0;
+        foreach (UIElement child in Children)
+        {
+          if (!arrange) child.Measure(new Windows.Foundation.Size(width, double.PositiveInfinity));
+          Windows.Foundation.Size size = child.DesiredSize;
+          double x = rowWidth == 0 ? 0 : rowWidth + Spacing;
+          if (x > 0 && x + size.Width > width)
+          {
+            maxWidth = Math.Max(maxWidth, rowWidth);
+            y += rowHeight + Spacing;
+            x = 0;
+            rowHeight = 0;
+          }
+          if (arrange) child.Arrange(new Windows.Foundation.Rect(x, y, size.Width, size.Height));
+          rowWidth = x + size.Width;
+          rowHeight = Math.Max(rowHeight, size.Height);
+        }
+        return new Windows.Foundation.Size(Math.Max(maxWidth, rowWidth), y + rowHeight);
+      }
+    }
+
+    // 只映射目录投影的 availability；不可用时解释原因，目录已就绪的其他模式
+    // 可作为当次选项显式选择。
     internal static string UnavailableReason(string availability, string? reasonCode = null) =>
       reasonCode == VibeOCR.Platform.Inference.InferenceClientException.ProductRuntimeDamagedReason
         ? "VibeOCR 随包运行组件损坏；请通过应用内更新或重新获取完整安装包修复。应用不会在线安装依赖。"
@@ -1558,9 +1588,9 @@ public sealed class ScreenRegionPicker(
     {
         "preparation_required" => "需要先准备依赖（可在设置中准备）",
         "unavailable" => "当前运行环境不可用",
-        "default_missing" => "尚未配置默认识别类型；请在设置 · 默认识别类型中选择文字引擎",
-        "default_invalid" => "当前默认识别类型不能用作文字识别；请在单次识别页选择可用模式",
-        "default_retired" => "当前默认识别模式已退役，请在单次识别页选择可用模式",
+        "default_missing" => "尚未配置默认识别类型；如有就绪选项，可选择本次识别方式",
+        "default_invalid" => "当前默认识别类型不能用作文字识别；如有就绪选项，可选择本次识别方式",
+        "default_retired" => "当前默认识别模式已退役；如有就绪选项，可选择本次识别方式",
         "catalog_unavailable" => "识别模式目录尚未加载；请先在设置中检查运行环境后重试",
         _ => "暂不可用",
     };

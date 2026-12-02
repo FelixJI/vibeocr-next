@@ -32,8 +32,6 @@ import { Panel } from "./FeaturePanels";
 
 import { statusLabel } from "./FeatureValues";
 
-import { isProductRuntimeDamaged } from "./FeatureValues";
-
 interface SourceOptionState {
   readonly kind: string;
   readonly id: string;

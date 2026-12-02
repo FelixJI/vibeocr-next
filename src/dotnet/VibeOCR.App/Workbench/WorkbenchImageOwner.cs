@@ -1413,8 +1413,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
 
   /// <summary>
   /// 普通截图动作栏的识别图标投影：固定两类语义——文字识别（设置已提交
-  /// 的默认引擎）、表格识别；任意目录状态下都恰好返回两个条目
-  /// （不可用则禁用并指向设置），不会有时一整列、有时单个泛“未就绪”。
+  /// 的默认引擎）、表格识别；默认文字模式不可用时另提供就绪的当次选项。
   /// 纯截图不触发目录加载或安装。#270：独立公式识别已退役，不再提供
   /// 公式入口。
   /// </summary>
@@ -1432,12 +1431,12 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     _ = RecognitionVm;
     // 纯截图不触发目录加载；这里只确保 settings 实例存在并复用它当前
     // 已加载的真实目录；冷启动只保存分类意图，点击后才准备。
-    settingsOwner.EnsureModel();
+    RecognitionSelectionSnapshot? selection = settingsOwner.EnsureModel().RecognitionSelection;
     return new ScreenshotSelectionActions(
-      settingsOwner.EnsureModel().RecognitionSelection is null && ensureRuntimeReady is not null
+      selection is null && ensureRuntimeReady is not null
         ? BuildSelectionModeEntries(null).Select((entry, index) => entry with
         { Intent = (ScreenshotRecognitionIntent)index, Hint = "点击后准备运行环境并识别" }).ToArray()
-        : BuildSelectionModeEntries(settingsOwner.EnsureModel().RecognitionSelection),
+        : BuildSelectionModeEntries(selection),
       settingsOwner.Theme,
       settingsOwner.SelectionToolbarTools);
   }
@@ -1449,11 +1448,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   /// 文字图标复用 <see cref="EffectiveModeIdOrDefault"/> 的
   /// 既有持久默认解析（Bound→回显 id，其余不猜默认）；解析出的默认属于
   /// 文字语义（text/document 族）才携带其 id 与目录 availability，默认
-  /// 缺失/无效/不在当前目录或属于表格语义时显式禁用（空 ModeId +
-  /// default_missing/default_invalid 稳定词汇）并指向设置，绝不静默改选
-  /// 其他文字引擎，也不把表格引擎冒充文字。控件名称固定为分类（稳定
-  /// 可访问名称），引擎名等细节仅进 Hint（Tooltip）。目录未加载时分类
-  /// 统一 catalog_unavailable 禁用。
+  /// 缺失、无效或不可用时保留原分类并提供目录中已就绪的当次选项。
+  /// 前两个条目与冷启动分类意图对应；当次选项显式携带所选模式 id。
   /// </summary>
   internal static IReadOnlyList<ScreenshotRecognitionModeEntry> BuildSelectionModeEntries(
     RecognitionSelectionSnapshot? selection)
@@ -1486,13 +1482,13 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         textMode.Availability,
         textMode.ReasonCode,
         "textRecognition",
-        $"文字识别（当前引擎：{SettingsViewModel.DisplayName(textMode.Id)}；可在设置 · 默认识别类型中更改）"));
+        $"文字识别（当前引擎：{SettingsViewModel.DisplayName(textMode.Id)}）"));
     }
     else
     {
       // 三类语义显式区分：NotApplicable 且无解析默认=尚未配置；其余
       // （Invalid/Unread/不在目录/specialized 族默认）=当前默认不能用作
-      // 文字识别。禁用条目不携带可提交的 modeId，提交路径 fail closed。
+      // 文字识别。禁用条目不携带可提交的 modeId。
       string availability = retiredDefault ? "default_retired" : selection!.DefaultMode is RuntimeDefaultModeBinding.NotApplicable &&
         defaultModeId is null
           ? "default_missing"
@@ -1519,8 +1515,11 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         : new ScreenshotRecognitionModeEntry("", "表格识别", "unavailable", null, "tableRecognition");
     }
     entries.Add(TableEntry(modes));
-    // #270：独立公式识别已退役；截图选区不再提供公式入口，历史公式
-    // 结果仍可查看/导出。无 FORMULA_RECOGNITION 目录条目可投影。
+    if (entries[0].Availability != "ready")
+      entries.AddRange(modes
+        .Where(mode => mode.Availability == "ready" && mode.Family is "text" or "document")
+        .Select(mode => new ScreenshotRecognitionModeEntry(
+          mode.Id, $"本次 · {SettingsViewModel.DisplayName(mode.Id)}", mode.Availability, IconKey: "textRecognition")));
     return entries;
   }
 

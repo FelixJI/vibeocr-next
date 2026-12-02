@@ -292,6 +292,18 @@ describe("recognition page result actions", () => {
     });
     fireEvent.load(image);
 
+    // 原文校对期间，切换 bbox 或排版不能卸载未保存的草稿。
+    const rawLine = document.querySelector<HTMLElement>(".result-raw-line")!;
+    fireEvent.dblClick(rawLine);
+    const draft = screen.getByRole("textbox", { name: "编辑第 1 行" });
+    fireEvent.change(draft, { target: { value: "未保存的校对" } });
+    expect(screen.getByRole("combobox", { name: "排版模式" })).toBeDisabled();
+    fireEvent.dblClick(screen.getByLabelText("第一段行二"));
+    expect(draft).toHaveValue("未保存的校对");
+    expect(draft).toBeInTheDocument();
+    fireEvent.keyDown(draft, { key: "Escape" });
+    expect(screen.getByRole("combobox", { name: "排版模式" })).toBeEnabled();
+
     // 默认 raw：结果区是整段原文；双击第二行 bbox 后切每行模式，
     // 对应行（宿主下标 1）直接进入编辑。
     expect(document.querySelector(".result-document")).not.toBeNull();

@@ -161,6 +161,13 @@ export function PdfInspection({
   const [blocks, setBlocks] = useState<readonly Block[]>([]);
   const [error, setError] = useState("");
   const [truncated, setTruncated] = useState(false);
+  const [inspectionUrl, setInspectionUrl] = useState(inspect?.url);
+  if (inspectionUrl !== inspect?.url) {
+    setInspectionUrl(inspect?.url);
+    setBlocks([]);
+    setTruncated(false);
+    setError("");
+  }
   const [imageFailed, setImageFailed] = useState(false);
   const [imageDimensions, setImageDimensions] = useState({
     width: 612,
@@ -419,11 +426,7 @@ export function PdfInspection({
   useEffect(() => {
     // 宿主撤下检查资源（显式刷新、修订切换）时立即清掉旧文字框，不让旧框
     // 叠在新预览上等待重新下发。
-    if (!inspect) {
-      setBlocks((previous) => (previous.length ? [] : previous));
-      setTruncated(false);
-      return;
-    }
+    if (!inspect) return;
     const cancellation = new AbortController();
     void fetch(inspect.url, {
       cache: "no-store",

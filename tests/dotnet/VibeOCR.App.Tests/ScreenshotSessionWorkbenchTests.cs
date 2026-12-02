@@ -565,9 +565,12 @@ public sealed class ScreenshotSessionWorkbenchTests
       using JsonDocument wire = JsonDocument.Parse(WorkbenchBridgeCodec.SerializeState(Guid.NewGuid(),
         new WorkbenchStateEnvelope(1, "recognition", WorkbenchStateChange.Replace, result)));
       JsonElement modes = wire.RootElement.GetProperty("payload").GetProperty("state").GetProperty("recognitionModes");
-      // #270：公式入口退役后固定两类（文字/表格）。
-      Assert.Equal(2, modes.GetArrayLength());
+      // 两个分类入口保持原有顺序，缺少默认文字模式时另有显式当次选项。
+      Assert.Equal("文字识别", modes[0].GetProperty("displayName").GetString());
       Assert.Equal("paddle_table", modes[1].GetProperty("modeId").GetString());
+      Assert.Contains(modes.EnumerateArray(), mode =>
+        mode.GetProperty("modeId").GetString() == modeId &&
+        mode.GetProperty("availability").GetString() == "ready");
       Assert.Equal(AnnotationPng.LongLength, result.Input!.ByteLength);
     }
     finally { release.TrySetResult(); Directory.Delete(root, recursive: true); }
@@ -3803,18 +3806,19 @@ public sealed class ScreenshotSessionWorkbenchTests
   public async Task SelectionMenuProjectionKeepsUnavailableDefaultExplicitlyDisabled()
   {
     // 默认引擎需要准备：文字图标透传 preparation_required（禁用+原因），
-    // 不静默改选其他就绪文字引擎；表格不受影响。
+    // 仅通过独立的当次选项才能使用其他就绪模式。
     var settings = new SettingsViewModel(
       new SelectionCatalogClient(textReady: false, defaultMode: "paddle_text"));
     await settings.LoadSelectionAsync(TestContext.Current.CancellationToken);
     ScreenshotRecognitionModeEntry[] entries =
       [.. DesktopWorkbenchCommandHandler.BuildSelectionModeEntries(settings.RecognitionSelection)];
-    Assert.Equal(2, entries.Length);
     ScreenshotRecognitionModeEntry text = entries[0];
     Assert.Equal("paddle_text", text.ModeId);
     Assert.Equal("preparation_required", text.Availability);
     Assert.Equal("runtime_component_missing", text.ReasonCode);
     Assert.All(entries[1..], entry => Assert.Equal("ready", entry.Availability));
+    Assert.Equal((string[])["windows_text", "paddle_structure", "mineru_document"],
+      entries[2..].Select(entry => entry.ModeId));
   }
 
   [Fact]
@@ -3826,7 +3830,6 @@ public sealed class ScreenshotSessionWorkbenchTests
     await settings.LoadSelectionAsync(TestContext.Current.CancellationToken);
     ScreenshotRecognitionModeEntry[] entries =
       [.. DesktopWorkbenchCommandHandler.BuildSelectionModeEntries(settings.RecognitionSelection)];
-    Assert.Equal(2, entries.Length);
     ScreenshotRecognitionModeEntry text = entries[0];
     Assert.Equal("", text.ModeId);
     Assert.Equal("default_invalid", text.Availability);
@@ -3834,6 +3837,13 @@ public sealed class ScreenshotSessionWorkbenchTests
     // 表格图标照常按目录分类可用（表格语义由 paddle_table 承载）。
     Assert.Equal("paddle_table", entries[1].ModeId);
     Assert.Equal("ready", entries[1].Availability);
+    Assert.Equal((string[])["windows_text", "paddle_text", "paddle_structure", "mineru_document"],
+      entries[2..].Select(entry => entry.ModeId));
+    Assert.All(entries[2..], entry =>
+    {
+      Assert.Equal("ready", entry.Availability);
+      Assert.Null(entry.Intent);
+    });
   }
 
   [Fact]
@@ -4210,6 +4220,8 @@ public sealed class ScreenshotSessionWorkbenchTests
 
       // 携带唯一 typed 意图只提交一次：真实 SubmitRequest 实参按目录
       // 契约逐模式断言（pipeline/engine/MinerU 配置），零会话/编辑器。
+      Assert.Contains(inputs.ReceivedActions!.Modes,
+        entry => entry.ModeId == modeId && entry.Availability == "ready");
       SubmitRequest request = Assert.Single(inference.Requests);
       Assert.Equal(
         modeId == "mineru_document" ? JobKind.MineruParse : JobKind.Recognition,
