@@ -1008,7 +1008,8 @@ public sealed class ScreenRegionPicker(
       magnifier.Background = new SolidColorBrush(colors.Background);
       sizeLabel.Foreground = new SolidColorBrush(Microsoft.UI.Colors.White);
     }
-    root.ActualThemeChanged += (_, _) => ApplyTheme();
+    void OnPickerThemeChanged(FrameworkElement sender, object args) => ApplyTheme();
+    root.ActualThemeChanged += OnPickerThemeChanged;
     ApplyTheme();
     bool showMagnifier = true;
     string? colorHex = null;
@@ -1289,7 +1290,7 @@ public sealed class ScreenRegionPicker(
       session.CancelDrag();
       Render();
     }
-    canvas.PointerPressed += (_, args) =>
+    void OnCanvasPointerPressed(object sender, PointerRoutedEventArgs args)
     {
       if (!IsPickerPointer(args)) return;
       if (!args.GetCurrentPoint(canvas).Properties.IsLeftButtonPressed || args.Handled ||
@@ -1313,14 +1314,14 @@ public sealed class ScreenRegionPicker(
       }
       Render();
       args.Handled = true;
-    };
-    root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, args) =>
+    }
+    PointerEventHandler rootPointerPressed = (_, args) =>
     {
       if (completion.Task.IsCompleted || !IsPickerPointer(args)) return;
       if (!args.GetCurrentPoint(canvas).Properties.IsRightButtonPressed) return;
       Back(); Render(); args.Handled = true;
-    }), true);
-    canvas.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_, args) =>
+    };
+    PointerEventHandler canvasPointerMoved = (_, args) =>
     {
       if (completion.Task.IsCompleted || !IsPickerPointer(args)) return;
       if (activePointerId is { } id && id != args.Pointer.PointerId) return;
@@ -1330,8 +1331,8 @@ public sealed class ScreenRegionPicker(
       UpdateGesture(point);
       if (!confirming) UpdateSmartPreview(ToPhysical(point));
       Render();
-    }), true);
-    canvas.PointerReleased += (_, args) =>
+    };
+    void OnCanvasPointerReleased(object sender, PointerRoutedEventArgs args)
     {
       if (completion.Task.IsCompleted || !IsPickerPointer(args)) return;
       if (activePointerId != args.Pointer.PointerId ||
@@ -1348,9 +1349,8 @@ public sealed class ScreenRegionPicker(
       // OCR）；手动选区内单击维持动作阶段。直接入口保留单击完成。
       if (confirmClick && ordinary) _ = FinishAsync(true, fixSelectionOnly: true);
       else if (confirmClick) Finish(true);
-    };
-    canvas.PointerCaptureLost += (_, args) => CancelPointer(args);
-    canvas.PointerCanceled += (_, args) => CancelPointer(args);
+    }
+    void OnCanvasPointerCanceled(object sender, PointerRoutedEventArgs args) => CancelPointer(args);
     var keyboardSink = new Button
     {
       Width = 1,
@@ -1362,7 +1362,7 @@ public sealed class ScreenRegionPicker(
     };
     // 选区结束时随 canvas 移除，不把不可见 Tab stop 留给编辑器。
     canvas.Children.Add(keyboardSink);
-    root.AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler((_, args) =>
+    KeyEventHandler pickerKeyDown = (_, args) =>
         {
           if (completion.Task.IsCompleted) return;
           bool control = (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
@@ -1401,8 +1401,16 @@ public sealed class ScreenRegionPicker(
             default: return;
           }
           Render(); args.Handled = true;
-        }), true);
-    canvas.SizeChanged += (_, _) => Render();
+        };
+    void OnCanvasSizeChanged(object sender, SizeChangedEventArgs args) => Render();
+    root.AddHandler(UIElement.PointerPressedEvent, rootPointerPressed, true);
+    root.AddHandler(UIElement.PreviewKeyDownEvent, pickerKeyDown, true);
+    canvas.PointerPressed += OnCanvasPointerPressed;
+    canvas.AddHandler(UIElement.PointerMovedEvent, canvasPointerMoved, true);
+    canvas.PointerReleased += OnCanvasPointerReleased;
+    canvas.PointerCaptureLost += OnCanvasPointerCanceled;
+    canvas.PointerCanceled += OnCanvasPointerCanceled;
+    canvas.SizeChanged += OnCanvasSizeChanged;
     overlay.Content = root;
     overlay.Closed += closeHandler;
     OverlappedPresenter presenter = OverlappedPresenter.Create();
@@ -1480,22 +1488,32 @@ public sealed class ScreenRegionPicker(
     {
       if (completion.TrySetCanceled(cancellationToken)) overlay.Close();
     }));
-    if (automaticSelection)
-    {
-      session.Begin(new(0, 0));
-      session.End(new(desktop.Width, desktop.Height));
-      Render();
-      // 子窗口 synthetic scene 沿用直接交接；带完整布局的 picker smoke
-      // 与用户确认共用 FinishAsync，验证冻结后的布局变化检查。
-      if (frozenLayout is null) CompleteSelection(true, automaticAction);
-      else Finish(true, automaticAction);
-    }
     try
     {
+      if (automaticSelection)
+      {
+        session.Begin(new(0, 0));
+        session.End(new(desktop.Width, desktop.Height));
+        Render();
+        // 子窗口 synthetic scene 沿用直接交接；带完整布局的 picker smoke
+        // 与用户确认共用 FinishAsync，验证冻结后的布局变化检查。
+        if (frozenLayout is null) CompleteSelection(true, automaticAction);
+        else Finish(true, automaticAction);
+      }
       return await completion.Task;
     }
     finally
     {
+      // 移交后 root 仍由编辑/保存/滚动现场持有，解除其到旧 picker 视觉树的引用。
+      root.ActualThemeChanged -= OnPickerThemeChanged;
+      root.RemoveHandler(UIElement.PointerPressedEvent, rootPointerPressed);
+      root.RemoveHandler(UIElement.PreviewKeyDownEvent, pickerKeyDown);
+      canvas.PointerPressed -= OnCanvasPointerPressed;
+      canvas.RemoveHandler(UIElement.PointerMovedEvent, canvasPointerMoved);
+      canvas.PointerReleased -= OnCanvasPointerReleased;
+      canvas.PointerCaptureLost -= OnCanvasPointerCanceled;
+      canvas.PointerCanceled -= OnCanvasPointerCanceled;
+      canvas.SizeChanged -= OnCanvasSizeChanged;
       // 已完成的选区回调不再持有用于命中、放大镜和交接的整屏缓冲。
       pixels = [];
       desktopBmp = [];
