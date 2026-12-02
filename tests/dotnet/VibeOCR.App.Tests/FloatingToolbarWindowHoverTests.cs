@@ -51,8 +51,8 @@ public sealed class FloatingToolbarWindowHoverTests
     [Fact]
     public void CommandIndexMatchesToolbarButtonCatalogOrder()
     {
-        // 命令脉冲/失败反馈按 BuildContent 的按钮添加顺序定位：六个命令
-        // 各占一个连续下标且闭合（0..5），顺序变化即反馈打错按钮，此处锁定。
+        // 命令脉冲/失败反馈按 BuildContent 的按钮添加顺序定位：三个命令
+        // 各占一个连续下标且闭合（0..2），顺序变化即反馈打错按钮，此处锁定。
         Assert.Equal(0, FloatingToolbarWindow.CommandIndex(FloatingToolbarCommand.CaptureScreenshot));
         Assert.Equal(1, FloatingToolbarWindow.CommandIndex(FloatingToolbarCommand.ClipboardRecognize));
         Assert.Equal(2, FloatingToolbarWindow.CommandIndex(FloatingToolbarCommand.ShowMainWindow));

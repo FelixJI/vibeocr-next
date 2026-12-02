@@ -134,7 +134,7 @@ describe("PDF HD inspection", () => {
     expect(screen.queryByLabelText("校正文字")).not.toBeInTheDocument();
     expect(screen.getByText(/仅检查/)).toBeInTheDocument();
   });
-  it("offers an explicit refresh that drops stale boxes and re-reads the current page", async () => {
+  it("retains confirmed boxes until refresh replaces the inspection resource", async () => {
     resource({ page: 0, ocr_blocks: [ocr] });
     const value = props();
     const view = render(<PdfInspection {...value} />);
@@ -150,12 +150,12 @@ describe("PDF HD inspection", () => {
     expect(value.actions.run).toHaveBeenLastCalledWith({
       type: "pdf.retryPageInspect",
     });
-    // 旧文字框立即清掉；宿主撤下检查资源期间不再回显，重新下发后恢复。
+    // 请求仍在途或只修复预览时，保留当前有效文字框。宿主撤下旧检查资源才清框。
     expect(
       screen.queryByRole("button", {
         name: /OCR · 置信度未知 · 人工修改 · 原文/,
       }),
-    ).toBeNull();
+    ).toBeInTheDocument();
     view.rerender(<PdfInspection {...value} inspect={undefined} />);
     expect(
       screen.queryByRole("button", {

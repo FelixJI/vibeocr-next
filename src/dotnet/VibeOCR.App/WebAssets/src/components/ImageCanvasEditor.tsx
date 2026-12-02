@@ -7664,7 +7664,7 @@ export function ImageCanvasEditor({
             (mode) =>
               `${mode.displayName}：${
                 mode.availability === "default_retired"
-                  ? "默认识别模式已退役，请重新选择"
+                  ? "默认识别模式已退役，请选择本次识别方式"
                   : mode.availability === "catalog_unavailable"
                     ? "识别目录未就绪"
                     : mode.availability === "default_missing" ||

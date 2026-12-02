@@ -440,7 +440,7 @@ describe("editor export pixels and previews", () => {
     expect(button).toBeDisabled();
     expect(button).toHaveAttribute(
       "title",
-      expect.stringContaining("已退役，请重新选择"),
+      expect.stringContaining("已退役，请选择本次识别方式"),
     );
     expect(actions.run).not.toHaveBeenCalled();
     mounted.unmount();
