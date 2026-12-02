@@ -539,14 +539,13 @@ class ExportService:
         )
         table.style = "Table Grid"
 
+        # Table.cell() 每次都会遍历整张表。合并区域互不重叠，可先按原坐标定位。
+        rows = [row.cells for row in table.rows]
         for cell in table_model.cells:
-            anchor = table.cell(cell.row, cell.column)
+            anchor = rows[cell.row][cell.column]
             if cell.rowspan > 1 or cell.colspan > 1:
                 anchor = anchor.merge(
-                    table.cell(
-                        cell.row + cell.rowspan - 1,
-                        cell.column + cell.colspan - 1,
-                    )
+                    rows[cell.row + cell.rowspan - 1][cell.column + cell.colspan - 1]
                 )
             anchor.text = cell.text
         return True
