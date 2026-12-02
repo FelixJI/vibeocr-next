@@ -636,8 +636,8 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             await _inference.PreloadRuntimeAsync(
                 new Wire.RuntimePreloadRequest
                 {
-                    Pipelines = ["MinerU"],
-                    RecognitionModes = [Wire.RecognitionModeId.MineruDocument],
+                    Pipelines = (string[])["MinerU"],
+                    RecognitionModes = (VibeOCR.Runtime.Contracts.Generated.Wire.RecognitionModeId[])[Wire.RecognitionModeId.MineruDocument],
                 },
                 cancellationToken);
             // 准备完成必须回读：tier/能力目录以刷新后的 Backend 目录为准。
@@ -839,7 +839,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     private static IReadOnlyList<SettingsSourceOption> ProjectSources(
         RuntimeSelectionService selection,
         IReadOnlyList<string> selectedIds) =>
-        [.. selection.Sources
+        (SettingsSourceOption[])[.. selection.Sources
             .Where(source => UserSelectableSourceKinds.Contains(source.Kind))
             .Select(source => new SettingsSourceOption(
                 source.Kind,

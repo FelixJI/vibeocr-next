@@ -12,12 +12,12 @@ public sealed class PinnedTextMaskTests
   public void FullCoverBoxesAreDetectedWithoutSamplingError()
   {
     Assert.True(PinnedTextMask.CoversEntireImage(
-    [
+    (WorkbenchExclusionBox[])[
       new WorkbenchExclusionBox(0, 0, 1000, 400),
       new WorkbenchExclusionBox(0, 400, 1000, 600),
     ]));
     Assert.True(PinnedTextMask.CoversEntireImage(
-    [
+    (WorkbenchExclusionBox[])[
       new WorkbenchExclusionBox(0, 0, 500, 1000),
       new WorkbenchExclusionBox(500, 0, 500, 400),
       new WorkbenchExclusionBox(500, 400, 500, 600),
@@ -28,16 +28,16 @@ public sealed class PinnedTextMaskTests
   public void PartialCoverBoxesAreNotTreatedAsFullCover()
   {
     Assert.False(PinnedTextMask.CoversEntireImage(
-    [
+    (WorkbenchExclusionBox[])[
       new WorkbenchExclusionBox(0, 0, 1000, 500),
     ]));
     Assert.False(PinnedTextMask.CoversEntireImage(
-    [
+    (WorkbenchExclusionBox[])[
       new WorkbenchExclusionBox(0, 0, 400, 1000),
       new WorkbenchExclusionBox(0, 500, 600, 500),
     ]));
     Assert.False(PinnedTextMask.CoversEntireImage(
-    [
+    (WorkbenchExclusionBox[])[
       new WorkbenchExclusionBox(0, 0, 1000, 0),
     ]));
     Assert.False(PinnedTextMask.CoversEntireImage([]));
@@ -49,7 +49,7 @@ public sealed class PinnedTextMaskTests
     // 8×6：归一化 [100,200]² 外扩取整为 x∈[0,2)、y∈[0,2)。
     byte[] pixels = new byte[8 * 6 * 4];
     PinnedTextMask.PaintWhite(pixels, 8, 6,
-    [
+    (WorkbenchExclusionBox[])[
       new WorkbenchExclusionBox(100, 100, 100, 100),
     ]);
     for (int y = 0; y < 6; y++)
@@ -81,7 +81,7 @@ public sealed class PinnedTextMaskTests
       string masked = await PinnedTextMask.CreateMaskedPngAsync(
         input,
         temporaryRoot,
-        [new WorkbenchExclusionBox(0, 0, 250, 1000)],
+        (WorkbenchExclusionBox[])[new WorkbenchExclusionBox(0, 0, 250, 1000)],
         TestContext.Current.CancellationToken);
       try
       {
@@ -133,7 +133,7 @@ public sealed class PinnedTextMaskTests
         PinnedTextMask.CreateMaskedPngAsync(
           invalid,
           temporaryRoot,
-          [new WorkbenchExclusionBox(0, 0, 500, 500)],
+          (WorkbenchExclusionBox[])[new WorkbenchExclusionBox(0, 0, 500, 500)],
           TestContext.Current.CancellationToken));
       Assert.NotNull(thrown);
       Assert.Empty(Directory.EnumerateFileSystemEntries(temporaryRoot));

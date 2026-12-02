@@ -158,7 +158,7 @@ public sealed class ShellFeatureTests
         {
             Assert.True(registrar.Register("Ctrl+Alt+Q", out string? initialConflict));
             Assert.Null(initialConflict);
-            Assert.Equal([1], native.ActiveIds);
+            Assert.Equal((int[])[1], native.ActiveIds);
             const string corruptConfig = "{\"hotkeys\": not-json";
             File.WriteAllText(layout.ConfigFile, corruptConfig);
 
@@ -166,7 +166,7 @@ public sealed class ShellFeatureTests
 
             Assert.False(registered);
             Assert.Contains("配置文件已损坏", conflict);
-            Assert.Equal([1], native.ActiveIds);
+            Assert.Equal((int[])[1], native.ActiveIds);
             Assert.Equal(corruptConfig, File.ReadAllText(layout.ConfigFile));
         }
         finally
@@ -396,7 +396,7 @@ public sealed class ShellFeatureTests
             Task.FromResult(new UpdateApplyResult(UpdateApplyStatus.Failed));
 
         public UpdateSourceCatalog LoadSources() => new(
-            [new UpdateSourceOption(
+            (UpdateSourceOption[])[new UpdateSourceOption(
                 "direct", "direct", "官方直连（GitHub）",
                 VelopackFeedFactory.DirectBaseUrl, Selected: true)],
             VelopackFeedFactory.DirectBaseUrl);
@@ -419,7 +419,7 @@ public sealed class ShellFeatureTests
             Task.FromResult(new UpdateApplyResult(UpdateApplyStatus.Downloaded));
 
         public UpdateSourceCatalog LoadSources() => new(
-            [new UpdateSourceOption(
+            (UpdateSourceOption[])[new UpdateSourceOption(
                 "direct", "direct", "官方直连（GitHub）",
                 VelopackFeedFactory.DirectBaseUrl, Selected: true)],
             VelopackFeedFactory.DirectBaseUrl);
@@ -430,7 +430,7 @@ public sealed class ShellFeatureTests
             LastSelectedKind = kind;
             LastSelectedUrl = url;
             return new(
-            [
+            (UpdateSourceOption[])[
                 new UpdateSourceOption(
                     "direct", "direct", "官方直连（GitHub）",
                     VelopackFeedFactory.DirectBaseUrl, Selected: false),
@@ -460,7 +460,7 @@ public sealed class ShellFeatureTests
             Task.FromResult(new UpdateApplyResult(UpdateApplyStatus.Downloaded));
 
         public UpdateSourceCatalog LoadSources() => new(
-            [new UpdateSourceOption(
+            (UpdateSourceOption[])[new UpdateSourceOption(
                 "direct", "direct", "官方直连（GitHub）",
                 VelopackFeedFactory.DirectBaseUrl, Selected: true)],
             VelopackFeedFactory.DirectBaseUrl);
@@ -484,7 +484,7 @@ public sealed class ShellFeatureTests
             CancellationToken cancellationToken) => Task.FromResult(ApplyResult);
 
         public UpdateSourceCatalog LoadSources() => new(
-            [new UpdateSourceOption(
+            (UpdateSourceOption[])[new UpdateSourceOption(
                 "direct", "direct", "官方直连（GitHub）",
                 VelopackFeedFactory.DirectBaseUrl, Selected: true)],
             VelopackFeedFactory.DirectBaseUrl);

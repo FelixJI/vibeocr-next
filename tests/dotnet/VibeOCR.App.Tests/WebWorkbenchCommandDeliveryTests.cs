@@ -120,7 +120,7 @@ public sealed class WebWorkbenchCommandDeliveryTests
       new UpdateWorkbenchState(false, "update.ready", null, false, StatusMessage: new string('u', 34_000)),
       new AboutWorkbenchState("test", "MIT", "https://example.com"),
       new DiagnosticsWorkbenchState("ready", "v2", true, [],
-        Workers: [new("PaddleOCR", 8, "busy", null, 360, null, 2, null, null)]),
+        Workers: (VibeOCR.App.ViewModels.WorkerDiagnosticState[])[new("PaddleOCR", 8, "busy", null, 360, null, 2, null, null)]),
     ];
     fixture.Application.InitialStates = states.Select(state => new WorkbenchStateEnvelope(
       0, state.Scope, WorkbenchStateChange.Replace, state)).ToArray();
@@ -157,8 +157,8 @@ public sealed class WebWorkbenchCommandDeliveryTests
       Assert.True(JsonElement.DeepEquals(snapshot.GetProperty("state"), incremental), state.Scope);
 
       var small = new WorkbenchBootstrap(2, session, 0, shell.Route, state.Scope == "shell"
-        ? [state]
-        : [fixture.Application.InitialStates[0], state], new HashSet<string>());
+        ? (WorkbenchStateEnvelope[])[state]
+        : (WorkbenchStateEnvelope[])[fixture.Application.InitialStates[0], state], new HashSet<string>());
       var response = WorkbenchBridgeCodec.SerializeBootstrapResponse(Guid.NewGuid(), small);
       Assert.False(response.RequiresSnapshot);
       using JsonDocument bootstrap = JsonDocument.Parse(response.Json);
@@ -192,7 +192,7 @@ public sealed class WebWorkbenchCommandDeliveryTests
 
     Guid bootstrapId = Guid.NewGuid();
     await fixture.Host.ReceiveWebMessageAsync(Bootstrap(bootstrapId), fixture.Document);
-    Assert.Equal([bootstrapId], BootstrapResponses(fixture.Posted));
+    Assert.Equal((Guid[])[bootstrapId], BootstrapResponses(fixture.Posted));
 
     Guid commandId = Guid.NewGuid();
     Task command = fixture.Host.ReceiveWebMessageAsync(Command(commandId, first), fixture.Document);
@@ -200,12 +200,12 @@ public sealed class WebWorkbenchCommandDeliveryTests
 
     Guid rebootId = Guid.NewGuid();
     await fixture.Host.ReceiveWebMessageAsync(Bootstrap(rebootId), fixture.Document);
-    Assert.Equal([bootstrapId, rebootId], BootstrapResponses(fixture.Posted));
+    Assert.Equal((Guid[])[bootstrapId, rebootId], BootstrapResponses(fixture.Posted));
     Assert.NotEqual(fixture.Application.ReturnedSessions[0], fixture.Application.ReturnedSessions[1]);
 
     gate.SetResult(new WorkbenchCommandReceipt(commandId, 7, null));
     await command;
-    Assert.Equal([(commandId, true)], Receipts(fixture.Posted));
+    Assert.Equal(((Guid, bool)[])[(commandId, true)], Receipts(fixture.Posted));
     Assert.Equal(2, fixture.Application.Bootstraps);
     Assert.Single(fixture.Application.Executions);
   }
@@ -241,7 +241,7 @@ public sealed class WebWorkbenchCommandDeliveryTests
     {
       secondGate.SetResult();
       await second;
-      Assert.Equal([secondId], BootstrapResponses(fixture.Posted));
+      Assert.Equal((Guid[])[secondId], BootstrapResponses(fixture.Posted));
       Assert.Equal(0, fixture.Recoveries);
     }
   }
@@ -279,7 +279,7 @@ public sealed class WebWorkbenchCommandDeliveryTests
       Command(freshId, fixture.Application.ReturnedSessions[1]), fixture.Document);
     freshGate.SetResult(new WorkbenchCommandReceipt(freshId, 9, null));
     await fresh;
-    Assert.Equal([(freshId, true)], Receipts(fixture.Posted));
+    Assert.Equal(((Guid, bool)[])[(freshId, true)], Receipts(fixture.Posted));
   }
 
   [Fact]
@@ -412,7 +412,7 @@ public sealed class WebWorkbenchCommandDeliveryTests
     // 真实命令异常：在途状态复位（否则退出对话框永久禁用且保存复挂起 Promise），
     // Web 收到有界失败终态回执可重试；不进入导航重置（不丢编辑现场）。
     Assert.False(fixture.Host.PinSnapshotInFlight);
-    Assert.Equal([(commandId, false)], Receipts(fixture.Posted));
+    Assert.Equal(((Guid, bool)[])[(commandId, false)], Receipts(fixture.Posted));
     Assert.Equal(0, fixture.Recoveries);
     Assert.Empty(fixture.Violations);
     Assert.Contains("bridge-command-failed:IOException", fixture.States);

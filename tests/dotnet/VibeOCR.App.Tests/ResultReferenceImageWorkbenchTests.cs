@@ -79,7 +79,7 @@ public sealed class ResultReferenceImageWorkbenchTests
       {
         JobId = "job-reference",
         Items =
-        [
+        (JobItem[])[
           new JobItem
           {
             ItemId = "it-0",
@@ -102,7 +102,7 @@ public sealed class ResultReferenceImageWorkbenchTests
       },
       Events = Array.Empty<StageEvent>(),
       Outcomes =
-      [
+      (ItemOutcome[])[
         new ItemOutcome
         {
           ItemId = "it-0", State = ItemState.Succeeded, Attempt = 1, PayloadType = "ocr.v1",

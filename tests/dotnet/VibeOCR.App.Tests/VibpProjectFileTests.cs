@@ -105,7 +105,7 @@ public sealed class VibpProjectFileTests
       };
       string packagePath = Path.Combine(directory, "project.vibp");
       VibpProjectFile.Write(packagePath, manifest,
-        [new VibpProjectEntry("source.webp", source.Length, () => new MemoryStream(source))]);
+        (VibpProjectEntry[])[new VibpProjectEntry("source.webp", source.Length, () => new MemoryStream(source))]);
 
       VibpProjectArchive archive = await VibpProjectFile.ReadAsync(
         packagePath, Path.Combine(directory, "open"), TestContext.Current.CancellationToken);
@@ -141,7 +141,7 @@ public sealed class VibpProjectFileTests
         {
           Rotation = 0,
           Marks =
-          [
+          (VibpMark[])[
             new VibpMark
             {
               Id = "mark-1",
@@ -161,7 +161,7 @@ public sealed class VibpProjectFileTests
       };
       string packagePath = Path.Combine(directory, "solid.vibp");
       VibpProjectFile.Write(packagePath, manifest,
-        [new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))]);
+        (VibpProjectEntry[])[new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))]);
 
       VibpProjectArchive archive = await VibpProjectFile.ReadAsync(
         packagePath, Path.Combine(directory, "open"), TestContext.Current.CancellationToken);
@@ -179,12 +179,12 @@ public sealed class VibpProjectFileTests
       {
         State = manifest.State with
         {
-          Marks = [roundTripped with { Style = roundTrippedStyle with { Intensity = 3.5 } }],
+          Marks = (VibpMark[])[roundTripped with { Style = roundTrippedStyle with { Intensity = 3.5 } }],
         },
       };
       Assert.Throws<VibpProjectFormatException>(() => VibpProjectFile.Write(
         Path.Combine(directory, "bad.vibp"), invalid,
-        [new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))]));
+        (VibpProjectEntry[])[new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))]));
     }
     finally
     {
@@ -215,7 +215,7 @@ public sealed class VibpProjectFileTests
         {
           Rotation = 0,
           Marks =
-          [
+          (VibpMark[])[
             // 仅旧工具：Regions/Zoom 均 null。
             new VibpMark
             {
@@ -237,7 +237,7 @@ public sealed class VibpProjectFileTests
 
       string packagePath = Path.Combine(directory, "legacy.vibp");
       VibpProjectFile.Write(packagePath, manifest,
-        [new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))]);
+        (VibpProjectEntry[])[new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))]);
       VibpProjectArchive archive = await VibpProjectFile.ReadAsync(
         packagePath, Path.Combine(directory, "open"), TestContext.Current.CancellationToken);
       VibpMark mark = Assert.Single(archive.Manifest.State.Marks);
@@ -278,7 +278,7 @@ public sealed class VibpProjectFileTests
         {
           Rotation = 0,
           Marks =
-          [
+          (VibpMark[])[
             new VibpMark
             {
               Id = "mark-1",
@@ -304,7 +304,7 @@ public sealed class VibpProjectFileTests
       };
       string packagePath = Path.Combine(directory, "emphasis.vibp");
       VibpProjectFile.Write(packagePath, manifest,
-        [new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))]);
+        (VibpProjectEntry[])[new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))]);
 
       VibpProjectArchive archive = await VibpProjectFile.ReadAsync(
         packagePath, Path.Combine(directory, "open"), TestContext.Current.CancellationToken);
@@ -327,14 +327,14 @@ public sealed class VibpProjectFileTests
         Path.Combine(directory, "bad-tool.vibp"),
         manifest with
         {
-          State = manifest.State with { Marks = [spotlight with { Tool = "rectangle" }] },
-        }, [SourceEntry()]));
+          State = manifest.State with { Marks = (VibpMark[])[spotlight with { Tool = "rectangle" }] },
+        }, (VibpProjectEntry[])[SourceEntry()]));
       Assert.Throws<VibpProjectFormatException>(() => VibpProjectFile.Write(
         Path.Combine(directory, "bad-empty.vibp"),
         manifest with
         {
-          State = manifest.State with { Marks = [spotlight with { Regions = [] }] },
-        }, [SourceEntry()]));
+          State = manifest.State with { Marks = (VibpMark[])[spotlight with { Regions = [] }] },
+        }, (VibpProjectEntry[])[SourceEntry()]));
       // 零尺寸区域（Width/Height = 0）：加载后会压暗全图且无孔洞，
       // 双侧严格 > 0 拒绝；合法小正数可读。
       Assert.Throws<VibpProjectFormatException>(() => VibpProjectFile.Write(
@@ -343,18 +343,18 @@ public sealed class VibpProjectFileTests
         {
           State = manifest.State with
           {
-            Marks = [spotlight with { Regions = [new VibpRegion { X = 4, Y = 6, Width = 0, Height = 12 }] }],
+            Marks = (VibpMark[])[spotlight with { Regions = (VibpRegion[])[new VibpRegion { X = 4, Y = 6, Width = 0, Height = 12 }] }],
           },
-        }, [SourceEntry()]));
+        }, (VibpProjectEntry[])[SourceEntry()]));
       Assert.Throws<VibpProjectFormatException>(() => VibpProjectFile.Write(
         Path.Combine(directory, "bad-region-zero-height.vibp"),
         manifest with
         {
           State = manifest.State with
           {
-            Marks = [spotlight with { Regions = [new VibpRegion { X = 4, Y = 6, Width = 12, Height = 0 }] }],
+            Marks = (VibpMark[])[spotlight with { Regions = (VibpRegion[])[new VibpRegion { X = 4, Y = 6, Width = 12, Height = 0 }] }],
           },
-        }, [SourceEntry()]));
+        }, (VibpProjectEntry[])[SourceEntry()]));
       // 合法小正数区域可写可读。
       string tinyPath = Path.Combine(directory, "tiny-region.vibp");
       VibpProjectFile.Write(tinyPath,
@@ -362,9 +362,9 @@ public sealed class VibpProjectFileTests
         {
           State = manifest.State with
           {
-            Marks = [spotlight with { Regions = [new VibpRegion { X = 4, Y = 6, Width = 0.25, Height = 0.5 }] }],
+            Marks = (VibpMark[])[spotlight with { Regions = (VibpRegion[])[new VibpRegion { X = 4, Y = 6, Width = 0.25, Height = 0.5 }] }],
           },
-        }, [SourceEntry()]);
+        }, (VibpProjectEntry[])[SourceEntry()]);
       VibpProjectArchive tiny = await VibpProjectFile.ReadAsync(
         tinyPath, Path.Combine(directory, "open-tiny"), TestContext.Current.CancellationToken);
       Assert.Equal(0.25, tiny.Manifest.State.Marks[0]!.Regions![0]!.Width);
@@ -372,14 +372,14 @@ public sealed class VibpProjectFileTests
         Path.Combine(directory, "bad-zoom-tool.vibp"),
         manifest with
         {
-          State = manifest.State with { Marks = [magnifier with { Tool = "rectangle" }] },
-        }, [SourceEntry()]));
+          State = manifest.State with { Marks = (VibpMark[])[magnifier with { Tool = "rectangle" }] },
+        }, (VibpProjectEntry[])[SourceEntry()]));
       Assert.Throws<VibpProjectFormatException>(() => VibpProjectFile.Write(
         Path.Combine(directory, "bad-zoom-range.vibp"),
         manifest with
         {
-          State = manifest.State with { Marks = [magnifier with { Zoom = 12 }] },
-        }, [SourceEntry()]));
+          State = manifest.State with { Marks = (VibpMark[])[magnifier with { Zoom = 12 }] },
+        }, (VibpProjectEntry[])[SourceEntry()]));
       Assert.Throws<VibpProjectFormatException>(() => VibpProjectFile.Write(
         Path.Combine(directory, "bad-region-count.vibp"),
         manifest with
@@ -387,7 +387,7 @@ public sealed class VibpProjectFileTests
           State = manifest.State with
           {
             Marks =
-            [
+            (VibpMark[])[
               spotlight with
               {
                 Regions = Enumerable.Range(0, 17)
@@ -396,7 +396,7 @@ public sealed class VibpProjectFileTests
               },
             ],
           },
-        }, [SourceEntry()]));
+        }, (VibpProjectEntry[])[SourceEntry()]));
     }
     finally
     {
@@ -663,14 +663,14 @@ public sealed class VibpProjectFileTests
       };
       // 边界：8000×8000 恰好 64MP 允许；小合法 source 不受影响。
       VibpProjectFile.Write(Path.Combine(directory, "edge.vibp"), Base(8000, 8000),
-        [new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))]);
+        (VibpProjectEntry[])[new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))]);
       // 超 1 像素即拒绝；32768² 巨大逻辑 canvas 同样拒绝（元数据层，不分配）。
       foreach ((int width, int height) in new[] { (8000, 8001), (32768, 32768) })
       {
         VibpProjectFormatException error = Assert.Throws<VibpProjectFormatException>(
           () => VibpProjectFile.Write(
             Path.Combine(directory, $"bad-{width}x{height}.vibp"), Base(width, height),
-            [new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))]));
+            (VibpProjectEntry[])[new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))]));
         Assert.Contains("canvas", error.Message);
       }
     }
@@ -708,14 +708,14 @@ public sealed class VibpProjectFileTests
       };
       // 边界：8000×8000 恰好 64MP 且单边 ≤16384 允许。
       VibpProjectFile.Write(Path.Combine(directory, "edge.vibp"), Base(8000, 8000),
-        [new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))]);
+        (VibpProjectEntry[])[new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))]);
       // 单边超 16384（旧 32768 边界内、总量未超）与总量超 64MP 均拒绝。
       foreach ((int width, int height) in new[] { (16385, 2), (16384, 4096) })
       {
         VibpProjectFormatException error = Assert.Throws<VibpProjectFormatException>(
           () => VibpProjectFile.Write(
             Path.Combine(directory, $"bad-{width}x{height}.vibp"), Base(width, height),
-            [new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))]));
+            (VibpProjectEntry[])[new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))]));
         Assert.Contains("resize", error.Message);
       }
     }
@@ -748,7 +748,7 @@ public sealed class VibpProjectFileTests
         {
           Rotation = 0,
           Marks =
-          [
+          (VibpMark[])[
             new VibpMark
             {
               Id = "mark-1",
@@ -767,7 +767,7 @@ public sealed class VibpProjectFileTests
       };
       string packagePath = Path.Combine(directory, "outline.vibp");
       VibpProjectFile.Write(packagePath, manifest,
-        [new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))]);
+        (VibpProjectEntry[])[new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))]);
 
       VibpProjectArchive archive = await VibpProjectFile.ReadAsync(
         packagePath, Path.Combine(directory, "open"), TestContext.Current.CancellationToken);
@@ -784,7 +784,7 @@ public sealed class VibpProjectFileTests
           State = manifest.State with
           {
             Marks =
-            [
+            (VibpMark[])[
               roundTripped with
               {
                 Style = roundTripped.Style with
@@ -797,7 +797,7 @@ public sealed class VibpProjectFileTests
         };
         Assert.Throws<VibpProjectFormatException>(() => VibpProjectFile.Write(
           Path.Combine(directory, $"bad-outline-{badWidth}.vibp"), invalid,
-          [new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))]));
+          (VibpProjectEntry[])[new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))]));
       }
     }
     finally
@@ -841,7 +841,7 @@ public sealed class VibpProjectFileTests
           Length = source.Length,
         },
         Assets = [],
-        State = new VibpEditorState { Rotation = 0, Marks = [mark] },
+        State = new VibpEditorState { Rotation = 0, Marks = (VibpMark[])[mark] },
       };
       string path = Path.Combine(directory, "effect.vibp");
       VibpProjectEntry[] entries =
@@ -859,7 +859,7 @@ public sealed class VibpProjectFileTests
         foreach (IReadOnlyList<VibpPoint> points in new IReadOnlyList<VibpPoint>[]
         {
           [],
-          [new() { X = double.NaN, Y = 2 }, new() { X = 3, Y = 4 }],
+          (VibpPoint[])[new() { X = double.NaN, Y = 2 }, new() { X = 3, Y = 4 }],
           Enumerable.Repeat(new VibpPoint { X = 1, Y = 2 },
             VibpProjectLimits.MaximumMarkPoints / 2 + 1).ToArray(),
         })
@@ -868,7 +868,7 @@ public sealed class VibpProjectFileTests
           {
             State = manifest.State with
             {
-              Marks = [mark with { Points = points }, mark with { Id = "mark-2", Points = points }],
+              Marks = (VibpMark[])[mark with { Points = points }, mark with { Id = "mark-2", Points = points }],
             },
           };
           Assert.Throws<VibpProjectFormatException>(() =>
@@ -931,7 +931,7 @@ public sealed class VibpProjectFileTests
       // entry 声明长度与 manifest 不一致：不允许写出自读失败的包。
       VibpProjectFormatException error = Assert.Throws<VibpProjectFormatException>(() =>
         VibpProjectFile.Write(packagePath, manifest,
-          [new VibpProjectEntry("source.png", source.Length - 1, () => new MemoryStream(source))]));
+          (VibpProjectEntry[])[new VibpProjectEntry("source.png", source.Length - 1, () => new MemoryStream(source))]));
       Assert.Contains("does not match", error.Message);
       Assert.False(File.Exists(packagePath));
     }
@@ -966,7 +966,7 @@ public sealed class VibpProjectFileTests
       // 压缩后真实输出远大于 10 字节：原子提交前拒绝且不留临时文件。
       Assert.Throws<VibpProjectFormatException>(() => VibpProjectFile.Write(
         packagePath, manifest,
-        [new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))],
+        (VibpProjectEntry[])[new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))],
         maximumOutputBytes: 10,
         cancellationToken: TestContext.Current.CancellationToken));
       Assert.False(File.Exists(packagePath));
@@ -1150,12 +1150,12 @@ public sealed class VibpProjectFileTests
       var composition = new VibpComposition(20, "image", "#ffffff", "#123456", 5, 12, "16:9", "horizontal", [], AssetId, new("vertical", 25, 50), 0);
       VibpMark originalImage = original.State.Marks.First(mark => mark.Tool == "image");
       VibpMark[] combinedMarks = [.. original.State.Marks, originalImage with { Id = "mark-102" },
-        new() { Id = "mark-100", Tool = "spotlight", Start = new() { X = 1, Y = 1 }, End = new() { X = 4, Y = 3 }, Regions = [new() { X = 1, Y = 1, Width = 3, Height = 2 }] },
+        new() { Id = "mark-100", Tool = "spotlight", Start = new() { X = 1, Y = 1 }, End = new() { X = 4, Y = 3 }, Regions = (VibpRegion[])[new() { X = 1, Y = 1, Width = 3, Height = 2 }] },
         new() { Id = "mark-101", Tool = "magnifier", Start = new() { X = 0, Y = 0 }, End = new() { X = 6, Y = 4 }, Zoom = 4 }];
       VibpProjectManifest manifest = original with { State = original.State with { Composition = composition, Marks = combinedMarks } };
       string package = Path.Combine(directory, "composed.vibp");
       VibpProjectFile.Write(package, manifest,
-      [new("source.png", source.Length, () => new MemoryStream(source)), new($"asset-{AssetId}.png", asset.Length, () => new MemoryStream(asset)),
+      (VibpProjectEntry[])[new("source.png", source.Length, () => new MemoryStream(source)), new($"asset-{AssetId}.png", asset.Length, () => new MemoryStream(asset)),
        new("patch-1.png", patch1.Length, () => new MemoryStream(patch1)), new("patch-2.png", patch2.Length, () => new MemoryStream(patch2))]);
       VibpProjectArchive archive = await VibpProjectFile.ReadAsync(package, Path.Combine(directory, "opened"), TestContext.Current.CancellationToken);
       Assert.Equal(source, File.ReadAllBytes(archive.SourcePath));
@@ -1179,9 +1179,9 @@ public sealed class VibpProjectFileTests
   public void CompositionRejectsInvalidOrContradictoryBackgroundMembership(int index)
   {
     var composition = new VibpComposition(0, "image", "#ffffff", "#ffffff", 0, 0, "free", "horizontal",
-      index == 0 ? [AssetId] : [], AssetId, BackgroundStitchIndex: index);
+      index == 0 ? (string[])[AssetId] : [], AssetId, BackgroundStitchIndex: index);
     VibpMark mark = new() { Id = "mark-1", Tool = "image", AssetId = AssetId, Start = new() { X = 0, Y = 0 }, End = new() { X = 1, Y = 1 } };
-    Assert.Throws<VibpProjectFormatException>(() => VibpProjectRules.ValidateComposition(composition, [mark]));
+    Assert.Throws<VibpProjectFormatException>(() => VibpProjectRules.ValidateComposition(composition, (VibpMark[])[mark]));
   }
 
   [Fact]
@@ -1197,7 +1197,7 @@ public sealed class VibpProjectFileTests
       VibpProjectManifest manifest = original with { State = original.State with { Composition = composition } };
       string package = Path.Combine(directory, "plain-composition.vibp");
       VibpProjectFile.Write(package, manifest,
-      [new("source.png", source.Length, () => new MemoryStream(source)), new($"asset-{AssetId}.png", asset.Length, () => new MemoryStream(asset)),
+      (VibpProjectEntry[])[new("source.png", source.Length, () => new MemoryStream(source)), new($"asset-{AssetId}.png", asset.Length, () => new MemoryStream(asset)),
        new("patch-1.png", patch1.Length, () => new MemoryStream(patch1)), new("patch-2.png", patch2.Length, () => new MemoryStream(patch2))]);
       string text;
       using (ZipArchive archive = ZipFile.OpenRead(package))
@@ -1240,7 +1240,7 @@ public sealed class VibpProjectFileTests
       string packagePath = Path.Combine(directory, "project.vibp");
 
       VibpProjectFile.Write(packagePath, manifest,
-      [
+      (VibpProjectEntry[])[
         new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source)),
         new VibpProjectEntry($"asset-{AssetId}.png", asset.Length, () => new MemoryStream(asset)),
         new VibpProjectEntry("patch-1.png", patch1.Length, () => new MemoryStream(patch1)),
@@ -1296,7 +1296,7 @@ public sealed class VibpProjectFileTests
       };
       string packagePath = Path.Combine(directory, "project.vibp");
       VibpProjectFile.Write(packagePath, manifest,
-        [new VibpProjectEntry(entryName, source.Length, () => new MemoryStream(source))]);
+        (VibpProjectEntry[])[new VibpProjectEntry(entryName, source.Length, () => new MemoryStream(source))]);
 
       VibpProjectArchive archive = await VibpProjectFile.ReadAsync(
         packagePath, Path.Combine(directory, "open"), TestContext.Current.CancellationToken);
@@ -1343,7 +1343,7 @@ public sealed class VibpProjectFileTests
       };
       string packagePath = Path.Combine(directory, "project.vibp");
       VibpProjectFile.Write(packagePath, manifest,
-        [new VibpProjectEntry("source.jpg", source.Length, () => new MemoryStream(source))]);
+        (VibpProjectEntry[])[new VibpProjectEntry("source.jpg", source.Length, () => new MemoryStream(source))]);
 
       VibpProjectArchive archive = await VibpProjectFile.ReadAsync(
         packagePath, Path.Combine(directory, "open"), TestContext.Current.CancellationToken);
@@ -1382,7 +1382,7 @@ public sealed class VibpProjectFileTests
       };
       string packagePath = Path.Combine(directory, "project.vibp");
       VibpProjectFile.Write(packagePath, manifest,
-        [new VibpProjectEntry("source.png", jpeg.Length, () => new MemoryStream(jpeg))]);
+        (VibpProjectEntry[])[new VibpProjectEntry("source.png", jpeg.Length, () => new MemoryStream(jpeg))]);
 
       VibpProjectFormatException error = await Assert.ThrowsAsync<VibpProjectFormatException>(
         () => VibpProjectFile.ReadAsync(
@@ -1893,7 +1893,7 @@ public sealed class VibpProjectFileTests
       string packagePath = Path.Combine(directory, "project.vibp");
       Assert.Throws<VibpProjectFormatException>(() => VibpProjectFile.Write(
         packagePath, manifest,
-        [new VibpProjectEntry("source.png", source.Length - 1, () => new MemoryStream(source))]));
+        (VibpProjectEntry[])[new VibpProjectEntry("source.png", source.Length - 1, () => new MemoryStream(source))]));
       Assert.False(File.Exists(packagePath));
     }
     finally
@@ -1925,11 +1925,11 @@ public sealed class VibpProjectFileTests
       };
       string packagePath = Path.Combine(directory, "project.vibp");
       VibpProjectFile.Write(packagePath, manifest,
-        [new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))]);
+        (VibpProjectEntry[])[new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source))]);
       byte[] original = File.ReadAllBytes(packagePath);
 
       Assert.Throws<IOException>(() => VibpProjectFile.Write(packagePath, manifest,
-        [new VibpProjectEntry("source.png", source.Length, () => new ExplodingStream(source))]));
+        (VibpProjectEntry[])[new VibpProjectEntry("source.png", source.Length, () => new ExplodingStream(source))]));
 
       Assert.Equal(original, File.ReadAllBytes(packagePath));
       Assert.Empty(Directory.EnumerateFiles(directory, "*.tmp"));
@@ -1957,7 +1957,7 @@ public sealed class VibpProjectFileTests
         Length = source.Length,
       },
       Assets =
-    [
+    (VibpAssetResource[])[
       new VibpAssetResource
       {
         Id = AssetId, Width = 2, Height = 2, Length = asset.Length,
@@ -1973,7 +1973,7 @@ public sealed class VibpProjectFileTests
         },
         Resize = new VibpSize { Width = 320, Height = 200 },
         Marks =
-      [
+      (VibpMark[])[
         new VibpMark
         {
           Id = "mark-1", Tool = "image",
@@ -1992,7 +1992,7 @@ public sealed class VibpProjectFileTests
           Start = new VibpPoint { X = 1, Y = 1 },
           End = new VibpPoint { X = 9, Y = 9 },
           Points =
-          [
+          (VibpPoint[])[
             new VibpPoint { X = 1, Y = 1 },
             new VibpPoint { X = 4, Y = 5 },
             new VibpPoint { X = 9, Y = 9 },
@@ -2058,7 +2058,7 @@ public sealed class VibpProjectFileTests
         },
       ],
         Patches =
-      [
+      (VibpPatch[])[
         new VibpPatch { Id = 1, X = 0, Y = 0, Width = 3, Height = 1, Length = patch1.Length },
         new VibpPatch { Id = 2, X = 4, Y = 1, Width = 1, Height = 2, Length = patch2.Length },
       ],
@@ -2249,7 +2249,7 @@ public sealed class VibpProjectFileTests
       State = new VibpEditorState { Rotation = 0, Marks = [] },
     };
     VibpProjectFile.Write(packagePath, manifest,
-      [new VibpProjectEntry("source.webp", source.Length, () => new MemoryStream(source))]);
+      (VibpProjectEntry[])[new VibpProjectEntry("source.webp", source.Length, () => new MemoryStream(source))]);
   }
 
   private static async Task<InMemoryRandomAccessStream> WriteToStreamAsync(byte[] image)
@@ -2349,7 +2349,7 @@ public sealed class VibpProjectFileTests
 
       string packagePath = Path.Combine(directory, "held.vibp");
       await VibpProjectFile.WriteAsync(packagePath, FullManifest(source, asset, patch1, patch2),
-      [
+      (VibpProjectEntry[])[
         new("source.png", sourceLength, () => sourceStream),
         new($"asset-{AssetId}.png", assetLength, () => assetStream),
         new("patch-1.png", patch1.Length, () => new MemoryStream(patch1)),
@@ -2401,7 +2401,7 @@ public sealed class VibpProjectFileTests
       var entry = new VibpProjectEntry("source.png", source.Length, () => gated);
 
       await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-        VibpProjectFile.WriteAsync(packagePath, manifest, [entry], cancellation.Token));
+        VibpProjectFile.WriteAsync(packagePath, manifest, (VibpProjectEntry[])[entry], cancellation.Token));
 
       Assert.True(gated.Triggered);
       Assert.Equal(original, await File.ReadAllBytesAsync(
@@ -2442,7 +2442,7 @@ public sealed class VibpProjectFileTests
         // 持门期间启动写入：调用线程不被阻塞（后台执行），释放后完成。
         writeTask = VibpProjectFile.WriteAsync(
           packagePath, manifest,
-          [new VibpProjectEntry("source.png", source.Length,
+          (VibpProjectEntry[])[new VibpProjectEntry("source.png", source.Length,
             () => new BlockingGateStream(source))],
           TestContext.Current.CancellationToken);
         Assert.False(writeTask.IsCompleted);

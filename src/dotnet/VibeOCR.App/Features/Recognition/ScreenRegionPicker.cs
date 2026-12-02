@@ -776,7 +776,7 @@ public sealed class ScreenRegionPicker(
       else
       {
         hoveredWindow = window;
-        session.SetPreview([.. previewEdges, candidates.ToLocal(bounds)]);
+        session.SetPreview((PhysicalRectangle[])[.. previewEdges, candidates.ToLocal(bounds)]);
         QueueControlQuery();
       }
     }

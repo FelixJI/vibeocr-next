@@ -666,7 +666,7 @@ public sealed partial class MainWindow
   }
 
   internal static bool PaddleSmokePdfHasBothPages(PdfWorkbenchState state) =>
-    !state.IsBusy && state.PageCount == 2 && state.SelectedPages?.SequenceEqual([0, 1]) == true;
+    !state.IsBusy && state.PageCount == 2 && state.SelectedPages?.SequenceEqual((int[])[0, 1]) == true;
 
   internal static void ValidatePaddlePdfProjection(
     JsonElement expected, JsonElement actual, string jobId, string itemId)
@@ -1132,7 +1132,7 @@ public sealed partial class MainWindow
       "(() => {const from=document.querySelector('[data-page-index=\"1\"]'),to=document.querySelector('[data-page-index=\"2\"]');if(!from||!to)return false;from.dispatchEvent(new DragEvent('dragstart',{bubbles:true}));to.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true}));from.dispatchEvent(new DragEvent('dragend',{bubbles:true}));return true;})()");
     if (dragged != "true") throw new InvalidOperationException("Public PDF drag controls are unavailable.");
     PdfWorkbenchState reordered = await WaitForPaddlePdfAsync(state => !state.IsBusy && state.Pages?[2].AddedThisSession == true, TimeSpan.FromMinutes(2));
-    if (reordered.SelectedPages is null || !reordered.SelectedPages.SequenceEqual([2])) throw new InvalidOperationException("Page selection did not follow OCR page identity.");
+    if (reordered.SelectedPages is null || !reordered.SelectedPages.SequenceEqual((int[])[2])) throw new InvalidOperationException("Page selection did not follow OCR page identity.");
     RecordPaddleSmokeStage("continue OCR on current rotated revision");
     await ClickWorkbenchSmokeButtonAsync("提取/解析选中页");
     PdfWorkbenchState continued = await WaitForPaddlePdfAsync(state => !state.IsBusy && state.Pages?[2].StatusCode == "pdf.page.done" && state.Summary.StartsWith("已提取/解析", StringComparison.Ordinal), TimeSpan.FromMinutes(timeoutMinutes));

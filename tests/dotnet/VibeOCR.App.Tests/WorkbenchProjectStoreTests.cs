@@ -304,7 +304,7 @@ public sealed class WorkbenchProjectStoreTests
     {
       Rotation = 0,
       Marks = [],
-      Patches = [new VibpPatch { Id = 1, X = 0, Y = 0, Width = 4, Height = 3, Length = 10 }],
+      Patches = (VibpPatch[])[new VibpPatch { Id = 1, X = 0, Y = 0, Width = 4, Height = 3, Length = 10 }],
     };
 
     WorkbenchProjectUploadException error = await Assert.ThrowsAsync<WorkbenchProjectUploadException>(
@@ -352,7 +352,7 @@ public sealed class WorkbenchProjectStoreTests
       string packagePath = Path.Combine(directory, "inside.vibp");
       VibpProjectFile.Write(packagePath,
         ManifestFor(insideContribution, 640, 480, source.LongLength),
-      [
+      (VibpProjectEntry[])[
         new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source)),
         new VibpProjectEntry("patch-1.png", inside.Length, () => new MemoryStream(inside)),
       ]);
@@ -371,7 +371,7 @@ public sealed class WorkbenchProjectStoreTests
       VibpProjectFormatException error = Assert.Throws<VibpProjectFormatException>(() =>
         VibpProjectFile.Write(Path.Combine(directory, "outside.vibp"),
           ManifestFor(outsideContribution, 640, 480, source.LongLength),
-        [
+        (VibpProjectEntry[])[
           new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source)),
           new VibpProjectEntry("patch-1.png", outside.Length, () => new MemoryStream(outside)),
         ]));
@@ -401,7 +401,7 @@ public sealed class WorkbenchProjectStoreTests
       Assets = [],
       State = contribution.State with
       {
-        Patches = [.. contribution.Patches.Select(patch => new VibpPatch
+        Patches = (VibpPatch[])[.. contribution.Patches.Select(patch => new VibpPatch
       {
         Id = patch.Id,
         X = patch.X,
@@ -566,7 +566,7 @@ public sealed class WorkbenchProjectStoreTests
         Assets = [],
         State = contribution.State with
         {
-          Patches = [.. contribution.Patches.Select(patchBytes => new VibpPatch
+          Patches = (VibpPatch[])[.. contribution.Patches.Select(patchBytes => new VibpPatch
           {
             Id = patchBytes.Id,
             X = patchBytes.X,
@@ -579,7 +579,7 @@ public sealed class WorkbenchProjectStoreTests
       };
       string packagePath = Path.Combine(directory, "project.vibp");
       VibpProjectFile.Write(packagePath, manifest,
-      [
+      (VibpProjectEntry[])[
         new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source)),
         new VibpProjectEntry("patch-1.png", patch.Length, () => new MemoryStream(patch)),
       ]);
@@ -592,7 +592,7 @@ public sealed class WorkbenchProjectStoreTests
 
       // 保存中断（entry 长度不闭合）保留旧工程文件。
       Assert.Throws<VibpProjectFormatException>(() => VibpProjectFile.Write(packagePath, manifest,
-      [
+      (VibpProjectEntry[])[
         new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source)),
         new VibpProjectEntry("patch-1.png", patch.Length, () => new MemoryStream(patch[..^1])),
       ]));

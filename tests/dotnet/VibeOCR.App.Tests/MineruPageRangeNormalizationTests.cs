@@ -130,7 +130,7 @@ public sealed class MineruPageRangeNormalizationTests
             {
                 JobId = "job-mineru-page-range",
                 Items =
-                [
+                (JobItem[])[
                     new JobItem
                     {
                         ItemId = "it-0",
@@ -156,7 +156,7 @@ public sealed class MineruPageRangeNormalizationTests
                 },
                 Events = [],
                 Outcomes =
-                [
+                (ItemOutcome[])[
                     new ItemOutcome
                     {
                         ItemId = "it-0",

@@ -32,7 +32,7 @@ public sealed class WebWorkbenchThemeObservationTests
   {
     await using ThemeFixture fixture = new(
       bootstrapTheme: WorkbenchTheme.Dark,
-      streamThemes: [WorkbenchTheme.Dark, WorkbenchTheme.Dark, WorkbenchTheme.Light]);
+      streamThemes: (WorkbenchTheme[])[WorkbenchTheme.Dark, WorkbenchTheme.Dark, WorkbenchTheme.Light]);
     await fixture.Host.ReceiveWebMessageAsync(Bootstrap(Guid.NewGuid()), fixture.Document);
     Assert.Equal([WorkbenchTheme.Dark], fixture.ObservedSnapshot);
 
@@ -46,7 +46,7 @@ public sealed class WebWorkbenchThemeObservationTests
   {
     await using ThemeFixture fixture = new(
       bootstrapTheme: null,
-      streamThemes: [WorkbenchTheme.Light]);
+      streamThemes: (WorkbenchTheme[])[WorkbenchTheme.Light]);
     await fixture.Host.ReceiveWebMessageAsync(Bootstrap(Guid.NewGuid()), fixture.Document);
     Assert.Empty(fixture.ObservedSnapshot);
 
@@ -60,14 +60,14 @@ public sealed class WebWorkbenchThemeObservationTests
   {
     await using ThemeFixture fixture = new(
       bootstrapTheme: WorkbenchTheme.Dark,
-      streamThemes: [WorkbenchTheme.Dark, WorkbenchTheme.Dark, WorkbenchTheme.Light],
+      streamThemes: (WorkbenchTheme[])[WorkbenchTheme.Dark, WorkbenchTheme.Dark, WorkbenchTheme.Light],
       fixedRoute: WorkbenchRoute.ImageEdit);
     await fixture.Host.ReceiveWebMessageAsync(Bootstrap(Guid.NewGuid()), fixture.Document);
     Assert.Equal([WorkbenchTheme.Dark], fixture.ObservedSnapshot);
 
     // 主题随帧同链投递：以实际 Posted 的 settings 帧到达为准再断言。
     fixture.ReleaseStream();
-    await WaitUntilPostedSettingsThemesAsync(fixture, ["light"]);
+    await WaitUntilPostedSettingsThemesAsync(fixture, (string[])["light"]);
     Assert.Equal([WorkbenchTheme.Dark, WorkbenchTheme.Light], fixture.ObservedSnapshot);
     // 重复同值不投递；仅真实变化（light）到达 WebView；初始 dark 在 bootstrap。
     Assert.Equal(["light"], PostedSettingsThemes(fixture));
@@ -82,7 +82,7 @@ public sealed class WebWorkbenchThemeObservationTests
   [Fact]
   public async Task RejectedStateDispatchRequestsRecoveryInsteadOfPublishingInline()
   {
-    await using ThemeFixture fixture = new(null, [WorkbenchTheme.Light]);
+    await using ThemeFixture fixture = new(null, (WorkbenchTheme[])[WorkbenchTheme.Light]);
     var recovery = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     fixture.Host.RecoveryRequired += () => recovery.TrySetResult();
     fixture.Host.RegisterBridge(fixture.Document, fixture.Posted.Enqueue, _ => false);
@@ -214,7 +214,7 @@ public sealed class WebWorkbenchThemeObservationTests
           Guid.NewGuid(),
           0,
           WorkbenchRoute.Recognition,
-          [State(0, theme)],
+          (WorkbenchStateEnvelope[])[State(0, theme)],
           new HashSet<string>()));
       }
 
@@ -329,7 +329,7 @@ public sealed class WebWorkbenchThemeObservationTests
     {
       await Task.CompletedTask;
       IReadOnlyList<WorkbenchStateEnvelope> states = bootstrapTheme is { } theme
-        ? [State(0, theme)]
+        ? (WorkbenchStateEnvelope[])[State(0, theme)]
         : [];
       return new WorkbenchBootstrap(
         WorkbenchProtocol.Version,

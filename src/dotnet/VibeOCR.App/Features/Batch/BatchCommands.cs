@@ -45,7 +45,7 @@ public static class BatchCommands
     private const string MineruPipeline = "MinerU";
 
     public static IReadOnlyList<string> Extensions { get; } =
-    [
+    (string[])[
         ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp", ".jp2",
         ".pdf", ".docx", ".pptx", ".xlsx",
     ];

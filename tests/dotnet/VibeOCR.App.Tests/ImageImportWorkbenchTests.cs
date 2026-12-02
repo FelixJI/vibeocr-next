@@ -789,7 +789,7 @@ public sealed class ImageImportWorkbenchTests
       await handler.ExecuteAsync(new AckImageEditImportCommand(editId, 0, edit.Import.RequestId), TestContext.Current.CancellationToken);
       await handler.ExecuteAsync(new AckScreenshotImportCommand(recognitionId, 0, recognition.Import.RequestId), TestContext.Current.CancellationToken);
       // 即使拿到另一通道 URI，也只能释放当前通道已采纳的资源。
-      await handler.ExecuteAsync(new ReleaseImageEditAssetsCommand(editId, [recognition.Import.Items[0].ResourceUri]), TestContext.Current.CancellationToken);
+      await handler.ExecuteAsync(new ReleaseImageEditAssetsCommand(editId, (string[])[recognition.Import.Items[0].ResourceUri]), TestContext.Current.CancellationToken);
       Assert.Single(TextSessionFiles(root, "截图现场文本"));
       await handler.ExecuteAsync(new CloseImageEditSessionCommand(), TestContext.Current.CancellationToken);
       Assert.Empty(TextSessionFiles(root, "独立编辑窗文本"));
@@ -821,7 +821,7 @@ public sealed class ImageImportWorkbenchTests
           new PasteImageEditSystemContentCommand(),
           TestContext.Current.CancellationToken);
         reader.Next(new ImportedSystemContent(
-          [new SystemImportImageItem([1, 2, 3, 4], "image/png", 4, 4)],
+          (SystemImportImageItem[])[new SystemImportImageItem([1, 2, 3, 4], "image/png", 4, 4)],
           "导入文本",
           ImportedSystemContent.StorageItemsSource));
         imported = await captured.Task;
@@ -1188,7 +1188,7 @@ public sealed class ImageImportWorkbenchTests
         state => state.ScreenshotSession is not null))
       {
         reader.Next(new ImportedSystemContent(
-          [new SystemImportImageItem([9, 9, 9, 9], "image/png", 2, 2)],
+          (SystemImportImageItem[])[new SystemImportImageItem([9, 9, 9, 9], "image/png", 2, 2)],
           null,
           ImportedSystemContent.BitmapSource));
         await handler.ExecuteAsync(

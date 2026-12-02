@@ -51,9 +51,9 @@ internal sealed partial class WorkbenchImageOwner
     descriptor.Binding.Generation,
     descriptor.ManifestResource,
     descriptor.Source,
-    [.. descriptor.Manifest.Assets.Select(asset => new WorkbenchProjectOpenAsset(
+    (WorkbenchProjectOpenAsset[])[.. descriptor.Manifest.Assets.Select(asset => new WorkbenchProjectOpenAsset(
       asset.Id, descriptor.Assets[asset.Id]))],
-    [.. descriptor.Manifest.State.Patches.Select(patch => new WorkbenchProjectOpenPatch(
+    (WorkbenchProjectOpenPatch[])[.. descriptor.Manifest.State.Patches.Select(patch => new WorkbenchProjectOpenPatch(
       patch.Id, descriptor.Patches[patch.Id]))]);
 
   /// <summary>事务终止（取消/超时/替换）回调：清理描述符并经既有状态邮箱发布
@@ -237,7 +237,7 @@ internal sealed partial class WorkbenchImageOwner
         Assets = assetResources,
         State = contribution.State with
         {
-          Patches = [.. contribution.Patches.Select(patch => new VibpPatch
+          Patches = (VibpPatch[])[.. contribution.Patches.Select(patch => new VibpPatch
           {
             Id = patch.Id,
             X = patch.X,

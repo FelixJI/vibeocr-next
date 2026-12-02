@@ -62,7 +62,7 @@ internal sealed class WorkbenchSelectionOwner(Func<CancellationToken, Task>? ens
     {
       string? task = taskEngine;
       string? defaultId = RuntimeDefaultModeId;
-      return [.. selection.RecognitionModes.Select(mode => new RecognitionEngineChoice(
+      return (RecognitionEngineChoice[])[.. selection.RecognitionModes.Select(mode => new RecognitionEngineChoice(
         mode.Id, SettingsViewModel.DisplayName(mode.Id),
         task == mode.Id || (task is null && mode.Id == defaultId), task == mode.Id,
         TryProjectMineruConfig(engineSnapshot, mode.Id, out _) ? mode.Availability : "unavailable",
@@ -75,7 +75,7 @@ internal sealed class WorkbenchSelectionOwner(Func<CancellationToken, Task>? ens
           ? GetModeOptions(mode)?.ModelPreset ?? "small" : null))];
     }
     bool isOverride = taskEngine is not null;
-    return [.. selection.EngineOptions.Select(option => new RecognitionEngineChoice(
+    return (RecognitionEngineChoice[])[.. selection.EngineOptions.Select(option => new RecognitionEngineChoice(
       OcrEngineWire.Format(option.Engine),
       SettingsViewModel.DisplayName(option.Engine),
       isOverride && OcrEngineWire.Format(option.Engine) == taskEngine,

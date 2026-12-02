@@ -208,7 +208,7 @@ public sealed class WorkbenchBridgeCodecTests
         false, "update.unchecked", null, false,
         StatusMessage: "已切换更新源，请重新检查更新",
         DetectionEndpoint: "https://mirror.example.com/" + VelopackFeedFactory.DirectBaseUrl,
-        Sources: [new UpdateSourceOptionState(
+        Sources: (UpdateSourceOptionState[])[new UpdateSourceOptionState(
           "custom", "url_prefix", "自定义镜像前缀",
           "https://mirror.example.com", true)])));
     Assert.Contains("\"statusCode\":\"update.unchecked\"", json);
@@ -267,7 +267,7 @@ public sealed class WorkbenchBridgeCodecTests
       "cpu",
       false,
       HotkeyActions:
-      [
+      (SettingsHotkeyActionState[])[
         new SettingsHotkeyActionState(
           "screenshot_recognize",
           "快捷截图识别",
@@ -386,7 +386,7 @@ public sealed class WorkbenchBridgeCodecTests
   public async Task SerializeBootstrapMatchesTheWebContract()
   {
     await using var application = new WorkbenchApplication(
-      ["recognition.capture"],
+      (string[])["recognition.capture"],
       WorkbenchRoute.Recognition);
     WorkbenchBootstrap bootstrap = await application.BootstrapAsync(
       TestContext.Current.CancellationToken);
@@ -764,7 +764,7 @@ public sealed class WorkbenchBridgeCodecTests
       ParseForTest(
         CommandJson(sessionId, "pdf", "selectPages", "{\"pages\":[0,2,7]}"),
         sessionId).Command);
-    Assert.Equal([0, 2, 7], selection.Pages);
+    Assert.Equal((int[])[0, 2, 7], selection.Pages);
 
     OpenQrCodeUrlCommand open = Assert.IsType<OpenQrCodeUrlCommand>(
       ParseForTest(
@@ -794,7 +794,7 @@ public sealed class WorkbenchBridgeCodecTests
       1,
       1,
       0,
-      [new BatchWorkbenchItem(Guid.NewGuid(), "invoice.png", "batch.item.completed", "合计 42")]);
+      (BatchWorkbenchItem[])[new BatchWorkbenchItem(Guid.NewGuid(), "invoice.png", "batch.item.completed", "合计 42")]);
     string json = WorkbenchBridgeCodec.SerializeState(
       sessionId,
       new WorkbenchStateEnvelope(4, "batch", WorkbenchStateChange.Replace, batch));
@@ -870,7 +870,7 @@ public sealed class WorkbenchBridgeCodecTests
           1,
           1,
           0,
-          [new BatchWorkbenchItem(
+          (BatchWorkbenchItem[])[new BatchWorkbenchItem(
             Guid.NewGuid(),
             "table.png",
             "batch.item.completed",
@@ -905,8 +905,8 @@ public sealed class WorkbenchBridgeCodecTests
           "pdf.open",
           1,
           0,
-          [0],
-          [new PdfWorkbenchPage(
+          (int[])[0],
+          (PdfWorkbenchPage[])[new PdfWorkbenchPage(
             0,
             "pdf.page.done",
             null,
@@ -914,7 +914,7 @@ public sealed class WorkbenchBridgeCodecTests
               "https://app.vibeocr/__resource/55555555555555555555555555555555",
               "application/json; charset=utf-8",
               64))],
-          Engines: [new RecognitionEngineChoice(
+          Engines: (RecognitionEngineChoice[])[new RecognitionEngineChoice(
             "paddle_table",
             "表格",
             true,
@@ -975,7 +975,7 @@ public sealed class WorkbenchBridgeCodecTests
   public void BootstrapTransferNeverBypassesAnOversizedSingleScope()
   {
     var bootstrap = new WorkbenchBootstrap(2, Guid.NewGuid(), 7, WorkbenchRoute.Recognition,
-      [new(7, "shell", WorkbenchStateChange.Replace, new ShellWorkbenchState(WorkbenchRoute.Recognition)),
+      (WorkbenchStateEnvelope[])[new(7, "shell", WorkbenchStateChange.Replace, new ShellWorkbenchState(WorkbenchRoute.Recognition)),
         new(7, "recognition", WorkbenchStateChange.Replace, new RecognitionWorkbenchState(false, new string('x', WorkbenchBridgeCodec.MaxMessageBytes)))], new HashSet<string>());
     Assert.Throws<WorkbenchBridgeProtocolException>(() => WorkbenchBridgeCodec.SerializeBootstrapResponse(Guid.NewGuid(), bootstrap));
   }
@@ -1105,7 +1105,7 @@ public sealed class WorkbenchBridgeCodecTests
     if (valid)
     {
       var command = Assert.IsType<DeletePdfTextLayersCommand>(ParseForTest(json, session).Command);
-      Assert.Equal([3, 70], command.Pages);
+      Assert.Equal((int[])[3, 70], command.Pages);
       Assert.Equal(12, command.Revision);
     }
     else Assert.Throws<WorkbenchBridgeProtocolException>(() => ParseForTest(json, session));

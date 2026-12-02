@@ -362,7 +362,7 @@ public sealed class LocalQrCodeClientTests
 
     var collected = new List<QrCodeDecodedItem>();
     LocalQrCodeClient.CollectResults(
-      [A("first", BarcodeFormat.QR_CODE), A("dup", BarcodeFormat.CODE_128), null,
+      (Result?[])[A("first", BarcodeFormat.QR_CODE), A("dup", BarcodeFormat.CODE_128), null,
        A("dup", BarcodeFormat.CODE_128), A("second", BarcodeFormat.EAN_13), A("  ", BarcodeFormat.ITF)],
       collected);
     Assert.Equal(3, collected.Count);

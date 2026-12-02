@@ -529,7 +529,7 @@ public sealed class InputService : IInputService, ISystemImportReader
             cancellationToken.ThrowIfCancellationRequested();
             SystemImportImageItem image = await ReadImportImageAsync(
                 stream, cancellationToken);
-            return new ImportedSystemContent([image], null, ImportedSystemContent.BitmapSource);
+            return new ImportedSystemContent((SystemImportImageItem[])[image], null, ImportedSystemContent.BitmapSource);
         }
         if (view.Contains(StandardDataFormats.StorageItems))
         {

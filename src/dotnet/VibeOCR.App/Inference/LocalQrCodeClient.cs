@@ -226,7 +226,7 @@ public sealed class LocalQrCodeClient(CancellationToken shutdownToken = default)
     if (pass.PureBarcode)
     {
       Result? result = reader.Decode(pass.Source);
-      if (result is not null) CollectResults([result], collected);
+      if (result is not null) CollectResults((Result?[])[result], collected);
       return;
     }
     CollectResults(reader.DecodeMultiple(pass.Source) ?? [], collected);

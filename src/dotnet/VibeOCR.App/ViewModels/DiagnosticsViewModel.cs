@@ -74,7 +74,7 @@ public sealed partial class DiagnosticsViewModel : INotifyPropertyChanged
     /// </summary>
     public IReadOnlyList<StartupMilestone> Milestones
     {
-        get { lock (_milestoneLock) return [.. _milestones]; }
+        get { lock (_milestoneLock) return (StartupMilestone[])[.. _milestones]; }
     }
 
     public string SupervisorStatus => _supervisor.State switch

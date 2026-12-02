@@ -283,7 +283,7 @@ public sealed class ScreenSelectionSessionTests
   public void HoverPreviewCyclesWithoutHistoryAndManualDragOverridesIt()
   {
     var session = new ScreenSelectionSession(300, 200);
-    session.SetPreview([new(10, 10, 200, 100), new(20, 20, 60, 40)]);
+    session.SetPreview((PhysicalRectangle[])[new(10, 10, 200, 100), new(20, 20, 60, 40)]);
     Assert.Equal(new PhysicalRectangle(10, 10, 200, 100), session.ActiveSelection);
     session.CyclePreview();
     Assert.Equal(new PhysicalRectangle(20, 20, 60, 40), session.ActiveSelection);
@@ -302,11 +302,11 @@ public sealed class ScreenSelectionSessionTests
   public void BackDropsPreviewBeforeExiting()
   {
     var session = new ScreenSelectionSession(200, 100);
-    session.SetPreview([new(10, 10, 50, 40)]);
+    session.SetPreview((PhysicalRectangle[])[new(10, 10, 50, 40)]);
     Assert.False(session.Back());
     Assert.Null(session.ActiveSelection);
     Assert.True(session.ManualOnly);
-    session.SetPreview([new(20, 20, 30, 20)]);
+    session.SetPreview((PhysicalRectangle[])[new(20, 20, 30, 20)]);
     Assert.Null(session.ActiveSelection);
     Assert.True(session.Back());
   }
@@ -318,7 +318,7 @@ public sealed class ScreenSelectionSessionTests
   {
     var session = new ScreenSelectionSession(200, 100);
     var rect = new PhysicalRectangle(10, 10, 80, 60);
-    if (preview) session.SetPreview([rect]);
+    if (preview) session.SetPreview((PhysicalRectangle[])[rect]);
     else { session.Begin(new(10, 10)); session.End(new(90, 70)); }
     bool undoBefore = session.CanUndo;
     session.Begin(new(40, 40));
@@ -397,7 +397,7 @@ public sealed class ScreenSelectionSessionTests
   {
     var session = new ScreenSelectionSession(200, 100);
     var rect = new PhysicalRectangle(20, 20, 80, 60);
-    session.SetPreview([rect]);
+    session.SetPreview((PhysicalRectangle[])[rect]);
     (double X, double Y)[] anchors = ScreenSelectionSession.HandlePoints(rect);
     PhysicalPoint[] samples = [new(20, 20), new(60, 20), new(99, 20), new(20, 50),
       new(99, 50), new(20, 79), new(60, 79), new(99, 79)];
@@ -417,7 +417,7 @@ public sealed class ScreenSelectionSessionTests
   public void OverlappingTinyHandlesChooseNearestThenStableOrderAndClampPixels()
   {
     var session = new ScreenSelectionSession(200, 100);
-    session.SetPreview([new(199, 99, 1, 1)]);
+    session.SetPreview((PhysicalRectangle[])[new(199, 99, 1, 1)]);
     Assert.Equal(0, session.HitHandle(new(199.25, 99.25)));
     Assert.Equal(1, session.HitHandle(new(199.5, 99)));
     Assert.Equal(7, session.HitHandle(new(200, 100)));
@@ -431,10 +431,10 @@ public sealed class ScreenSelectionSessionTests
   {
     var session = new ScreenSelectionSession(200, 100);
     var first = new PhysicalRectangle(10, 10, 80, 60);
-    session.SetPreview([first, new(20, 20, 40, 30)]);
+    session.SetPreview((PhysicalRectangle[])[first, new(20, 20, 40, 30)]);
     session.Begin(new(40, 40));
     session.CyclePreview();
-    session.SetPreview([new(0, 0, 200, 100)]);
+    session.SetPreview((PhysicalRectangle[])[new(0, 0, 200, 100)]);
     Assert.Equal(first, session.ActiveSelection);
     session.CancelDrag();
     Assert.False(session.IsPointerActive);
@@ -458,7 +458,7 @@ public sealed class ScreenSelectionSessionTests
     var session = new ScreenSelectionSession(300, 200);
     var window = new PhysicalRectangle(10, 10, 200, 100);
     var control = new PhysicalRectangle(20, 20, 60, 40);
-    session.SetPreview([window, control]);
+    session.SetPreview((PhysicalRectangle[])[window, control]);
     session.CyclePreview();
     Assert.Equal(control, session.ActiveSelection);
 
@@ -469,7 +469,7 @@ public sealed class ScreenSelectionSessionTests
     Assert.True(session.CanUndo);
 
     // 固化后悬停/新候选不再改变动作阶段基准。
-    session.SetPreview([new(50, 50, 100, 80)]);
+    session.SetPreview((PhysicalRectangle[])[new(50, 50, 100, 80)]);
     Assert.Equal(control, session.ActiveSelection);
     Assert.Equal(control, session.Selection);
 
@@ -488,14 +488,14 @@ public sealed class ScreenSelectionSessionTests
   public void ConfirmPreviewUndoRestoresEmptySelection()
   {
     var session = new ScreenSelectionSession(200, 100);
-    session.SetPreview([new(10, 10, 80, 60)]);
+    session.SetPreview((PhysicalRectangle[])[new(10, 10, 80, 60)]);
     session.ConfirmPreview();
     Assert.True(session.CanUndo);
     session.Undo();
     Assert.Null(session.Selection);
     Assert.Null(session.ActiveSelection);
     // 撤销后可重新悬停候选并再次固化。
-    session.SetPreview([new(0, 0, 50, 40)]);
+    session.SetPreview((PhysicalRectangle[])[new(0, 0, 50, 40)]);
     Assert.Equal(new PhysicalRectangle(0, 0, 50, 40), session.ActiveSelection);
     session.ConfirmPreview();
     Assert.Equal(new PhysicalRectangle(0, 0, 50, 40), session.Selection);
@@ -510,7 +510,7 @@ public sealed class ScreenSelectionSessionTests
     Assert.Null(session.Selection);
     Assert.False(session.CanUndo);
     // 指针活动（拖拽中）：不固化。
-    session.SetPreview([new(10, 10, 80, 60)]);
+    session.SetPreview((PhysicalRectangle[])[new(10, 10, 80, 60)]);
     session.Begin(new(40, 40));
     Assert.True(session.IsPointerActive);
     session.ConfirmPreview();

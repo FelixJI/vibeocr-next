@@ -22,9 +22,9 @@ public sealed class SelectionToolbarSettingsTests : IDisposable
     PortableLayout layout = Layout();
     File.WriteAllText(layout.ConfigFile, "{\"other\":{\"keep\":true}}");
     SelectionToolbarSettings.Save(layout,
-      ["text", "unknown-tool", "text", "mosaic", "rectangle"]);
+      (string[])["text", "unknown-tool", "text", "mosaic", "rectangle"]);
     Assert.Equal(
-      ["text", "mosaic", "rectangle"],
+      (string[])["text", "mosaic", "rectangle"],
       SelectionToolbarSettings.Load(layout));
     using JsonDocument json = JsonDocument.Parse(File.ReadAllText(layout.ConfigFile));
     Assert.True(json.RootElement.GetProperty("other").GetProperty("keep").GetBoolean());
@@ -48,7 +48,7 @@ public sealed class SelectionToolbarSettingsTests : IDisposable
   public void EmptySaveFallsBackToDefault()
   {
     PortableLayout layout = Layout();
-    SelectionToolbarSettings.Save(layout, ["unknown-only"]);
+    SelectionToolbarSettings.Save(layout, (string[])["unknown-only"]);
     Assert.Equal(SelectionToolbarSettings.DefaultTools, SelectionToolbarSettings.Load(layout));
   }
 

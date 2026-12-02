@@ -131,7 +131,7 @@ public sealed class RecognitionResultBridgeTests
       "https://app.vibeocr/__resource/0123456789abcdef0123456789abcdef", "image/png", 3);
     var state = new VibeOCR.App.Workbench.RecognitionWorkbenchState(false, "recognition.completed",
       ResultImage: image, TextLayer: new VibeOCR.App.Workbench.RecognitionTextLayerState(
-        "ready", null, null, null, null, image, Lines: [new("低置信", 0, 0, 10, 10, Score: 0.3), new("未知", 0, 0, 10, 10)]));
+        "ready", null, null, null, null, image, Lines: (VibeOCR.App.Workbench.RecognitionTextLayerLine[])[new("低置信", 0, 0, 10, 10, Score: 0.3), new("未知", 0, 0, 10, 10)]));
     string json = VibeOCR.App.Web.WorkbenchBridgeCodec.SerializeState(Guid.NewGuid(),
       new VibeOCR.App.Workbench.WorkbenchStateEnvelope(1, "recognition",
         VibeOCR.App.Workbench.WorkbenchStateChange.Replace, state));

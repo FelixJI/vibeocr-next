@@ -344,7 +344,7 @@ public sealed class PdfViewModel(
     {
       if (SessionId == session && submitted)
       {
-        if (UsesDemand) await ReconcileUnconfirmedAsync([page]);
+        if (UsesDemand) await ReconcileUnconfirmedAsync((int[])[page]);
         else _requiresReopen = true;
         Summary = "块编辑写入结果未确认，请关闭并重新打开文档复检";
         Changed();
@@ -398,7 +398,7 @@ public sealed class PdfViewModel(
         }
         Revision++;
         IsModified = true;
-        InvalidateContent([page]);
+        InvalidateContent((int[])[page]);
         ApplyDiff(response.Diff!);
         Pages[page].CorrectedAfterRecognition = Pages[page].Result is not null || Pages[page].ResultReference is not null;
         Status = "块文字已更新，尚未保存";
@@ -593,7 +593,7 @@ public sealed class PdfViewModel(
           run.Token.ThrowIfCancellationRequested();
           Phase = "ocr"; Progress();
           InferenceJobRun job = await _jobs.RunRecognitionAsync("OCR", JobPriority.Background,
-            [new InferenceUploadInput($"page-{index}", $"page-{index + 1}.png", "image/png", image)],
+            (InferenceUploadInput[])[new InferenceUploadInput($"page-{index}", $"page-{index + 1}.png", "image/png", image)],
             options, run.Token, OcrEngine.PaddleOcr, settleOnCancellation: true,
             submitted: jobRef => RecordDocumentJob(session, jobRef),
             terminalObserved: snapshot => ConfirmDocumentJob(session, snapshot));
@@ -634,13 +634,13 @@ public sealed class PdfViewModel(
                 PdfMutateResult mutation = await inference.RotatePdfPagesAsync(session, [index], angle, CancellationToken.None);
                 if (SessionId != session || Revision != revision) return;
                 RotateResults([index], angle); Revision++; revision = Revision; IsModified = true; LastPageMapping = null;
-                InvalidateContent([index]);
+                InvalidateContent((int[])[index]);
                 if (mutation.Diff is not null) ApplyDiff(mutation.Diff);
                 else await RefreshModelAsync(CancellationToken.None);
               }
               catch (Exception) when (UsesDemand && SessionId == session)
               {
-                await ReconcileUnconfirmedAsync([index]);
+                await ReconcileUnconfirmedAsync((int[])[index]);
                 throw;
               }
               corrected++; Pages[index].State = PdfPageState.Done;

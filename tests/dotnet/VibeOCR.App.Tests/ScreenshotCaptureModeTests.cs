@@ -44,7 +44,7 @@ public class ScreenshotCaptureModeTests
   public void ModeMenuBuildsDirectItemForSingleMonitorAndAlwaysOffersOptions()
   {
     IReadOnlyList<ScreenshotModeMenuItem> items = ScreenshotModeMenu.BuildItems(
-        [new ScreenMonitorTarget(new PhysicalRectangle(0, 0, 2194, 1234), true, @"\\.\DISPLAY1")]);
+        (ScreenMonitorTarget[])[new ScreenMonitorTarget(new PhysicalRectangle(0, 0, 2194, 1234), true, @"\\.\DISPLAY1")]);
 
     ScreenshotModeMenuItem monitor = Assert.Single(items, item =>
         item.ActionId == HotkeyActionCatalog.ScreenshotMonitor);
@@ -66,7 +66,7 @@ public class ScreenshotCaptureModeTests
   public void ModeMenuExpandsSubmenuForMultipleMonitorsWithDeviceTargets()
   {
     IReadOnlyList<ScreenshotModeMenuItem> items = ScreenshotModeMenu.BuildItems(
-    [
+    (ScreenMonitorTarget[])[
         new ScreenMonitorTarget(new PhysicalRectangle(0, 0, 1920, 1080), true, @"\\.\DISPLAY1"),
             new ScreenMonitorTarget(new PhysicalRectangle(1920, 0, 1280, 720), false, @"\\.\DISPLAY2"),
         ]);

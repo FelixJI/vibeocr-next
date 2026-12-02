@@ -399,7 +399,7 @@ public sealed class VelopackTransportTests
         await DownloadFeedAndPackageAsync(source, TestContext.Current.CancellationToken);
 
         Assert.Equal(
-            [
+            (string[])[
                 "/releases.win.json?arch=x64&os=win&rid=win-x64",
                 "/VibeOCRNext-0.4.0-full.nupkg",
             ],
@@ -416,7 +416,7 @@ public sealed class VelopackTransportTests
         await DownloadFeedAndPackageAsync(source, TestContext.Current.CancellationToken);
 
         Assert.Equal(
-            [
+            (string[])[
                 $"/{origin}releases.win.json?arch=x64&os=win&rid=win-x64",
                 $"/{origin}VibeOCRNext-0.4.0-full.nupkg",
             ],
@@ -434,7 +434,7 @@ public sealed class VelopackTransportTests
         await DownloadFeedAndPackageAsync(source, TestContext.Current.CancellationToken);
 
         Assert.Equal(
-            [
+            (string[])[
                 "http://updates.invalid/releases/releases.win.json?arch=x64&os=win&rid=win-x64",
                 "http://updates.invalid/releases/VibeOCRNext-0.4.0-full.nupkg",
             ],
@@ -464,13 +464,13 @@ public sealed class VelopackTransportTests
         }
 
         Assert.Equal(
-            [
+            (string[])[
                 "/releases.win.json?arch=x64&os=win&rid=win-x64",
                 "/VibeOCRNext-0.4.0-full.nupkg",
             ],
             origin.Paths);
         string authority = $"{origin.BaseUri.Host}:{origin.BaseUri.Port}";
-        Assert.Equal([authority, authority], proxy.Authorities);
+        Assert.Equal((string[])[authority, authority], proxy.Authorities);
     }
 
     private static async Task DownloadFeedAndPackageAsync(

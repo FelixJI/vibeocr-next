@@ -16,7 +16,7 @@ public sealed class DiagnosticsViewModelTests
     public override Task<VibeOCR.Contracts.HttpV2.ResidencyStatus> GetResidencyAsync(CancellationToken cancellationToken) =>
       Task.FromResult(new VibeOCR.Contracts.HttpV2.ResidencyStatus
       {
-        Entries = [new VibeOCR.Contracts.HttpV2.ResidencyEntry
+        Entries = (VibeOCR.Contracts.HttpV2.ResidencyEntry[])[new VibeOCR.Contracts.HttpV2.ResidencyEntry
         {
           Pipeline = "PaddleOCR", Kind = VibeOCR.Contracts.HttpV2.ResidencyKind.Evicted,
           Worker = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>("""
@@ -28,7 +28,7 @@ public sealed class DiagnosticsViewModelTests
 
   private static VibeOCR.Contracts.HttpV2.ResidencyStatus WorkerStatus(long generation, string state) => new()
   {
-    Entries = [new VibeOCR.Contracts.HttpV2.ResidencyEntry
+    Entries = (VibeOCR.Contracts.HttpV2.ResidencyEntry[])[new VibeOCR.Contracts.HttpV2.ResidencyEntry
     {
       Pipeline = "PaddleOCR", Kind = VibeOCR.Contracts.HttpV2.ResidencyKind.Evicted,
       Worker = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(
@@ -109,7 +109,7 @@ public sealed class DiagnosticsViewModelTests
       """)!;
     await viewModel.RefreshWorkersAsync(_ => Task.FromResult(new VibeOCR.Contracts.HttpV2.ResidencyStatus
     {
-      Entries = [new VibeOCR.Contracts.HttpV2.ResidencyEntry { Pipeline = "PaddleOCR",
+      Entries = (VibeOCR.Contracts.HttpV2.ResidencyEntry[])[new VibeOCR.Contracts.HttpV2.ResidencyEntry { Pipeline = "PaddleOCR",
         Kind = VibeOCR.Contracts.HttpV2.ResidencyKind.Evicted, Worker = worker }],
     }), TestContext.Current.CancellationToken);
     Assert.Equal("stop_failed", Assert.Single(viewModel.Workers).State);
@@ -171,7 +171,7 @@ public sealed class DiagnosticsViewModelTests
       deviceEvidence: () =>
       {
         providerCalls++;
-        return ("sup-1", (IReadOnlyList<string>)[
+        return ("sup-1", (IReadOnlyList<string>)(string[])[
           "普通启动日志，不涉及设备",
           "[Paddle worker] 加载模型完成，无设备关键字",
           "[推理设备] 有设备关键字但没有 worker 来源标签",
@@ -186,7 +186,7 @@ public sealed class DiagnosticsViewModelTests
 
     viewModel.UpdateSupervisor(new SupervisorHealth(
       SupervisorHealthState.Ready, "sup-1", 2, null));
-    Assert.Equal([
+    Assert.Equal((string[])[
       "[Paddle worker] [推理设备] CPU（未启用 GPU，VIBEOCR_USE_GPU != true）",
       "[Paddle worker] [GPU] GPU 可用性验证失败: boom，回退到 CPU",
     ], viewModel.DeviceEvidence);
@@ -219,7 +219,7 @@ public sealed class DiagnosticsViewModelTests
     var viewModel = new DiagnosticsViewModel(
       "test",
       new PrerequisiteReport([]),
-      deviceEvidence: () => ("sup-old", (IReadOnlyList<string>)[
+      deviceEvidence: () => ("sup-old", (IReadOnlyList<string>)(string[])[
         "[Paddle worker] [GPU] 旧实例日志，不得泄漏",
       ]));
     viewModel.UpdateSupervisor(new SupervisorHealth(
@@ -234,7 +234,7 @@ public sealed class DiagnosticsViewModelTests
     var staleProvider = new DiagnosticsViewModel(
       "test",
       new PrerequisiteReport([]),
-      deviceEvidence: () => ((string?)null, (IReadOnlyList<string>)[
+      deviceEvidence: () => ((string?)null, (IReadOnlyList<string>)(string[])[
         "[Paddle worker] [推理设备] provider 实例缺失",
       ]));
     staleProvider.UpdateSupervisor(new SupervisorHealth(
@@ -245,7 +245,7 @@ public sealed class DiagnosticsViewModelTests
     var noSupervisor = new DiagnosticsViewModel(
       "test",
       new PrerequisiteReport([]),
-      deviceEvidence: () => ("sup-1", (IReadOnlyList<string>)[
+      deviceEvidence: () => ("sup-1", (IReadOnlyList<string>)(string[])[
         "[Paddle worker] [GPU] supervisor 实例缺失",
       ]));
     Assert.Empty(noSupervisor.DeviceEvidence);
@@ -277,7 +277,7 @@ public sealed class DiagnosticsViewModelTests
     var viewModel = new DiagnosticsViewModel(
       "test",
       new PrerequisiteReport([]),
-      deviceEvidence: () => ("sup-1", (IReadOnlyList<string>)[
+      deviceEvidence: () => ("sup-1", (IReadOnlyList<string>)(string[])[
         "[Paddle worker] [GPU] token=abc123 " + new string('x', 500) + " 验证失败: path=C:\\Users\\felix\\models，回退到 CPU",
       ]));
     viewModel.UpdateSupervisor(new SupervisorHealth(
@@ -317,7 +317,7 @@ public sealed class DiagnosticsViewModelTests
         deviceEvidence: () =>
         {
           providerCalls++;
-          return ("sup-1", (IReadOnlyList<string>)[
+          return ("sup-1", (IReadOnlyList<string>)(string[])[
             "普通启动日志，不涉及设备",
             "[Paddle worker] [推理设备] CPU（未启用 GPU，VIBEOCR_USE_GPU != true）",
           ]);
@@ -359,12 +359,12 @@ public sealed class DiagnosticsViewModelTests
         "test",
         new PrerequisiteReport([]),
         deviceEvidence: () => ++providerCalls == 1
-          ? ("sup-1", (IReadOnlyList<string>)["[Paddle worker] [GPU] 首次实例日志"])
-          : ("sup-2", (IReadOnlyList<string>)["[Paddle worker] [GPU] 新实例日志"]));
+          ? ("sup-1", (IReadOnlyList<string>)(string[])["[Paddle worker] [GPU] 首次实例日志"])
+          : ("sup-2", (IReadOnlyList<string>)(string[])["[Paddle worker] [GPU] 新实例日志"]));
       viewModel.UpdateSupervisor(new SupervisorHealth(
         SupervisorHealthState.Ready, "sup-1", 2, null));
 
-      Assert.Equal(["[Paddle worker] [GPU] 首次实例日志"], viewModel.DeviceEvidence);
+      Assert.Equal((string[])["[Paddle worker] [GPU] 首次实例日志"], viewModel.DeviceEvidence);
 
       // 导出时 provider 已滚动到新实例：导出重新拉取一次，不复用属性读结果，
       // 两侧日志都不泄漏，supervisor 段仍是同一健康快照。
@@ -395,7 +395,7 @@ public sealed class DiagnosticsViewModelTests
       var viewModel = new DiagnosticsViewModel(
         "test",
         new PrerequisiteReport([]),
-        deviceEvidence: () => ("sup-old", (IReadOnlyList<string>)[
+        deviceEvidence: () => ("sup-old", (IReadOnlyList<string>)(string[])[
           "[Paddle worker] [GPU] 旧实例日志，导出也不得泄漏",
         ]));
       viewModel.UpdateSupervisor(new SupervisorHealth(
@@ -488,7 +488,7 @@ public sealed class DiagnosticsViewModelTests
       var diagnostics = new DiagnosticsViewModel(
         "test",
         new PrerequisiteReport([]),
-        deviceEvidence: () => ("sup-1", (IReadOnlyList<string>)[
+        deviceEvidence: () => ("sup-1", (IReadOnlyList<string>)(string[])[
           "[Paddle worker] [GPU] token=abc123 验证失败: path=C:\\Users\\felix\\models，回退到 CPU",
         ]));
       diagnostics.UpdateSupervisor(new SupervisorHealth(

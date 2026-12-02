@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Microsoft.Web.WebView2.Core;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
@@ -50,7 +51,7 @@ public sealed partial class App
           break;
         case "WebResourceResponseStopsAfterWebViewCloses":
           await VerifyClosedWebResourceResponseAsync(layout, disposeBeforeResponse: true);
-          await VerifyClosedWebResourceResponseAsync(layout, disposeBeforeResponse: false);
+          await VerifyClosedWebResourceResponseAsync(layout, disposeBeforeResponse: false, waitForBrowserExit: true);
           break;
         case "ScrollCaptureCorrectionAuthorizationStaysWithItsPendingFrame":
           await ScrollCaptureSession.Session.VerifyCorrectionAuthorizationSelfCheckAsync();
@@ -197,7 +198,8 @@ public sealed partial class App
     }
   }
 
-  private static async Task VerifyClosedWebResourceResponseAsync(PortableLayout layout, bool disposeBeforeResponse)
+  private static async Task VerifyClosedWebResourceResponseAsync(
+    PortableLayout layout, bool disposeBeforeResponse, bool waitForBrowserExit = false)
   {
     using var broker = new WorkbenchResourceBroker(layout.DataRoot);
     using var annotations = new WorkbenchAnnotationStore(layout.DataRoot);
@@ -220,6 +222,15 @@ public sealed partial class App
     };
     var view = new Microsoft.UI.Xaml.Controls.WebView2();
     var window = new Window { Content = view };
+    CoreWebView2Environment? environment = null;
+    uint browserPid = 0;
+    var browserExited = new TaskCompletionSource<CoreWebView2BrowserProcessExitKind>(
+      TaskCreationOptions.RunContinuationsAsynchronously);
+    bool responseChecksPassed = false;
+    void OnBrowserExited(CoreWebView2Environment _, CoreWebView2BrowserProcessExitedEventArgs args)
+    {
+      if (args.BrowserProcessId == browserPid) browserExited.TrySetResult(args.BrowserProcessExitKind);
+    }
     var queue = view.DispatcherQueue;
     Task NextTurnAsync()
     {
@@ -231,6 +242,14 @@ public sealed partial class App
     try
     {
       await VibeOCR.App.Web.WebView2ProductEnvironment.InitializeCoreWebView2Async(view);
+      if (waitForBrowserExit)
+      {
+        // 两轮共享独立的测试 profile。最后一个 WebView 关闭前订阅对应 PID 的事件，
+        // 避免上轮退出通知提前放行。浏览器进程组退出后才可删除 profile。
+        browserPid = view.CoreWebView2.BrowserProcessId;
+        environment = view.CoreWebView2.Environment;
+        environment.BrowserProcessExited += OnBrowserExited;
+      }
       var navigation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
       view.CoreWebView2.NavigationCompleted += (_, _) => navigation.TrySetResult();
       await host.InitializeAsync(view, Path.Combine(AppContext.BaseDirectory, "WebAssets"));
@@ -265,13 +284,27 @@ public sealed partial class App
           "Closed resource response buffer was not released.");
       }
       CaptureUiSmokeTrace.Stage(disposeBeforeResponse ? "resource-response-disposed" : "resource-response-host-cleanup-pending");
+      responseChecksPassed = true;
     }
     finally
     {
       release.TrySetResult();
-      await host.DisposeAsync();
-      view.Close();
-      window.Close();
+      try
+      {
+        await host.DisposeAsync();
+        view.Close();
+        window.Close();
+        if (environment is not null && responseChecksPassed)
+        {
+          CoreWebView2BrowserProcessExitKind exitKind = await browserExited.Task.WaitAsync(TimeSpan.FromSeconds(10));
+          Check(exitKind == CoreWebView2BrowserProcessExitKind.Normal, $"Resource smoke WebView2 process {browserPid} exited with {exitKind}.");
+          CaptureUiSmokeTrace.Stage("resource-browser-exited");
+        }
+      }
+      finally
+      {
+        if (environment is not null) environment.BrowserProcessExited -= OnBrowserExited;
+      }
     }
   }
 
@@ -446,7 +479,7 @@ public sealed partial class App
           bool hasAffinity = GetWindowDisplayAffinity(sourceHandle, out uint affinity);
           string xaml = await DescribeScrollSourceAsync(viewer, client, strip, expectedColors);
           throw new InvalidOperationException(
-              $"Synthetic scroll strip {phase}: matches={matchingColors}, distinct={observed.Count}, allBlack={observed.SetEquals([0])}, " +
+              $"Synthetic scroll strip {phase}: matches={matchingColors}, distinct={observed.Count}, allBlack={observed.SetEquals((int[])[0])}, " +
               $"midpointHitsSource={hitsSource}, sourceAffinity={(hasAffinity ? affinity : null)}, {xaml}, strip={strip}.", error);
         }
       }
@@ -554,9 +587,9 @@ public sealed partial class App
     IEnumerable<DependencyObject> children = root switch
     {
       Microsoft.UI.Xaml.Controls.Panel panel => panel.Children.Cast<DependencyObject>(),
-      Microsoft.UI.Xaml.Controls.ContentControl { Content: DependencyObject content } => [content],
-      Microsoft.UI.Xaml.Controls.UserControl { Content: DependencyObject content } => [content],
-      Microsoft.UI.Xaml.Controls.Border { Child: DependencyObject child } => [child],
+      Microsoft.UI.Xaml.Controls.ContentControl { Content: DependencyObject content } => (DependencyObject[])[content],
+      Microsoft.UI.Xaml.Controls.UserControl { Content: DependencyObject content } => (DependencyObject[])[content],
+      Microsoft.UI.Xaml.Controls.Border { Child: DependencyObject child } => (DependencyObject[])[child],
       _ => [],
     };
     foreach (DependencyObject child in children)

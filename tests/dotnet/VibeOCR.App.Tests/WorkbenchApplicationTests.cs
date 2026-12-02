@@ -9,7 +9,7 @@ public sealed class WorkbenchApplicationTests
   public async Task NavigateCommandPublishesOneRevisionedShellState()
   {
     await using var application = new WorkbenchApplication(
-      ["recognition.capture"],
+      (string[])["recognition.capture"],
       WorkbenchRoute.Recognition);
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
 
@@ -42,7 +42,7 @@ public sealed class WorkbenchApplicationTests
   {
     var handler = new StubCommandHandler();
     await using var application = new WorkbenchApplication(
-      ["recognition.capture"],
+      (string[])["recognition.capture"],
       WorkbenchRoute.Recognition,
       handler);
     using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -71,7 +71,7 @@ public sealed class WorkbenchApplicationTests
   {
     var handler = new StreamingCommandHandler();
     await using var application = new WorkbenchApplication(
-      ["recognition.capture"],
+      (string[])["recognition.capture"],
       WorkbenchRoute.Recognition,
       handler);
 
@@ -97,7 +97,7 @@ public sealed class WorkbenchApplicationTests
   {
     var handler = new FlakyStreamingCommandHandler(failures: 1);
     await using var application = new WorkbenchApplication(
-      ["recognition.capture"],
+      (string[])["recognition.capture"],
       WorkbenchRoute.Recognition,
       handler);
 
@@ -129,7 +129,7 @@ public sealed class WorkbenchApplicationTests
           throw new InvalidOperationException("initial snapshot unavailable");
         }
         return
-        [
+        (WorkbenchState[])[
           new RecognitionWorkbenchState(false, "recognition.ready"),
           new BatchWorkbenchState(false, 0, 0, 0),
         ];
@@ -148,7 +148,7 @@ public sealed class WorkbenchApplicationTests
   {
     var handler = new StreamingCommandHandler();
     await using var application = new WorkbenchApplication(
-      ["recognition.capture"],
+      (string[])["recognition.capture"],
       WorkbenchRoute.Recognition,
       handler);
 
@@ -165,7 +165,7 @@ public sealed class WorkbenchApplicationTests
   public async Task EachBootstrapStartsANewSessionWithoutResettingRevision()
   {
     await using var application = new WorkbenchApplication(
-      ["recognition.capture"],
+      (string[])["recognition.capture"],
       WorkbenchRoute.Recognition);
 
     WorkbenchBootstrap first = await application.BootstrapAsync(
@@ -191,7 +191,7 @@ public sealed class WorkbenchApplicationTests
   {
     var handler = new StreamingCommandHandler();
     await using var application = new WorkbenchApplication(
-      ["recognition.capture"],
+      (string[])["recognition.capture"],
       WorkbenchRoute.Recognition,
       handler);
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
@@ -217,7 +217,7 @@ public sealed class WorkbenchApplicationTests
   {
     var handler = new PendingProgressHandler();
     await using var application = new WorkbenchApplication(
-      ["settings.mineru.prepare"], WorkbenchRoute.Settings, handler);
+      (string[])["settings.mineru.prepare"], WorkbenchRoute.Settings, handler);
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
     await using IAsyncEnumerator<WorkbenchStateEnvelope> updates = application
       .SubscribeAsync(0, timeout.Token)
@@ -251,7 +251,7 @@ public sealed class WorkbenchApplicationTests
   {
     var handler = new ImmediateCompletionHandler(throwAfterPublish: true);
     await using var application = new WorkbenchApplication(
-      ["qrcode.generate"], WorkbenchRoute.QrCode, handler);
+      (string[])["qrcode.generate"], WorkbenchRoute.QrCode, handler);
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
     WorkbenchBootstrap bootstrap = await application.BootstrapAsync(timeout.Token);
     await using IAsyncEnumerator<WorkbenchStateEnvelope> updates = application
@@ -277,7 +277,7 @@ public sealed class WorkbenchApplicationTests
     {
       Command = command;
       return ValueTask.FromResult(new WorkbenchCommandOutcome(
-        [new RecognitionWorkbenchState(true, "recognition.running", null)],
+        (WorkbenchState[])[new RecognitionWorkbenchState(true, "recognition.running", null)],
         null));
     }
   }
@@ -298,7 +298,7 @@ public sealed class WorkbenchApplicationTests
         WorkbenchTheme.System, true, "settings.validating", "cpu", false));
       await _release.Task.WaitAsync(cancellationToken);
       return new WorkbenchCommandOutcome(
-        [new SettingsWorkbenchState(
+        (WorkbenchState[])[new SettingsWorkbenchState(
           WorkbenchTheme.System, false, "settings.ready", "cpu", false)],
         null);
     }
@@ -310,7 +310,7 @@ public sealed class WorkbenchApplicationTests
     IWorkbenchCommandHandler, IWorkbenchStateSource
   {
     public IReadOnlyList<WorkbenchState> InitialStates =>
-      [new QrCodeWorkbenchState(false, "qrcode.ready", [], null)];
+      (WorkbenchState[])[new QrCodeWorkbenchState(false, "qrcode.ready", [], null)];
 
     public event Action<WorkbenchState>? StateChanged;
 
@@ -320,7 +320,7 @@ public sealed class WorkbenchApplicationTests
       StateChanged?.Invoke(new QrCodeWorkbenchState(false, "qrcode.failed", [], null) { IsTerminal = true });
       if (throwAfterPublish) throw new InvalidOperationException("command failed");
       return ValueTask.FromResult(new WorkbenchCommandOutcome(
-        [new QrCodeWorkbenchState(true, "qrcode.running", [], null)], null));
+        (WorkbenchState[])[new QrCodeWorkbenchState(true, "qrcode.running", [], null)], null));
     }
   }
 
@@ -332,7 +332,7 @@ public sealed class WorkbenchApplicationTests
     public bool Prepared { get; private set; }
 
     public IReadOnlyList<WorkbenchState> InitialStates =>
-    [
+    (WorkbenchState[])[
       new RecognitionWorkbenchState(
         false,
         Prepared ? "recognition.catalog-ready" : "recognition.ready"),

@@ -25,7 +25,7 @@ public sealed class PdfInspectionWorkbenchTests
     {
       var client = new Client();
       var model = new PdfViewModel(client, new Source());
-      model.SetInspectionCapabilities(["pdf.edit.v2"]);
+      model.SetInspectionCapabilities((string[])["pdf.edit.v2"]);
       await model.OpenPathAsync("synthetic.pdf", CancellationToken.None);
       using var broker = new WorkbenchResourceBroker(root);
       using var annotations = new WorkbenchAnnotationStore(root);
@@ -50,7 +50,7 @@ public sealed class PdfInspectionWorkbenchTests
     {
       var client = new Client();
       var model = new PdfViewModel(client, new Source());
-      model.SetInspectionCapabilities(["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
+      model.SetInspectionCapabilities((string[])["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
       await model.OpenPathAsync("synthetic.pdf", CancellationToken.None);
       using var broker = new WorkbenchResourceBroker(root);
       using var annotations = new WorkbenchAnnotationStore(root);
@@ -91,7 +91,7 @@ public sealed class PdfInspectionWorkbenchTests
       var preview = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
       var client = new Client { PendingInspect = pendingStage == "inspect" ? inspect : null, PendingPreview = pendingStage == "preview" ? preview : null };
       var model = new PdfViewModel(client, new Source());
-      model.SetInspectionCapabilities(["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
+      model.SetInspectionCapabilities((string[])["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
       await model.OpenPathAsync("synthetic.pdf", CancellationToken.None);
       using var broker = new WorkbenchResourceBroker(root); using var annotations = new WorkbenchAnnotationStore(root);
       // 原文选中无修改不会弹窗；真实未提交草稿要求确认，所以可走退出 Cancel。
@@ -130,7 +130,7 @@ public sealed class PdfInspectionWorkbenchTests
     {
       var client = new Client { PendingInspect = new TaskCompletionSource<Wire.PageInspectResponse>() };
       var model = new PdfViewModel(client, new Source());
-      model.SetInspectionCapabilities(["pdf.page-inspect.v1", "pdf.block-edit.v1"]); await model.OpenPathAsync("synthetic.pdf", CancellationToken.None);
+      model.SetInspectionCapabilities((string[])["pdf.page-inspect.v1", "pdf.block-edit.v1"]); await model.OpenPathAsync("synthetic.pdf", CancellationToken.None);
       using var broker = new WorkbenchResourceBroker(root); using var annotations = new WorkbenchAnnotationStore(root);
       await using var handler = Handler(model, root, broker, annotations);
       Task<PdfWorkbenchState> old = SelectAsync(handler, 0);
@@ -159,7 +159,7 @@ public sealed class PdfInspectionWorkbenchTests
     {
       var client = new Client();
       var model = new PdfViewModel(client, new Source());
-      model.SetInspectionCapabilities(["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
+      model.SetInspectionCapabilities((string[])["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
       await model.OpenPathAsync("synthetic.pdf", CancellationToken.None);
       using var broker = new WorkbenchResourceBroker(root);
       using var annotations = new WorkbenchAnnotationStore(root);
@@ -201,7 +201,7 @@ public sealed class PdfInspectionWorkbenchTests
       var oldPreview = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
       var client = new Client { PendingPreview = oldPreview };
       var model = new PdfViewModel(client, new Source());
-      model.SetInspectionCapabilities(["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
+      model.SetInspectionCapabilities((string[])["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
       await model.OpenPathAsync("synthetic.pdf", CancellationToken.None);
       using var broker = new WorkbenchResourceBroker(root);
       using var annotations = new WorkbenchAnnotationStore(root);
@@ -263,7 +263,7 @@ public sealed class PdfInspectionWorkbenchTests
       }
       Assert.False(client.InspectEntered.Task.IsCompleted); Assert.Equal(0, client.PreviewCalls);
       long revision = model?.Revision ?? 0;
-      client.Capabilities = available ? ["pdf.edit.v2", "pdf.page-inspect.v1", "pdf.block-edit.v1"] : ["pdf.edit.v2"];
+      client.Capabilities = available ? (string[])["pdf.edit.v2", "pdf.page-inspect.v1", "pdf.block-edit.v1"] : (string[])["pdf.edit.v2"];
       var published = new List<PdfWorkbenchState>();
       handler.StateChanged += state => { if (state is PdfWorkbenchState current) published.Add(current); };
       await handler.RefreshRecognitionCatalogAsync(TestContext.Current.CancellationToken);
@@ -314,7 +314,7 @@ public sealed class PdfInspectionWorkbenchTests
     static () => throw new InvalidOperationException(), static () => throw new InvalidOperationException(), static () => throw new InvalidOperationException(),
     () => model, static () => throw new InvalidOperationException(), static () => throw new InvalidOperationException(), static () => throw new InvalidOperationException(),
     new DiagnosticsViewModel("test", new PrerequisiteReport([])), broker, root, static () => 0, annotations, confirmPdfClose: confirm);
-  private static Wire.PageInspectResponse Inspect(int page) => new() { SchemaVersion = 2, InstanceId = "test", Page = page, Rotation = 0, Rect = [JsonSerializer.SerializeToElement(0), JsonSerializer.SerializeToElement(0), JsonSerializer.SerializeToElement(612), JsonSerializer.SerializeToElement(792)], OcrBlocks = [], NativeLines = [] };
+  private static Wire.PageInspectResponse Inspect(int page) => new() { SchemaVersion = 2, InstanceId = "test", Page = page, Rotation = 0, Rect = (JsonElement[])[JsonSerializer.SerializeToElement(0), JsonSerializer.SerializeToElement(0), JsonSerializer.SerializeToElement(612), JsonSerializer.SerializeToElement(792)], OcrBlocks = [], NativeLines = [] };
   private sealed class Source : IPdfFileSource
   {
     public Task<string?> PickFileAsync(CancellationToken ct) => Task.FromResult<string?>(null);
@@ -322,7 +322,7 @@ public sealed class PdfInspectionWorkbenchTests
   }
   private sealed class Client : InferenceClientStub
   {
-    public IReadOnlyList<string> Capabilities { get; set; } = ["pdf.edit.v2"];
+    public IReadOnlyList<string> Capabilities { get; set; } = (string[])["pdf.edit.v2"];
     public override Task<Wire.Health> GetHealthAsync(CancellationToken ct) => Task.FromResult(new Wire.Health
     {
       SchemaVersion = 2, InstanceId = "test", ProtocolVersion = 2, Ready = true, Draining = false,
@@ -338,7 +338,7 @@ public sealed class PdfInspectionWorkbenchTests
     public TaskCompletionSource<byte[]>? PendingPreview { get; set; }
     public TaskCompletionSource PreviewEntered { get; } = new();
     public override Task<PdfSessionOpenResult> OpenPdfSessionAsync(string path, string? password, CancellationToken ct) => Task.FromResult(new PdfSessionOpenResult("doc-1", 2, path,
-      new Wire.PdfDocumentMirror { Pages = [new() { PageIndex = 0, Rect = Inspect(0).Rect }, new() { PageIndex = 1, Rect = Inspect(0).Rect }] }));
+      new Wire.PdfDocumentMirror { Pages = (VibeOCR.Runtime.Contracts.Generated.Wire.PdfPageInfoMirror[])[new() { PageIndex = 0, Rect = Inspect(0).Rect }, new() { PageIndex = 1, Rect = Inspect(0).Rect }] }));
     public override Task<byte[]> RenderPdfPageAsync(string sessionId, int page, int size, CancellationToken ct) => Task.FromResult(new byte[] { 1, 2, 3 });
     public override Task<Wire.PageInspectResponse> InspectPdfPageAsync(string sessionId, int page, CancellationToken ct) { InspectEntered.TrySetResult(); return page == 0 && PendingInspect is not null ? PendingInspect.Task : Task.FromResult(Inspect(page)); }
     public override Task<byte[]> RenderPdfPreviewAsync(string sessionId, int page, int dpi, CancellationToken ct) { PreviewCalls++; LastDpi = dpi; PreviewEntered.TrySetResult(); if (PendingPreview is not null) return PendingPreview.Task; return FailPreview ? Task.FromException<byte[]>(new IOException("synthetic rendering failure")) : Task.FromResult(new byte[] { 3, 2, 1 }); }

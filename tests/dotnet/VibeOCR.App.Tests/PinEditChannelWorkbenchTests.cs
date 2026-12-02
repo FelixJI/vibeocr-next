@@ -67,7 +67,7 @@ public sealed class PinEditChannelWorkbenchTests
       {
         JobId = "job-pin-edit",
         Items =
-        [
+        (JobItem[])[
           new JobItem
           {
             ItemId = "it-0",
@@ -93,7 +93,7 @@ public sealed class PinEditChannelWorkbenchTests
         },
         Events = Array.Empty<StageEvent>(),
         Outcomes =
-        [
+        (ItemOutcome[])[
           new ItemOutcome
           {
             ItemId = "it-0",
@@ -244,7 +244,7 @@ public sealed class PinEditChannelWorkbenchTests
   {
     await using var harness = new Harness();
     Guid? sessionId = await harness.Handler.TryOpenPinEditSessionAsync(
-      Guid.NewGuid(), Png, TestContext.Current.CancellationToken, [new(0, 0, 250, 1000)]);
+      Guid.NewGuid(), Png, TestContext.Current.CancellationToken, (WorkbenchExclusionBox[])[new(0, 0, 250, 1000)]);
     Assert.NotNull(sessionId);
     // C1：会话建立与后续命令只发布 pinEdit scope，不产出 recognition/imageEdit。
     Assert.All(harness.States, state => Assert.Equal("pinEdit", state.Scope));
@@ -340,7 +340,7 @@ public sealed class PinEditChannelWorkbenchTests
       new MemoryStream(Png), TestContext.Current.CancellationToken);
 
     WorkbenchCommandOutcome outcome = harness.Execute(new ApplyPinEditSnapshotCommand(
-      contribution.ContributeId, png.ResourceUri.AbsoluteUri, sessionId!.Value, 0, [new(0, 0, 1000, 250)]));
+      contribution.ContributeId, png.ResourceUri.AbsoluteUri, sessionId!.Value, 0, (WorkbenchExclusionBox[])[new(0, 0, 1000, 250)]));
 
     Assert.Null(outcome.Error);
     Assert.True(outcome.States.Count == 0 || outcome.States.All(state => state.Scope == "pinEdit"));
@@ -587,7 +587,7 @@ public sealed class PinEditChannelWorkbenchTests
       State = new VibpEditorState { Rotation = 0, Marks = [] }, Assets = [],
     };
     await VibpProjectFile.WriteAsync(project, manifest,
-      [new("source.png", Png.Length, () => new MemoryStream(Png, false))], TestContext.Current.CancellationToken);
+      (VibpProjectEntry[])[new("source.png", Png.Length, () => new MemoryStream(Png, false))], TestContext.Current.CancellationToken);
     byte[] originalProject = File.ReadAllBytes(project);
     harness.Writer.ProjectPath = project;
     Guid? session = await harness.Handler.TryOpenPinEditSessionAsync(Guid.NewGuid(), Png, TestContext.Current.CancellationToken);

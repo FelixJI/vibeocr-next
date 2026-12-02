@@ -60,7 +60,7 @@ public sealed class ExifResultImageWorkbenchTests
       {
         JobId = "job-exif",
         Items =
-        [
+        (JobItem[])[
           new JobItem
           {
             ItemId = "it-0",
@@ -87,7 +87,7 @@ public sealed class ExifResultImageWorkbenchTests
         },
         Events = Array.Empty<StageEvent>(),
         Outcomes =
-        [
+        (ItemOutcome[])[
           new ItemOutcome
           {
             ItemId = "it-0",

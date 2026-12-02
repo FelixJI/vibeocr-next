@@ -51,7 +51,7 @@ internal sealed class VelopackUpdateCoordinator : IUpdateCoordinator
     {
         if (_configFile is null)
         {
-            return new([DirectOption()], VelopackFeedFactory.DirectBaseUrl);
+            return new((UpdateSourceOption[])[DirectOption()], VelopackFeedFactory.DirectBaseUrl);
         }
         ResolvedUpdateFeeds resolved = VelopackFeedFactory.Resolve(_configFile);
         return new(resolved.Options, resolved.DetectionEndpoint, resolved.Error);

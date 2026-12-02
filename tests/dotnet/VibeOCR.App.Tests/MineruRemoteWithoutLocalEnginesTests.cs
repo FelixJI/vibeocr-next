@@ -41,7 +41,7 @@ public sealed class MineruRemoteWithoutLocalEnginesTests
     // 保存后可触发真实预加载请求（pipelines=MinerU、mineru_document）。
     await settings.PrepareMineruRemoteAsync(TestContext.Current.CancellationToken);
     Assert.Equal(1, inference.PreloadCalls);
-    Assert.Equal([Wire.RecognitionModeId.MineruDocument], inference.LastPreloadModes);
+    Assert.Equal((VibeOCR.Runtime.Contracts.Generated.Wire.RecognitionModeId[])[Wire.RecognitionModeId.MineruDocument], inference.LastPreloadModes);
     Assert.Contains("准备已执行", settings.Status);
   }
 
@@ -152,15 +152,15 @@ public sealed class MineruRemoteWithoutLocalEnginesTests
       ProtocolVersion = 2,
       Ready = true,
       Draining = false,
-      Capabilities = [RuntimeSelectionService.EngineSelectionCapability],
-      CapabilityDescriptors = [new Wire.CapabilityDescriptor
+      Capabilities = (string[])[RuntimeSelectionService.EngineSelectionCapability],
+      CapabilityDescriptors = (VibeOCR.Runtime.Contracts.Generated.Wire.CapabilityDescriptor[])[new Wire.CapabilityDescriptor
       {
         Name = RuntimeSelectionService.EngineSelectionCapability,
         Lifecycle = "active", IntroducedIn = "2.0.0", DeprecatedIn = null,
         SunsetAt = null, Replacement = null,
         OcrEngineCatalog = new Wire.OcrEngineCatalog
         {
-          Engines = [new Wire.OcrEngineDescriptor
+          Engines = (VibeOCR.Runtime.Contracts.Generated.Wire.OcrEngineDescriptor[])[new Wire.OcrEngineDescriptor
           {
             Id = Wire.OcrEngineId.Paddleocr,
             Availability = Wire.OcrEngineAvailability.Unavailable,
@@ -181,12 +181,12 @@ public sealed class MineruRemoteWithoutLocalEnginesTests
     Ready = true,
     Draining = false,
     Capabilities =
-    [
+    (string[])[
       RuntimeSelectionService.MineruRemoteApiCapability,
       RuntimeSelectionService.RecognitionModesCapability,
     ],
     CapabilityDescriptors =
-    [
+    (VibeOCR.Runtime.Contracts.Generated.Wire.CapabilityDescriptor[])[
       new Wire.CapabilityDescriptor
       {
         Name = RuntimeSelectionService.RecognitionModesCapability,
@@ -198,7 +198,7 @@ public sealed class MineruRemoteWithoutLocalEnginesTests
         RecognitionModeCatalog = new Wire.RecognitionModeCatalog
         {
           Modes =
-          [
+          (VibeOCR.Runtime.Contracts.Generated.Wire.RecognitionModeDescriptor[])[
             Mode(Wire.RecognitionModeId.WindowsText),
             Mode(Wire.RecognitionModeId.PaddleText),
             Mode(Wire.RecognitionModeId.PaddleStructure),

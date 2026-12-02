@@ -25,7 +25,7 @@ public sealed class WorkbenchStateProjectionTests
       new(static () => throw new InvalidOperationException()), new WindowsStructuredClipboardPlatform(),
       static () => throw new InvalidOperationException(), operations,
       _ => unavailable ? Task.FromException<ResidencyStatus>(new IOException("unavailable")) :
-        Task.FromResult(new ResidencyStatus { Entries = [worker] }));
+        Task.FromResult(new ResidencyStatus { Entries = (ResidencyEntry[])[worker] }));
     try
     {
       await AssertRefreshAsync("initial");
@@ -37,7 +37,7 @@ public sealed class WorkbenchStateProjectionTests
       await AssertRefreshAsync("empty");
 
       var settings = new SettingsWorkbenchState(WorkbenchTheme.Dark, false, "settings.ready", null, true,
-        PaddleIdleSeconds: 360, MineruIdleSeconds: 600, Workers: [worker]);
+        PaddleIdleSeconds: 360, MineruIdleSeconds: 600, Workers: (ResidencyEntry[])[worker]);
       AssertMatchesFixture("settings", settings);
     }
     finally

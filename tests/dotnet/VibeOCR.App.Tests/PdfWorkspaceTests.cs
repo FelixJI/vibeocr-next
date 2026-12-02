@@ -20,7 +20,7 @@ public sealed class PdfWorkspaceTests
     await using var handler = fixture.Handler();
     await handler.ExecuteAsync(new OpenDroppedPdfCommand(Path.Combine(fixture.Root, "a", "same.pdf")), CancellationToken.None);
     PdfDocumentEntry first = Assert.Single(handler.PdfDocuments);
-    await handler.ExecuteAsync(new PdfBoundCommand(first.Id, new SelectPdfPagesCommand([1])), CancellationToken.None);
+    await handler.ExecuteAsync(new PdfBoundCommand(first.Id, new SelectPdfPagesCommand((int[])[1])), CancellationToken.None);
     fixture.Client.PendingSave = new(TaskCreationOptions.RunContinuationsAsynchronously);
     Task<WorkbenchCommandOutcome> save = handler.ExecuteAsync(new PdfBoundCommand(first.Id, new SavePdfAsCommand()), CancellationToken.None).AsTask();
     await fixture.Client.SaveEntered.Task;
@@ -34,7 +34,7 @@ public sealed class PdfWorkspaceTests
     Assert.True(second.Model.IsModified);
     var selected = await handler.ExecuteAsync(new PdfBoundCommand(first.Id, new ActivatePdfDocumentCommand()), CancellationToken.None);
     PdfWorkbenchState state = Assert.IsType<PdfWorkbenchState>(Assert.Single(selected.States));
-    Assert.Equal(first.Id, state.DocumentId); Assert.Equal([1], state.SelectedPages!);
+    Assert.Equal(first.Id, state.DocumentId); Assert.Equal((int[])[1], state.SelectedPages!);
     await handler.ExecuteAsync(new PdfBoundCommand(first.Id, new SavePdfCommand()), CancellationToken.None);
     Assert.Equal(fixture.SaveTarget, fixture.Client.Saves.Last().Path);
   }
@@ -286,7 +286,7 @@ public sealed class PdfWorkspaceTests
     try
     {
       if (mode != "same-window") await handler.ExecuteAsync(new PdfBoundCommand(entry.Id, new SetPdfWindowCommand(0)), CancellationToken.None);
-      WorkbenchCommand refresh = mode == "same-window" ? new SelectPdfPagesCommand([0]) : new SetPdfWindowCommand(mode == "return-zero" ? 0 : 64);
+      WorkbenchCommand refresh = mode == "same-window" ? new SelectPdfPagesCommand((int[])[0]) : new SetPdfWindowCommand(mode == "return-zero" ? 0 : 64);
       var outcome = await handler.ExecuteAsync(new PdfBoundCommand(entry.Id, refresh), CancellationToken.None);
       current = Assert.IsType<PdfWorkbenchState>(Assert.Single(outcome.States));
       Assert.Null(outcome.Error);
@@ -307,7 +307,7 @@ public sealed class PdfWorkspaceTests
     string directory = Path.Combine(Path.GetTempPath(), $"t4-export-{Guid.NewGuid():N}"); Directory.CreateDirectory(directory);
     client.FailCopy = workspace.Documents[1].Model.SessionId;
     await workspace.ExportAsync(directory, false, false, () => { }, CancellationToken.None);
-    Assert.Equal(["saved", "failed", "saved"], workspace.ExportItems.Select(item => item.Status));
+    Assert.Equal((string[])["saved", "failed", "saved"], workspace.ExportItems.Select(item => item.Status));
     Assert.All(workspace.Documents, entry => Assert.True(entry.Model.IsModified));
     client.FailCopy = null;
     await workspace.ExportAsync(directory, false, true, () => { }, CancellationToken.None);
@@ -318,7 +318,7 @@ public sealed class PdfWorkspaceTests
     await client.SaveEntered.Task;
     workspace.CancelExport(); client.PendingSave.SetResult(client.Saves.Last().Path);
     await exporting;
-    Assert.Equal(["saved", "cancelled", "not_started"], workspace.ExportItems.Select(item => item.Status));
+    Assert.Equal((string[])["saved", "cancelled", "not_started"], workspace.ExportItems.Select(item => item.Status));
     Assert.All(workspace.Documents, entry => Assert.True(entry.Model.IsModified));
   }
 
@@ -336,16 +336,16 @@ public sealed class PdfWorkspaceTests
       afterSave: result => { gated.TrySetResult(result); return release.Task; });
     await client.SaveEntered.Task;
     // 真实保存请求在途：第一项 saving、第二项未开始。
-    Assert.Equal(["saving", "not_started"], workspace.ExportItems.Select(item => item.Status));
+    Assert.Equal((string[])["saving", "not_started"], workspace.ExportItems.Select(item => item.Status));
     client.PendingSave.SetResult(client.Saves.Last().Path);
     PdfSaveResult first = await gated.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
     Assert.Equal(PdfSaveDisposition.Saved, first.Disposition);
     // gate 在真实保存结果之后、终态落账之前：仍是 saving，第二项不推进。
-    Assert.Equal(["saving", "not_started"], workspace.ExportItems.Select(item => item.Status));
+    Assert.Equal((string[])["saving", "not_started"], workspace.ExportItems.Select(item => item.Status));
     workspace.CancelExport();
     release.TrySetResult();
     await exporting;
-    Assert.Equal(["saved", "cancelled"], workspace.ExportItems.Select(item => item.Status));
+    Assert.Equal((string[])["saved", "cancelled"], workspace.ExportItems.Select(item => item.Status));
     Assert.All(workspace.Documents, entry => Assert.True(entry.Model.IsModified));
   }
 
@@ -377,7 +377,7 @@ public sealed class PdfWorkspaceTests
       // gate 挂起中已发布的权威状态：第一份 saving、第二份未开始。
       PdfWorkbenchState gatedState;
       lock (published) gatedState = published.Last(state => state.Exporting);
-      Assert.Equal(["saving", "not_started"], gatedState.ExportItems!.Select(item => item.Status));
+      Assert.Equal((string[])["saving", "not_started"], gatedState.ExportItems!.Select(item => item.Status));
       // 公共停止按钮驱动的取消命令：回执后才放行，终态保留一份 saved + 一项 cancelled。
       await handler.ExecuteAsync(new CancelPdfExportCommand(), CancellationToken.None);
       await probe.PublicCancelApplied.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
@@ -390,7 +390,7 @@ public sealed class PdfWorkspaceTests
         if (!final.Exporting && final.ExportItems is { Count: 2 } && final.ExportItems.All(item => item.Status != "saving")) break;
         await Task.Delay(50, bounded.Token);
       }
-      Assert.Equal(["saved", "cancelled"], final.ExportItems!.Select(item => item.Status));
+      Assert.Equal((string[])["saved", "cancelled"], final.ExportItems!.Select(item => item.Status));
       Assert.All(handler.PdfDocuments, entry => Assert.True(entry.Model.IsModified));
     }
     finally
@@ -523,7 +523,7 @@ public sealed class PdfWorkspaceTests
     // 经实际 application 边界（桥接层下一跳）验证：失败回执而非异常，
     // 宿主只把异常升级为全局恢复面板，回执不会隐藏工作台。
     await using var application = new WorkbenchApplication(
-      ["pdf.open", "pdf.rotate", "pdf.save"], WorkbenchRoute.Pdf, handler);
+      (string[])["pdf.open", "pdf.rotate", "pdf.save"], WorkbenchRoute.Pdf, handler);
     await handler.ExecuteAsync(new OpenDroppedPdfCommand(Path.Combine(fixture.Root, "a.pdf")), CancellationToken.None);
     PdfDocumentEntry entry = Assert.Single(handler.PdfDocuments);
     // 退出审阅真实挂起在关闭确认上。
@@ -582,7 +582,7 @@ public sealed class PdfWorkspaceTests
     client.ThrowCopyAfterSubmit = unconfirmed.Model.SessionId;
     client.FailCopy = workspace.Documents[2].Model.SessionId;
     await workspace.ExportAsync(directory, false, false, () => { }, CancellationToken.None);
-    Assert.Equal(["saved", "unconfirmed", "failed"], workspace.ExportItems.Select(item => item.Status));
+    Assert.Equal((string[])["saved", "unconfirmed", "failed"], workspace.ExportItems.Select(item => item.Status));
     // 未确认项保留真实目标与明确反馈，dirty 不因未确认被清除。
     string target = workspace.ExportItems[1].Output!;
     Assert.Equal(Path.Combine(directory, "unconfirmed-1.pdf"), target);
@@ -592,7 +592,7 @@ public sealed class PdfWorkspaceTests
     // 重试只重发真正失败项：未确认项不第二次提交，也不换目标生成副本。
     client.ThrowCopyAfterSubmit = null; client.FailCopy = null;
     await workspace.ExportAsync(directory, false, true, () => { }, CancellationToken.None);
-    Assert.Equal(["saved", "unconfirmed", "saved"], workspace.ExportItems.Select(item => item.Status));
+    Assert.Equal((string[])["saved", "unconfirmed", "saved"], workspace.ExportItems.Select(item => item.Status));
     Assert.Equal(target, workspace.ExportItems[1].Output);
     Assert.Equal(1, client.Saves.Count(save => string.Equals(save.Path, target, StringComparison.OrdinalIgnoreCase)));
     Assert.True(unconfirmed.Model.IsModified);
@@ -828,7 +828,7 @@ public sealed class PdfWorkspaceTests
   public async Task ActualAddBoundaryWaitsForLatestPreviewAndFailureKeepsDocument(string route, bool confirmed)
   {
     using var fixture = new Fixture(); await using var handler = fixture.Handler();
-    await using var application = new WorkbenchApplication(["pdf.open"], WorkbenchRoute.Pdf, handler);
+    await using var application = new WorkbenchApplication((string[])["pdf.open"], WorkbenchRoute.Pdf, handler);
     string original = Path.Combine(fixture.Root, "a.pdf");
     await handler.ExecuteAsync(new OpenDroppedPdfCommand(original), CancellationToken.None);
     PdfDocumentEntry a = Assert.Single(handler.PdfDocuments);
@@ -1004,7 +1004,7 @@ public sealed class PdfWorkspaceTests
   }
 
   private static PdfViewModel Model(Client client, Source? source = null)
-  { var model = new PdfViewModel(client, source ?? new Source()); model.SetInspectionCapabilities(["pdf.copy-export.v1"]); return model; }
+  { var model = new PdfViewModel(client, source ?? new Source()); model.SetInspectionCapabilities((string[])["pdf.copy-export.v1"]); return model; }
   private sealed class Source : IPdfFileSource
   {
     public TaskCompletionSource<string?>? PendingPick { get; set; }
@@ -1032,14 +1032,14 @@ public sealed class PdfWorkspaceTests
     public TaskCompletionSource<PdfSessionOpenResult>? PendingOpen { get; set; }
     public TaskCompletionSource OpenEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public PdfSessionOpenResult OpenResult(string path) => new(Guid.NewGuid().ToString("N"), pageCount, path,
-      new Wire.PdfDocumentMirror { IsModified = true, Pages = Enumerable.Range(0, pageCount).Select(index => new Wire.PdfPageInfoMirror { PageIndex = index, Rect = [JsonSerializer.SerializeToElement(0), JsonSerializer.SerializeToElement(0), JsonSerializer.SerializeToElement(612), JsonSerializer.SerializeToElement(792)] }).ToArray() });
+      new Wire.PdfDocumentMirror { IsModified = true, Pages = Enumerable.Range(0, pageCount).Select(index => new Wire.PdfPageInfoMirror { PageIndex = index, Rect = (JsonElement[])[JsonSerializer.SerializeToElement(0), JsonSerializer.SerializeToElement(0), JsonSerializer.SerializeToElement(612), JsonSerializer.SerializeToElement(792)] }).ToArray() });
     public override Task<PdfSessionOpenResult> OpenPdfSessionAsync(string path, string? password, CancellationToken ct)
     {
       Opens++; OpenEntered.TrySetResult();
       if (FailOpen && Path.GetFileName(path) == "bad.pdf") throw new InferenceClientException(HttpV2ErrorCode.ValidationError, "synthetic bad PDF", false);
       return PendingOpen?.Task ?? Task.FromResult(OpenResult(path));
     }
-    public override Task<Wire.PdfDocumentMirror> GetPdfModelAsync(string sessionId, CancellationToken ct) => Task.FromResult(new Wire.PdfDocumentMirror { IsModified = true, Pages = Enumerable.Range(0, pageCount).Select(index => new Wire.PdfPageInfoMirror { PageIndex = index, Rect = [JsonSerializer.SerializeToElement(0), JsonSerializer.SerializeToElement(0), JsonSerializer.SerializeToElement(612), JsonSerializer.SerializeToElement(792)] }).ToArray() });
+    public override Task<Wire.PdfDocumentMirror> GetPdfModelAsync(string sessionId, CancellationToken ct) => Task.FromResult(new Wire.PdfDocumentMirror { IsModified = true, Pages = Enumerable.Range(0, pageCount).Select(index => new Wire.PdfPageInfoMirror { PageIndex = index, Rect = (JsonElement[])[JsonSerializer.SerializeToElement(0), JsonSerializer.SerializeToElement(0), JsonSerializer.SerializeToElement(612), JsonSerializer.SerializeToElement(792)] }).ToArray() });
     public Func<int, Task<byte[]>>? RenderPage { get; set; }
     public Func<SubmitRequest, CancellationToken, Task<JobRef>>? SubmitRecognition { get; set; }
     public override Task<byte[]> RenderPdfPageAsync(string sessionId, int page, int size, CancellationToken ct) => RenderPage?.Invoke(page) ?? Task.FromResult(new byte[] { 1, 2, 3 });

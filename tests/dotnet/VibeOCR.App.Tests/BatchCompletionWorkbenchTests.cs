@@ -43,7 +43,7 @@ public sealed class BatchCompletionWorkbenchTests
       .Options!["device"].GetString());
     Assert.Null((await harness.Handler.ExecuteAsync(
       new SetBatchTaskEngineCommand("paddle_table"), cancellationToken)).Error);
-    harness.Batch.AddFiles([TempPng(harness.Root, "table")]);
+    harness.Batch.AddFiles((string[])[TempPng(harness.Root, "table")]);
     Assert.True((await harness.StartAsync(cancellationToken)).Ok);
     await client.WaitSubmittedAsync(cancellationToken);
     Assert.Equal("TABLE_RECOGNITION", client.LastRequest!.Pipeline.PipelineId);
@@ -423,13 +423,13 @@ public sealed class BatchCompletionWorkbenchTests
     CancellationToken token = TestContext.Current.CancellationToken;
     string image = Path.Combine(harness.Root, "convert.png");
     File.WriteAllBytes(image, VibpProjectFileTests.BuildPng(4, 3));
-    harness.Batch.AddFiles([Path.Combine(harness.Root, "recognize.png")]);
-    WorkbenchCommandOutcome added = await harness.Handler.ExecuteAsync(new AddDroppedImageConversionFilesCommand([image]), token);
+    harness.Batch.AddFiles((string[])[Path.Combine(harness.Root, "recognize.png")]);
+    WorkbenchCommandOutcome added = await harness.Handler.ExecuteAsync(new AddDroppedImageConversionFilesCommand((string[])[image]), token);
     Assert.Null(added.Error);
     Assert.Equal("imageConversion", Assert.Single(added.States).Scope);
     Assert.Single(harness.Batch.Items);
     Assert.Single(harness.Handler.ImageConversion.Items);
-    WorkbenchCommandOutcome rejected = await harness.Handler.ExecuteAsync(new AddDroppedImageConversionFilesCommand([Path.Combine(harness.Root, "other.png"), Path.Combine(harness.Root, "document.pdf")]), token);
+    WorkbenchCommandOutcome rejected = await harness.Handler.ExecuteAsync(new AddDroppedImageConversionFilesCommand((string[])[Path.Combine(harness.Root, "other.png"), Path.Combine(harness.Root, "document.pdf")]), token);
     Assert.NotNull(rejected.Error);
     Assert.Single(harness.Handler.ImageConversion.Items);
     await harness.Handler.ExecuteAsync(new ClearBatchCommand(), token);
@@ -451,7 +451,7 @@ public sealed class BatchCompletionWorkbenchTests
     string subdirectory = Directory.CreateDirectory(Path.Combine(harness.Root, "second")).FullName;
     string secondPath = Path.Combine(subdirectory, "original.png");
     File.WriteAllBytes(firstPath, first); File.WriteAllBytes(secondPath, second);
-    await harness.Handler.ExecuteAsync(new AddDroppedImageConversionFilesCommand([firstPath, secondPath]), token);
+    await harness.Handler.ExecuteAsync(new AddDroppedImageConversionFilesCommand((string[])[firstPath, secondPath]), token);
     Guid firstId = harness.Handler.ImageConversion.Items[0].Id, secondId = harness.Handler.ImageConversion.Items[1].Id;
     Guid batch = await harness.BeginConversionAsync(2, token), request = Guid.NewGuid();
     WorkbenchCommandOutcome prepared = await harness.Handler.ExecuteAsync(new PrepareImageConversionCommand(batch, request, 0), token);
@@ -513,7 +513,7 @@ public sealed class BatchCompletionWorkbenchTests
     var preset = new ImageOutputPreset(NameTemplate: "{name}-{index}");
     Assert.True((await harness.ConversionCommandAsync(new SetEditorPreferencesCommand(
       EditorPreferences.Default with { Output = preset }), token)).Ok);
-    Assert.True((await harness.ConversionCommandAsync(new AddDroppedImageConversionFilesCommand([firstPath, secondPath]), token)).Ok);
+    Assert.True((await harness.ConversionCommandAsync(new AddDroppedImageConversionFilesCommand((string[])[firstPath, secondPath]), token)).Ok);
     var published = new TaskCompletionSource<WorkbenchResourceReference>(TaskCreationOptions.RunContinuationsAsynchronously);
     var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     harness.Handler.ImageConversion.BeforePrepareAdoption = async resource =>
@@ -581,7 +581,7 @@ public sealed class BatchCompletionWorkbenchTests
     byte[] image = VibpProjectFileTests.BuildPng(4, 3);
     string source = Path.Combine(harness.Root, "source.png");
     File.WriteAllBytes(source, image);
-    Assert.True((await harness.ConversionCommandAsync(new AddDroppedImageConversionFilesCommand([source]), token)).Ok);
+    Assert.True((await harness.ConversionCommandAsync(new AddDroppedImageConversionFilesCommand((string[])[source]), token)).Ok);
     Guid item = Assert.Single(harness.Handler.ImageConversion.Items).Id;
     var binding = new ImageOutputBinding(new(NameTemplate: "{name}"), harness.Root);
     Guid firstBatch = Guid.NewGuid(), firstRequest = Guid.NewGuid(), secondBatch = Guid.NewGuid(), secondRequest = Guid.NewGuid();
@@ -637,7 +637,7 @@ public sealed class BatchCompletionWorkbenchTests
     CancellationToken token = TestContext.Current.CancellationToken;
     string source = Path.Combine(harness.Root, "source.png");
     File.WriteAllBytes(source, VibpProjectFileTests.BuildPng(4, 3));
-    Assert.True((await harness.ConversionCommandAsync(new AddDroppedImageConversionFilesCommand([source]), token)).Ok);
+    Assert.True((await harness.ConversionCommandAsync(new AddDroppedImageConversionFilesCommand((string[])[source]), token)).Ok);
     Guid batch = Guid.NewGuid(), request = Guid.NewGuid(), item = Assert.Single(harness.Handler.ImageConversion.Items).Id;
     Assert.True((await harness.ConversionCommandAsync(new StartImageConversionCommand(batch, 1), token)).Ok);
     Assert.True((await harness.ConversionCommandAsync(new PrepareImageConversionCommand(batch, request, 0), token)).Ok);
@@ -676,7 +676,7 @@ public sealed class BatchCompletionWorkbenchTests
     byte[] original = Convert.FromBase64String(encoded);
     string path = Path.Combine(harness.Root, $"original.{extension}");
     File.WriteAllBytes(path, original);
-    await harness.Handler.ExecuteAsync(new AddDroppedImageConversionFilesCommand([path]), token);
+    await harness.Handler.ExecuteAsync(new AddDroppedImageConversionFilesCommand((string[])[path]), token);
     Guid id = Assert.Single(harness.Handler.ImageConversion.Items).Id;
     Guid batch = await harness.BeginConversionAsync(1, token), request = Guid.NewGuid();
     WorkbenchCommandOutcome prepared = await harness.Handler.ExecuteAsync(new PrepareImageConversionCommand(batch, request, 0), token);
@@ -713,7 +713,7 @@ public sealed class BatchCompletionWorkbenchTests
     byte[] original = [.. jpeg[..2], .. exif, .. jpeg[2..]];
     string path = Path.Combine(harness.Root, "oriented.jpg");
     File.WriteAllBytes(path, original);
-    await harness.Handler.ExecuteAsync(new AddDroppedImageConversionFilesCommand([path]), token);
+    await harness.Handler.ExecuteAsync(new AddDroppedImageConversionFilesCommand((string[])[path]), token);
     Guid batch = await harness.BeginConversionAsync(1, token), request = Guid.NewGuid();
     WorkbenchCommandOutcome prepared = await harness.Handler.ExecuteAsync(new PrepareImageConversionCommand(batch, request, 0), token);
     Assert.Null(prepared.Error);
@@ -739,7 +739,7 @@ public sealed class BatchCompletionWorkbenchTests
     byte[] original = Convert.FromBase64String(encoded);
     string path = Path.Combine(harness.Root, $"format.{extension}");
     File.WriteAllBytes(path, original);
-    await harness.Handler.ExecuteAsync(new AddDroppedImageConversionFilesCommand([path]), token);
+    await harness.Handler.ExecuteAsync(new AddDroppedImageConversionFilesCommand((string[])[path]), token);
     Guid batch = await harness.BeginConversionAsync(1, token), request = Guid.NewGuid();
     WorkbenchCommandOutcome prepared = await harness.Handler.ExecuteAsync(new PrepareImageConversionCommand(batch, request, 0), token);
     Assert.Null(prepared.Error);
@@ -854,7 +854,7 @@ public sealed class BatchCompletionWorkbenchTests
         static () => 0,
         annotations, optionsLayout: layout);
       var application = new WorkbenchApplication(
-        ["batch.add", "batch.run"], outputPreset ? WorkbenchRoute.ImageConversion : WorkbenchRoute.Recognition, handler);
+        (string[])["batch.add", "batch.run"], outputPreset ? WorkbenchRoute.ImageConversion : WorkbenchRoute.Recognition, handler);
       try
       {
         WorkbenchBootstrap bootstrap = await application.BootstrapAsync(
@@ -903,7 +903,7 @@ public sealed class BatchCompletionWorkbenchTests
       string name, CancellationToken cancellationToken) =>
       Application.ExecuteAsync(
         new WorkbenchCommandEnvelope(
-          Guid.NewGuid(), new AddDroppedBatchFilesCommand([TempPng(root, name)])),
+          Guid.NewGuid(), new AddDroppedBatchFilesCommand((string[])[TempPng(root, name)])),
         cancellationToken);
 
     public ValueTask<WorkbenchCommandReceipt> StartAsync(CancellationToken cancellationToken) =>
@@ -936,7 +936,7 @@ public sealed class BatchCompletionWorkbenchTests
         Assert.True(moved, "The workbench subscription ended before the batch terminal arrived.");
         lock (drained) drained.Add(subscription.Current);
       }
-      lock (drained) return [.. drained];
+      lock (drained) return (WorkbenchStateEnvelope[])[.. drained];
     }
 
     public async ValueTask DisposeAsync()
@@ -1177,12 +1177,12 @@ public sealed class BatchCompletionWorkbenchTests
     Ready = true,
     Draining = false,
     Capabilities =
-    [
+    (string[])[
       RuntimeSelectionService.DefaultRecognitionModeCapability,
       RuntimeSelectionService.RecognitionModesCapability,
     ],
     CapabilityDescriptors =
-    [
+    (VibeOCR.Runtime.Contracts.Generated.Wire.CapabilityDescriptor[])[
       new Wire.CapabilityDescriptor
       {
         Name = RuntimeSelectionService.RecognitionModesCapability,
@@ -1194,7 +1194,7 @@ public sealed class BatchCompletionWorkbenchTests
         RecognitionModeCatalog = new Wire.RecognitionModeCatalog
         {
           Modes =
-          [
+          (VibeOCR.Runtime.Contracts.Generated.Wire.RecognitionModeDescriptor[])[
             Mode(Wire.RecognitionModeId.WindowsText,
               Wire.RecognitionModeAvailability.Ready),
             Mode(Wire.RecognitionModeId.PaddleText,
@@ -1251,7 +1251,7 @@ public sealed class BatchCompletionWorkbenchTests
       Availability = availability,
       ReasonCode = notReady ? "runtime_component_missing" : null,
       RequiredComponent = notReady ? (mineru ? "mineru-cpu" : "paddleocr-ort-cpu") : null,
-      SupportedOptions = id == Wire.RecognitionModeId.PaddleTable ? ["device"] : [],
+      SupportedOptions = id == Wire.RecognitionModeId.PaddleTable ? (string[])["device"] : [],
       Lifecycle = new Wire.RecognitionModeLifecycle
       {
         Kind = lifecycle,

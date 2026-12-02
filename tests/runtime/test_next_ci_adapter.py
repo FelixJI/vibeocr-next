@@ -714,7 +714,9 @@ function Remove-Item {
         Select-Object -First 1
     & $realRemoveItem @PSBoundParameters
 }
-function Get-CimInstance { param($Filter) @() }
+function Get-CimInstance { throw 'the smoke must not enumerate shared Evergreen processes' }
+function Get-Process { throw 'the smoke must not open any browser processes' }
+function Stop-Process { throw 'the smoke must not terminate any browser processes' }
 function Start-Process {
     param(
         [string]$FilePath,
@@ -723,9 +725,7 @@ function Start-Process {
         [string]$WindowStyle,
         [switch]$PassThru
     )
-    $exeDir = Split-Path -Parent $FilePath
-    $script:productRoot = if (Test-Path (Join-Path $Product 'app/metadata/product-layout.json')) { Split-Path -Parent $exeDir } else { $exeDir }
-    $script:userData = [IO.Path]::GetFullPath((Join-Path (Join-Path $script:productRoot 'state') 'webview2'))
+    $script:userData = $env:WEBVIEW2_USER_DATA_FOLDER
     $script:browserExe = 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application\__LOCKED_VERSION__\msedgewebview2.exe'
     New-Item -ItemType Directory -Path $script:userData -Force | Out-Null
     @{
@@ -735,12 +735,12 @@ function Start-Process {
         user_data = $script:userData
         instance_scope = $env:VIBEOCR_SELF_TEST_INSTANCE
     } | ConvertTo-Json | Set-Content -LiteralPath $Launch
-    $script:launchedRoot = Split-Path -Parent $FilePath
     @{
         schema_version = 1; state = 'bridge-ready'; resources = 'verified';
         layout_sizes_verified = 2; owner_restore = 'verified'
         webview2 = @{
             browser_process_id = 4242
+            browser_process_exited = $true
             browser_version = '__LOCKED_VERSION__'
             user_data_folder = $script:userData
             browser_executable_path = $script:browserExe
@@ -837,94 +837,17 @@ _REUSE_SMOKE_WRAPPER = r"""param(
     [string]$Product,
     [string]$TempBase,
     [string]$Launch,
-    [string]$Cleanup,
-    [string]$Removals,
-    [string]$BrowserOutcome
+    [string]$BrowserExit,
+    [string]$Diagnostics
 )
 $ErrorActionPreference = 'Stop'
 $env:TEMP = $TempBase
 $env:TMP = $TempBase
-$global:webViewCleanupAttempts = 0
-$global:browserOutcome = $BrowserOutcome
-$global:browserCensuses = 0
-$global:exitedBrowsers = [Collections.Generic.HashSet[int]]::new()
-$global:browserFixtureStart = [datetime]'2026-11-18T00:00:00Z'
-$global:browserFixtureExe = Join-Path 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application\__LOCKED_VERSION__' 'msedgewebview2.exe'
-$global:outsideBrowserExe = Join-Path 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application\other-machine' 'msedgewebview2.exe'
-function Copy-Item {
-    throw 'reuse path must not copy the unpacked product'
-}
-function Remove-Item {
-    [CmdletBinding()]
-    param(
-        [string]$LiteralPath,
-        [switch]$Recurse,
-        [switch]$Force
-    )
-    Add-Content -LiteralPath $Removals -Value $LiteralPath
-    if ($LiteralPath -like '*vibeocr-web-smoke-*') {
-        $global:webViewCleanupAttempts += 1
-        if ($global:webViewCleanupAttempts -eq 1) {
-            throw 'simulated WebView2 file handle is still active'
-        }
-    }
-    $realRemoveItem = Get-Command -Name Remove-Item -CommandType Cmdlet |
-        Where-Object { $_.ModuleName -eq 'Microsoft.PowerShell.Management' } |
-        Select-Object -First 1
-    & $realRemoveItem @PSBoundParameters
-}
-function Get-CimInstance {
-    param($Filter)
-    $global:browserCensuses++
-    [pscustomobject]@{
-        ProcessId = 4243; ExecutablePath = $global:outsideBrowserExe; CommandLine = "$Product\cache"
-        CreationDate = $global:browserFixtureStart
-    }
-    [pscustomobject]@{ ProcessId = 4245; ExecutablePath = $null; CreationDate = $global:browserFixtureStart }
-    if ($global:browserCensuses -eq 1) {
-        [pscustomobject]@{ ProcessId = 4242; ExecutablePath = $global:browserFixtureExe; CreationDate = $global:browserFixtureStart }
-        [pscustomobject]@{
-            ProcessId = 4244; ExecutablePath = $global:browserFixtureExe; CreationDate = $global:browserFixtureStart.AddSeconds(-1)
-        }
-    } elseif ($global:exitedBrowsers.Contains(4242) -and -not $global:exitedBrowsers.Contains(4246)) {
-        [pscustomobject]@{ ProcessId = 4246; ExecutablePath = $global:browserFixtureExe; CreationDate = $global:browserFixtureStart }
-    }
-}
-function Get-Process {
-    [CmdletBinding()]
-    param([int]$Id)
-    if ($Id -eq 4243) { throw 'unowned browser was selected' }
-    $browser = [pscustomobject]@{
-        Id = $Id; HasExited = $false; StopRequested = $false
-        StartTime = if ($Id -ne 4242 -or $global:browserOutcome -ne 'no-start-time') { $global:browserFixtureStart }
-        SafeHandle = if (($Id -ne 4242 -or $global:browserOutcome -ne 'no-handle') -and
-            ($Id -ne 4245 -or $global:browserOutcome -ne 'unreadable-external')) {
-            [pscustomobject]@{ IsClosed = $false; IsInvalid = $false }
-        }
-        Path = if ($Id -eq 4245 -and $global:browserOutcome -ne 'unreadable-external') { $global:outsideBrowserExe }
-    }
-    $browser | Add-Member ScriptMethod Kill {
-        if ($this.Id -notin @(4242, 4246) -or $null -eq $this.SafeHandle -or $null -eq $this.StartTime) {
-            throw 'termination attempted without a pinned owned browser'
-        }
-        $this.StopRequested = $true
-    }
-    $browser | Add-Member ScriptMethod WaitForExit {
-        param([int]$Milliseconds)
-        if ($Milliseconds -le 0 -or $Milliseconds -gt 5000) { throw 'invalid browser exit deadline' }
-        if ($this.Id -eq 4245) { throw 'waited for a browser without ownership evidence' }
-        if (-not $this.StopRequested) { return $false }
-        $this.HasExited = $true
-        $null = $global:exitedBrowsers.Add($this.Id)
-        return $true
-    }
-    $browser | Add-Member ScriptMethod Dispose {}
-    return $browser
-}
-function Stop-Process {
-    [CmdletBinding()]
-    param([int]$Id, [switch]$Force)
-}
+function Copy-Item { throw 'reuse path must not copy the unpacked product' }
+function Remove-Item { throw 'reuse path must not remove the unpacked product' }
+function Get-CimInstance { throw 'process census would include a separate app using the same Evergreen image' }
+function Get-Process { throw 'the script must not open any browser processes' }
+function Stop-Process { throw 'the script must not terminate any browser processes' }
 function Start-Process {
     param(
         [string]$FilePath,
@@ -933,57 +856,52 @@ function Start-Process {
         [string]$WindowStyle,
         [switch]$PassThru
     )
-    $exeDir = Split-Path -Parent $FilePath
-    $script:productRoot = if (Test-Path -LiteralPath (Join-Path $Product 'app/metadata/product-layout.json')) { Split-Path -Parent $exeDir } else { $exeDir }
-    $script:userData = [IO.Path]::GetFullPath((Join-Path (Join-Path $script:productRoot 'state') 'webview2'))
-    $script:browserExe = 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application\__LOCKED_VERSION__\msedgewebview2.exe'
-    New-Item -ItemType Directory -Path $script:userData -Force | Out-Null
+    $userData = $env:WEBVIEW2_USER_DATA_FOLDER
+    New-Item -ItemType Directory -Path $userData -Force | Out-Null
     @{
         file = $FilePath
         arguments = @($ArgumentList)
         working_directory = $WorkingDirectory
-        user_data = $script:userData
+        user_data = $userData
         instance_scope = $env:VIBEOCR_SELF_TEST_INSTANCE
         health = $env:VIBEOCR_WEB_READY_FILE
     } | ConvertTo-Json | Set-Content -LiteralPath $Launch
-    $script:launchedRoot = Split-Path -Parent $FilePath
+    $browser = @{
+        browser_process_id = 4242
+        browser_version = '__LOCKED_VERSION__'
+        user_data_folder = $userData
+        browser_executable_path = 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application\__LOCKED_VERSION__\msedgewebview2.exe'
+    }
+    switch ($BrowserExit) {
+        'confirmed' { $browser.browser_process_exited = $true }
+        'false' { $browser.browser_process_exited = $false }
+        'string' { $browser.browser_process_exited = 'true' }
+    }
     @{
         schema_version = 1; state = 'bridge-ready'; resources = 'verified';
-        layout_sizes_verified = 2; owner_restore = 'verified'
-        webview2 = @{
-            browser_process_id = 4242
-            browser_version = '__LOCKED_VERSION__'
-            user_data_folder = $script:userData
-            browser_executable_path = $script:browserExe
-        }
+        layout_sizes_verified = 2; owner_restore = 'verified'; webview2 = $browser
     } | ConvertTo-Json -Compress |
         Set-Content -LiteralPath $env:VIBEOCR_WEB_READY_FILE
-    $process = [pscustomobject]@{ ExitCode = 0 }
-    $process | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value {
-        param([int]$Milliseconds)
-        return $true
-    }
+    $process = [pscustomobject]@{ ExitCode = 0; HasExited = $true }
+    $process | Add-Member ScriptMethod WaitForExit { param([int]$Milliseconds) $true }
+    $process | Add-Member ScriptMethod Kill { throw 'successful App must not be terminated' }
     return $process
 }
 $env:VIBEOCR_SELF_TEST_INSTANCE = 'outer-test-scope'
-& $Smoke -ProductRoot $Product -ReuseUnpackedProduct
-if (-not $global:exitedBrowsers.SetEquals([int[]]@(4242, 4246)) -or $global:browserCensuses -lt 3) {
-    throw 'unpack owner resumed before all owned browsers, including a late helper, exited'
+$env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $TempBase 'unrelated-profile'
+& $Smoke -ProductRoot $Product -ReuseUnpackedProduct -DiagnosticsRoot $Diagnostics
+if ($env:VIBEOCR_SELF_TEST_INSTANCE -ne 'outer-test-scope' -or
+    $env:WEBVIEW2_USER_DATA_FOLDER -ne (Join-Path $TempBase 'unrelated-profile')) {
+    throw 'smoke did not restore the caller environment'
 }
-if ($env:VIBEOCR_SELF_TEST_INSTANCE -ne 'outer-test-scope') {
-    throw 'smoke did not restore the caller instance scope'
-}
-$global:webViewCleanupAttempts | Set-Content -LiteralPath $Cleanup
 """
 
 
 def _run_reuse_smoke(
-    tmp_path: Path, product: Path, temp_base: Path, *, browser_outcome: str = "success"
+    tmp_path: Path, product: Path, temp_base: Path, *, browser_exit: str = "confirmed"
 ) -> subprocess.CompletedProcess[str]:
     root = Path(__file__).parents[2]
     launch = tmp_path / "launch.json"
-    cleanup = tmp_path / "cleanup.txt"
-    removals = tmp_path / "removals.log"
     wrapper = tmp_path / "run-reuse-smoke.ps1"
     wrapper.write_text(
         _REUSE_SMOKE_WRAPPER.replace("__LOCKED_VERSION__", _EVERGREEN_WEBVIEW2_VERSION),
@@ -999,9 +917,8 @@ def _run_reuse_smoke(
             str(product),
             str(temp_base),
             str(launch),
-            str(cleanup),
-            str(removals),
-            browser_outcome,
+            browser_exit,
+            str(tmp_path / "diagnostics"),
         ],
         capture_output=True,
         text=True,
@@ -1011,35 +928,26 @@ def _run_reuse_smoke(
     )
 
 
-@pytest.mark.parametrize(
-    ("browser_outcome", "reason"),
-    [
-        ("no-handle", "unable to pin a valid process handle"),
-        ("no-start-time", "process creation time is unavailable"),
-    ],
-)
-def test_web_ready_smoke_refuses_to_kill_an_unverified_browser(
-    tmp_path: Path, browser_outcome: str, reason: str
+@pytest.mark.parametrize("browser_exit", ["missing", "false", "string"])
+def test_web_ready_smoke_requires_owned_browser_exit_confirmation(
+    tmp_path: Path, browser_exit: str
 ) -> None:
     temp_base = tmp_path / "temp"
     current = temp_base / "vibeocr-release-smoke-0a1b2c3d" / "current"
     current.mkdir(parents=True)
     _write_installed_product_fixture(current)
 
-    result = _run_reuse_smoke(
-        tmp_path, current, temp_base, browser_outcome=browser_outcome
-    )
+    result = _run_reuse_smoke(tmp_path, current, temp_base, browser_exit=browser_exit)
 
     assert result.returncode != 0
-    assert "Cannot establish identity or confirm exit" in result.stderr
-    assert reason in result.stderr
-    assert "termination attempted without a pinned owned browser" not in result.stderr
+    assert "does not confirm the owned WebView2 browser exited" in result.stderr
+    launch = json.loads((tmp_path / "launch.json").read_text(encoding="utf-8-sig"))
+    assert not Path(launch["health"]).exists()
     assert (current / "app/VibeOCR.WinUI.exe").is_file()
 
 
-@pytest.mark.parametrize("browser_outcome", ["success", "unreadable-external"])
-def test_web_ready_smoke_reuses_the_release_smoke_unpack_tree_in_place(
-    tmp_path: Path, browser_outcome: str
+def test_web_ready_smoke_reuses_unpack_without_touching_other_evergreen_apps(
+    tmp_path: Path,
 ) -> None:
     temp_base = tmp_path / "temp[test]"
     holder = temp_base / "vibeocr-release-smoke-0a1b2c3d"
@@ -1047,15 +955,12 @@ def test_web_ready_smoke_reuses_the_release_smoke_unpack_tree_in_place(
     current.mkdir(parents=True)
     _write_installed_product_fixture(current)
 
-    result = _run_reuse_smoke(
-        tmp_path, current, temp_base, browser_outcome=browser_outcome
-    )
+    result = _run_reuse_smoke(tmp_path, current, temp_base)
 
     assert result.returncode == 0, result.stderr
     launch = json.loads((tmp_path / "launch.json").read_text(encoding="utf-8-sig"))
-    # 运行根仍是原 current 解包树:executable/install-root 不变,未复制。
     assert Path(launch["file"]) == current / "app/VibeOCR.WinUI.exe"
-    assert Path(str(launch["working_directory"])) == current / "app"
+    assert Path(launch["working_directory"]) == current / "app"
     assert launch["arguments"] == [
         "--shell-only",
         "--profile",
@@ -1064,18 +969,10 @@ def test_web_ready_smoke_reuses_the_release_smoke_unpack_tree_in_place(
         str(current),
     ]
     user_data = Path(launch["user_data"])
-    # Evergreen userData 是复用解包树内的 state/webview2，
-    # 本 smoke 不删除它（真实清理由 release_smoke 的临时目录负责）。
-    assert user_data.name == "webview2"
-    assert user_data.parent.name == "state"
-    assert user_data.parents[1] == current
-    assert user_data != Path(launch["working_directory"])
-    # 健康信号清理仍由 PowerShell 完成,且从不触碰原解包树。
-    assert not Path(launch["health"]).exists()
+    assert user_data == current / "state/webview2"
     assert user_data.is_dir()
-    assert (tmp_path / "cleanup.txt").read_text(encoding="utf-8-sig").strip() == "0"
-    # 信号文件改 .NET 直删后 reuse 模式不再走 Remove-Item；记录文件不应出现。
-    assert not (tmp_path / "removals.log").exists()
+    assert not (temp_base / "unrelated-profile").exists()
+    assert not Path(launch["health"]).exists()
     assert {path.name for path in current.iterdir()} == {
         "VibeOCR.exe",
         "Velopack.dll",
@@ -1609,7 +1506,9 @@ def test_web_smoke_preserves_failure_stage_before_cleanup(
         r"""param($Smoke, $Product, $Diagnostics, $Outcome)
 $ErrorActionPreference = 'Stop'
 $global:outcome = $Outcome
-function Get-CimInstance { param($Filter) @() }
+function Get-CimInstance { throw 'failure handling must not enumerate browsers' }
+function Get-Process { throw 'failure handling must not open browser processes' }
+function Stop-Process { throw 'failure handling must not terminate browser processes' }
 function Start-Process {
     param($FilePath, $ArgumentList, $WorkingDirectory, $WindowStyle, [switch]$PassThru)
     $state = if ($global:outcome -eq 'pending') { 'starting' } elseif ($global:outcome -eq 'ready_without_exit') { 'bridge-ready' } else { 'failed' }
@@ -1633,7 +1532,12 @@ function Start-Process {
         $this.HasExited=$true
         return $true
     }
-    $process | Add-Member ScriptMethod Kill { param($EntireTree) $this.HasExited=$true; $this.ExitCode=-1 }
+    $process | Add-Member ScriptMethod Kill {
+        param($EntireTree)
+        if ($null -ne $EntireTree) { throw 'timeout must only terminate the launched App' }
+        $this.HasExited=$true
+        $this.ExitCode=-1
+    }
     return $process
 }
 & $Smoke -ProductRoot $Product -TimeoutSeconds 1 -DiagnosticsRoot $Diagnostics

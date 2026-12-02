@@ -38,7 +38,7 @@ public sealed class BatchViewModelSupervisorTests
         var fake = new FakeBatchInferenceClient();
         var viewModel = new BatchViewModel(fake, files);
 
-        viewModel.AddFiles([CreateTempPng("a"), CreateTempPng("b"), CreateTempPng("c")]);
+        viewModel.AddFiles((string[])[CreateTempPng("a"), CreateTempPng("b"), CreateTempPng("c")]);
         await viewModel.StartAsync(TestContext.Current.CancellationToken);
 
         // Exactly one submit carrying all three inputs.
@@ -72,10 +72,10 @@ public sealed class BatchViewModelSupervisorTests
             var viewModel = new BatchViewModel(fake, files);
             var mode = new RecognitionModeOption("paddle_text", "text", "OCR",
                 OcrEngine.PaddleOcr, "base_runtime", "ready", null, "paddleocr-ort-cpu",
-                ["model_preset", "device"], "model_residency", true, true, true, true);
+                (string[])["model_preset", "device"], "model_residency", true, true, true, true);
             viewModel.SetRecognitionMode(mode,
                 options: new PaddleModeOptions { ModelPreset = "medium", Device = "cpu" });
-            viewModel.AddFiles([CreateTempInput(root, "a", ".png"), CreateTempInput(root, "b", ".png")]);
+            viewModel.AddFiles((string[])[CreateTempInput(root, "a", ".png"), CreateTempInput(root, "b", ".png")]);
             Task running = viewModel.StartAsync(TestContext.Current.CancellationToken);
             await files.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
             Assert.Equal(0, fake.SubmitCalls);
@@ -89,7 +89,7 @@ public sealed class BatchViewModelSupervisorTests
             Assert.Equal("medium", first.Pipeline.Options["model_preset"].GetString());
             Assert.Equal("cpu", first.Pipeline.Options["device"].GetString());
             Assert.Equal(2, viewModel.CompletedCount);
-            viewModel.AddFiles([CreateTempInput(root, "c", ".png")]);
+            viewModel.AddFiles((string[])[CreateTempInput(root, "c", ".png")]);
             await viewModel.StartAsync(TestContext.Current.CancellationToken);
             Assert.Equal(2, fake.SubmitCalls);
             Assert.Single(fake.Jobs[1].Request.Items);
@@ -116,7 +116,7 @@ public sealed class BatchViewModelSupervisorTests
         var original = new MineruConfig(MineruTier.Basic, MineruOcrMode.Txt, "1-2", "en");
         var updated = new MineruConfig(MineruTier.Advanced, MineruOcrMode.Ocr, "3", "ch");
         model.SetRecognitionMode(mode, original);
-        model.AddFiles(["first.pdf", "second.pdf", "override.pdf"]);
+        model.AddFiles((string[])["first.pdf", "second.pdf", "override.pdf"]);
         model.SetPageRange(model.Items[2].Id, "2");
         model.PropertyChanged += (_, change) =>
         {
@@ -135,7 +135,7 @@ public sealed class BatchViewModelSupervisorTests
         Assert.Equal(original, client.Jobs[0].Request.Pipeline.Mineru);
         Assert.Equal(new[] { "first.pdf", "second.pdf" }, client.Jobs[0].Request.Items.Select(item => item.DisplayName));
         Assert.Equal(original with { PageRange = "2" }, client.Jobs[1].Request.Pipeline.Mineru);
-        model.AddFiles(["next.pdf"]);
+        model.AddFiles((string[])["next.pdf"]);
         await model.StartAsync(ct);
         Assert.Equal(updated, client.Jobs[2].Request.Pipeline.Mineru);
         Assert.Equal(4, model.CompletedCount);
@@ -172,7 +172,7 @@ public sealed class BatchViewModelSupervisorTests
         };
         var client = new FakeBatchInferenceClient();
         var model = new BatchViewModel(client, files);
-        model.AddFiles(["before.png"]);
+        model.AddFiles((string[])["before.png"]);
         BatchItemViewModel oldItem = Assert.Single(model.Items);
         Task oldRun = model.StartAsync(ct);
         await files.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
@@ -185,7 +185,7 @@ public sealed class BatchViewModelSupervisorTests
             Assert.Empty(model.Items);
             if (result != "permission")
             {
-                model.AddFiles(["after.png"]);
+                model.AddFiles((string[])["after.png"]);
                 newRun = model.StartAsync(ct);
             }
         }
@@ -273,7 +273,7 @@ public sealed class BatchViewModelSupervisorTests
                     if (failure == "malformed-sibling")
                         progress = progress with
                         {
-                            Outcomes = [.. progress.Outcomes,
+                            Outcomes = (ItemOutcome[])[.. progress.Outcomes,
                                 new ItemOutcome { ItemId = "unknown-item", Attempt = 1, State = ItemState.Failed }],
                         };
                     return JsonReply(progress);
@@ -297,7 +297,7 @@ public sealed class BatchViewModelSupervisorTests
             },
         };
         var model = new BatchViewModel(client, files);
-        model.AddFiles(["first.png", "remove.png", "retry.png"]);
+        model.AddFiles((string[])["first.png", "remove.png", "retry.png"]);
 
         await model.StartAsync(ct);
 
@@ -342,7 +342,7 @@ public sealed class BatchViewModelSupervisorTests
         var model = new BatchViewModel(client, files);
         model.SetRecognitionMode(DocumentMode("mineru_document", "MinerU", "remote_service"),
             new MineruConfig(MineruTier.Basic));
-        model.AddFiles(["document.pdf"]);
+        model.AddFiles((string[])["document.pdf"]);
         CancellationToken ct = TestContext.Current.CancellationToken;
         await model.StartAsync(ct);
         BatchItemViewModel item = Assert.Single(model.Items);
@@ -397,7 +397,7 @@ public sealed class BatchViewModelSupervisorTests
             }));
         var files = new FakeBatchFileSource { PendingRead = Task.FromResult<(byte[], string)>(([1], "image/png")) };
         var model = new BatchViewModel(client, files);
-        model.AddFiles(["cancel.png"]);
+        model.AddFiles((string[])["cancel.png"]);
         Task running = model.StartAsync(ct);
         await body.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
 
@@ -421,7 +421,7 @@ public sealed class BatchViewModelSupervisorTests
         var fake = new FakeBatchInferenceClient(perItemFailures: new HashSet<int> { 1 });
         var viewModel = new BatchViewModel(fake, files);
 
-        viewModel.AddFiles([CreateTempPng("a"), CreateTempPng("b"), CreateTempPng("c")]);
+        viewModel.AddFiles((string[])[CreateTempPng("a"), CreateTempPng("b"), CreateTempPng("c")]);
         await viewModel.StartAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(2, viewModel.CompletedCount);
@@ -442,7 +442,7 @@ public sealed class BatchViewModelSupervisorTests
             "mineru_document",
             "MinerU",
             "process_keep_alive"), new MineruConfig(MineruTier.Basic));
-        viewModel.AddFiles([CreateTempPng("m")]);
+        viewModel.AddFiles((string[])[CreateTempPng("m")]);
 
         await viewModel.StartAsync(TestContext.Current.CancellationToken);
 
@@ -469,13 +469,13 @@ public sealed class BatchViewModelSupervisorTests
             "ready",
             null,
             "paddleocr-ort-cpu",
-            ["use_doc_unwarping"],
+            (string[])["use_doc_unwarping"],
             "model_residency",
             true,
             true,
             true,
             true), options: new PaddleModeOptions { UseTableRecognition = true });
-        viewModel.AddFiles([CreateTempPng("bad")]);
+        viewModel.AddFiles((string[])[CreateTempPng("bad")]);
 
         await viewModel.StartAsync(TestContext.Current.CancellationToken);
 
@@ -495,7 +495,7 @@ public sealed class BatchViewModelSupervisorTests
         var fake = new FakeBatchInferenceClient(terminalState: JobState.Cancelled);
         var viewModel = new BatchViewModel(fake, files);
 
-        viewModel.AddFiles([CreateTempPng("a"), CreateTempPng("b")]);
+        viewModel.AddFiles((string[])[CreateTempPng("a"), CreateTempPng("b")]);
         await viewModel.StartAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(BatchItemState.Cancelled, viewModel.Items[0].State);
@@ -537,7 +537,7 @@ public sealed class BatchViewModelSupervisorTests
             },
         };
         var viewModel = new BatchViewModel(fake, files);
-        viewModel.AddFiles([CreateTempPng("a"), CreateTempPng("b")]);
+        viewModel.AddFiles((string[])[CreateTempPng("a"), CreateTempPng("b")]);
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Task run = viewModel.StartAsync(cancellation.Token);
         try
@@ -578,7 +578,7 @@ public sealed class BatchViewModelSupervisorTests
             var files = new FakeBatchFileSource();
             var fake = new FakeBatchInferenceClient();
             var viewModel = new BatchViewModel(fake, files);
-            viewModel.AddFiles([
+            viewModel.AddFiles((string[])[
                 CreateTempInput(root, "sheet", ".xlsx"),
                 CreateTempInput(root, "scan", ".png"),
                 CreateTempInput(root, "paper", ".pdf")]);
@@ -617,7 +617,7 @@ public sealed class BatchViewModelSupervisorTests
             var files = new FakeBatchFileSource();
             var fake = new FakeBatchInferenceClient();
             var viewModel = new BatchViewModel(fake, files);
-            viewModel.AddFiles([CreateTempInput(root, "notes", ".txt"), CreateTempInput(root, "scan", ".png")]);
+            viewModel.AddFiles((string[])[CreateTempInput(root, "notes", ".txt"), CreateTempInput(root, "scan", ".png")]);
 
             await viewModel.StartAsync(TestContext.Current.CancellationToken);
 
@@ -647,7 +647,7 @@ public sealed class BatchViewModelSupervisorTests
                 "mineru_document",
                 "MinerU",
                 "process_keep_alive"), new MineruConfig(MineruTier.Basic));
-            viewModel.AddFiles([CreateTempInput(root, "report", ".pdf")]);
+            viewModel.AddFiles((string[])[CreateTempInput(root, "report", ".pdf")]);
 
             await viewModel.StartAsync(TestContext.Current.CancellationToken);
 
@@ -677,7 +677,7 @@ public sealed class BatchViewModelSupervisorTests
                 new MineruConfig(MineruTier.Basic),
                 taskModeId: null,
                 mineruFlashTierAvailable: true);
-            viewModel.AddFiles([CreateTempInput(root, "ledger", ".xlsx"), CreateTempInput(root, "report", ".pdf")]);
+            viewModel.AddFiles((string[])[CreateTempInput(root, "ledger", ".xlsx"), CreateTempInput(root, "report", ".pdf")]);
 
             await viewModel.StartAsync(TestContext.Current.CancellationToken);
 
@@ -723,7 +723,7 @@ public sealed class BatchViewModelSupervisorTests
             var model = new BatchViewModel(fake, new FakeBatchFileSource());
             model.SetRecognitionMode(DocumentMode("mineru_document", "MinerU", "process_keep_alive"),
                 new MineruConfig(MineruTier.Basic), mineruFlashTierAvailable: true);
-            model.AddFiles([
+            model.AddFiles((string[])[
                 CreateTempInput(root, "done", ".xlsx"),
                 CreateTempInput(root, "cancelled", ".xlsx"),
                 CreateTempInput(root, "failed", ".xlsx"),
@@ -775,7 +775,7 @@ public sealed class BatchViewModelSupervisorTests
                 new MineruConfig(MineruTier.Basic),
                 taskModeId: null,
                 mineruFlashTierAvailable: true);
-            viewModel.AddFiles([CreateTempInput(root, "ledger", ".xlsx"), CreateTempInput(root, "report", ".pdf")]);
+            viewModel.AddFiles((string[])[CreateTempInput(root, "ledger", ".xlsx"), CreateTempInput(root, "report", ".pdf")]);
 
             await viewModel.StartAsync(TestContext.Current.CancellationToken);
 
@@ -809,7 +809,7 @@ public sealed class BatchViewModelSupervisorTests
             var model = new BatchViewModel(fake, new FakeBatchFileSource());
             model.SetRecognitionMode(DocumentMode("mineru_document", "MinerU", "process_keep_alive"),
                 new MineruConfig(MineruTier.Basic), mineruFlashTierAvailable: true);
-            model.AddFiles([CreateTempInput(root, "ledger", ".xlsx"), CreateTempInput(root, "report", ".pdf")]);
+            model.AddFiles((string[])[CreateTempInput(root, "ledger", ".xlsx"), CreateTempInput(root, "report", ".pdf")]);
             Task run = model.StartAsync(ct);
             try
             {
@@ -848,7 +848,7 @@ public sealed class BatchViewModelSupervisorTests
                 new MineruConfig(MineruTier.Basic, MineruOcrMode.Auto, "1-3"),
                 taskModeId: null,
                 mineruFlashTierAvailable: true);
-            viewModel.AddFiles([CreateTempInput(root, "ledger", ".xlsx"), CreateTempInput(root, "report", ".pdf")]);
+            viewModel.AddFiles((string[])[CreateTempInput(root, "ledger", ".xlsx"), CreateTempInput(root, "report", ".pdf")]);
 
             await viewModel.StartAsync(TestContext.Current.CancellationToken);
 
@@ -880,7 +880,7 @@ public sealed class BatchViewModelSupervisorTests
             viewModel.SetRecognitionMode(
                 DocumentMode("mineru_document", "MinerU", "process_keep_alive"),
                 new MineruConfig(MineruTier.Basic));
-            viewModel.AddFiles([CreateTempInput(root, "ledger", ".xlsx"), CreateTempInput(root, "report", ".pdf")]);
+            viewModel.AddFiles((string[])[CreateTempInput(root, "ledger", ".xlsx"), CreateTempInput(root, "report", ".pdf")]);
 
             await viewModel.StartAsync(TestContext.Current.CancellationToken);
 
@@ -916,7 +916,7 @@ public sealed class BatchViewModelSupervisorTests
                 var fake = new FakeBatchInferenceClient(
                     perItemFailures: new HashSet<int> { 0 }, failureReason: reason);
                 var viewModel = new BatchViewModel(fake, files);
-                viewModel.AddFiles([CreateTempInput(root, "scan", ".png")]);
+                viewModel.AddFiles((string[])[CreateTempInput(root, "scan", ".png")]);
 
                 await viewModel.StartAsync(TestContext.Current.CancellationToken);
 
@@ -942,7 +942,7 @@ public sealed class BatchViewModelSupervisorTests
                 perItemFailures: new HashSet<int> { 0 },
                 failureReason: @"C:\models\secret.bin missing");
             var viewModel = new BatchViewModel(fake, files);
-            viewModel.AddFiles([CreateTempInput(root, "scan", ".png")]);
+            viewModel.AddFiles((string[])[CreateTempInput(root, "scan", ".png")]);
 
             await viewModel.StartAsync(TestContext.Current.CancellationToken);
 
@@ -991,7 +991,7 @@ public sealed class BatchViewModelSupervisorTests
         var client = new FakeBatchInferenceClient();
         var model = new BatchViewModel(client, new FakeBatchFileSource());
         model.SetRecognitionMode(DocumentMode("test", pipeline, "model_residency"));
-        model.AddFiles([Path.Combine(Path.GetTempPath(), "document.pdf")]);
+        model.AddFiles((string[])[Path.Combine(Path.GetTempPath(), "document.pdf")]);
         await model.StartAsync(CancellationToken.None);
         Assert.Equal(BatchItemState.Completed, model.Items[0].State);
         Assert.Equal(new[] { 0, 1, 2 }, client.RenderedPages);
@@ -1013,7 +1013,7 @@ public sealed class BatchViewModelSupervisorTests
             var model = new BatchViewModel(client, new FakeBatchFileSource());
             model.SetRecognitionMode(DocumentMode("mineru_document", "MinerU", "remote_service"),
                 new MineruConfig(MineruTier.Basic, pageRange: "all"));
-            model.AddFiles([CreateTempInput(root, "first", ".pdf"), CreateTempInput(root, "second", ".pdf")]);
+            model.AddFiles((string[])[CreateTempInput(root, "first", ".pdf"), CreateTempInput(root, "second", ".pdf")]);
             model.SetPageRange(model.Items[0].Id, "1,3");
             model.SetPageRange(model.Items[1].Id, "2-r1");
             await model.StartAsync(CancellationToken.None);
@@ -1034,7 +1034,7 @@ public sealed class BatchViewModelSupervisorTests
             var model = new BatchViewModel(client, new FakeBatchFileSource());
             model.SetRecognitionMode(DocumentMode("mineru_document", "MinerU", "remote_service"),
                 new MineruConfig(MineruTier.Basic));
-            model.AddFiles([path]);
+            model.AddFiles((string[])[path]);
             model.SetPageRange(model.Items[0].Id, "1");
             await model.StartAsync(CancellationToken.None);
             Assert.Equal("all", client.LastRequest!.Pipeline.Mineru!.PageRange);
@@ -1048,7 +1048,7 @@ public sealed class BatchViewModelSupervisorTests
     {
         var client = new FakeBatchInferenceClient();
         var model = new BatchViewModel(client, new FakeBatchFileSource());
-        model.AddFiles([Path.Combine(Path.GetTempPath(), "first.pdf"), Path.Combine(Path.GetTempPath(), "second.pdf")]);
+        model.AddFiles((string[])[Path.Combine(Path.GetTempPath(), "first.pdf"), Path.Combine(Path.GetTempPath(), "second.pdf")]);
         model.SetPageRange(model.Items[0].Id, "2-r1");
         model.SetPageRange(model.Items[1].Id, "4");
         await model.StartAsync(CancellationToken.None);
@@ -1066,7 +1066,7 @@ public sealed class BatchViewModelSupervisorTests
     {
         var client = new FakeBatchInferenceClient { CancelRendering = true };
         var model = new BatchViewModel(client, new FakeBatchFileSource());
-        model.AddFiles([Path.Combine(Path.GetTempPath(), "cancel.pdf")]);
+        model.AddFiles((string[])[Path.Combine(Path.GetTempPath(), "cancel.pdf")]);
         await model.StartAsync(CancellationToken.None);
         Assert.Equal(BatchItemState.Cancelled, model.Items[0].State);
         Assert.Equal(1, client.ClosedSessions);
@@ -1081,7 +1081,7 @@ public sealed class BatchViewModelSupervisorTests
     public void InvalidPageRangeDoesNotReplaceFilePreference(string range)
     {
         var model = new BatchViewModel(new FakeBatchInferenceClient(), new FakeBatchFileSource());
-        model.AddFiles([Path.Combine(Path.GetTempPath(), "first.pdf")]);
+        model.AddFiles((string[])[Path.Combine(Path.GetTempPath(), "first.pdf")]);
         Assert.Throws<ArgumentException>(() => model.SetPageRange(model.Items[0].Id, range));
         Assert.Null(model.Items[0].PageRange);
     }
@@ -1106,7 +1106,7 @@ public sealed class BatchViewModelSupervisorTests
             });
             var fake = new FakeBatchInferenceClient();
             var viewModel = new BatchViewModel(fake, files);
-            viewModel.AddFiles([oversized, locked, good]);
+            viewModel.AddFiles((string[])[oversized, locked, good]);
 
             await viewModel.StartAsync(TestContext.Current.CancellationToken);
 

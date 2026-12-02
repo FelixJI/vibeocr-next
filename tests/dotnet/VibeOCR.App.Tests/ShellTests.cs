@@ -12,10 +12,10 @@ public sealed class ShellTests
     public void BuildConfigurationSelectsSafeDefaultAndExplicitProfileWins()
     {
         AppLaunchOptions defaults = AppLaunchOptions.Parse([]);
-        AppLaunchOptions production = AppLaunchOptions.Parse(["--profile", "production"]);
-        AppLaunchOptions development = AppLaunchOptions.Parse(["--profile", "winui-dev"]);
+        AppLaunchOptions production = AppLaunchOptions.Parse((string[])["--profile", "production"]);
+        AppLaunchOptions development = AppLaunchOptions.Parse((string[])["--profile", "winui-dev"]);
         AppLaunchOptions installed = AppLaunchOptions.Parse(
-            ["--install-root", @"C:\VibeOCR", "--product-root", @"C:\VibeOCR\current"]);
+            (string[])["--install-root", @"C:\VibeOCR", "--product-root", @"C:\VibeOCR\current"]);
 
         Assert.Equal(AppBuildDefaults.Profile, defaults.Profile);
         Assert.Equal("production", production.Profile);
@@ -29,24 +29,24 @@ public sealed class ShellTests
     [InlineData("other")]
     [InlineData("")]
     public void UnsupportedProfilesAreRejected(string profile) =>
-        Assert.Throws<ArgumentException>(() => AppLaunchOptions.Parse(["--profile", profile]));
+        Assert.Throws<ArgumentException>(() => AppLaunchOptions.Parse((string[])["--profile", profile]));
 
     [Fact]
     public void MissingProfileValueIsRejected() =>
-        Assert.Throws<ArgumentException>(() => AppLaunchOptions.Parse(["--profile"]));
+        Assert.Throws<ArgumentException>(() => AppLaunchOptions.Parse((string[])["--profile"]));
 
     [Fact]
     public void MissingInstallRootValueIsRejected() =>
-        Assert.Throws<ArgumentException>(() => AppLaunchOptions.Parse(["--install-root"]));
+        Assert.Throws<ArgumentException>(() => AppLaunchOptions.Parse((string[])["--install-root"]));
 
     [Fact]
     public void MissingProductRootValueIsRejected() =>
-        Assert.Throws<ArgumentException>(() => AppLaunchOptions.Parse(["--product-root"]));
+        Assert.Throws<ArgumentException>(() => AppLaunchOptions.Parse((string[])["--product-root"]));
 
     [Fact]
     public void GotoDestinationIsParsedWhenValid()
     {
-        AppLaunchOptions result = AppLaunchOptions.Parse(["--goto", "pdf"]);
+        AppLaunchOptions result = AppLaunchOptions.Parse((string[])["--goto", "pdf"]);
         Assert.Equal("pdf", result.Goto);
     }
 
@@ -61,17 +61,17 @@ public sealed class ShellTests
     [InlineData("unknown")]
     [InlineData("")]
     public void UnsupportedGotoDestinationsAreRejected(string destination) =>
-        Assert.Throws<ArgumentException>(() => AppLaunchOptions.Parse(["--goto", destination]));
+        Assert.Throws<ArgumentException>(() => AppLaunchOptions.Parse((string[])["--goto", destination]));
 
     [Fact]
     public void MissingGotoValueIsRejected() =>
-        Assert.Throws<ArgumentException>(() => AppLaunchOptions.Parse(["--goto"]));
+        Assert.Throws<ArgumentException>(() => AppLaunchOptions.Parse((string[])["--goto"]));
 
     [Fact]
     public void DiagnosticsShowMissingRuntimeAndSupervisorNotReady()
     {
         var report = new PrerequisiteReport(
-        [
+        (PrerequisiteStatus[])[
             new(PrerequisiteKind.DotNetRuntime, true, "10.0.1", "10.0.0", "https://example.test/dotnet"),
             new(PrerequisiteKind.WebView2Runtime, false, null, "Evergreen", "https://example.test/webview"),
         ]);
@@ -112,7 +112,7 @@ public sealed class ShellTests
             "https://example.test/windows-app-runtime");
         var viewModel = new DiagnosticsViewModel(
             "winui-dev",
-            new PrerequisiteReport([missing]),
+            new PrerequisiteReport((PrerequisiteStatus[])[missing]),
             (item, _) =>
             {
                 repaired = item;
@@ -163,7 +163,7 @@ public sealed class ShellTests
 
     private static PrerequisiteReport ReadyReport() =>
         new(
-        [
+        (PrerequisiteStatus[])[
             new(PrerequisiteKind.DotNetRuntime, true, "10.0.1", "10.0.0", "https://example.test/dotnet"),
             new(PrerequisiteKind.WindowsAppRuntime, true, "2.2.0", "2.2.0", "https://example.test/windows-app-runtime"),
             new(PrerequisiteKind.WebView2Runtime, true, "140.0", "Evergreen", "https://example.test/webview"),

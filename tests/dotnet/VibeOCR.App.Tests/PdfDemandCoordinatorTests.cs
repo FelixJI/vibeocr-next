@@ -39,7 +39,7 @@ public sealed class PdfDemandCoordinatorTests
       Assert.Equal(0, opened.SelectedPage);
       Assert.Equal(0, opened.DetectedCount);
       Assert.Equal(("doc-1", "preview", 0), await client.Images.Reader.ReadAsync(Ct).AsTask().WaitAsync(Timeout, Ct));
-      await fixture.CommandAsync(new SetPdfDemandCommand(0, [0, 1], 160, null));
+      await fixture.CommandAsync(new SetPdfDemandCommand(0, (int[])[0, 1], 160, null));
       Assert.Equal(("doc-1", "thumbnail", 0), await client.Images.Reader.ReadAsync(Ct).AsTask().WaitAsync(Timeout, Ct));
       Assert.Equal("doc-1", await client.Autos.Reader.ReadAsync(Ct).AsTask().WaitAsync(Timeout, Ct));
 
@@ -673,7 +673,7 @@ public sealed class PdfDemandCoordinatorTests
     {
       await fixture.OpenAsync("lost.pdf");
       await client.Images.Reader.ReadAsync(Ct).AsTask().WaitAsync(Timeout, Ct);
-      await fixture.CommandAsync(new SetPdfDemandCommand(0, [0], 160, 1600));
+      await fixture.CommandAsync(new SetPdfDemandCommand(0, (int[])[0], 160, 1600));
       await client.Images.Reader.ReadAsync(Ct).AsTask().WaitAsync(Timeout, Ct);
       await client.Autos.Reader.ReadAsync(Ct).AsTask().WaitAsync(Timeout, Ct);
       // The fake transport returned without a body. Its remote work should be treated
@@ -714,7 +714,7 @@ public sealed class PdfDemandCoordinatorTests
       try
       {
         await fixture.OpenAsync("lost-http.pdf");
-        await fixture.CommandAsync(new SetPdfDemandCommand(0, [0], 160, 1600));
+        await fixture.CommandAsync(new SetPdfDemandCommand(0, (int[])[0], 160, 1600));
         var issued = new HashSet<string>();
         for (int i = 0; i < 3; i++) issued.Add((await http.Reads.Reader.ReadAsync(Ct).AsTask().WaitAsync(Timeout, Ct)).Operation);
         Assert.Equal(new[] { "load", "render_preview", "render_thumbnail" }, issued.Order());
@@ -881,7 +881,7 @@ public sealed class PdfDemandCoordinatorTests
       using var cleared = new StateObserver(fixture.Handler, state => state.SessionId == "doc-1" &&
         state.SelectedPage == 55 && state.PagePreview is not null &&
         client.PreviewRequests.Any(request => request.Page == 55 && request.MaxEdge == 2400));
-      await fixture.CommandAsync(new SetPdfDemandCommand(55, [55], 160, 2400));
+      await fixture.CommandAsync(new SetPdfDemandCommand(55, (int[])[55], 160, 2400));
       PdfWorkbenchState highResolution = await cleared.Next.WaitAsync(Timeout, Ct);
       Assert.NotNull(highResolution.PagePreview);
       Assert.Contains(highResolution.Pages!, page => page.Index == 55 && page.Width == 842 && page.Height == 595);
@@ -998,7 +998,7 @@ public sealed class PdfDemandCoordinatorTests
     {
       await fixture.OpenAsync("settings.pdf");
       PdfViewModel model = fixture.Handler.PdfDocuments[0].Model;
-      await fixture.CommandAsync(new SetPdfDemandCommand(0, [0, 1], 160, null));
+      await fixture.CommandAsync(new SetPdfDemandCommand(0, (int[])[0, 1], 160, null));
       Assert.Equal(("doc-1", "preview", 0), await client.Images.Reader.ReadAsync(Ct).AsTask().WaitAsync(Timeout, Ct));
       Assert.Equal(("doc-1", "thumbnail", 0), await client.Images.Reader.ReadAsync(Ct).AsTask().WaitAsync(Timeout, Ct));
       Assert.Equal(2, fixture.Handler.Pdf.DemandDiagnostics.OrdinaryIssued.Current);

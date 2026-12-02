@@ -91,7 +91,7 @@ public sealed class PdfStructureSelectionProjectionTests
       await using var handler = Handler(() => new PdfViewModel(client, new Source()), root, broker, annotations);
       await handler.ExecuteAsync(new OpenDroppedPdfCommand(Path.Combine(root, "a.pdf")), CancellationToken.None);
       PdfDocumentEntry a = Assert.Single(handler.PdfDocuments);
-      await handler.ExecuteAsync(new SelectPdfPagesCommand([1]), CancellationToken.None);
+      await handler.ExecuteAsync(new SelectPdfPagesCommand((int[])[1]), CancellationToken.None);
       await handler.ExecuteAsync(new OpenDroppedPdfCommand(Path.Combine(root, "b.pdf")), CancellationToken.None);
       PdfDocumentEntry b = handler.PdfDocuments.Last();
       Assert.NotSame(a.Model, b.Model);
@@ -100,7 +100,7 @@ public sealed class PdfStructureSelectionProjectionTests
         expectedSelection: [2], expectedPageCount: 3);
       // 重映射仅作用于变更文档：兄弟文档选择集保持 identity 原选择。
       WorkbenchCommandOutcome back = await handler.ExecuteAsync(new PdfBoundCommand(a.Id, new ActivatePdfDocumentCommand()), CancellationToken.None);
-      Assert.Equal([1], State(back).SelectedPages);
+      Assert.Equal((int[])[1], State(back).SelectedPages);
     }
     finally { Directory.Delete(root, recursive: true); }
   }
@@ -118,7 +118,7 @@ public sealed class PdfStructureSelectionProjectionTests
       await using var handler = Handler(() => new PdfViewModel(client, new Source()), root, broker, annotations);
       await handler.ExecuteAsync(new OpenDroppedPdfCommand(Path.Combine(root, "a.pdf")), CancellationToken.None);
       PdfDocumentEntry a = Assert.Single(handler.PdfDocuments);
-      await handler.ExecuteAsync(new SelectPdfPagesCommand([1]), CancellationToken.None);
+      await handler.ExecuteAsync(new SelectPdfPagesCommand((int[])[1]), CancellationToken.None);
       await handler.ExecuteAsync(new OpenDroppedPdfCommand(Path.Combine(root, "b.pdf")), CancellationToken.None);
       PdfDocumentEntry b = handler.PdfDocuments.Last();
       // 活跃文档 B 的窗口缩略图已就绪；随后 A 的结构收尾发生在命令上下文之外
@@ -130,7 +130,7 @@ public sealed class PdfStructureSelectionProjectionTests
       Assert.NotNull(State(active).Pages![0].Thumbnail);
       // A 的选择集仍按 identity 重映射到新索引。
       PdfWorkbenchState back = State(await handler.ExecuteAsync(new PdfBoundCommand(a.Id, new ActivatePdfDocumentCommand()), CancellationToken.None));
-      Assert.Equal([2], back.SelectedPages);
+      Assert.Equal((int[])[2], back.SelectedPages);
     }
     finally { Directory.Delete(root, recursive: true); }
   }

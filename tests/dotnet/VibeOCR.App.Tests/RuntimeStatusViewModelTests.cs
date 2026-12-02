@@ -21,7 +21,7 @@ public sealed class RuntimeStatusViewModelTests
                 ProfileId = "win-x64-cpu",
                 Accelerator = Http.RuntimeAccelerator.Cpu,
                 Components =
-                [
+                (VibeOCR.Contracts.HttpV2.RuntimeComponentStatus[])[
                     new Http.RuntimeComponentStatus
                     {
                         ComponentId = "ocr_engine",

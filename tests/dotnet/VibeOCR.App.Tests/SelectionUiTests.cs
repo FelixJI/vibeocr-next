@@ -24,14 +24,14 @@ public sealed class SelectionUiTests
         var fake = new SelectionInferenceClient { Health = SelectionHealth() };
         fake.Settings = new SettingsSnapshot
         {
-            DownloadSourceIds = ["tuna-pypi"],
+            DownloadSourceIds = (string[])["tuna-pypi"],
         };
         var viewModel = new SettingsViewModel(fake);
 
         await viewModel.LoadSnapshotAsync(CancellationToken.None);
 
         Assert.Equal(
-            ["tuna-pypi"],
+            (string[])["tuna-pypi"],
             viewModel.Sources.Where(source => source.Selected).Select(source => source.Id));
     }
 
@@ -79,14 +79,14 @@ public sealed class SelectionUiTests
     public async Task SetSourceWritesValidatedSelectionToBackendSettings()
     {
         var fake = new SelectionInferenceClient { Health = SelectionHealth() };
-        fake.Settings = new SettingsSnapshot { DownloadSourceIds = ["tuna-pypi"] };
+        fake.Settings = new SettingsSnapshot { DownloadSourceIds = (string[])["tuna-pypi"] };
         var viewModel = new SettingsViewModel(fake);
         await viewModel.LoadSnapshotAsync(CancellationToken.None);
 
         await viewModel.SetSourceAsync("package_index", "pypi", CancellationToken.None);
 
-        Assert.Equal(["pypi"], fake.LastUpdate?.DownloadSourceIds);
-        Assert.Equal(["pypi"], viewModel.Sources.Where(s => s.Selected).Select(s => s.Id));
+        Assert.Equal((string[])["pypi"], fake.LastUpdate?.DownloadSourceIds);
+        Assert.Equal((string[])["pypi"], viewModel.Sources.Where(s => s.Selected).Select(s => s.Id));
         Assert.Equal("已保存下载源偏好", viewModel.Status);
 
         await viewModel.SetSourceAsync("package_index", null, CancellationToken.None);
@@ -108,9 +108,9 @@ public sealed class SelectionUiTests
             Health = health with
             {
                 Capabilities =
-                [.. health.Capabilities ?? [], RuntimeSelectionService.MineruRemoteApiCapability],
+                (string[])[.. health.Capabilities ?? [], RuntimeSelectionService.MineruRemoteApiCapability],
             },
-            Settings = new SettingsSnapshot { DownloadSourceIds = ["tuna-pypi"] },
+            Settings = new SettingsSnapshot { DownloadSourceIds = (string[])["tuna-pypi"] },
         };
         var viewModel = new SettingsViewModel(fake);
         await viewModel.LoadSnapshotAsync(TestContext.Current.CancellationToken);
@@ -130,7 +130,7 @@ public sealed class SelectionUiTests
         fake.ReleaseFirstUpdate.TrySetResult(true);
         await Task.WhenAll(first, second);
 
-        Assert.Equal(["pypi"], fake.Settings.DownloadSourceIds);
+        Assert.Equal((string[])["pypi"], fake.Settings.DownloadSourceIds);
         JsonElement connection = fake.Settings.Extra["mineru_connection"];
         Assert.Equal("remote", connection.GetProperty("mode").GetString());
         Assert.Equal("https://mineru.example.com", connection.GetProperty("api_url").GetString());
@@ -206,7 +206,7 @@ public sealed class SelectionUiTests
             "settings.ready",
             "cpu",
             false,
-            [new SettingsSourceOptionState("package_index", "tuna-pypi", "TUNA", true)]);
+            (SettingsSourceOptionState[])[new SettingsSourceOptionState("package_index", "tuna-pypi", "TUNA", true)]);
         string payload = WorkbenchBridgeCodec.SerializeState(
             sessionId,
             new WorkbenchStateEnvelope(7, "settings", WorkbenchStateChange.Replace, state));
@@ -226,28 +226,28 @@ public sealed class SelectionUiTests
             Health = SelectionHealth(),
             Settings = new SettingsSnapshot
             {
-                DownloadSourceIds = ["tuna-pypi", "huggingface", "legacy-source"],
+                DownloadSourceIds = (string[])["tuna-pypi", "huggingface", "legacy-source"],
             },
         };
         var viewModel = new SettingsViewModel(fake);
         await viewModel.LoadSnapshotAsync(CancellationToken.None);
 
         Assert.Equal(
-            ["package_index", "package_index", "model_registry", "model_registry"],
+            (string[])["package_index", "package_index", "model_registry", "model_registry"],
             viewModel.Sources.Select(source => source.Kind));
 
         await viewModel.SetSourceAsync("package_index", "pypi", CancellationToken.None);
         Assert.Equal(
-            ["huggingface", "legacy-source", "pypi"],
+            (string[])["huggingface", "legacy-source", "pypi"],
             fake.LastUpdate?.DownloadSourceIds);
 
         await viewModel.SetSourceAsync("model_registry", "modelscope", CancellationToken.None);
         Assert.Equal(2, fake.UpdateCalls);
         Assert.Equal(
-            ["legacy-source", "pypi", "modelscope"],
+            (string[])["legacy-source", "pypi", "modelscope"],
             fake.LastUpdate?.DownloadSourceIds);
         Assert.Equal(
-            ["pypi", "modelscope"],
+            (string[])["pypi", "modelscope"],
             viewModel.Sources.Where(source => source.Selected).Select(source => source.Id));
         Assert.Equal("已保存下载源偏好", viewModel.Status);
     }
@@ -260,13 +260,13 @@ public sealed class SelectionUiTests
         Ready = true,
         Draining = false,
         Capabilities =
-        [
+        (string[])[
             RuntimeSelectionService.EngineSelectionCapability,
             RuntimeSelectionService.DownloadSourceCapability,
             RuntimeSelectionService.ComponentSelectionCapability,
         ],
         CapabilityDescriptors =
-        [
+        (VibeOCR.Runtime.Contracts.Generated.Wire.CapabilityDescriptor[])[
             new Wire.CapabilityDescriptor
             {
                 Name = RuntimeSelectionService.EngineSelectionCapability,
@@ -278,7 +278,7 @@ public sealed class SelectionUiTests
                 OcrEngineCatalog = new Wire.OcrEngineCatalog
                 {
                     Engines =
-                    [
+                    (VibeOCR.Runtime.Contracts.Generated.Wire.OcrEngineDescriptor[])[
                         new Wire.OcrEngineDescriptor
                         {
                             Id = Wire.OcrEngineId.Windows,
@@ -309,7 +309,7 @@ public sealed class SelectionUiTests
                 DownloadSourceCatalog = new Wire.DownloadSourceCatalog
                 {
                     Sources =
-                    [
+                    (VibeOCR.Runtime.Contracts.Generated.Wire.DownloadSourceDescriptor[])[
                         new Wire.DownloadSourceDescriptor
                         {
                             Kind = "package_index",
@@ -354,7 +354,7 @@ public sealed class SelectionUiTests
                 ComponentVariantCatalog = new Wire.ComponentVariantCatalog
                 {
                     Variants =
-                    [
+                    (VibeOCR.Runtime.Contracts.Generated.Wire.ComponentVariantDescriptor[])[
                         new Wire.ComponentVariantDescriptor
                         {
                             FeatureId = "document_parsing",
@@ -511,7 +511,7 @@ private sealed class CompletedRecognitionClient : InferenceClientStub
         {
             JobId = "job-1",
             Items =
-            [
+            (JobItem[])[
                 new JobItem
                 {
                     ItemId = "it-0",
@@ -538,7 +538,7 @@ private sealed class CompletedRecognitionClient : InferenceClientStub
         },
         Events = [],
         Outcomes =
-        [
+        (ItemOutcome[])[
             new ItemOutcome
             {
                 ItemId = "it-0",

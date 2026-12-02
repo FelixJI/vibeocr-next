@@ -679,7 +679,7 @@ public sealed class MineruConnectionWorkbenchTests
         static () => 0,
         annotationStore);
       await using var application = new WorkbenchApplication(
-        ["recognition.engine"], WorkbenchRoute.Settings, handler);
+        (string[])["recognition.engine"], WorkbenchRoute.Settings, handler);
       WorkbenchBootstrap initial = await application.BootstrapAsync(
         TestContext.Current.CancellationToken);
       AssertMineruMode(Assert.IsAssignableFrom<WorkbenchState>(
@@ -938,10 +938,10 @@ public sealed class MineruConnectionWorkbenchTests
     Wire.Health health = MineruModeHealth(ready: true);
     return health with
     {
-      Capabilities = [.. health.Capabilities,
+      Capabilities = (string[])[.. health.Capabilities,
         RuntimeSelectionService.MineruConfigCapability],
       CapabilityDescriptors =
-      [
+      (VibeOCR.Runtime.Contracts.Generated.Wire.CapabilityDescriptor[])[
         .. health.CapabilityDescriptors!,
         new Wire.CapabilityDescriptor
         {
@@ -955,7 +955,7 @@ public sealed class MineruConnectionWorkbenchTests
           {
             DefaultTier = Wire.MineruTierId.Basic,
             Tiers =
-            [
+            (VibeOCR.Runtime.Contracts.Generated.Wire.MineruTierDescriptor[])[
               new Wire.MineruTierDescriptor
               {
                 Id = Wire.MineruTierId.Basic,
@@ -964,7 +964,7 @@ public sealed class MineruConnectionWorkbenchTests
                   ? "tier_unavailable" : null,
               },
             ],
-            Languages = ["ch"],
+            Languages = (string[])["ch"],
           },
         },
       ],
@@ -994,12 +994,12 @@ public sealed class MineruConnectionWorkbenchTests
     Ready = true,
     Draining = false,
     Capabilities =
-    [
+    (string[])[
       RuntimeSelectionService.MineruRemoteApiCapability,
       RuntimeSelectionService.RecognitionModesCapability,
     ],
     CapabilityDescriptors =
-    [
+    (VibeOCR.Runtime.Contracts.Generated.Wire.CapabilityDescriptor[])[
       new Wire.CapabilityDescriptor
       {
         Name = RuntimeSelectionService.RecognitionModesCapability,
@@ -1011,7 +1011,7 @@ public sealed class MineruConnectionWorkbenchTests
         RecognitionModeCatalog = new Wire.RecognitionModeCatalog
         {
           Modes =
-          [
+          (VibeOCR.Runtime.Contracts.Generated.Wire.RecognitionModeDescriptor[])[
             Mode(Wire.RecognitionModeId.WindowsText, ready),
             Mode(Wire.RecognitionModeId.PaddleText, ready),
             Mode(Wire.RecognitionModeId.PaddleStructure, ready),
@@ -1080,7 +1080,7 @@ public sealed class MineruConnectionWorkbenchTests
     Ready = true,
     Draining = false,
     Capabilities = remoteCapability
-      ? [RuntimeSelectionService.MineruRemoteApiCapability]
+      ? (string[])[RuntimeSelectionService.MineruRemoteApiCapability]
       : [],
   };
 
@@ -1136,7 +1136,7 @@ public sealed class MineruConnectionWorkbenchTests
       {
         JobId = "job-mineru-test",
         Items =
-        [
+        (JobItem[])[
           new JobItem
           {
             ItemId = "it-0",
@@ -1161,7 +1161,7 @@ public sealed class MineruConnectionWorkbenchTests
         },
         Events = [],
         Outcomes =
-        [
+        (ItemOutcome[])[
           new ItemOutcome
           {
             ItemId = "it-0",

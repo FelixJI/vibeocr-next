@@ -390,7 +390,7 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
   private IReadOnlyList<SettingsHotkeyActionState> HotkeyActionStates() =>
     shellActions is null
       ? []
-      : [.. shellActions.GetHotkeyActions().Select(status => new SettingsHotkeyActionState(
+      : (SettingsHotkeyActionState[])[.. shellActions.GetHotkeyActions().Select(status => new SettingsHotkeyActionState(
         status.ActionId,
         status.DisplayName,
         status.ConfiguredHotkey,
@@ -442,7 +442,7 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
       state.Invalid,
       state.InvalidReason,
       selection?.SupportsMineruConfig is true
-        ? [.. selection.MineruTiers.Select(tier => new SettingsMineruTierOptionState(
+        ? (SettingsMineruTierOptionState[])[.. selection.MineruTiers.Select(tier => new SettingsMineruTierOptionState(
             tier.Id, tier.Availability, tier.ReasonCode))]
         : null,
       selection?.SupportsMineruConfig is true ? selection.MineruLanguages : null,
@@ -474,7 +474,7 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
     viewModel.RestartRequired ? "settings.restartRequired" : "settings.ready",
     viewModel.Backend,
     shell.Value.StartWithSystem,
-    [.. viewModel.Sources.Select(source => new SettingsSourceOptionState(
+    (SettingsSourceOptionState[])[.. viewModel.Sources.Select(source => new SettingsSourceOptionState(
       source.Kind,
       source.Id,
       source.DisplayName,
@@ -486,7 +486,7 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
     SelectionToolbar: SelectionToolbarTools, SelectionToolbarError: selectionToolbarError,
     PaddleIdleSeconds: viewModel.PaddleIdleSeconds,
     MineruIdleSeconds: viewModel.MineruIdleSeconds,
-    Workers: [.. viewModel.ResidencyEntries],
+    Workers: (ResidencyEntry[])[.. viewModel.ResidencyEntries],
     WorkerSettingsWarning: viewModel.WorkerSettingsWarning,
     StatusMessage: viewModel.Status,
     ServiceStatus: viewModel.RuntimeStatus.ServiceStatus,
@@ -506,7 +506,7 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
       : null,
     MineruRecognition: ProjectMineruRecognition(viewModel),
     RecognitionModes: viewModel.Selection?.SupportsRecognitionModes is true
-      ? [.. viewModel.Selection.RecognitionModes.Select(mode => new SettingsRecognitionModeOptionState(
+      ? (SettingsRecognitionModeOptionState[])[.. viewModel.Selection.RecognitionModes.Select(mode => new SettingsRecognitionModeOptionState(
           mode.Id,
           SettingsViewModel.DisplayName(mode.Id),
           mode.Availability,

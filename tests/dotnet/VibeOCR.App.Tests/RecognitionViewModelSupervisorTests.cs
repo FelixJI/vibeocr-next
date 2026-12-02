@@ -147,7 +147,7 @@ public sealed class RecognitionViewModelSupervisorTests
     // #270：paddle_formula 已退役；冻结语义用保留的 paddle_structure 验证。
     var mode = new RecognitionModeOption("paddle_structure", "document", "PP-StructureV3",
         null, "advanced_component", "ready", null, "paddleocr-ort-cpu",
-        ["use_table_recognition"], "model_residency", true, true, true, true);
+        (string[])["use_table_recognition"], "model_residency", true, true, true, true);
     viewModel.SetRecognitionMode(mode, options: new PaddleModeOptions { UseTableRecognition = false });
     await viewModel.RecognizeViaSupervisorAsync(async ct =>
     {
@@ -169,7 +169,7 @@ public sealed class RecognitionViewModelSupervisorTests
       layout.EnsurePortableState();
       var mode = new RecognitionModeOption("paddle_text", "text", "OCR",
         OcrEngine.PaddleOcr, "base_runtime", "ready", null, "paddleocr-ort-directml",
-        ["model_preset", "device"], "model_residency", true, true, true, true);
+        (string[])["model_preset", "device"], "model_residency", true, true, true, true);
       new PaddleModeOptions { ModelPreset = "medium", Device = "directml" }.Save(layout, mode.Id);
       var first = new VibeOCR.App.Workbench.WorkbenchSelectionOwner(null, null, layout, null!, () => null);
       first.TaskModelPreset = "tiny";
@@ -207,7 +207,7 @@ public sealed class RecognitionViewModelSupervisorTests
       Assert.Equal(original, File.ReadAllText(layout.ConfigFile));
       var mode = new RecognitionModeOption(modeId, "document", "PP-StructureV3", null,
         "advanced_component", "ready", null, "paddleocr-ort-cpu",
-        ["use_doc_unwarping", "model_preset", "device"], "model_residency", true, true, true, true);
+        (string[])["use_doc_unwarping", "model_preset", "device"], "model_residency", true, true, true, true);
       Assert.True(loaded.ToWire(mode)["use_doc_unwarping"].GetBoolean());
       Assert.Equal("medium", loaded.ToWire(mode)["model_preset"].GetString());
       loaded.Save(layout, modeId);
@@ -270,9 +270,9 @@ public sealed class RecognitionViewModelSupervisorTests
   {
     var mode = new RecognitionModeOption(id, family, pipeline,
       id == "paddle_text" ? OcrEngine.PaddleOcr : null, "advanced_component", "ready", null, "paddleocr-cpu",
-      ["use_doc_unwarping"], "model_residency", true, true, true, true);
+      (string[])["use_doc_unwarping"], "model_residency", true, true, true, true);
     var saved = new PaddleModeOptions { ModelPreset = "medium", Device = "cpu", UseDocUnwarping = true };
-    Assert.Equal(["use_doc_unwarping"], saved.ProjectWire(mode).Keys);
+    Assert.Equal((string[])["use_doc_unwarping"], saved.ProjectWire(mode).Keys);
     Assert.Throws<ArgumentException>(() => saved.ToWire(mode));
     Assert.True(new PaddleModeOptions { UseDocUnwarping = true }.ToWire(mode)["use_doc_unwarping"].GetBoolean());
   }
@@ -283,7 +283,7 @@ public sealed class RecognitionViewModelSupervisorTests
     var selection = new VibeOCR.App.Workbench.WorkbenchSelectionOwner(null, null, null, null!, () => null);
     var mode = new RecognitionModeOption("paddle_text", "text", "OCR",
       OcrEngine.PaddleOcr, "base_runtime", "ready", null, "paddleocr-ort-cpu",
-      ["model_preset", "device"], "model_residency", true, true, true, true);
+      (string[])["model_preset", "device"], "model_residency", true, true, true, true);
     selection.SetModeOptions(mode.Id, new PaddleModeOptions { ModelPreset = "medium", Device = "cpu" });
     selection.TaskModelPreset = "tiny";
     Assert.Equal("tiny", selection.GetWireOptions(mode)!["model_preset"].GetString());
@@ -305,7 +305,7 @@ public sealed class RecognitionViewModelSupervisorTests
     var viewModel = new RecognitionViewModel(inference, inputs);
     var mode = new RecognitionModeOption("paddle_text", "text", "OCR",
       OcrEngine.PaddleOcr, "base_runtime", "ready", null, "paddleocr-ort-cpu",
-      ["model_preset", "device"], "model_residency", true, true, true, true);
+      (string[])["model_preset", "device"], "model_residency", true, true, true, true);
     viewModel.SetRecognitionMode(mode, options: new PaddleModeOptions { ModelPreset = "medium", Device = "cpu" });
     await viewModel.RecognizeViaSupervisorAsync(async ct =>
     {
@@ -326,7 +326,7 @@ public sealed class RecognitionViewModelSupervisorTests
     var viewModel = new RecognitionViewModel(inference, inputs);
     var mode = new RecognitionModeOption("paddle_table", "specialized", "TABLE_RECOGNITION",
         null, "advanced_component", "ready", null, "paddleocr-ort-cpu",
-        ["use_doc_unwarping"], "model_residency", true, true, true, true);
+        (string[])["use_doc_unwarping"], "model_residency", true, true, true, true);
     viewModel.SetRecognitionMode(mode, options: new PaddleModeOptions
     {
       UseDocUnwarping = true,
@@ -351,7 +351,7 @@ public sealed class RecognitionViewModelSupervisorTests
     var viewModel = new RecognitionViewModel(inference, inputs);
     var mode = new RecognitionModeOption("paddle_table", "specialized", "TABLE_RECOGNITION",
         null, "advanced_component", "ready", null, "paddleocr-ort-cpu",
-        ["use_doc_unwarping"], "model_residency", true, true, true, true);
+        (string[])["use_doc_unwarping"], "model_residency", true, true, true, true);
     viewModel.SetRecognitionMode(mode, options: new PaddleModeOptions { Device = "invalid" });
 
     await viewModel.RecognizeViaSupervisorAsync(ct => inputs.PickFileAsync(ct), CancellationToken.None);
@@ -377,7 +377,7 @@ public sealed class RecognitionViewModelSupervisorTests
   {
     var mode = new RecognitionModeOption("paddle_table", "specialized", "TABLE_RECOGNITION",
         null, "advanced_component", "ready", null, "paddleocr-ort-cpu",
-        ["use_doc_unwarping"], "model_residency", true, true, true, true);
+        (string[])["use_doc_unwarping"], "model_residency", true, true, true, true);
     Assert.Throws<ArgumentException>(() => new PaddleModeOptions { UseTableRecognition = true }.ToWire(mode));
     Assert.Throws<ArgumentException>(() => new PaddleModeOptions { Device = "invalid" }.ToWire(mode));
   }
@@ -495,7 +495,7 @@ public sealed class RecognitionViewModelSupervisorTests
     };
     var jobs = new InferenceJobRunner(fake);
     Task<InferenceJobRun> run = jobs.RunRecognitionAsync("OCR", JobPriority.Interactive,
-      [new("image", "synthetic.png", "image/png", [1])], null, cancel.Token);
+      (InferenceUploadInput[])[new("image", "synthetic.png", "image/png", (byte[])[1])], null, cancel.Token);
     try
     {
       await observing.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
@@ -525,7 +525,7 @@ public sealed class RecognitionViewModelSupervisorTests
     };
     var jobs = new InferenceJobRunner(fake, cancellationSettlementTimeout: TimeSpan.FromMilliseconds(250));
     Task<InferenceJobRun> run = jobs.RunRecognitionAsync("OCR", JobPriority.Interactive,
-      [new("image", "synthetic.png", "image/png", [1])], null, cancel.Token);
+      (InferenceUploadInput[])[new("image", "synthetic.png", "image/png", (byte[])[1])], null, cancel.Token);
     try
     {
       await accepted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);

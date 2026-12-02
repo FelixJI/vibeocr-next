@@ -248,7 +248,7 @@ public sealed class PdfViewModelSupervisorTests
     Assert.Equal(JobKind.Recognition, fake.LastRequest?.Kind);
     Assert.Equal(JobPriority.Background, fake.LastRequest?.Priority);
     Assert.Equal("OCR", fake.LastRequest?.Pipeline.PipelineId);
-    Assert.Equal(["page-0", "page-1"],
+    Assert.Equal((string[])["page-0", "page-1"],
         fake.LastRequest!.Items.Select(item => item.ClientItemKey));
     Assert.Equal(2, fake.LastUploads?.Count);
     Assert.Equal(PdfPageState.Done, viewModel.Pages[0].State);
@@ -266,7 +266,7 @@ public sealed class PdfViewModelSupervisorTests
     var viewModel = new PdfViewModel(fake, new StubPdfSource());
     var mode = new RecognitionModeOption("paddle_text", "text", "OCR",
       OcrEngine.PaddleOcr, "base_runtime", "ready", null, "paddleocr-ort-cpu",
-      ["model_preset", "device"], "model_residency", true, true, true, true);
+      (string[])["model_preset", "device"], "model_residency", true, true, true, true);
     viewModel.SetRecognitionMode(mode,
       new PaddleModeOptions { ModelPreset = "medium", Device = "cpu" });
     await viewModel.OpenPathAsync("test.pdf", TestContext.Current.CancellationToken);
@@ -335,7 +335,7 @@ public sealed class PdfViewModelSupervisorTests
         "ready",
         null,
         "paddleocr-ort-cpu",
-        ["use_doc_unwarping"],
+        (string[])["use_doc_unwarping"],
         "model_residency",
         true,
         true,
@@ -611,7 +611,7 @@ public sealed class PdfViewModelSupervisorTests
       : null,
     Diff = new Wire.ModelDiff
     {
-      ReplacedPages = [new Wire.PdfPageInfoMirror { PageIndex = page, HasTextLayer = true }],
+      ReplacedPages = (VibeOCR.Runtime.Contracts.Generated.Wire.PdfPageInfoMirror[])[new Wire.PdfPageInfoMirror { PageIndex = page, HasTextLayer = true }],
       ModifiedFlag = changed,
     },
   };
@@ -621,7 +621,7 @@ public sealed class PdfViewModelSupervisorTests
   {
     var fake = new FakePdfInference();
     var viewModel = new PdfViewModel(fake, new StubPdfSource());
-    viewModel.SetInspectionCapabilities(["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
+    viewModel.SetInspectionCapabilities((string[])["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
     await viewModel.OpenPathAsync("test.pdf", CancellationToken.None);
     long revision = viewModel.Revision;
     var original = new VibeOCR.App.RecognizeResponse { Text = "原始识别" };
@@ -646,7 +646,7 @@ public sealed class PdfViewModelSupervisorTests
   {
     var fake = new FakePdfInference { PendingBlockUpdate = Task.FromResult(BlockUpdateResponse(changed: false)) };
     var viewModel = new PdfViewModel(fake, new StubPdfSource());
-    viewModel.SetInspectionCapabilities(["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
+    viewModel.SetInspectionCapabilities((string[])["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
     await viewModel.OpenPathAsync("test.pdf", CancellationToken.None);
     long revision = viewModel.Revision;
 
@@ -664,7 +664,7 @@ public sealed class PdfViewModelSupervisorTests
   {
     var fake = new FakePdfInference();
     var viewModel = new PdfViewModel(fake, new StubPdfSource());
-    viewModel.SetInspectionCapabilities(["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
+    viewModel.SetInspectionCapabilities((string[])["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
     await viewModel.OpenPathAsync("test.pdf", CancellationToken.None);
 
     PdfBlockEditResult result = await viewModel.UpdateBlockTextAsync(
@@ -681,7 +681,7 @@ public sealed class PdfViewModelSupervisorTests
     var completion = new TaskCompletionSource<Wire.PdfMutationResponse>();
     var fake = new FakePdfInference { PendingBlockUpdate = completion.Task };
     var viewModel = new PdfViewModel(fake, new StubPdfSource());
-    viewModel.SetInspectionCapabilities(["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
+    viewModel.SetInspectionCapabilities((string[])["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
     await viewModel.OpenPathAsync("test.pdf", CancellationToken.None);
     Task<PdfBlockEditResult> editing = viewModel.UpdateBlockTextAsync(
       viewModel.SessionId!, viewModel.Revision, 0, 0, "x", null, CancellationToken.None);
@@ -704,7 +704,7 @@ public sealed class PdfViewModelSupervisorTests
     var completion = new TaskCompletionSource<Wire.PdfMutationResponse>();
     var fake = new FakePdfInference { PendingBlockUpdate = completion.Task };
     var viewModel = new PdfViewModel(fake, new StubPdfSource());
-    viewModel.SetInspectionCapabilities(["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
+    viewModel.SetInspectionCapabilities((string[])["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
     await viewModel.OpenPathAsync("test.pdf", CancellationToken.None);
     long revision = viewModel.Revision;
     Task<PdfBlockEditResult> editing = viewModel.UpdateBlockTextAsync(
@@ -731,7 +731,7 @@ public sealed class PdfViewModelSupervisorTests
     var completion = new TaskCompletionSource<Wire.PdfMutationResponse>();
     var fake = new FakePdfInference { PendingBlockUpdate = completion.Task };
     var viewModel = new PdfViewModel(fake, new StubPdfSource());
-    viewModel.SetInspectionCapabilities(["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
+    viewModel.SetInspectionCapabilities((string[])["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
     await viewModel.OpenPathAsync("old.pdf", CancellationToken.None);
     Task<PdfBlockEditResult> editing = viewModel.UpdateBlockTextAsync(
       viewModel.SessionId!, viewModel.Revision, 0, 0, "x", null, CancellationToken.None);
@@ -756,7 +756,7 @@ public sealed class PdfViewModelSupervisorTests
     var completion = new TaskCompletionSource<Wire.PdfMutationResponse>();
     var fake = new FakePdfInference { PendingBlockUpdate = completion.Task };
     var viewModel = new PdfViewModel(fake, new StubPdfSource());
-    viewModel.SetInspectionCapabilities(["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
+    viewModel.SetInspectionCapabilities((string[])["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
     await viewModel.OpenPathAsync("test.pdf", CancellationToken.None);
     long revision = viewModel.Revision;
     Task<PdfBlockEditResult> editing = viewModel.UpdateBlockTextAsync(
@@ -781,7 +781,7 @@ public sealed class PdfViewModelSupervisorTests
       PendingBlockUpdate = Task.FromResult(BlockUpdateResponse(changed: true, withChangedFlag: false)),
     };
     var viewModel = new PdfViewModel(fake, new StubPdfSource());
-    viewModel.SetInspectionCapabilities(["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
+    viewModel.SetInspectionCapabilities((string[])["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
     await viewModel.OpenPathAsync("test.pdf", CancellationToken.None);
     long revision = viewModel.Revision;
 
@@ -803,7 +803,7 @@ public sealed class PdfViewModelSupervisorTests
         new InferenceClientException(HttpV2ErrorCode.ValidationError, "新文本不能为空", false)),
     };
     var viewModel = new PdfViewModel(fake, new StubPdfSource());
-    viewModel.SetInspectionCapabilities(["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
+    viewModel.SetInspectionCapabilities((string[])["pdf.page-inspect.v1", "pdf.block-edit.v1"]);
     await viewModel.OpenPathAsync("test.pdf", CancellationToken.None);
 
     PdfBlockEditResult result = await viewModel.UpdateBlockTextAsync(

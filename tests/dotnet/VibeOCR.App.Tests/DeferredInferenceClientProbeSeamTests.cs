@@ -130,7 +130,7 @@ public sealed class DeferredInferenceClientProbeSeamTests
       inner.ObserveUpdate = running with
       {
         ThroughSequence = 8,
-        Events = [new StageEvent { Sequence = 8, Stage = "paddle_onnx_snapshot", Detail = new Dictionary<string, JsonElement>() }],
+        Events = (StageEvent[])[new StageEvent { Sequence = 8, Stage = "paddle_onnx_snapshot", Detail = new Dictionary<string, JsonElement>() }],
       };
       await deferred.ObserveAsync("job-9", 7, CancellationToken.None);
       inner.ObserveUpdate = running with { Snapshot = running.Snapshot with { Stage = "inference" }, ThroughSequence = 8 };
@@ -177,7 +177,7 @@ public sealed class DeferredInferenceClientProbeSeamTests
       inner.ObserveUpdate = running with
       {
         ThroughSequence = 7,
-        Events = [new StageEvent { Sequence = 7, Stage = "paddle_onnx_snapshot", Detail = new Dictionary<string, JsonElement>() }],
+        Events = (StageEvent[])[new StageEvent { Sequence = 7, Stage = "paddle_onnx_snapshot", Detail = new Dictionary<string, JsonElement>() }],
         Snapshot = running.Snapshot with { State = JobState.Completed, FinishedAt = "2026-11-18T00:00:00Z" },
       };
       await deferred.ObserveAsync(job.JobId, 0, ct);
@@ -186,10 +186,10 @@ public sealed class DeferredInferenceClientProbeSeamTests
 
       var (events, _, _) = probe.Snapshot();
       var business = PdfPipelinePhaseStats.BusinessRequests(events, "pdf");
-      Assert.Equal(["job_submit", "job_observe", "add_text_layers"], business.Select(request => request.Kind));
+      Assert.Equal((string[])["job_submit", "job_observe", "add_text_layers"], business.Select(request => request.Kind));
       Assert.NotNull(business[1].Job?.Paddle);
       Assert.NotNull(business[1].Job?.Terminal);
-      var readback = Assert.Single(PdfPipelinePhaseStats.ReadbacksForJobs(events, [job.JobId]));
+      var readback = Assert.Single(PdfPipelinePhaseStats.ReadbacksForJobs(events, (string[])[job.JobId]));
       Assert.Equal(0, readback.Param);
       Assert.NotNull(readback.Job?.Paddle);
       Assert.NotNull(readback.DurationMs);

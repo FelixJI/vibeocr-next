@@ -138,7 +138,7 @@ public sealed class DefaultRecognitionModeWorkbenchTests
     {
       Health = health with
       {
-        Capabilities = [RuntimeSelectionService.RecognitionModesCapability],
+        Capabilities = (string[])[RuntimeSelectionService.RecognitionModesCapability],
       },
       Settings = Snapshot("windows_text"),
     };
@@ -261,7 +261,7 @@ public sealed class DefaultRecognitionModeWorkbenchTests
     {
       Health = health with
       {
-        Capabilities = [RuntimeSelectionService.RecognitionModesCapability],
+        Capabilities = (string[])[RuntimeSelectionService.RecognitionModesCapability],
       },
     };
     var viewModel = new SettingsViewModel(withoutCapability);
@@ -466,7 +466,7 @@ public sealed class DefaultRecognitionModeWorkbenchTests
       DefaultRecognitionMode: new SettingsDefaultRecognitionModeState(
         true, "windows_text", Stored: true),
       RecognitionModes:
-      [
+      (SettingsRecognitionModeOptionState[])[
         new SettingsRecognitionModeOptionState(
           "windows_text", "Windows OCR（系统内置）", "ready", null),
         new SettingsRecognitionModeOptionState(
@@ -516,12 +516,12 @@ public sealed class DefaultRecognitionModeWorkbenchTests
     Ready = true,
     Draining = false,
     Capabilities =
-    [
+    (string[])[
       RuntimeSelectionService.DefaultRecognitionModeCapability,
       RuntimeSelectionService.RecognitionModesCapability,
     ],
     CapabilityDescriptors =
-    [
+    (VibeOCR.Runtime.Contracts.Generated.Wire.CapabilityDescriptor[])[
       new Wire.CapabilityDescriptor
       {
         Name = RuntimeSelectionService.RecognitionModesCapability,
@@ -533,7 +533,7 @@ public sealed class DefaultRecognitionModeWorkbenchTests
         RecognitionModeCatalog = new Wire.RecognitionModeCatalog
         {
           Modes =
-          [
+          (VibeOCR.Runtime.Contracts.Generated.Wire.RecognitionModeDescriptor[])[
             Mode(Wire.RecognitionModeId.WindowsText,
               Wire.RecognitionModeAvailability.Ready),
             Mode(Wire.RecognitionModeId.PaddleText,
