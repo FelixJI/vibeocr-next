@@ -280,12 +280,12 @@ def _product_tree(root: Path) -> Path:
                 "Items": {
                     "ResolvedFileToPublish": [
                         {
-                            "FullPath": "C:/nuget/packages/microsoft.web.webview2/1.0.4314.35/"
+                            "FullPath": f"C:/nuget/packages/microsoft.web.webview2/{loader_pin}/"
                             "runtimes/win-x64/native_uap/Microsoft.Web.WebView2.Core.dll",
                             "RelativePath": "Microsoft.Web.WebView2.Core.dll",
                         },
                         {
-                            "FullPath": "C:/nuget/packages/microsoft.web.webview2/1.0.4314.35/"
+                            "FullPath": f"C:/nuget/packages/microsoft.web.webview2/{loader_pin}/"
                             "lib_manual/net8.0-windows10.0.17763.0/Microsoft.Web.WebView2.Core.Projection.dll",
                             "RelativePath": "Microsoft.Web.WebView2.Core.Projection.dll",
                         },
