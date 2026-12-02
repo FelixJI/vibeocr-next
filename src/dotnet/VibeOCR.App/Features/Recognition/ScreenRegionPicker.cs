@@ -115,6 +115,7 @@ internal sealed class ScreenshotCaptureScene : IDisposable
     internal PhysicalRectangle Desktop { get; }
     internal PhysicalRectangle Bounds { get; }
     internal string? InitialTool { get; init; }
+    internal FrameworkElement? ToolLoadingHint { get; init; }
     internal void SetBackground(byte[] value) => background = value;
     internal byte[]? TakeBackground() => Interlocked.Exchange(ref background, null);
 
@@ -818,9 +819,17 @@ public sealed class ScreenRegionPicker(
         }
         sceneRoot.Children.Remove(canvas);
         sceneRoot.Children.Add(sceneShade);
+        if (initialTool is not null)
+        {
+          string label = SelectionEditToolRow.First(row => row.Tool == initialTool).Label;
+          canvas.Children.Remove(panelBorder);
+          panelBorder.Child = new TextBlock { Text = $"正在打开{label}工具…" };
+          sceneShade.Children.Add(panelBorder);
+        }
         var scene = new ScreenshotCaptureScene(overlay, sceneRoot, desktop, bounds)
         {
           InitialTool = initialTool,
+          ToolLoadingHint = initialTool is null ? null : panelBorder,
         };
         // 初次编码的冻结底图仅移交所有权，不再构造第二个等价整屏 BMP。
         scene.SetBackground(desktopBmp);

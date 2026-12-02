@@ -187,11 +187,12 @@ internal sealed class PdfDemandCoordinator(
     if (ModelSession(model) is not { } session || session != active) return;
     int page = model.SelectedPage;
     var (first, target) = PreviewJobs(session, page);
+    bool repairingFailure = false;
     foreach (Job? job in new[] { first, target, MakeJob(session, page, Kind.Inspect, 0) })
-      if (job is not null) session.Failed.Remove(job.Key);
+      if (job is not null) repairingFailure |= session.Failed.Remove(job.Key);
     // 显式刷新同样是重新读取：驱逐当前页已缓存的检查/预览（含 current/previous
     // 预览槽与暖缓存），否则 fulfilled 条目不会再次下发，文字框仍是旧数据。
-    EvictPageReads(session, page);
+    if (!repairingFailure) EvictPageReads(session, page);
     RecoverUnconfirmedSessions();
     Recover(session);
     Kick();

@@ -247,6 +247,7 @@ internal sealed class ImageEditWindow : IAsyncDisposable
   {
     if (closed) return;
     presented.TrySetCanceled();
+    if (captureScene?.ToolLoadingHint is { } hint) hint.Visibility = Visibility.Collapsed;
     recoveryMessage.Text = message;
     // 失效 WebView 移出 Tab 链，避免焦点停在不可见错误页。
     webView.Visibility = Visibility.Collapsed;
@@ -314,6 +315,7 @@ internal sealed class ImageEditWindow : IAsyncDisposable
       return;
     }
     if (state != (captureScene is null ? "bridge-ready" : "capture-pixel-ready")) return;
+    if (captureScene?.ToolLoadingHint is { } hint) hint.Visibility = Visibility.Collapsed;
     webView.Opacity = 1;
     presented.TrySetResult(System.Diagnostics.Stopwatch.GetTimestamp());
   }

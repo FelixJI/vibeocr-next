@@ -176,6 +176,11 @@ const featurePages = {
   DiagnosticsPage: createFeaturePage(featureLoaders.DiagnosticsPage),
 };
 
+// 原生选区已确定打开编辑器，在宿主握手期间并行读取同一份页面模块。
+if (window.location.hash === "#/imageEdit?scene=1") {
+  void featurePages.ImageEditPage.preload().catch(() => undefined);
+}
+
 function FeatureRoute({
   page,
   actions,

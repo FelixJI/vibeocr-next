@@ -534,11 +534,10 @@ export function PdfInspection({
       if (alive.current) setSubmitting(false);
     }
   };
-  // 显式刷新：先清掉旧文字框与失败态，再让宿主重取当前页高清预览与检查
+  // 显式刷新：清除失败态，检查资源替换时再清除归属旧 URL 的文字框。
+  // 宿主读取当前页高清预览与检查
   // 数据（legacy 释放后重拉；按需模式驱逐当前页缓存后重新下发）。
   const refresh = () => {
-    setBlocks([]);
-    setTruncated(false);
     setError("");
     setImageFailed(false);
     progressivePreviewDecoder.retry(previewOwner);

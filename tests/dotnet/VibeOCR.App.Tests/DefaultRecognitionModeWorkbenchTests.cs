@@ -100,7 +100,7 @@ public sealed class DefaultRecognitionModeWorkbenchTests
       Assert.Equal("default_retired", capture.Availability);
       Assert.Equal("recognition_mode_retired", capture.ReasonCode);
       Assert.Contains("已退役", ScreenRegionPicker.UnavailableReason(capture.Availability));
-      Assert.Contains("重新选择", ScreenRegionPicker.UnavailableReason(capture.Availability));
+      Assert.Contains("本次识别方式", ScreenRegionPicker.UnavailableReason(capture.Availability));
       WorkbenchCommandOutcome recovered = await handler.ExecuteAsync(
         new SetDefaultRecognitionModeCommand("paddle_text"), TestContext.Current.CancellationToken);
       Assert.Null(recovered.Error);

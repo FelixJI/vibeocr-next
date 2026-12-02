@@ -55,6 +55,7 @@ internal sealed class FloatingToolbarWindow : IFloatingToolbarView
   private readonly Border _grip;
   private readonly Grid _root = new();
   private readonly List<Button> _commandButtons = [];
+  internal int CommandButtonCount => _commandButtons.Count;
   private int _hoveredButton = -1;
   private readonly Popup _popup = new()
   {
