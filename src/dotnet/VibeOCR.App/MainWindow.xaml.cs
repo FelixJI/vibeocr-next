@@ -1,6 +1,7 @@
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.Web.WebView2.Core;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using VibeOCR.App.Features.Batch;
@@ -931,44 +932,58 @@ public sealed partial class MainWindow : Window
         }
       }
       resourceBroker.Revoke(lease);
+
+      // 只跟踪本控件所在的浏览器进程组。其退出事件同时确认已释放独立的
+      // WebView2 用户数据目录，外层才能安全清理测试树。
+      smokeStage = "webview-browser-exit";
+      WebReadySmokeStatus.Stage(smokeStage);
+      CoreWebView2 core = WorkbenchWebView.CoreWebView2;
+      CoreWebView2Environment environment = core.Environment;
+      uint browserPid = core.BrowserProcessId;
+      if (browserPid == 0) throw new InvalidOperationException("Web workbench browser process is missing.");
+      string browserExecutablePath;
+      using (var browserProcess = System.Diagnostics.Process.GetProcessById(checked((int)browserPid)))
+      {
+        browserExecutablePath = browserProcess.MainModule?.FileName
+          ?? throw new InvalidOperationException("Web workbench browser image path is missing.");
+      }
+      string browserVersion = environment.BrowserVersionString;
+      string userDataFolder = environment.UserDataFolder;
+      var browserExited = new TaskCompletionSource<CoreWebView2BrowserProcessExitKind>(
+        TaskCreationOptions.RunContinuationsAsynchronously);
+      void OnBrowserExited(CoreWebView2Environment _, CoreWebView2BrowserProcessExitedEventArgs args)
+      {
+        if (args.BrowserProcessId == browserPid) browserExited.TrySetResult(args.BrowserProcessExitKind);
+      }
+      environment.BrowserProcessExited += OnBrowserExited;
+      try
+      {
+        await webHost.DisposeAsync();
+        WorkbenchWebView.Close();
+        if (await browserExited.Task.WaitAsync(TimeSpan.FromSeconds(10)) != CoreWebView2BrowserProcessExitKind.Normal)
+          throw new InvalidOperationException("Web workbench browser process did not shut down normally.");
+      }
+      finally { environment.BrowserProcessExited -= OnBrowserExited; }
+
       if (!string.IsNullOrWhiteSpace(healthFile))
       {
-        // #321：记录浏览器进程 ID/版本（随包绑定证据）；外层 smoke 用它
-        // 核对实际镜像路径与 userData，证明未使用系统运行库。
-        Microsoft.Web.WebView2.Core.CoreWebView2Environment environment =
-            WorkbenchWebView.CoreWebView2.Environment;
-        int? browserProcessId = null;
-        foreach (Microsoft.Web.WebView2.Core.CoreWebView2ProcessExtendedInfo info in
-            await environment.GetProcessExtendedInfosAsync())
+        File.WriteAllText(healthFile, JsonSerializer.Serialize(new
         {
-          if (info.ProcessInfo is { } process &&
-              process.Kind == Microsoft.Web.WebView2.Core.CoreWebView2ProcessKind.Browser)
+          schema_version = 1,
+          state = "bridge-ready",
+          resources = "verified",
+          layout_sizes_verified = 2,
+          owner_restore = "verified",
+          webview2 = new
           {
-            browserProcessId = process.ProcessId;
-            break;
+            browser_process_id = browserPid,
+            browser_version = browserVersion,
+            browser_executable_path = browserExecutablePath,
+            user_data_folder = userDataFolder,
+            browser_process_exited = true,
           }
-        }
-        if (browserProcessId is not > 0)
-        {
-          throw new InvalidOperationException(
-              "Web workbench smoke could not resolve the WebView2 browser process.");
-        }
-        // 宿主存活时解析实际镜像路径写入 health；外层脚本退出后只核对
-        // health 来源，不要求浏览器进程仍活着（消除取证竞态）。
-        using var browserProcess = System.Diagnostics.Process.GetProcessById(
-            browserProcessId.Value);
-        string browserExecutablePath = browserProcess.MainModule?.FileName
-            ?? throw new InvalidOperationException(
-                "Web workbench smoke could not resolve the WebView2 browser image path.");
-        File.WriteAllText(healthFile,
-          "{\"schema_version\":1,\"state\":\"bridge-ready\",\"resources\":\"verified\"," +
-          "\"layout_sizes_verified\":2,\"owner_restore\":\"verified\"," +
-          $"\"webview2\":{{\"browser_process_id\":{browserProcessId}," +
-          $"\"browser_version\":{JsonSerializer.Serialize(environment.BrowserVersionString)}," +
-          $"\"browser_executable_path\":{JsonSerializer.Serialize(browserExecutablePath)}," +
-          $"\"user_data_folder\":{JsonSerializer.Serialize(environment.UserDataFolder)}}}}}");
+        }));
       }
-      Environment.Exit(0);
     }
     catch (Exception error)
     {
@@ -979,6 +994,7 @@ public sealed partial class MainWindow : Window
     {
       File.Delete(path);
     }
+    Environment.Exit(0);
   }
 
   private void ShowRecovery(string detail)
