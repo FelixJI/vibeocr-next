@@ -292,11 +292,11 @@ public sealed class MineruRecognitionWorkbenchTests
             Invalid: false,
             InvalidReason: null,
             Tiers:
-            [
+            (SettingsMineruTierOptionState[])[
               new SettingsMineruTierOptionState("basic", "ready", null),
               new SettingsMineruTierOptionState("flash", "preparation_required", null),
             ],
-            Languages: ["ch", "korean"],
+            Languages: (string[])["ch", "korean"],
             DefaultTier: "basic"));
         string payload = WorkbenchBridgeCodec.SerializeState(
           Guid.NewGuid(),
@@ -326,13 +326,13 @@ public sealed class MineruRecognitionWorkbenchTests
         Ready = true,
         Draining = false,
         Capabilities =
-        [
+        (string[])[
             RuntimeSelectionService.RecognitionModesCapability,
             RuntimeSelectionService.MineruConfigCapability,
             RuntimeSelectionService.DefaultRecognitionModeCapability,
         ],
         CapabilityDescriptors =
-        [
+        (VibeOCR.Runtime.Contracts.Generated.Wire.CapabilityDescriptor[])[
             new Wire.CapabilityDescriptor
             {
                 Name = RuntimeSelectionService.RecognitionModesCapability,
@@ -344,7 +344,7 @@ public sealed class MineruRecognitionWorkbenchTests
                 RecognitionModeCatalog = new Wire.RecognitionModeCatalog
                 {
                     Modes =
-                    [
+                    (VibeOCR.Runtime.Contracts.Generated.Wire.RecognitionModeDescriptor[])[
                         // FromWire 要求全部未退役稳定模式恰好各声明一次；
                         // Rapid 模式已退役，不再进入目录 fixture。
                         Mode(Wire.RecognitionModeId.WindowsText,
@@ -392,7 +392,7 @@ public sealed class MineruRecognitionWorkbenchTests
                 {
                     DefaultTier = Wire.MineruTierId.Basic,
                     Tiers =
-                    [
+                    (VibeOCR.Runtime.Contracts.Generated.Wire.MineruTierDescriptor[])[
                         new Wire.MineruTierDescriptor
                         {
                             Id = Wire.MineruTierId.Basic,
@@ -406,7 +406,7 @@ public sealed class MineruRecognitionWorkbenchTests
                             ReasonCode = null,
                         },
                     ],
-                    Languages = ["ch", "korean"],
+                    Languages = (string[])["ch", "korean"],
                 },
             },
         ],

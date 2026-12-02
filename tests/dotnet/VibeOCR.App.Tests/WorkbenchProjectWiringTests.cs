@@ -744,14 +744,14 @@ public sealed class WorkbenchProjectWiringTests
           Height = 48,
           Length = source.Length,
         },
-        Assets = [new VibpAssetResource
+        Assets = (VibpAssetResource[])[new VibpAssetResource
         {
           Id = assetId, Width = 8, Height = 6, Length = assetPng.Length,
         }],
         State = new VibpEditorState
         {
           Rotation = 0,
-          Marks = [new VibpMark
+          Marks = (VibpMark[])[new VibpMark
           {
             Id = "mark-1",
             Tool = "image",
@@ -763,7 +763,7 @@ public sealed class WorkbenchProjectWiringTests
         },
       };
       VibpProjectFile.Write(projectPath, manifest,
-      [
+      (VibpProjectEntry[])[
         new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source)),
         new VibpProjectEntry($"asset-{assetId}.png", assetPng.Length,
           () => new MemoryStream(assetPng)),
@@ -862,14 +862,14 @@ public sealed class WorkbenchProjectWiringTests
           Height = 48,
           Length = source.Length,
         },
-        Assets = [new VibpAssetResource
+        Assets = (VibpAssetResource[])[new VibpAssetResource
         {
           Id = assetId, Width = 8, Height = 6, Length = assetPng.Length,
         }],
         State = new VibpEditorState
         {
           Rotation = 0,
-          Marks = [new VibpMark
+          Marks = (VibpMark[])[new VibpMark
           {
             Id = "mark-1",
             Tool = "image",
@@ -881,7 +881,7 @@ public sealed class WorkbenchProjectWiringTests
         },
       };
       VibpProjectFile.Write(projectPath, manifest,
-      [
+      (VibpProjectEntry[])[
         new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source)),
         new VibpProjectEntry($"asset-{assetId}.png", assetPng.Length,
           () => new MemoryStream(assetPng)),
@@ -1181,16 +1181,16 @@ public sealed class WorkbenchProjectWiringTests
         SchemaVersion = 1,
         Canvas = new() { Width = 64, Height = 48 },
         Source = new() { MediaType = "image/png", Width = 64, Height = 48, Length = Source.Length },
-        Assets = [new() { Id = assetId, Width = 8, Height = 6, Length = asset.Length }],
+        Assets = (VibpAssetResource[])[new() { Id = assetId, Width = 8, Height = 6, Length = asset.Length }],
         State = new()
         {
           Rotation = 0,
-          Marks = [mark],
-          Patches = [new() { Id = 1, X = 2, Y = 3, Width = 4, Height = 3, Length = Patch.Length }],
+          Marks = (VibpMark[])[mark],
+          Patches = (VibpPatch[])[new() { Id = 1, X = 2, Y = 3, Width = 4, Height = 3, Length = Patch.Length }],
         },
       };
       VibpProjectFile.Write(projectPath, manifest,
-      [
+      (VibpProjectEntry[])[
         new("source.png", Source.Length, () => new MemoryStream(Source)),
         new($"asset-{assetId}.png", asset.Length, () => new MemoryStream(asset)),
         new("patch-1.png", Patch.Length, () => new MemoryStream(Patch)),
@@ -1303,7 +1303,7 @@ public sealed class WorkbenchProjectWiringTests
       Assert.Equal(opener.CurrentProjectOpen!.Binding.Generation, projection.Generation);
       Assert.Equal(opener.CurrentProjectOpen.PendingId.ToString("N"), projection.PendingId);
       Assert.All(
-        [projection.Manifest.Url, projection.Source.Url, projection.Patches.Single().Resource.Url],
+        (string[])[projection.Manifest.Url, projection.Source.Url, projection.Patches.Single().Resource.Url],
         url => Assert.StartsWith("https://app.vibeocr/__resource/", url));
       // 状态帧有界：携带引用+绑定时始终满足 64KiB 桥限额。
       string frame = WorkbenchBridgeCodec.SerializeState(
@@ -1393,13 +1393,13 @@ public sealed class WorkbenchProjectWiringTests
           Rotation = 0,
           Marks = marks,
           Patches =
-        [
+        (VibpPatch[])[
           new VibpPatch { Id = 1, X = 2, Y = 3, Width = 4, Height = 3, Length = patch.Length },
         ]
         },
       };
       VibpProjectFile.Write(projectPath, manifest,
-      [
+      (VibpProjectEntry[])[
         new VibpProjectEntry("source.png", source.Length, () => new MemoryStream(source)),
         new VibpProjectEntry("patch-1.png", patch.Length, () => new MemoryStream(patch)),
       ]);

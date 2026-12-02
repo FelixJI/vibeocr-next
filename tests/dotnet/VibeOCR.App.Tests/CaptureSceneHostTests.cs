@@ -84,7 +84,7 @@ public sealed class CaptureSceneHostTests
     };
     var bootstrap = new WorkbenchBootstrap(2, Guid.NewGuid(), 1, WorkbenchRoute.ImageEdit, states, new HashSet<string>());
     var large = WorkbenchBridgeCodec.SerializeBootstrapResponse(Guid.NewGuid(), bootstrap, configuration);
-    var small = WorkbenchBridgeCodec.SerializeBootstrapResponse(Guid.NewGuid(), bootstrap with { States = [states[0]] }, configuration);
+    var small = WorkbenchBridgeCodec.SerializeBootstrapResponse(Guid.NewGuid(), bootstrap with { States = (WorkbenchStateEnvelope[])[states[0]] }, configuration);
     Assert.True(large.RequiresSnapshot);
     Assert.False(small.RequiresSnapshot);
     foreach (var response in new[] { large, small })
@@ -144,7 +144,7 @@ public sealed class CaptureSceneHostTests
   private sealed class CaptureApplication(Guid capture) : IWorkbenchApplication
   {
     public ValueTask<WorkbenchBootstrap> BootstrapAsync(CancellationToken cancellationToken) => ValueTask.FromResult(new WorkbenchBootstrap(
-      2, Guid.NewGuid(), 1, WorkbenchRoute.Recognition, [
+      2, Guid.NewGuid(), 1, WorkbenchRoute.Recognition, (WorkbenchStateEnvelope[])[
         new(1, "shell", WorkbenchStateChange.Replace, new ShellWorkbenchState(WorkbenchRoute.Recognition)),
         new(1, "recognition", WorkbenchStateChange.Replace, new RecognitionWorkbenchState(false, "recognition.session",
           Input: new("https://app.vibeocr/__resource/input", "image/png", 100),

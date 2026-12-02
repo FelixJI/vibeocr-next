@@ -63,7 +63,7 @@ internal static partial class EditorPreferencesStore
     string[] legacyTools = EditorPreferences.Tools.Except(addedTools).ToArray();
     if (stored.Preferences.Order is { } order && order.Count == legacyTools.Length &&
       order.ToHashSet(StringComparer.Ordinal).SetEquals(legacyTools))
-      stored = stored with { Preferences = stored.Preferences with { Order = [.. order, .. addedTools] } };
+      stored = stored with { Preferences = stored.Preferences with { Order = (string[])[.. order, .. addedTools] } };
     stored.Preferences.Validate();
     return stored;
   }

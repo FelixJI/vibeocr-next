@@ -582,9 +582,9 @@ public sealed class UpdateWorkbenchBootstrapTests
       ProtocolVersion = 2,
       Ready = true,
       Draining = false,
-      Capabilities = [RuntimeSelectionService.EngineSelectionCapability],
+      Capabilities = (string[])[RuntimeSelectionService.EngineSelectionCapability],
       CapabilityDescriptors =
-      [
+      (VibeOCR.Runtime.Contracts.Generated.Wire.CapabilityDescriptor[])[
         new Wire.CapabilityDescriptor
         {
           Name = RuntimeSelectionService.EngineSelectionCapability,
@@ -596,7 +596,7 @@ public sealed class UpdateWorkbenchBootstrapTests
           OcrEngineCatalog = new Wire.OcrEngineCatalog
           {
             Engines =
-            [
+            (VibeOCR.Runtime.Contracts.Generated.Wire.OcrEngineDescriptor[])[
               new Wire.OcrEngineDescriptor
               {
                 Id = Wire.OcrEngineId.Windows,
@@ -644,7 +644,7 @@ public sealed class UpdateWorkbenchBootstrapTests
       Task.FromResult(new UpdateApplyResult(UpdateApplyStatus.Failed));
 
     public UpdateSourceCatalog LoadSources() => new(
-      [new UpdateSourceOption(
+      (UpdateSourceOption[])[new UpdateSourceOption(
         "direct", "direct", "官方直连（GitHub）",
         VelopackFeedFactory.DirectBaseUrl, Selected: true)],
       VelopackFeedFactory.DirectBaseUrl);
@@ -685,7 +685,7 @@ public sealed class UpdateWorkbenchBootstrapTests
     }
 
     public UpdateSourceCatalog LoadSources() => new(
-      [new UpdateSourceOption(
+      (UpdateSourceOption[])[new UpdateSourceOption(
         "direct", "direct", "官方直连（GitHub）",
         VelopackFeedFactory.DirectBaseUrl, Selected: true)],
       VelopackFeedFactory.DirectBaseUrl);

@@ -29,7 +29,7 @@ internal static class HotkeyActionCatalog
 
     /// <summary>设置界面的稳定展示顺序。</summary>
     public static readonly IReadOnlyList<string> Actions =
-    [
+    (string[])[
         ScreenshotEdit,
         ScreenshotRecognize,
         ClipboardRecognize,

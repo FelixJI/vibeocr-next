@@ -502,7 +502,7 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
             InferenceJobRun job = await _jobs.RunRecognitionAsync(
                 pipeline,
                 JobPriority.Interactive,
-                [
+                (InferenceUploadInput[])[
                     new InferenceUploadInput(
                         clientItemKey,
                         input.DisplayName,

@@ -1466,7 +1466,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     {
       // #270：独立公式识别已退役，目录不可用时也不再提供公式入口。
       return
-      [
+      (ScreenshotRecognitionModeEntry[])[
         new ScreenshotRecognitionModeEntry("", "文字识别", retiredDefault ? "default_retired" : "catalog_unavailable",
           retiredDefault ? "recognition_mode_retired" : null, "textRecognition"),
         new ScreenshotRecognitionModeEntry("", "表格识别", "catalog_unavailable", null, "tableRecognition"),
@@ -2794,8 +2794,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     if (lines.Count == 0) return null;
     bool ordered = lines.All(line => line.Order is not null);
     return ordered
-      ? [.. lines.OrderBy(line => line.Order).ThenBy(line => line.Y1).ThenBy(line => line.X1)]
-      : [.. lines.OrderBy(line => line.Y1).ThenBy(line => line.X1)];
+      ? (RecognitionTextLayerLine[])[.. lines.OrderBy(line => line.Order).ThenBy(line => line.Y1).ThenBy(line => line.X1)]
+      : (RecognitionTextLayerLine[])[.. lines.OrderBy(line => line.Y1).ThenBy(line => line.X1)];
   }
 
   private void ClearScreenshotSession(ImageSessionChannel channel, bool notifyDetached = true)

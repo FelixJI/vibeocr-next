@@ -63,12 +63,12 @@ public sealed class DeferredInferenceClientTests
 
         ResidencyStatus status = await deferred.GetResidencyAsync(CancellationToken.None);
         SettingsSnapshot updated = await deferred.UpdateSettingsAsync(
-            new SettingsSnapshot { DownloadSourceIds = ["tuna-pypi"] },
+            new SettingsSnapshot { DownloadSourceIds = (string[])["tuna-pypi"] },
             CancellationToken.None);
         Wire.Health health = await deferred.GetHealthAsync(CancellationToken.None);
 
         Assert.Equal(600, status.DefaultTtlSeconds);
-        Assert.Equal(["tuna-pypi"], updated.DownloadSourceIds);
+        Assert.Equal((string[])["tuna-pypi"], updated.DownloadSourceIds);
         Assert.True(health.Ready);
         Assert.Contains("ocr.engine-selection.v1", health.Capabilities);
     }
@@ -80,8 +80,8 @@ public sealed class DeferredInferenceClientTests
         deferred.MarkStartupPending();
         var request = new Wire.RuntimePreloadRequest
         {
-            Pipelines = ["MinerU"],
-            RecognitionModes = [Wire.RecognitionModeId.MineruDocument],
+            Pipelines = (string[])["MinerU"],
+            RecognitionModes = (VibeOCR.Runtime.Contracts.Generated.Wire.RecognitionModeId[])[Wire.RecognitionModeId.MineruDocument],
         };
         Task<ResidencyStatus> pending = deferred.PreloadRuntimeAsync(
             request, TestContext.Current.CancellationToken);
@@ -262,7 +262,7 @@ public sealed class DeferredInferenceClientTests
                 ProtocolVersion = 2,
                 Ready = true,
                 Draining = false,
-                Capabilities = ["ocr.engine-selection.v1"],
+                Capabilities = (string[])["ocr.engine-selection.v1"],
                 CapabilityDescriptors = null,
             });
 

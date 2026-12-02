@@ -112,7 +112,7 @@ public sealed class DefaultModeRequestContractTests
     try
     {
       var batch = new BatchViewModel(fake, new BatchFileSource());
-      batch.AddFiles([TempPng(root, "a"), TempPng(root, "b")]);
+      batch.AddFiles((string[])[TempPng(root, "a"), TempPng(root, "b")]);
       await using TestHarness harness = await Harness(fake, batch: batch);
       await harness.Handler.ExecuteAsync(
         new StartBatchCommand(), TestContext.Current.CancellationToken);
@@ -297,7 +297,7 @@ public sealed class DefaultModeRequestContractTests
     try
     {
       var batch = new BatchViewModel(deferred, new BatchFileSource());
-      batch.AddFiles([TempPng(root, "a")]);
+      batch.AddFiles((string[])[TempPng(root, "a")]);
       var settings = new SettingsViewModel(deferred);
       string resourceRoot = Path.Combine(root, "resources");
       Directory.CreateDirectory(resourceRoot);
@@ -423,7 +423,7 @@ public sealed class DefaultModeRequestContractTests
     try
     {
       var batch = new BatchViewModel(fake, new BatchFileSource());
-      batch.AddFiles([TempPng(root, "a")]);
+      batch.AddFiles((string[])[TempPng(root, "a")]);
       var pdf = new PdfViewModel(fake, new StubPdfSource());
       var settings = new SettingsViewModel(fake);
       string resourceRoot = Path.Combine(root, "resources");
@@ -598,7 +598,7 @@ public sealed class DefaultModeRequestContractTests
   {
     var fake = Client("windows_text");
     var batch = new BatchViewModel(fake, new BatchFileSource());
-    batch.AddFiles(["queued.png"]);
+    batch.AddFiles((string[])["queued.png"]);
     var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     await using TestHarness harness = await Harness(fake, batch: batch, loadSelection: false,
@@ -630,7 +630,7 @@ public sealed class DefaultModeRequestContractTests
   {
     var fake = Client("windows_text");
     var batch = new BatchViewModel(fake, new BatchFileSource());
-    batch.AddFiles(["queued.png"]);
+    batch.AddFiles((string[])["queued.png"]);
     var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var cleaning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -727,14 +727,14 @@ public sealed class DefaultModeRequestContractTests
       .RecognitionModeCatalog!;
     return health with
     {
-      CapabilityDescriptors = [.. health.CapabilityDescriptors!.Select(descriptor =>
+      CapabilityDescriptors = (VibeOCR.Runtime.Contracts.Generated.Wire.CapabilityDescriptor[])[.. health.CapabilityDescriptors!.Select(descriptor =>
         descriptor.RecognitionModeCatalog is null ? descriptor : descriptor with
         {
           RecognitionModeCatalog = catalog with
           {
-            Modes = [.. catalog.Modes.Select(mode =>
+            Modes = (VibeOCR.Runtime.Contracts.Generated.Wire.RecognitionModeDescriptor[])[.. catalog.Modes.Select(mode =>
               mode.Id == Wire.RecognitionModeId.PaddleTable
-                ? mode with { SupportedOptions = ["device"] }
+                ? mode with { SupportedOptions = (string[])["device"] }
                 : mode)],
           },
         })],
@@ -806,13 +806,13 @@ public sealed class DefaultModeRequestContractTests
     Ready = true,
     Draining = false,
     Capabilities =
-    [
+    (string[])[
       RuntimeSelectionService.DefaultRecognitionModeCapability,
       RuntimeSelectionService.RecognitionModesCapability,
       RuntimeSelectionService.MineruConfigCapability,
     ],
     CapabilityDescriptors =
-    [
+    (VibeOCR.Runtime.Contracts.Generated.Wire.CapabilityDescriptor[])[
       new Wire.CapabilityDescriptor
       {
         Name = RuntimeSelectionService.RecognitionModesCapability,
@@ -824,7 +824,7 @@ public sealed class DefaultModeRequestContractTests
         RecognitionModeCatalog = new Wire.RecognitionModeCatalog
         {
           Modes =
-          [
+          (VibeOCR.Runtime.Contracts.Generated.Wire.RecognitionModeDescriptor[])[
             Mode(Wire.RecognitionModeId.WindowsText,
               Wire.RecognitionModeAvailability.Ready),
             Mode(Wire.RecognitionModeId.PaddleText,
@@ -850,13 +850,13 @@ public sealed class DefaultModeRequestContractTests
         MineruConfigCatalog = new Wire.MineruConfigCatalog
         {
           DefaultTier = Wire.MineruTierId.Basic,
-          Tiers = [new Wire.MineruTierDescriptor
+          Tiers = (VibeOCR.Runtime.Contracts.Generated.Wire.MineruTierDescriptor[])[new Wire.MineruTierDescriptor
           {
             Id = Wire.MineruTierId.Basic,
             Availability = Wire.MineruTierAvailability.Ready,
             ReasonCode = null,
           }],
-          Languages = ["ch"],
+          Languages = (string[])["ch"],
         },
       },
     ],

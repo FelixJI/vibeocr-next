@@ -40,7 +40,7 @@ public sealed class WebWorkbenchHostPolicyTests
         JsonElement state = projectedSettings.RootElement.GetProperty("payload").GetProperty("state");
         Assert.Equal("dark", state.GetProperty("theme").GetString()); Assert.Single(state.EnumerateObject());
       }
-      var full = bootstrap with { States = [.. bootstrap.States, settings,
+      var full = bootstrap with { States = (WorkbenchStateEnvelope[])[.. bootstrap.States, settings,
         new WorkbenchStateEnvelope(3, "pdf", WorkbenchStateChange.Replace, new PdfWorkbenchState(true, "pdf.open", 64, 0)),
         new WorkbenchStateEnvelope(4, "batch", WorkbenchStateChange.Replace, new BatchWorkbenchState(true, 40, 0, 0))] };
       Assert.DoesNotContain(scene.ProjectBootstrap(full).States, state => state.Scope is "pdf" or "batch");

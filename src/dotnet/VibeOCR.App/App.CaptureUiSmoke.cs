@@ -446,7 +446,7 @@ public sealed partial class App
           bool hasAffinity = GetWindowDisplayAffinity(sourceHandle, out uint affinity);
           string xaml = await DescribeScrollSourceAsync(viewer, client, strip, expectedColors);
           throw new InvalidOperationException(
-              $"Synthetic scroll strip {phase}: matches={matchingColors}, distinct={observed.Count}, allBlack={observed.SetEquals([0])}, " +
+              $"Synthetic scroll strip {phase}: matches={matchingColors}, distinct={observed.Count}, allBlack={observed.SetEquals((int[])[0])}, " +
               $"midpointHitsSource={hitsSource}, sourceAffinity={(hasAffinity ? affinity : null)}, {xaml}, strip={strip}.", error);
         }
       }
@@ -554,9 +554,9 @@ public sealed partial class App
     IEnumerable<DependencyObject> children = root switch
     {
       Microsoft.UI.Xaml.Controls.Panel panel => panel.Children.Cast<DependencyObject>(),
-      Microsoft.UI.Xaml.Controls.ContentControl { Content: DependencyObject content } => [content],
-      Microsoft.UI.Xaml.Controls.UserControl { Content: DependencyObject content } => [content],
-      Microsoft.UI.Xaml.Controls.Border { Child: DependencyObject child } => [child],
+      Microsoft.UI.Xaml.Controls.ContentControl { Content: DependencyObject content } => (DependencyObject[])[content],
+      Microsoft.UI.Xaml.Controls.UserControl { Content: DependencyObject content } => (DependencyObject[])[content],
+      Microsoft.UI.Xaml.Controls.Border { Child: DependencyObject child } => (DependencyObject[])[child],
       _ => [],
     };
     foreach (DependencyObject child in children)

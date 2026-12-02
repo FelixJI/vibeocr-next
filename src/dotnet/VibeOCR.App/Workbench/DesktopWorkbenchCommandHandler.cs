@@ -30,7 +30,7 @@ public sealed class DesktopWorkbenchCommandHandler :
   internal WorkbenchSystemOwner System { get; }
 
   public static IReadOnlySet<string> Capabilities { get; } = new HashSet<string>(
-    [
+    (string[])[
       "recognition.file",
       "recognition.clipboard",
       "recognition.capture",
@@ -152,7 +152,7 @@ public sealed class DesktopWorkbenchCommandHandler :
   }
 
   public IReadOnlyList<WorkbenchState> InitialStates =>
-  [
+  (WorkbenchState[])[
     Image.RecognitionState(false, "recognition.ready"),
     Image.ImageEditState(false, "recognition.ready"),
     Image.PinEditState(false, "pinEdit.ready"),
@@ -257,7 +257,7 @@ public sealed class DesktopWorkbenchCommandHandler :
         await Pdf.RefreshCatalogStateAsync(cancellationToken);
       }
       // A null state was already published before its background operation started.
-      return new WorkbenchCommandOutcome(state is null ? [] : [state], null);
+      return new WorkbenchCommandOutcome(state is null ? [] : (WorkbenchState[])[state], null);
     }
     catch (OperationCanceledException)
     {

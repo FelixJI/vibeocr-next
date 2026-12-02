@@ -88,7 +88,7 @@ public sealed class ImageEditIsolationWorkbenchTests
       {
         JobId = "job-isolation",
         Items =
-        [
+        (JobItem[])[
           new JobItem
           {
             ItemId = "it-0",
@@ -115,7 +115,7 @@ public sealed class ImageEditIsolationWorkbenchTests
         },
         Events = Array.Empty<StageEvent>(),
         Outcomes =
-        [
+        (ItemOutcome[])[
           new ItemOutcome
           {
             ItemId = "it-0",
@@ -622,7 +622,7 @@ public sealed class ImageEditIsolationWorkbenchTests
       {
         Assert.Null((await handler.ExecuteAsync(
           new RecognizeImageEditImageCommand(
-            lease.ResourceUri.AbsoluteUri, sessionId, 0, [exclusion]),
+            lease.ResourceUri.AbsoluteUri, sessionId, 0, (WorkbenchExclusionBox[])[exclusion]),
           TestContext.Current.CancellationToken)).Error);
         RecognitionWorkbenchState recognition = await completed.Task;
         Assert.Equal("recognition.completed", recognition.StatusCode);

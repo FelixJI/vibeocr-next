@@ -28,16 +28,16 @@ public sealed class PdfPipelineSmokeFactsTests
     var window = PdfPipelinePhaseStats.Window(events, 100, 160);
     Assert.DoesNotContain(window, request => request.Kind == "save_operation");
     var business = PdfPipelinePhaseStats.BusinessRequests(window, "s1");
-    Assert.Equal(["render_preview", "load_targeted", "job_submit", "job_observe", "add_text_layers"],
+    Assert.Equal((string[])["render_preview", "load_targeted", "job_submit", "job_observe", "add_text_layers"],
       business.Select(request => request.Kind));
   }
 
   [Fact]
   public void CoverageRequiresExactUniquePagesIncludingBeyondTheProjection()
   {
-    Assert.True(PdfPipelinePhaseStats.CoversPages([119, 65, 3], [3, 65, 119]));
-    Assert.False(PdfPipelinePhaseStats.CoversPages([3, 65, 65], [3, 65, 119]));
-    Assert.False(PdfPipelinePhaseStats.CoversPages([], [3, 65, 119]));
+    Assert.True(PdfPipelinePhaseStats.CoversPages((int[])[119, 65, 3], (int[])[3, 65, 119]));
+    Assert.False(PdfPipelinePhaseStats.CoversPages((int[])[3, 65, 65], (int[])[3, 65, 119]));
+    Assert.False(PdfPipelinePhaseStats.CoversPages([], (int[])[3, 65, 119]));
   }
 
   [Fact]
@@ -49,7 +49,7 @@ public sealed class PdfPipelineSmokeFactsTests
       DurationMs = null,
       Polls = new(3, 12, 2, 7),
     };
-    var stats = JsonSerializer.SerializeToElement(PdfPipelinePhaseStats.ByKind([first, compacted]))
+    var stats = JsonSerializer.SerializeToElement(PdfPipelinePhaseStats.ByKind((VibeOCR.App.Inference.PdfSmokeRequestProbe.RequestEvent[])[first, compacted]))
       .GetProperty("job_observe");
     Assert.Equal(4, stats.GetProperty("count").GetInt32());
     Assert.Equal(4, stats.GetProperty("completed").GetInt32());
@@ -70,9 +70,9 @@ public sealed class PdfPipelineSmokeFactsTests
         State = JobState.Completed, FinishedAt = "2026-11-18T00:00:00Z",
         Pipeline = new PipelineSelection { PipelineId = "OCR", Engine = OcrEngine.PaddleOcr },
         Summary = new JobSummary { Succeeded = 1, Total = 1 },
-        Items = [new JobItem { ItemId = "it-0000", DisplayName = "page-120.png", ClientItemKey = "page-119", State = ItemState.Succeeded }],
+        Items = (JobItem[])[new JobItem { ItemId = "it-0000", DisplayName = "page-120.png", ClientItemKey = "page-119", State = ItemState.Succeeded }],
       },
-      Events = [new StageEvent { Sequence = 1, Stage = "paddle_onnx_snapshot",
+      Events = (StageEvent[])[new StageEvent { Sequence = 1, Stage = "paddle_onnx_snapshot",
         Detail = new Dictionary<string, JsonElement>
         {
           ["pipeline_id"] = JsonSerializer.SerializeToElement("OCR"),
@@ -80,7 +80,7 @@ public sealed class PdfPipelineSmokeFactsTests
           ["provider"] = JsonSerializer.SerializeToElement("CPUExecutionProvider"),
           ["auto_device_fallback"] = JsonSerializer.SerializeToElement(false),
         } }],
-      Outcomes = [new ItemOutcome { ItemId = "it-0000", Attempt = 1, State = ItemState.Succeeded,
+      Outcomes = (ItemOutcome[])[new ItemOutcome { ItemId = "it-0000", Attempt = 1, State = ItemState.Succeeded,
         Payload = new Dictionary<string, JsonElement> { ["text"] = JsonSerializer.SerializeToElement("private result") } }],
       ThroughSequence = 1,
     };

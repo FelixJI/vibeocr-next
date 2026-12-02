@@ -181,7 +181,7 @@ internal sealed class PinHistoryStore : IPinHistoryRecorder
     AtomicFile.WriteAllText(
       Path.Combine(root, IndexFileName),
       JsonSerializer.Serialize(
-        new IndexFile(enabled, lastKey, entries, [.. pendingCleanup]), IndexJson));
+        new IndexFile(enabled, lastKey, entries, (string[])[.. pendingCleanup]), IndexJson));
   }
 
   private string ImagePath(string entryId) => Path.Combine(root, entryId, ImageFileName);
@@ -323,7 +323,7 @@ internal sealed class PinHistoryStore : IPinHistoryRecorder
         available.Sum(entry => entry.Bytes),
         MaximumEntries,
         MaximumTotalBytes,
-        [.. list], pendingCleanup.Count > 0
+        (PinHistoryEntryState[])[.. list], pendingCleanup.Count > 0
           ? $"有 {pendingCleanup.Count} 条历史尚未清理；请检查文件占用、权限或目录内额外文件后重试清空。"
           : lastError);
     }

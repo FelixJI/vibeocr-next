@@ -13,9 +13,9 @@
       },
       "Microsoft.Windows.SDK.Contracts": {
         "type": "Direct",
-        "requested": "[10.0.28000.2957, )",
-        "resolved": "10.0.28000.2957",
-        "contentHash": "BzLHv2A3kYmSWI27ycSLAh1UKrkS3QajxAGCNNRD+uY/KRVmMT1tmURB6jXOQTq+IdOrsy8HOSaRvQzsAkDT9g==",
+        "requested": "[10.0.28000.3231, )",
+        "resolved": "10.0.28000.3231",
+        "contentHash": "LoVxuHbT0cd+fC42TREOihNXQTJvPjcUo2mfA2rVW2THHIR6mbTMyXYVKUQHw9A9mW594AFxDBn20+aMnuoeUg==",
         "dependencies": {
           "System.Runtime.InteropServices.WindowsRuntime": "4.3.0",
           "System.Runtime.WindowsRuntime": "4.6.0",

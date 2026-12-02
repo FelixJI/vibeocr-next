@@ -72,7 +72,7 @@ internal static class VelopackUpdateSelfTest
             // env 覆盖优先）。
             layout.EnsurePortableState();
             var coordinator = new VelopackUpdateCoordinator(
-                [
+                (VelopackFeedEndpoint[])[
                     new VelopackFeedEndpoint(feed, new HttpClientFileDownloader()),
                 ],
                 layout.ProbeWritableStateRoot);

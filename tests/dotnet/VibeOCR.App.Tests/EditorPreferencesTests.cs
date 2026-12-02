@@ -25,7 +25,7 @@ public sealed class EditorPreferencesTests : IDisposable
     EditorPreferences preferences = EditorPreferences.Default with
     {
       Output = new(NameTemplate: "{name}-{index}", Format: "image/jpeg", Width: 1200, Height: 800, CloseAfterCopy: true),
-      Hidden = ["pen"],
+      Hidden = (string[])["pen"],
       Shortcuts = new Dictionary<string, string> { ["pen"] = "p" },
     };
     EditorPreferencesStore.Save(layout, new(preferences, root));
@@ -57,7 +57,7 @@ public sealed class EditorPreferencesTests : IDisposable
     EditorPreferences legacy = customized with
     {
       Order = EditorPreferences.Tools.Except(newTools).Reverse().ToArray(),
-      Hidden = ["pen"],
+      Hidden = (string[])["pen"],
       Shortcuts = new Dictionary<string, string> { ["pen"] = "p" },
     };
     string content = JsonSerializer.Serialize(new { image_editor = new StoredEditorPreferences(legacy, root) }, EditorPreferencesStore.Json);
@@ -141,18 +141,18 @@ public sealed class EditorPreferencesTests : IDisposable
   public void CompositionIsOptionalAndCannotReferenceUnownedAssetsOrUnknownFormats()
   {
     const string asset = "0123456789abcdef0123456789abcdef";
-    var composition = new VibpComposition(20, "gradient", "#ffffff", "#123456", 12, 8, "16:9", "horizontal", [asset], Cut: new("horizontal", 30, 60));
+    var composition = new VibpComposition(20, "gradient", "#ffffff", "#123456", 12, 8, "16:9", "horizontal", (string[])[asset], Cut: new("horizontal", 30, 60));
     VibpMark image = new() { Id = "mark-1", Tool = "image", Start = new() { X = 0, Y = 0 }, End = new() { X = 10, Y = 10 }, AssetId = asset };
     VibpProjectRules.ValidateComposition(null, []);
-    VibpProjectRules.ValidateComposition(composition, [image]);
+    VibpProjectRules.ValidateComposition(composition, (VibpMark[])[image]);
     string json = JsonSerializer.Serialize(composition, VibpProjectRules.ManifestJson);
     VibpComposition restored = JsonSerializer.Deserialize<VibpComposition>(json, VibpProjectRules.ManifestJson)!;
     Assert.Equal(composition.Cut, restored.Cut);
     Assert.Equal(asset, Assert.Single(restored.AssetIds));
     Assert.Throws<VibpProjectFormatException>(() => VibpProjectRules.ValidateComposition(composition, []));
-    Assert.Throws<VibpProjectFormatException>(() => VibpProjectRules.ValidateComposition(composition with { Background = "future-mode" }, [image]));
-    Assert.Throws<VibpProjectFormatException>(() => VibpProjectRules.ValidateComposition(composition with { Cut = new("horizontal", 0, 100) }, [image]));
-    Assert.Throws<VibpProjectFormatException>(() => VibpProjectRules.ValidateComposition(composition with { Margin = double.NaN }, [image]));
+    Assert.Throws<VibpProjectFormatException>(() => VibpProjectRules.ValidateComposition(composition with { Background = "future-mode" }, (VibpMark[])[image]));
+    Assert.Throws<VibpProjectFormatException>(() => VibpProjectRules.ValidateComposition(composition with { Cut = new("horizontal", 0, 100) }, (VibpMark[])[image]));
+    Assert.Throws<VibpProjectFormatException>(() => VibpProjectRules.ValidateComposition(composition with { Margin = double.NaN }, (VibpMark[])[image]));
   }
 
   public void Dispose()

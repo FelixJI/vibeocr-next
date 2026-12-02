@@ -43,14 +43,14 @@ internal static class VelopackFeedFactory
         UpdateSourceOption direct = DirectOption(selected: false);
         if (!File.Exists(configFile))
         {
-            return new(Direct(), [direct with { Selected = true }], DirectBaseUrl);
+            return new(Direct(), (UpdateSourceOption[])[direct with { Selected = true }], DirectBaseUrl);
         }
         try
         {
             using JsonDocument document = JsonDocument.Parse(File.ReadAllText(configFile));
             if (document.RootElement.ValueKind != JsonValueKind.Object)
             {
-                return new(Direct(), [direct with { Selected = true }], DirectBaseUrl);
+                return new(Direct(), (UpdateSourceOption[])[direct with { Selected = true }], DirectBaseUrl);
             }
             JsonElement update = document.RootElement.TryGetProperty(
                 "update", out JsonElement node) && node.ValueKind == JsonValueKind.Object
@@ -60,7 +60,7 @@ internal static class VelopackFeedFactory
             {
                 // 无 update 节点或非对象（null/数组等）：按无配置处理，
                 // 不把畸形配置当成硬错误阻断启动。
-                return new(Direct(), [direct with { Selected = true }], DirectBaseUrl);
+                return new(Direct(), (UpdateSourceOption[])[direct with { Selected = true }], DirectBaseUrl);
             }
             string? selected = update.TryGetProperty(SelectedField, out JsonElement selectedNode) &&
                 selectedNode.ValueKind == JsonValueKind.String
@@ -72,29 +72,29 @@ internal static class VelopackFeedFactory
                     ReadCustomEntry(update);
                 if (custom is not null && option is not null)
                 {
-                    return new(custom, [direct, option], detection!);
+                    return new(custom, (UpdateSourceOption[])[direct, option], detection!);
                 }
                 // 显式选择自定义但配置无效：回落官方直连并如实说明；
                 // 用户可在界面重新保存自定义源。
-                return new(Direct(), [direct with { Selected = true }], DirectBaseUrl,
+                return new(Direct(), (UpdateSourceOption[])[direct with { Selected = true }], DirectBaseUrl,
                     "自定义更新源配置无效，当前使用官方直连；请重新保存自定义源。");
             }
             if (selected == ResolvedUpdateFeeds.DirectId)
             {
-                return new(Direct(), [direct with { Selected = true }], DirectBaseUrl);
+                return new(Direct(), (UpdateSourceOption[])[direct with { Selected = true }], DirectBaseUrl);
             }
             (VelopackFeedEndpoint? legacy, UpdateSourceOption? legacyOption, string? legacyDetection) =
                 ReadFirstLegacyEntry(update);
             if (legacy is not null && legacyOption is not null)
             {
-                return new(legacy, [direct, legacyOption], legacyDetection!);
+                return new(legacy, (UpdateSourceOption[])[direct, legacyOption], legacyDetection!);
             }
-            return new(Direct(), [direct with { Selected = true }], DirectBaseUrl);
+            return new(Direct(), (UpdateSourceOption[])[direct with { Selected = true }], DirectBaseUrl);
         }
         catch (Exception error) when (
             error is JsonException or IOException or UnauthorizedAccessException)
         {
-            return new(Direct(), [direct with { Selected = true }], DirectBaseUrl);
+            return new(Direct(), (UpdateSourceOption[])[direct with { Selected = true }], DirectBaseUrl);
         }
     }
 
@@ -103,7 +103,7 @@ internal static class VelopackFeedFactory
     {
         if (!File.Exists(configFile))
         {
-            return [Direct()];
+            return (VelopackFeedEndpoint[])[Direct()];
         }
 
         try
@@ -113,7 +113,7 @@ internal static class VelopackFeedFactory
                 !update.TryGetProperty("sources", out JsonElement sources) ||
                 sources.ValueKind != JsonValueKind.Array)
             {
-                return [Direct()];
+                return (VelopackFeedEndpoint[])[Direct()];
             }
 
             var endpoints = new List<VelopackFeedEndpoint>();
@@ -143,7 +143,7 @@ internal static class VelopackFeedFactory
         catch (Exception error) when (
             error is JsonException or IOException or UnauthorizedAccessException)
         {
-            return [Direct()];
+            return (VelopackFeedEndpoint[])[Direct()];
         }
     }
 

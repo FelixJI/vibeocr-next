@@ -12,7 +12,7 @@ public sealed class PdfPageOperationsTests
 {
   private static RecognitionModeOption Mode(string availability = "ready", OcrEngine engine = OcrEngine.PaddleOcr, bool localModelsOnly = true) =>
     new("paddle_text", "paddleocr", "OCR", engine, "local", availability, null, null,
-      localModelsOnly ? ["use_doc_orientation_classify", "use_doc_unwarping", "local_models_only"] : ["use_doc_orientation_classify", "use_doc_unwarping"], "local", false, false, false, false);
+      localModelsOnly ? (string[])["use_doc_orientation_classify", "use_doc_unwarping", "local_models_only"] : (string[])["use_doc_orientation_classify", "use_doc_unwarping"], "local", false, false, false, false);
 
   [Fact]
   public async Task LandscapePortraitUseDisplayedSizeAndAreIdempotentWithoutOcr()
@@ -220,7 +220,7 @@ public sealed class PdfPageOperationsTests
     { SubmitCount++; Request = request; return Task.FromResult(new JobRef { JobId = "job", Items = request.Items.Select(item => new JobItem { ItemId = "item", ClientItemKey = item.ClientItemKey, Ordinal = item.Ordinal, DisplayName = item.DisplayName, State = ItemState.Queued }).ToArray() }); }
     public override Task<JobUpdate> ObserveAsync(string jobId, int sequence, CancellationToken ct) => Task.FromResult(new JobUpdate {
       ThroughSequence = sequence + 1, Events = [], Snapshot = new JobSnapshot { JobId = jobId, Kind = JobKind.Recognition, Priority = JobPriority.Background, State = JobState.Completed, Items = [] },
-      Outcomes = [new ItemOutcome { ItemId = "item", Attempt = 1, State = FailurePhase is "detect" or "models" ? ItemState.Failed : ItemState.Succeeded,
+      Outcomes = (ItemOutcome[])[new ItemOutcome { ItemId = "item", Attempt = 1, State = FailurePhase is "detect" or "models" ? ItemState.Failed : ItemState.Succeeded,
         ErrorCode = FailurePhase == "models" ? "BACKEND_UNAVAILABLE" : null,
         ErrorDetail = FailurePhase == "models" ? new Dictionary<string, JsonElement> { ["reason"] = JsonSerializer.SerializeToElement("local_models_not_prepared") } : [],
         PayloadType = "ocr.v1", Payload = new Dictionary<string, JsonElement> {

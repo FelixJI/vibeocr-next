@@ -66,7 +66,7 @@ public sealed class WorkbenchDeliveryTests(ITestOutputHelper output)
 
   private sealed class DeliverySource : IWorkbenchCommandHandler, IWorkbenchStateSource
   {
-    public IReadOnlyList<WorkbenchState> InitialStates { get; } = [
+    public IReadOnlyList<WorkbenchState> InitialStates { get; } = (WorkbenchState[])[
       new RecognitionWorkbenchState(true, "recognition.running"), new ImageEditWorkbenchState(false, "recognition.session"),
       new BatchWorkbenchState(true, 40, 1, 0), new PdfWorkbenchState(true, "pdf.open", 64, 0),
       new QrCodeWorkbenchState(false, "qrcode.ready", [], null), new SettingsWorkbenchState(WorkbenchTheme.Light, false, "settings.ready", "cpu", false),

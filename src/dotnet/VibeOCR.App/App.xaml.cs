@@ -1513,5 +1513,5 @@ public static class AppBuildDefaults
 public static class ShellNavigation
 {
     public static IReadOnlyList<string> Destinations { get; } =
-        ["home", "recognition", "batch", "qrcode", "pdf", "settings", "about", "diagnostics"];
+        (string[])["home", "recognition", "batch", "qrcode", "pdf", "settings", "about", "diagnostics"];
 }

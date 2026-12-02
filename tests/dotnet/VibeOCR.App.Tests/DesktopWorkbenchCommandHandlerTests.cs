@@ -404,7 +404,7 @@ public sealed class DesktopWorkbenchCommandHandlerTests
       using IDisposable runtimeLease = maintenance.Acquire(ProductMaintenanceOwner.RuntimeMaintenance, () => { });
       Assert.Equal(ProductMaintenanceOwner.RuntimeMaintenance, maintenance.State.ActiveOwner);
       await using var application = new WorkbenchApplication(
-        ["qrcode.generate", "qrcode.clipboard"], WorkbenchRoute.QrCode, handler);
+        (string[])["qrcode.generate", "qrcode.clipboard"], WorkbenchRoute.QrCode, handler);
       using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
       await using IAsyncEnumerator<WorkbenchStateEnvelope> updates = application
         .SubscribeAsync(0, timeout.Token)
@@ -926,7 +926,7 @@ public sealed class DesktopWorkbenchCommandHandlerTests
       {
         JobId = "job-late",
         Items =
-        [
+        (JobItem[])[
           new JobItem
           {
             ItemId = "it-0",
@@ -952,7 +952,7 @@ public sealed class DesktopWorkbenchCommandHandlerTests
         },
         Events = Array.Empty<StageEvent>(),
         Outcomes = FinalState is JobState.Failed ? [] :
-        [
+        (ItemOutcome[])[
           new ItemOutcome
           {
             ItemId = "it-0",
@@ -1110,7 +1110,7 @@ public sealed class DesktopWorkbenchCommandHandlerTests
       TaskCreationOptions.RunContinuationsAsynchronously);
 
     public void CompleteSuccessfully() => completion.TrySetResult(
-      [new QrCodeDecodedItem("stale", "QR_CODE", false)]);
+      (QrCodeDecodedItem[])[new QrCodeDecodedItem("stale", "QR_CODE", false)]);
 
     public Task<IReadOnlyList<QrCodeDecodedItem>> DecodeAsync(
       ReadOnlyMemory<byte> image, CancellationToken cancellationToken) => completion.Task;
@@ -1244,7 +1244,7 @@ public sealed class DesktopWorkbenchCommandHandlerTests
       Task.FromResult(new UpdateApplyResult(UpdateApplyStatus.Downloaded));
 
     public UpdateSourceCatalog LoadSources() =>
-      new([new UpdateSourceOption(
+      new((UpdateSourceOption[])[new UpdateSourceOption(
         "direct", "direct", "官方直连（GitHub）",
         VelopackFeedFactory.DirectBaseUrl, Selected: true)],
         VelopackFeedFactory.DirectBaseUrl);
@@ -1478,7 +1478,7 @@ public sealed class DesktopWorkbenchCommandHandlerTests
         await handler.ExecuteAsync(new SetFloatingToolbarPreferencesCommand(900, "dark"),
           TestContext.Current.CancellationToken);
       await using var application = new WorkbenchApplication(
-        ["settings.floatingToolbar"], WorkbenchRoute.Settings, handler);
+        (string[])["settings.floatingToolbar"], WorkbenchRoute.Settings, handler);
       using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
       await using IAsyncEnumerator<WorkbenchStateEnvelope> updates = application
         .SubscribeAsync(0, timeout.Token).GetAsyncEnumerator(timeout.Token);

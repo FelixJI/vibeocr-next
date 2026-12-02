@@ -44,7 +44,7 @@ public sealed partial class MainWindow
     using WorkbenchAnnotationFile secondImage = await CreateImageAsync(976, 836);
     Guid pinSession = Guid.NewGuid();
     var pinLayer = new RecognitionTextLayerState("textlayer.ready", null, new(pinSession.ToString("N"), 0),
-      "paddle_text", "pins-smoke", null, [new("VibeOCR 123", 100, 100, 600, 200)]);
+      "paddle_text", "pins-smoke", null, (RecognitionTextLayerLine[])[new("VibeOCR 123", 100, 100, 600, 200)]);
     using var pin = new PinnedImageWindow(original, pinSession, 0, pinLayer, [],
       () => Task.FromResult<RecognitionTextLayerState?>(null), () => "pins-smoke");
     using var secondPin = new PinnedImageWindow(secondImage, pinSession, 0, pinLayer, [],
@@ -815,7 +815,7 @@ public sealed partial class MainWindow
       Assets = [],
     };
     await pinSnapshotStore.WriteSnapshotAsync(id, manifest,
-      [new("source.png", png.LongLength, () => new MemoryStream(png, writable: false))], png, CancellationToken.None);
+      (VibpProjectEntry[])[new("source.png", png.LongLength, () => new MemoryStream(png, writable: false))], png, CancellationToken.None);
     string obsolete = Path.Combine(Path.GetDirectoryName(pinSnapshotStore.GetSnapshotPngPath(id))!, Guid.NewGuid().ToString("N") + ".png");
     File.WriteAllBytes(obsolete, png);
     var validationStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -885,7 +885,7 @@ public sealed partial class MainWindow
     double safeX = centerX < 500 ? 800 : 100, safeY = centerY < 500 ? 800 : 100;
     return new RecognitionTextLayerState("textlayer.ready", null, new(session.ToString("N"), revision),
       "paddle_text", "pins-smoke", null,
-      [new("hidden", centerX - 1, centerY - 1, centerX + 1, centerY + 1),
+      (RecognitionTextLayerLine[])[new("hidden", centerX - 1, centerY - 1, centerX + 1, centerY + 1),
        new("visible", safeX, safeY, safeX + 5, safeY + 5)]);
   }
 

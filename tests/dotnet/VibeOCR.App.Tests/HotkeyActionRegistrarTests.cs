@@ -215,7 +215,7 @@ public sealed class HotkeyActionRegistrarTests : IDisposable
             Assert.Contains("占用", error);
 
             _native.CanRegister = true;
-            Assert.Equal([oldId], _native.ActiveIds);
+            Assert.Equal((int[])[oldId], _native.ActiveIds);
             Assert.True(registrar.TryResolveAction(oldId, out string? action));
             Assert.Equal(HotkeyActionCatalog.ScreenshotRecognize, action);
             Assert.Equal(initialConfig, File.ReadAllText(layout.ConfigFile));
@@ -236,7 +236,7 @@ public sealed class HotkeyActionRegistrarTests : IDisposable
             Assert.False(registrar.SetActionHotkey(
                 HotkeyActionCatalog.ScreenshotRecognize, "Ctrl+Shift+P", out string? error));
             Assert.Contains("配置文件已损坏", error);
-            Assert.Equal([oldId], _native.ActiveIds);
+            Assert.Equal((int[])[oldId], _native.ActiveIds);
             Assert.True(registrar.TryResolveAction(oldId, out _));
             Assert.Equal(corruptConfig, File.ReadAllText(layout.ConfigFile));
         }
@@ -259,7 +259,7 @@ public sealed class HotkeyActionRegistrarTests : IDisposable
             Assert.True(registrar.SetActionHotkey(
                 HotkeyActionCatalog.ScreenshotRecognize, "ALT+CONTROL+q", out string? error));
             Assert.Null(error);
-            Assert.Equal([id], _native.ActiveIds);
+            Assert.Equal((int[])[id], _native.ActiveIds);
             Assert.True(registrar.TryResolveAction(id, out string? action));
             Assert.Equal(HotkeyActionCatalog.ScreenshotRecognize, action);
         }
@@ -280,7 +280,7 @@ public sealed class HotkeyActionRegistrarTests : IDisposable
             Assert.False(registrar.SetActionHotkey(
                 HotkeyActionCatalog.ClipboardRecognize, "Alt+Ctrl+Q", out string? error));
             Assert.Contains("快捷截图识别", error);
-            Assert.Equal([recognizeId], _native.ActiveIds);
+            Assert.Equal((int[])[recognizeId], _native.ActiveIds);
             Assert.Null(StatusOf(registrar, HotkeyActionCatalog.ClipboardRecognize).RegisteredHotkey);
         }
     }
@@ -418,7 +418,7 @@ public sealed class HotkeyActionRegistrarTests : IDisposable
                     "Ctrl+Shift+P",
                     out string? error));
                 Assert.Contains("配置文件", error);
-                Assert.Equal([oldId], _native.ActiveIds);
+                Assert.Equal((int[])[oldId], _native.ActiveIds);
                 Assert.True(registrar.TryResolveAction(oldId, out _));
             }
         }
@@ -436,7 +436,7 @@ public sealed class HotkeyActionRegistrarTests : IDisposable
             Assert.False(registrar.SetActionHotkey(
                 HotkeyActionCatalog.ClipboardRecognize, "Ctrl+Alt+Q", out string? error));
             Assert.Contains("快捷截图识别", error);
-            Assert.Equal([recognizeId], _native.ActiveIds);
+            Assert.Equal((int[])[recognizeId], _native.ActiveIds);
             Assert.Null(StatusOf(registrar, HotkeyActionCatalog.ClipboardRecognize).RegisteredHotkey);
         }
     }
@@ -462,7 +462,7 @@ public sealed class HotkeyActionRegistrarTests : IDisposable
                 HotkeyActionCatalog.ClipboardRecognize, invalidHotkey, out string? error));
             Assert.False(string.IsNullOrEmpty(error));
 
-            Assert.Equal([oldId], _native.ActiveIds);
+            Assert.Equal((int[])[oldId], _native.ActiveIds);
             HotkeyActionStatus clipboard = StatusOf(
                 registrar, HotkeyActionCatalog.ClipboardRecognize);
             Assert.Null(clipboard.ConfiguredHotkey);
@@ -523,7 +523,7 @@ public sealed class HotkeyActionRegistrarTests : IDisposable
             Assert.False(registrar.SetActionHotkey(
                 HotkeyActionCatalog.ScreenshotRecognize, null, out string? error));
             Assert.Contains("配置文件已损坏", error);
-            Assert.Equal([oldId], _native.ActiveIds);
+            Assert.Equal((int[])[oldId], _native.ActiveIds);
             Assert.True(registrar.TryResolveAction(oldId, out _));
             HotkeyActionStatus recognize = StatusOf(
                 registrar, HotkeyActionCatalog.ScreenshotRecognize);
@@ -557,7 +557,7 @@ public sealed class HotkeyActionRegistrarTests : IDisposable
             // 同键重注册：无操作成功，不产生第二条系统注册。
             Assert.True(registrar.Register("Ctrl+Alt+Q", out conflict));
             Assert.Null(conflict);
-            Assert.Equal([id], _native.ActiveIds);
+            Assert.Equal((int[])[id], _native.ActiveIds);
 
             // 换键后旧 ID 不再触发，也不映射到其他动作。
             Assert.True(registrar.Register("Ctrl+Alt+R", out conflict));

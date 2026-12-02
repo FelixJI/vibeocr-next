@@ -56,7 +56,7 @@ public sealed class SystemImportReaderTests
       TestContext.Current.TestOutputHelper!.WriteLine("Windows WebP decoder unavailable; import must reject this input.");
       StorageFile unsupported = await StreamedFileAsync("animation.webp", source);
       var rejected = new DataPackage();
-      rejected.SetStorageItems([unsupported]);
+      rejected.SetStorageItems((IStorageItem[])[unsupported]);
       SystemImportRejectException error = await Assert.ThrowsAsync<SystemImportRejectException>(() =>
         InputService.CreateImportReader().ReadPackageForImportAsync(rejected.GetView(), Token));
       Assert.Equal("invalid", error.Reason);
@@ -64,7 +64,7 @@ public sealed class SystemImportReaderTests
     }
     StorageFile file = await StreamedFileAsync($"animation.{extension}", source);
     var package = new DataPackage();
-    package.SetStorageItems([file]);
+    package.SetStorageItems((IStorageItem[])[file]);
     ImportedSystemContent? content = await InputService.CreateImportReader()
       .ReadPackageForImportAsync(package.GetView(), Token);
     SystemImportImageItem image = Assert.Single(content!.Images);
@@ -96,7 +96,7 @@ public sealed class SystemImportReaderTests
     byte[] exif = Convert.FromHexString("FFE100224578696600004D4D002A00000008000101120003000000010006000000000000");
     byte[] oriented = [.. jpeg[..2], .. exif, .. jpeg[2..]];
     var package = new DataPackage();
-    package.SetStorageItems([await StreamedFileAsync("rotated.jpg", oriented)]);
+    package.SetStorageItems((IStorageItem[])[await StreamedFileAsync("rotated.jpg", oriented)]);
     SystemImportImageItem image = Assert.Single((await InputService.CreateImportReader()
       .ReadPackageForImportAsync(package.GetView(), Token))!.Images);
     Assert.Equal("image/png", image.MediaType);
@@ -116,7 +116,7 @@ public sealed class SystemImportReaderTests
     byte[] jpeg = await ImageBytesAsync(BitmapEncoder.JpegEncoderId, 2400, 2400, noise: true);
     Assert.True(jpeg.Length < InputService.MaximumImportImageBytes);
     var package = new DataPackage();
-    package.SetStorageItems([await StreamedFileAsync("noise.jpg", jpeg)]);
+    package.SetStorageItems((IStorageItem[])[await StreamedFileAsync("noise.jpg", jpeg)]);
     SystemImportRejectException error = await Assert.ThrowsAsync<SystemImportRejectException>(() =>
       InputService.CreateImportReader().ReadPackageForImportAsync(package.GetView(), Token));
     Assert.Equal("oversize", error.Reason);
@@ -148,7 +148,7 @@ public sealed class SystemImportReaderTests
     }, null);
     Assert.Equal(string.Empty, file.Path);
     var package = new DataPackage();
-    package.SetStorageItems([file]);
+    package.SetStorageItems((IStorageItem[])[file]);
     ImportedSystemContent? content = await InputService.CreateImportReader().ReadPackageForImportAsync(package.GetView(), Token);
     SystemImportImageItem image = Assert.Single(content!.Images);
     Assert.Equal("image/png", image.MediaType);

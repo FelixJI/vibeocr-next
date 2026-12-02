@@ -99,7 +99,7 @@ public sealed class ScreenshotSessionWorkbenchTests
       {
         JobId = "job-session",
         Items =
-        [
+        (JobItem[])[
           new JobItem
           {
             ItemId = "it-0",
@@ -126,7 +126,7 @@ public sealed class ScreenshotSessionWorkbenchTests
         },
         Events = Array.Empty<StageEvent>(),
         Outcomes =
-        [
+        (ItemOutcome[])[
           new ItemOutcome
           {
             ItemId = "it-0",
@@ -185,7 +185,7 @@ public sealed class ScreenshotSessionWorkbenchTests
       {
         JobId = "job-session",
         Items =
-        [
+        (JobItem[])[
           new JobItem
           {
             ItemId = "it-0",
@@ -298,14 +298,14 @@ public sealed class ScreenshotSessionWorkbenchTests
         .RecognitionModeCatalog!;
       return health with
       {
-        CapabilityDescriptors = [.. health.CapabilityDescriptors!.Select(descriptor =>
+        CapabilityDescriptors = (VibeOCR.Runtime.Contracts.Generated.Wire.CapabilityDescriptor[])[.. health.CapabilityDescriptors!.Select(descriptor =>
           descriptor.RecognitionModeCatalog is null ? descriptor : descriptor with
           {
             RecognitionModeCatalog = catalog with
             {
-              Modes = [.. catalog.Modes.Select(mode =>
+              Modes = (VibeOCR.Runtime.Contracts.Generated.Wire.RecognitionModeDescriptor[])[.. catalog.Modes.Select(mode =>
                 mode.Id == Wire.RecognitionModeId.PaddleTable
-                  ? mode with { SupportedOptions = ["device"] }
+                  ? mode with { SupportedOptions = (string[])["device"] }
                   : mode)],
             },
           })],
@@ -326,18 +326,18 @@ public sealed class ScreenshotSessionWorkbenchTests
       if (RemoveModeCapability) return health with { Capabilities = [], CapabilityDescriptors = [] };
       health = health with
       {
-        Capabilities = [.. health.Capabilities!, RuntimeSelectionService.DefaultRecognitionModeCapability],
+        Capabilities = (string[])[.. health.Capabilities!, RuntimeSelectionService.DefaultRecognitionModeCapability],
       };
       if (!TableUnavailable && !TableProductDamaged) return health;
       Wire.CapabilityDescriptor descriptor = health.CapabilityDescriptors!.Single();
       Wire.RecognitionModeCatalog catalog = descriptor.RecognitionModeCatalog!;
       return health with
       {
-        CapabilityDescriptors = [descriptor with
+        CapabilityDescriptors = (VibeOCR.Runtime.Contracts.Generated.Wire.CapabilityDescriptor[])[descriptor with
         {
           RecognitionModeCatalog = catalog with
           {
-            Modes = [.. catalog.Modes.Select(mode => mode.Id == Wire.RecognitionModeId.PaddleTable
+            Modes = (VibeOCR.Runtime.Contracts.Generated.Wire.RecognitionModeDescriptor[])[.. catalog.Modes.Select(mode => mode.Id == Wire.RecognitionModeId.PaddleTable
               ? mode with {
                   Availability = Wire.RecognitionModeAvailability.Unavailable,
                   ReasonCode = TableProductDamaged ? "product_runtime_damaged" : mode.ReasonCode,
@@ -784,7 +784,7 @@ public sealed class ScreenshotSessionWorkbenchTests
         WorkbenchAnnotationLease lease = UploadAnnotation(annotationStore, AnnotationPng);
         Assert.Null((await handler.ExecuteAsync(new PinScreenshotImageCommand(
           lease.ResourceUri.AbsoluteUri, sessionId, 0,
-          [new WorkbenchExclusionBox(5, 75, 300, 50)]),
+          (WorkbenchExclusionBox[])[new WorkbenchExclusionBox(5, 75, 300, 50)]),
           TestContext.Current.CancellationToken)).Error);
         Assert.NotNull(pinnedLayer);
         Assert.NotNull(pinnedLayer!.Lines);
@@ -1800,7 +1800,7 @@ public sealed class ScreenshotSessionWorkbenchTests
         {
           await handler.ExecuteAsync(
             new RecognizeScreenshotImageCommand(
-              lease.ResourceUri.AbsoluteUri, sessionId, 1, [box]),
+              lease.ResourceUri.AbsoluteUri, sessionId, 1, (WorkbenchExclusionBox[])[box]),
             TestContext.Current.CancellationToken);
           RecognitionWorkbenchState completed = await completedAwaiter.Task;
 
@@ -1869,7 +1869,7 @@ public sealed class ScreenshotSessionWorkbenchTests
         {
           await handler.ExecuteAsync(
             new RecognizeScreenshotImageCommand(
-              lease.ResourceUri.AbsoluteUri, sessionId, 1, [box]),
+              lease.ResourceUri.AbsoluteUri, sessionId, 1, (WorkbenchExclusionBox[])[box]),
             TestContext.Current.CancellationToken);
           RecognitionWorkbenchState failed = await failedAwaiter.Task;
 
@@ -3099,9 +3099,9 @@ public sealed class ScreenshotSessionWorkbenchTests
         ProtocolVersion = 2,
         Ready = true,
         Draining = false,
-        Capabilities = [RuntimeSelectionService.RecognitionModesCapability],
+        Capabilities = (string[])[RuntimeSelectionService.RecognitionModesCapability],
         CapabilityDescriptors =
-        [
+        (VibeOCR.Runtime.Contracts.Generated.Wire.CapabilityDescriptor[])[
           new Wire.CapabilityDescriptor
           {
             Name = RuntimeSelectionService.RecognitionModesCapability,
@@ -3113,7 +3113,7 @@ public sealed class ScreenshotSessionWorkbenchTests
             RecognitionModeCatalog = new Wire.RecognitionModeCatalog
             {
               Modes =
-              [
+              (VibeOCR.Runtime.Contracts.Generated.Wire.RecognitionModeDescriptor[])[
                 TextMode(Wire.RecognitionModeId.WindowsText,
                   windowsReady
                     ? Wire.RecognitionModeAvailability.Ready
@@ -3144,10 +3144,10 @@ public sealed class ScreenshotSessionWorkbenchTests
         // mineru_document 提交断言目录派生配置，其余模式不受影响。
         health = health with
         {
-          Capabilities = [.. health.Capabilities,
+          Capabilities = (string[])[.. health.Capabilities,
             RuntimeSelectionService.MineruConfigCapability],
           CapabilityDescriptors =
-          [
+          (VibeOCR.Runtime.Contracts.Generated.Wire.CapabilityDescriptor[])[
             .. health.CapabilityDescriptors!,
             new Wire.CapabilityDescriptor
             {
@@ -3161,7 +3161,7 @@ public sealed class ScreenshotSessionWorkbenchTests
               {
                 DefaultTier = Wire.MineruTierId.Basic,
                 Tiers =
-                [
+                (VibeOCR.Runtime.Contracts.Generated.Wire.MineruTierDescriptor[])[
                   new Wire.MineruTierDescriptor
                   {
                     Id = Wire.MineruTierId.Basic,
@@ -3169,7 +3169,7 @@ public sealed class ScreenshotSessionWorkbenchTests
                     ReasonCode = null,
                   },
                 ],
-                Languages = ["ch"],
+                Languages = (string[])["ch"],
               },
             },
           ],
@@ -3251,7 +3251,7 @@ public sealed class ScreenshotSessionWorkbenchTests
         ? health with
         {
           Capabilities =
-          [
+          (string[])[
             .. health.Capabilities!,
             RuntimeSelectionService.DefaultRecognitionModeCapability,
           ],
@@ -3284,13 +3284,13 @@ public sealed class ScreenshotSessionWorkbenchTests
       if (!OrtTextReady) return health;
       return health with
       {
-        CapabilityDescriptors = [.. health.CapabilityDescriptors!.Select(descriptor =>
+        CapabilityDescriptors = (VibeOCR.Runtime.Contracts.Generated.Wire.CapabilityDescriptor[])[.. health.CapabilityDescriptors!.Select(descriptor =>
           descriptor.RecognitionModeCatalog is { } catalog ? descriptor with
           {
             RecognitionModeCatalog = catalog with
             {
-              Modes = [.. catalog.Modes.Select(mode => mode.Id == Wire.RecognitionModeId.PaddleText
-                ? mode with { SupportedOptions = ["model_preset", "device", "local_models_only", "use_doc_orientation_classify", "use_doc_unwarping", "use_textline_orientation"] }
+              Modes = (VibeOCR.Runtime.Contracts.Generated.Wire.RecognitionModeDescriptor[])[.. catalog.Modes.Select(mode => mode.Id == Wire.RecognitionModeId.PaddleText
+                ? mode with { SupportedOptions = (string[])["model_preset", "device", "local_models_only", "use_doc_orientation_classify", "use_doc_unwarping", "use_textline_orientation"] }
                 : mode)],
             },
           } : descriptor)],
@@ -3317,7 +3317,7 @@ public sealed class ScreenshotSessionWorkbenchTests
       {
         JobId = "job-text",
         Items =
-        [
+        (JobItem[])[
           new JobItem
           {
             ItemId = "it-0",
@@ -3344,7 +3344,7 @@ public sealed class ScreenshotSessionWorkbenchTests
         },
         Events = Array.Empty<StageEvent>(),
         Outcomes =
-        [
+        (ItemOutcome[])[
           new ItemOutcome
           {
             ItemId = "it-0",
@@ -3408,7 +3408,7 @@ public sealed class ScreenshotSessionWorkbenchTests
       return done with
       {
         Snapshot = done.Snapshot with { State = JobState.Cancelled },
-        Outcomes = [new ItemOutcome { ItemId = "it-0", State = ItemState.Cancelled, Attempt = 1 }],
+        Outcomes = (ItemOutcome[])[new ItemOutcome { ItemId = "it-0", State = ItemState.Cancelled, Attempt = 1 }],
       };
     }
   }
@@ -3479,12 +3479,12 @@ public sealed class ScreenshotSessionWorkbenchTests
         Ready = true,
         Draining = false,
         Capabilities =
-        [
+        (string[])[
           RuntimeSelectionService.DownloadSourceCapability,
           RuntimeSelectionService.ComponentSelectionCapability,
         ],
         CapabilityDescriptors =
-        [
+        (VibeOCR.Runtime.Contracts.Generated.Wire.CapabilityDescriptor[])[
           new Wire.CapabilityDescriptor
           {
             Name = RuntimeSelectionService.DownloadSourceCapability,
@@ -3496,7 +3496,7 @@ public sealed class ScreenshotSessionWorkbenchTests
             DownloadSourceCatalog = new Wire.DownloadSourceCatalog
             {
               Sources =
-              [
+              (VibeOCR.Runtime.Contracts.Generated.Wire.DownloadSourceDescriptor[])[
                 new Wire.DownloadSourceDescriptor
                 {
                   Kind = "package_index",
@@ -3517,7 +3517,7 @@ public sealed class ScreenshotSessionWorkbenchTests
             ComponentVariantCatalog = new Wire.ComponentVariantCatalog
             {
               Variants =
-              [
+              (VibeOCR.Runtime.Contracts.Generated.Wire.ComponentVariantDescriptor[])[
                 new Wire.ComponentVariantDescriptor
                 {
                   FeatureId = "document_parsing",
@@ -3597,7 +3597,7 @@ public sealed class ScreenshotSessionWorkbenchTests
         },
         Events = Array.Empty<StageEvent>(),
         Outcomes =
-        [
+        (ItemOutcome[])[
           new ItemOutcome
           {
             ItemId = "it-0",
@@ -3635,7 +3635,7 @@ public sealed class ScreenshotSessionWorkbenchTests
       {
         JobId = "job-selection",
         Items =
-        [
+        (JobItem[])[
           new JobItem
           {
             ItemId = "it-0",
@@ -3662,7 +3662,7 @@ public sealed class ScreenshotSessionWorkbenchTests
         },
         Events = Array.Empty<StageEvent>(),
         Outcomes =
-        [
+        (ItemOutcome[])[
           new ItemOutcome
           {
             ItemId = "it-0",
@@ -3851,7 +3851,7 @@ public sealed class ScreenshotSessionWorkbenchTests
         .RecognitionModeCatalog!;
       Wire.RecognitionModeCatalog mutated = catalog with
       {
-        Modes = [.. catalog.Modes.Select(mode => mode.Id switch
+        Modes = (VibeOCR.Runtime.Contracts.Generated.Wire.RecognitionModeDescriptor[])[.. catalog.Modes.Select(mode => mode.Id switch
         {
           Wire.RecognitionModeId.PaddleTable => mode with { Availability = availability },
           _ => mode,
@@ -3859,7 +3859,7 @@ public sealed class ScreenshotSessionWorkbenchTests
       };
       RuntimeSelectionService selection = new(health with
       {
-        CapabilityDescriptors = [.. health.CapabilityDescriptors!.Select(descriptor =>
+        CapabilityDescriptors = (VibeOCR.Runtime.Contracts.Generated.Wire.CapabilityDescriptor[])[.. health.CapabilityDescriptors!.Select(descriptor =>
           descriptor.RecognitionModeCatalog is null
             ? descriptor
             : descriptor with { RecognitionModeCatalog = mutated })],
@@ -4312,13 +4312,13 @@ public sealed class ScreenshotSessionWorkbenchTests
       Wire.RecognitionModeCatalog catalog = descriptor.RecognitionModeCatalog!;
       return health with
       {
-        CapabilityDescriptors = [.. health.CapabilityDescriptors!.Select(item =>
+        CapabilityDescriptors = (VibeOCR.Runtime.Contracts.Generated.Wire.CapabilityDescriptor[])[.. health.CapabilityDescriptors!.Select(item =>
           ReferenceEquals(item, descriptor)
             ? item with
             {
               RecognitionModeCatalog = catalog with
               {
-                Modes = [.. catalog.Modes.Select(mode => mode.Id == Wire.RecognitionModeId.PaddleText
+                Modes = (VibeOCR.Runtime.Contracts.Generated.Wire.RecognitionModeDescriptor[])[.. catalog.Modes.Select(mode => mode.Id == Wire.RecognitionModeId.PaddleText
                   ? mode with
                   {
                     Availability = Wire.RecognitionModeAvailability.Unavailable,
@@ -4395,7 +4395,7 @@ public sealed class ScreenshotSessionWorkbenchTests
       },
       Events = Array.Empty<StageEvent>(),
       Outcomes =
-      [
+      (ItemOutcome[])[
         new ItemOutcome
         {
           ItemId = "it-0",

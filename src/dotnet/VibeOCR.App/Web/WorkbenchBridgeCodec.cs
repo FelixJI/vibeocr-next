@@ -376,7 +376,7 @@ public static class WorkbenchBridgeCodec
     switch (scope, action)
     {
       case ("settings", "setEditorPreferences"):
-        EnsureObjectWithFields(arguments, new HashSet<string>(["preferences"]), "command arguments");
+        EnsureObjectWithFields(arguments, new HashSet<string>((string[])["preferences"]), "command arguments");
         var editorPreferences = arguments.GetProperty("preferences").Deserialize<EditorPreferences>(EditorPreferencesStore.Json)
           ?? throw new WorkbenchBridgeProtocolException("Invalid editor preferences.");
         try { editorPreferences.Validate(); }
@@ -386,32 +386,32 @@ public static class WorkbenchBridgeCodec
         EnsureObjectWithFields(arguments, EmptyFields, "command arguments");
         return new PickImageOutputDirectoryCommand();
       case ("settings", "setSelectionToolbar"):
-        EnsureObjectWithFields(arguments, new HashSet<string>(["tools"]), "command arguments");
+        EnsureObjectWithFields(arguments, new HashSet<string>((string[])["tools"]), "command arguments");
         return new SetSelectionToolbarCommand(ParseSelectionToolbarTools(arguments));
       case ("imageEdit", "savePresetImage"):
       case ("recognition", "savePresetImage"):
         bool boundPreset = arguments.TryGetProperty("sessionId", out _);
         EnsureObjectWithFields(arguments, new HashSet<string>(boundPreset
-          ? ["resourceUri", "presetId", "presetBinding", "sessionId", "revision"] : ["resourceUri", "presetId", "presetBinding"]), "command arguments");
+          ? (string[])["resourceUri", "presetId", "presetBinding", "sessionId", "revision"] : (string[])["resourceUri", "presetId", "presetBinding"]), "command arguments");
         return new SavePresetImageCommand(ReadAnnotationResourceUri(arguments), arguments.GetProperty("presetId").GetString() ?? "", scope!,
           boundPreset ? ParseGuidArgument(arguments, "sessionId") : null, boundPreset ? ParseContentRevision(arguments) : null, ReadPresetBinding(arguments));
       // pinEdit 预设输出与会话强绑定：必须携带 sessionId/revision，
       // 宿主侧拒绝缺失或过期绑定，防止过期钉图快照被写入默认输出。
       case ("pinEdit", "savePresetImage"):
-        EnsureObjectWithFields(arguments, new HashSet<string>(["resourceUri", "presetId", "presetBinding", "sessionId", "revision"]), "command arguments");
+        EnsureObjectWithFields(arguments, new HashSet<string>((string[])["resourceUri", "presetId", "presetBinding", "sessionId", "revision"]), "command arguments");
         return new SavePresetImageCommand(ReadAnnotationResourceUri(arguments), arguments.GetProperty("presetId").GetString() ?? "", "pinEdit",
           ParseGuidArgument(arguments, "sessionId"), ParseContentRevision(arguments), ReadPresetBinding(arguments));
       case ("imageConversion", "start"):
-        EnsureObjectWithFields(arguments, new HashSet<string>(["batchId", "itemCount"]), "command arguments");
+        EnsureObjectWithFields(arguments, new HashSet<string>((string[])["batchId", "itemCount"]), "command arguments");
         return new StartImageConversionCommand(ParseGuidArgument(arguments, "batchId"), arguments.GetProperty("itemCount").GetInt32());
       case ("imageConversion", "cancel"):
-        EnsureObjectWithFields(arguments, new HashSet<string>(["batchId"]), "command arguments");
+        EnsureObjectWithFields(arguments, new HashSet<string>((string[])["batchId"]), "command arguments");
         return new CancelImageConversionCommand(ParseGuidArgument(arguments, "batchId"));
       case ("imageConversion", "prepareImageExport"):
-        EnsureObjectWithFields(arguments, new HashSet<string>(["batchId", "requestId", "index"]), "command arguments");
+        EnsureObjectWithFields(arguments, new HashSet<string>((string[])["batchId", "requestId", "index"]), "command arguments");
         return new PrepareImageConversionCommand(ParseGuidArgument(arguments, "batchId"), ParseGuidArgument(arguments, "requestId"), arguments.GetProperty("index").GetInt32());
       case ("imageConversion", "exportImage"):
-        EnsureObjectWithFields(arguments, new HashSet<string>(["batchId", "requestId", "itemId", "resourceUri", "presetId", "presetBinding"]), "command arguments");
+        EnsureObjectWithFields(arguments, new HashSet<string>((string[])["batchId", "requestId", "itemId", "resourceUri", "presetId", "presetBinding"]), "command arguments");
         return new ExportConvertedImageCommand(ParseGuidArgument(arguments, "batchId"), ParseGuidArgument(arguments, "requestId"),
           ParseGuidArgument(arguments, "itemId"), ReadAnnotationResourceUri(arguments), arguments.GetProperty("presetId").GetString() ?? "", ReadPresetBinding(arguments));
       case ("shell", "navigate"):

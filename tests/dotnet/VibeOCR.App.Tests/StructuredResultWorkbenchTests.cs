@@ -25,12 +25,12 @@ public sealed class StructuredResultWorkbenchTests
   public void PdfSmokeRejectsStaleOrPartiallyToggledPageSelections()
   {
     var stale = new PdfWorkbenchState(false, "pdf.ready", 2, 0, SelectedPages: []);
-    var first = stale with { SelectedPages = [0] };
-    var accidentallyToggled = stale with { SelectedPages = [1] };
+    var first = stale with { SelectedPages = (int[])[0] };
+    var accidentallyToggled = stale with { SelectedPages = (int[])[1] };
     Assert.False(MainWindow.PaddleSmokePdfHasBothPages(stale));
     Assert.False(MainWindow.PaddleSmokePdfHasBothPages(first));
     Assert.False(MainWindow.PaddleSmokePdfHasBothPages(accidentallyToggled));
-    var all = stale with { SelectedPages = [0, 1] };
+    var all = stale with { SelectedPages = (int[])[0, 1] };
     Assert.True(MainWindow.PaddleSmokePdfHasBothPages(all));
     Assert.False(MainWindow.PaddleSmokePdfHasBothPages(all with { IsBusy = true }));
   }
@@ -786,7 +786,7 @@ public sealed class StructuredResultWorkbenchTests
       {
         JobId = "job-lines",
         Items =
-        [
+        (JobItem[])[
           new JobItem
           {
             ItemId = "it-0",
@@ -812,7 +812,7 @@ public sealed class StructuredResultWorkbenchTests
         },
         Events = Array.Empty<StageEvent>(),
         Outcomes =
-        [
+        (ItemOutcome[])[
           new ItemOutcome
           {
             ItemId = "it-0",
@@ -863,7 +863,7 @@ public sealed class StructuredResultWorkbenchTests
       var deferred = new VibeOCR.App.Inference.DeferredInferenceClient();
       deferred.Attach(client);
       var batch = new BatchViewModel(deferred, new DiskBatchFileSource());
-      batch.AddFiles([png]);
+      batch.AddFiles((string[])[png]);
       await batch.StartAsync(TestContext.Current.CancellationToken);
       using var broker = new WorkbenchResourceBroker(resourceRoot);
       using var annotationStore = new WorkbenchAnnotationStore(resourceRoot);
@@ -1045,7 +1045,7 @@ public sealed class StructuredResultWorkbenchTests
       })
       {
         Blocks =
-        [
+        (object[])[
           Block("asset-http"),
           Block("asset-runtime"),
           Block("asset-invalid"),
@@ -1068,7 +1068,7 @@ public sealed class StructuredResultWorkbenchTests
       var deferred = new VibeOCR.App.Inference.DeferredInferenceClient();
       deferred.Attach(client);
       var batch = new BatchViewModel(deferred, new DiskBatchFileSource());
-      batch.AddFiles([png]);
+      batch.AddFiles((string[])[png]);
       await batch.StartAsync(TestContext.Current.CancellationToken);
       using var broker = new WorkbenchResourceBroker(resourceRoot);
       using var annotationStore = new WorkbenchAnnotationStore(resourceRoot);
@@ -1126,12 +1126,12 @@ public sealed class StructuredResultWorkbenchTests
       var client = new AssetFaultInferenceClient((_, cancellationToken) =>
         Task.FromException<byte[]>(new OperationCanceledException(cancellationToken)))
       {
-        Blocks = [Block("asset-cancel")],
+        Blocks = (object[])[Block("asset-cancel")],
       };
       var deferred = new VibeOCR.App.Inference.DeferredInferenceClient();
       deferred.Attach(client);
       var batch = new BatchViewModel(deferred, new DiskBatchFileSource());
-      batch.AddFiles([png]);
+      batch.AddFiles((string[])[png]);
       await batch.StartAsync(TestContext.Current.CancellationToken);
       using var broker = new WorkbenchResourceBroker(resourceRoot);
       using var annotationStore = new WorkbenchAnnotationStore(resourceRoot);

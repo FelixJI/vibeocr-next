@@ -57,20 +57,20 @@ public class CapturePreferencesTests : IDisposable
     var inside = new LastRegionCapture(
         new PhysicalRectangle(10, 20, 300, 200), snapshot);
 
-    Assert.True(CapturePreferencesStore.IsLastRegionUsable(inside, [monitor], desktop));
+    Assert.True(CapturePreferencesStore.IsLastRegionUsable(inside, (ScreenMonitorTarget[])[monitor], desktop));
 
     // 布局变化（分辨率不同）→ 拒绝。
     var resized = new ScreenMonitorTarget(new PhysicalRectangle(0, 0, 2560, 1440), true, @"\\.\DISPLAY1");
     Assert.False(CapturePreferencesStore.IsLastRegionUsable(
-        inside, [resized], new PhysicalRectangle(0, 0, 2560, 1440)));
+        inside, (ScreenMonitorTarget[])[resized], new PhysicalRectangle(0, 0, 2560, 1440)));
 
     // 区域越界（负坐标或越出桌面）→ 拒绝，不做钳制。
     var negative = new LastRegionCapture(
         new PhysicalRectangle(-50, 10, 300, 200), snapshot);
-    Assert.False(CapturePreferencesStore.IsLastRegionUsable(negative, [monitor], desktop));
+    Assert.False(CapturePreferencesStore.IsLastRegionUsable(negative, (ScreenMonitorTarget[])[monitor], desktop));
     var overflow = new LastRegionCapture(
         new PhysicalRectangle(1700, 1000, 300, 200), snapshot);
-    Assert.False(CapturePreferencesStore.IsLastRegionUsable(overflow, [monitor], desktop));
+    Assert.False(CapturePreferencesStore.IsLastRegionUsable(overflow, (ScreenMonitorTarget[])[monitor], desktop));
 
     // 显示器被移除/新增 → 拒绝。
     Assert.False(CapturePreferencesStore.IsLastRegionUsable(

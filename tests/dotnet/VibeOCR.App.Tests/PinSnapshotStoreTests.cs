@@ -56,7 +56,7 @@ public sealed class PinSnapshotStoreTests : IDisposable
       PinSnapshotStore.ConstrainRestoredGeometry(new RectInt32(1900, 100, 300, 200), dual, 36, 16));
     // band 刚好压线：顶部 16px 在屏内即可拖，保留。
     Assert.Equal(new RectInt32(100, -20, 300, 500),
-      PinSnapshotStore.ConstrainRestoredGeometry(new RectInt32(100, -20, 300, 500), [new(0, 0, 1920, 1080)], 36, 16));
+      PinSnapshotStore.ConstrainRestoredGeometry(new RectInt32(100, -20, 300, 500), (RectInt32[])[new(0, 0, 1920, 1080)], 36, 16));
   }
 
   [Fact]
@@ -64,10 +64,10 @@ public sealed class PinSnapshotStoreTests : IDisposable
   {
     // band 全在屏外、仅正文相交：不可拖，必须吸附（root 回归样本）。
     Assert.Equal(new RectInt32(16, 16, 300, 500),
-      PinSnapshotStore.ConstrainRestoredGeometry(new RectInt32(100, -200, 300, 500), [new(0, 0, 1920, 1080)], 32, 16));
+      PinSnapshotStore.ConstrainRestoredGeometry(new RectInt32(100, -200, 300, 500), (RectInt32[])[new(0, 0, 1920, 1080)], 32, 16));
     // 完全落在当前虚拟桌面外：就近吸附，尺寸不变。
     Assert.Equal(new RectInt32(16, 16, 300, 200),
-      PinSnapshotStore.ConstrainRestoredGeometry(new RectInt32(-5000, -4000, 300, 200), [new(0, 0, 1920, 1080)], 36, 16));
+      PinSnapshotStore.ConstrainRestoredGeometry(new RectInt32(-5000, -4000, 300, 200), (RectInt32[])[new(0, 0, 1920, 1080)], 36, 16));
     RectInt32[] dual = [new(0, 0, 1920, 1080), new(1920, 0, 1920, 1080)];
     Assert.Equal(new RectInt32(1936, 16, 300, 200),
       PinSnapshotStore.ConstrainRestoredGeometry(new RectInt32(2100, -3000, 300, 200), dual, 36, 16));
@@ -79,10 +79,10 @@ public sealed class PinSnapshotStoreTests : IDisposable
     // 几何端点用 int 近似极值时不得回绕：仍应判为屏外并吸附。
     Assert.Equal(new RectInt32(16, 16, 300, 200),
       PinSnapshotStore.ConstrainRestoredGeometry(
-        new RectInt32(int.MaxValue - 10, int.MaxValue - 10, 300, 200), [new(0, 0, 1920, 1080)], 36, 16));
+        new RectInt32(int.MaxValue - 10, int.MaxValue - 10, 300, 200), (RectInt32[])[new(0, 0, 1920, 1080)], 36, 16));
     Assert.Equal(new RectInt32(16, 16, 300, 200),
       PinSnapshotStore.ConstrainRestoredGeometry(
-        new RectInt32(int.MinValue, int.MinValue, 300, 200), [new(0, 0, 1920, 1080)], 36, 16));
+        new RectInt32(int.MinValue, int.MinValue, 300, 200), (RectInt32[])[new(0, 0, 1920, 1080)], 36, 16));
   }
 
   public void Dispose()
@@ -101,9 +101,9 @@ public sealed class PinSnapshotStoreTests : IDisposable
     // 保留供重试/取证；owned/reparse/size 防护不受影响。
     var store = new PinSnapshotStore(root);
     Guid id = Guid.NewGuid();
-    store.SaveRecovery(new(id, "Image", "", 0, 0, 640, 480, ExcludeBoxes: [new(0, 0, 10, 10)]), Png);
+    store.SaveRecovery(new(id, "Image", "", 0, 0, 640, 480, ExcludeBoxes: (WorkbenchExclusionBox[])[new(0, 0, 10, 10)]), Png);
     await store.WriteSnapshotAsync(id, Manifest(), Entries(), Png,
-      TestContext.Current.CancellationToken, [new(0, 0, 20, 20)]);
+      TestContext.Current.CancellationToken, (WorkbenchExclusionBox[])[new(0, 0, 20, 20)]);
     string directory = Path.Combine(PinSnapshotStore.RootFor(root), id.ToString("N"));
     string pointer = Path.Combine(directory, "current.json");
     File.WriteAllText(pointer, corruption == "corrupt-json" ? "{ not valid json"
@@ -450,7 +450,7 @@ public sealed class PinSnapshotStoreTests : IDisposable
     await store.WriteSnapshotAsync(id, Manifest(), Entries(), Png, TestContext.Current.CancellationToken);
     string? project = store.GetSnapshotProjectPath(id), image = store.GetSnapshotPngPath(id);
     await Assert.ThrowsAsync<IOException>(() => store.WriteSnapshotAsync(id, Manifest(),
-      [new("source.png", Png.Length, () => throw new IOException("source read failed"))], Png,
+      (VibpProjectEntry[])[new("source.png", Png.Length, () => throw new IOException("source read failed"))], Png,
       TestContext.Current.CancellationToken));
     Assert.Equal(project, store.GetSnapshotProjectPath(id));
     Assert.Equal(image, store.GetSnapshotPngPath(id));
@@ -466,7 +466,7 @@ public sealed class PinSnapshotStoreTests : IDisposable
     await store.WriteSnapshotAsync(id, Manifest(), Entries(), Png, TestContext.Current.CancellationToken, boxes);
     Assert.Equal(boxes, store.GetSnapshotExclusions(id));
     await Assert.ThrowsAsync<IOException>(() => store.WriteSnapshotAsync(id, Manifest(),
-      [new("source.png", Png.Length, () => throw new IOException("read failed"))], Png,
+      (VibpProjectEntry[])[new("source.png", Png.Length, () => throw new IOException("read failed"))], Png,
       TestContext.Current.CancellationToken, []));
     Assert.Equal(boxes, store.GetSnapshotExclusions(id));
   }
@@ -508,7 +508,7 @@ public sealed class PinSnapshotStoreTests : IDisposable
     store.SaveRecovery(record with { Id = bad }, Png);
     string window = Path.Combine(PinSnapshotStore.RootFor(root), bad.ToString("N"), "window.json");
     File.WriteAllText(window, System.Text.Json.JsonSerializer.Serialize(record with
-      { Id = bad, ExcludeBoxes = [new(-1, 0, 10, 10)] }));
+      { Id = bad, ExcludeBoxes = (WorkbenchExclusionBox[])[new(-1, 0, 10, 10)] }));
     Assert.Equal(good, Assert.Single(store.LoadRecovery()).Id);
   }
 

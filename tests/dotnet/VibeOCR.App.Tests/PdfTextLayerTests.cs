@@ -16,7 +16,7 @@ public sealed class PdfTextLayerTests
   public async Task WholeBookBeyondWindowSkipsExistingAndBoundsUploadsWritesAndResults()
   {
     var client = new PdfClient(70);
-    client.Layered.UnionWith([0, 69]);
+    client.Layered.UnionWith((int[])[0, 69]);
     var model = new PdfViewModel(client, new Source());
     await model.OpenPathAsync("synthetic.pdf", CancellationToken.None);
     Assert.Equal(70, model.DetectedCount);
@@ -206,7 +206,7 @@ public sealed class PdfTextLayerTests
     };
     var runner = new InferenceJobRunner(client, token => { waits++; return resume.Task.WaitAsync(token); });
     Task<InferenceJobRun> run = runner.RunRecognitionAsync("OCR", JobPriority.Background,
-      [new("page-0", "page-1.png", "image/png", InferenceClientStub.TestPng)], options: null, cancellationToken: ct);
+      (InferenceUploadInput[])[new("page-0", "page-1.png", "image/png", InferenceClientStub.TestPng)], options: null, cancellationToken: ct);
     try
     {
       Assert.False(run.IsCompleted);
