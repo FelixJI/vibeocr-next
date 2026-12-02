@@ -18,11 +18,8 @@ namespace VibeOCR.App.Features.FloatingToolbar;
 internal enum FloatingToolbarCommand
 {
   CaptureScreenshot,
-  ScreenshotEdit,
   ClipboardRecognize,
   ShowMainWindow,
-  OpenSettings,
-  DismissToolbar,
 }
 
 /// <summary>
@@ -37,7 +34,7 @@ internal enum FloatingToolbarCommand
 /// </summary>
 internal sealed class FloatingToolbarWindow : IFloatingToolbarView
 {
-  internal const double DesignWidthDip = 272;
+  internal const double DesignWidthDip = 152;
   internal const double DesignHeightDip = 44;
   private const double ButtonSizeDip = 36;
   private const double GripWidthDip = 24;
@@ -58,6 +55,7 @@ internal sealed class FloatingToolbarWindow : IFloatingToolbarView
   private readonly Border _grip;
   private readonly Grid _root = new();
   private readonly List<Button> _commandButtons = [];
+  internal int CommandButtonCount => _commandButtons.Count;
   private int _hoveredButton = -1;
   private readonly Popup _popup = new()
   {
@@ -484,15 +482,9 @@ internal sealed class FloatingToolbarWindow : IFloatingToolbarView
     bar.Children.Add(CreateCommandButton(
         "capture", "截图识别", FloatingToolbarCommand.CaptureScreenshot));
     bar.Children.Add(CreateCommandButton(
-        "editImage", "截图编辑", FloatingToolbarCommand.ScreenshotEdit));
-    bar.Children.Add(CreateCommandButton(
         "clipboard", "剪贴板识别", FloatingToolbarCommand.ClipboardRecognize));
     bar.Children.Add(CreateCommandButton(
         "workbench", "显示工作台", FloatingToolbarCommand.ShowMainWindow));
-    bar.Children.Add(CreateCommandButton(
-        "settings", "设置", FloatingToolbarCommand.OpenSettings));
-    bar.Children.Add(CreateCommandButton(
-        "exit", "隐藏悬浮栏", FloatingToolbarCommand.DismissToolbar));
     _root.Children.Add(bar);
 
     // 右键 = 截图模式菜单入口（#236）；不拦截按钮/把手的左键语义。
@@ -661,11 +653,8 @@ internal sealed class FloatingToolbarWindow : IFloatingToolbarView
   internal static int CommandIndex(FloatingToolbarCommand command) => command switch
   {
     FloatingToolbarCommand.CaptureScreenshot => 0,
-    FloatingToolbarCommand.ScreenshotEdit => 1,
-    FloatingToolbarCommand.ClipboardRecognize => 2,
-    FloatingToolbarCommand.ShowMainWindow => 3,
-    FloatingToolbarCommand.OpenSettings => 4,
-    FloatingToolbarCommand.DismissToolbar => 5,
+    FloatingToolbarCommand.ClipboardRecognize => 1,
+    FloatingToolbarCommand.ShowMainWindow => 2,
     _ => -1,
   };
 

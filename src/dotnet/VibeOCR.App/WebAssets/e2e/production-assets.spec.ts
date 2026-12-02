@@ -284,6 +284,30 @@ test("main workbench warms tabs silently and switches without a loading placehol
   );
 });
 
+test("capture editor starts loading while the native host handshake is pending", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      chrome: {
+        webview: {
+          postMessage: () => undefined,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+        },
+      },
+    });
+  });
+  const moduleLoaded = page.waitForResponse(
+    (response) =>
+      /\/assets\/ImageEditPage-[^/]+\.js$/.test(response.url()) &&
+      response.ok(),
+  );
+  await page.goto("/#/imageEdit?scene=1");
+  await moduleLoaded;
+  await expect(page.getByRole("status")).toHaveText("正在连接原生宿主…");
+});
+
 test("background preload errors stay silent until that tab is opened", async ({
   page,
 }) => {

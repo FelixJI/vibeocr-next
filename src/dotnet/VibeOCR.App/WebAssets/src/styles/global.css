@@ -561,12 +561,10 @@ input {
 .settings-grid,
 .diagnostics-grid {
   display: grid;
-  gap: 14px;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
   align-content: start;
-}
-.diagnostics-health-panel {
-  grid-column: 1 / -1;
+  align-items: start;
 }
 .settings-app-panel .panel-content {
   display: grid;
@@ -639,16 +637,7 @@ input {
   background: var(--colorNeutralBackground2);
   font-size: 12px;
 }
-/* 设置页卡片统一整行宽：默认模式/MinerU 识别参数与其它卡片同宽，
-   不再在两列网格里出现半宽卡片。 */
-.settings-app-panel,
-.settings-default-mode-panel,
-.settings-shortcuts-panel,
-.settings-toolbar-panel,
-.settings-runtime-panel,
-.settings-mineru-panel,
-.settings-mineru-recognition-panel,
-.settings-download-panel {
+.settings-shortcuts-panel {
   grid-column: 1 / -1;
 }
 .hotkey-action-list {
@@ -1011,21 +1000,8 @@ select {
 /* 预览型工作台两栏保持到更窄的窗口：1024 级别中队列与结果同屏，
    不因中等窗口提前退化为长单列。 */
 @media (max-width: 1160px) {
-  .inspection-grid,
-  .settings-grid,
-  .diagnostics-grid {
+  .inspection-grid {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .settings-app-panel,
-  .settings-default-mode-panel,
-  .settings-shortcuts-panel,
-  .settings-toolbar-panel,
-  .settings-runtime-panel,
-  .settings-mineru-panel,
-  .settings-mineru-recognition-panel,
-  .settings-download-panel,
-  .diagnostics-health-panel {
-    grid-column: auto;
   }
   .workspace {
     padding: 8px 12px 12px;

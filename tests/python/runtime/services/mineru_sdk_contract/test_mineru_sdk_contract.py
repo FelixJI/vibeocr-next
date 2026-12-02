@@ -3,7 +3,8 @@
 运行环境：``scripts/prepare_mineru_sdk_tests.py`` 装配的
 ``build/mineru-sdk-contract-venv``（``VIBEOCR_MINERU_SDK_CONTRACTS=1``）。
 覆盖 AC：唯一端点、创建清单、批量隔离、取消时序、错误分类脱敏、素材
-sidecar、env 干扰与空 key 语义。
+sidecar、env 干扰与空 key 语义，以及远程服务端门禁（/v1/health 版本范围
+与客户端契约，#378）对真实 SDK 代理决策的依赖。
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import logging
 import socket
 
 import pytest
+from packaging.version import Version
 from vibeocr.runtime.recognition.mineru_api import (
     MineruApiClient,
     MineruApiError,
@@ -21,6 +23,13 @@ from vibeocr.runtime.recognition.mineru_api import (
 )
 from vibeocr.runtime.recognition.mineru_config import MineruConfigError
 from vibeocr.runtime.recognition.mineru_result import project_document
+from vibeocr.runtime.recognition.mineru_server_contract import (
+    MIN_SUPPORTED_VERSION,
+    is_supported_version,
+    parse_version,
+    sdk_trust_env_for,
+    verify_remote_server,
+)
 from vibeocr.runtime_contracts import ErrorCode, MineruConfig, MineruOcrMode, MineruTier
 
 PDF_BYTES = b"%PDF-1.4 controlled server contract"
@@ -408,3 +417,103 @@ class TestEnvironmentInterference:
         # api_key=None 归一化为显式空串：SDK 不回落进程环境。
         assert tasks_server.create_requests
         assert all(header is None for header in tasks_server.authorization_headers)
+
+
+# ---------------------------------------------------------------------------
+# 远程服务端门禁：/v1/health 证明版本范围与客户端契约后才允许建任务
+# ---------------------------------------------------------------------------
+
+
+class TestServerHealthGate:
+    """门禁在真实 SDK 存在的环境里走生产的 ``verify_remote_server``。
+
+    旧实现无版本校验：4.0.x 服务端对 /v1/tasks 回 404，只有 staging 文件并
+    建任务后才映射为 endpoint_incompatible。门禁必须在任何任务请求之前拒绝。
+    """
+
+    def test_gate_passes_for_tasks_era_health_without_touching_tasks(
+        self, tasks_server
+    ):
+        payload = verify_remote_server(tasks_server.base_url)
+        assert payload["version"] == "4.2.3"
+        assert is_supported_version(parse_version(payload["version"]))
+        assert tasks_server.calls == [("GET", "/v1/health")]
+        assert not tasks_server.calls_matching("/v1/tasks")
+        # 回环地址与 SDK 客户端一致：不走环境代理。
+        assert sdk_trust_env_for(tasks_server.base_url) is False
+
+    def test_gate_sends_same_bearer_key_as_sdk_client(self, tasks_server):
+        verify_remote_server(tasks_server.base_url, api_key="contract-health-key")
+        assert tasks_server.authorization_headers == ["Bearer contract-health-key"]
+
+    def test_gate_sends_no_authorization_without_key(self, tasks_server):
+        verify_remote_server(tasks_server.base_url, api_key="")
+        assert tasks_server.authorization_headers == [None]
+
+    def test_gate_rejects_legacy_4_0_health_before_any_task_request(self, tasks_server):
+        # 旧 4.0 health：主版本仍是 4，features 是另一套键（无 upload/default）。
+        tasks_server.health_payload = {
+            "status": "ok",
+            "version": "4.0.2",
+            "features": {
+                "webhook": False,
+                "output_formats": ["markdown", "middle_json", "zip"],
+                "sources": ["file_id", "url", "inline"],
+            },
+        }
+        with pytest.raises(MineruConfigError) as caught:
+            verify_remote_server(tasks_server.base_url)
+        assert caught.value.code == ErrorCode.VALIDATION_ERROR
+        assert caught.value.reason == "mineru_server_version_unsupported"
+        assert str(caught.value) == "mineru_server_version_unsupported"
+        # 没有任何任务/上传请求：不是在 404 上事后猜测接口不兼容。
+        assert tasks_server.calls == [("GET", "/v1/health")]
+
+    def test_gate_rejects_unverified_major_before_any_task_request(self, tasks_server):
+        tasks_server.health_payload = {
+            **tasks_server.health_payload,
+            "version": "5.0.0",
+        }
+        with pytest.raises(MineruConfigError) as caught:
+            verify_remote_server(tasks_server.base_url)
+        assert caught.value.reason == "mineru_server_version_unsupported"
+        assert not tasks_server.calls_matching("/v1/tasks")
+
+    def test_gate_rejects_server_without_upload_source(self, tasks_server):
+        # SDK 以 upload source 上传字节：仅 url 的服务端对客户端不可用。
+        tasks_server.health_payload["features"]["sources"] = ["url"]
+        with pytest.raises(MineruConfigError) as caught:
+            verify_remote_server(tasks_server.base_url)
+        assert caught.value.reason == "mineru_server_contract_unsupported"
+
+    def test_gate_rejects_not_ready_server_without_echoing_body(self, tasks_server):
+        # 4.1.3+ 模型预载未完成/失败时 health 回 503 + ErrorResponse。
+        tasks_server.health_status = 503
+        tasks_server.health_payload = {
+            "error": {"code": "model_not_ready", "message": "secret body"}
+        }
+        with pytest.raises(MineruConfigError) as caught:
+            verify_remote_server(tasks_server.base_url)
+        assert caught.value.reason == "mineru_server_not_ready"
+        assert "secret body" not in str(caught.value)
+
+    def test_gate_reports_missing_health_endpoint_as_incompatible(self, tasks_server):
+        tasks_server.health_enabled = False
+        with pytest.raises(MineruConfigError) as caught:
+            verify_remote_server(tasks_server.base_url)
+        assert caught.value.reason == "mineru_api_endpoint_incompatible"
+
+    def test_gate_reports_rejected_key_as_authentication_failure(self, tasks_server):
+        tasks_server.health_status = 401
+        tasks_server.health_payload = {"error": {"code": "invalid_api_key"}}
+        with pytest.raises(MineruConfigError) as caught:
+            verify_remote_server(tasks_server.base_url, api_key="wrong-key")
+        assert caught.value.reason == "mineru_api_authentication_failed"
+
+    def test_version_range_floor_is_the_tasks_protocol_release(self):
+        # 4.1.3 是 Tasks 协议/HealthResponse 的首发版本：下界不得漂移。
+        assert MIN_SUPPORTED_VERSION == Version("4.1.3")
+        assert is_supported_version(Version("4.1.3"))
+        assert not is_supported_version(Version("4.1.3rc1"))
+        assert not is_supported_version(Version("5.0.0rc1"))
+        assert not is_supported_version(Version("5.0.0"))

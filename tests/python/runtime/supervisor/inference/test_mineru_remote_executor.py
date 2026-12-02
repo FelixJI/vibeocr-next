@@ -1,7 +1,8 @@
 """远程 MinerU 连接的 Supervisor 链回归（Backend #113）。
 
 覆盖：远程不 spawn/不 kill 本地进程、连接配置沿 settings 链应用、
-活动任务门禁、store 失败回滚、无 mineru 包的远程解析。
+活动任务门禁、store 失败回滚、无 mineru 包的远程解析，以及服务端门禁
+（/v1/health 版本范围与契约）拒绝时零 SDK 解析、按 item 一次失败。
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from vibeocr.runtime.recognition.ocr_engines import (
     OcrEngineResolver,
 )
 from vibeocr.runtime_contracts import (
+    ErrorCode,
     ItemState,
     JobKind,
     JobPriority,
@@ -59,6 +61,12 @@ REMOTE_EXTRA = {
 def isolated_connection(monkeypatch: MonkeyPatch):
     monkeypatch.setattr(readiness, "_connection", readiness.MineruConnection())
     monkeypatch.setattr(readiness, "_observations", {})
+    # 远程门禁（/v1/health 版本与契约探测）在 test_mineru_remote.py 单独覆盖；
+    # 本文件走真实 MinerUService 的链路测试不得向 example.com 发真实请求。
+    monkeypatch.setattr(
+        "vibeocr.runtime.recognition.mineru_service.verify_remote_server",
+        lambda url, **kwargs: {"status": "ok", "version": "4.2.3"},
+    )
     yield readiness
     monkeypatch.setattr(readiness, "_connection", readiness.MineruConnection())
 
@@ -451,7 +459,7 @@ class TestSettingsWire:
 
 
 class TestRemoteConfigErrorsFailOncePerItem:
-    """真实 MinerUApiClient facade（SDK seam 注入失败）经 Executor 的确定性失败。
+    """真实 MineruApiClient facade（SDK seam 注入失败）经 Executor 的确定性失败。
 
     回归：远程端点/凭据配置错误抛 MineruConfigError(VALIDATION_ERROR, reason)，
     旧实现落入通用恢复路径按 UNKNOWN 无意义重试；现在必须只发起一次解析
@@ -540,6 +548,101 @@ class TestRemoteConfigErrorsFailOncePerItem:
         assert snap.items[0].state is ItemState.FAILED
         assert record.item_errors["it-0"] == "VALIDATION_ERROR"
         assert snap.items[0].error == reason
+
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "mineru_server_version_unsupported",
+            "mineru_server_contract_unsupported",
+            "mineru_server_unreachable",
+            "mineru_server_not_ready",
+        ],
+    )
+    def test_server_gate_rejection_fails_items_once_before_sdk_parser(
+        self, isolated_connection, tmp_path, monkeypatch, reason
+    ):
+        """运行时门禁（/v1/health 版本范围与契约）拒绝：零 SDK 解析、按 item 一次失败。"""
+        parser_constructed: list[str] = []
+
+        class _NeverParser:
+            def __init__(self, **_kwargs: Any) -> None:
+                parser_constructed.append("parser")
+
+            async def parse_async(self, path: Any, **_kwargs: Any) -> Any:
+                raise AssertionError("SDK parser must not run for an unverified server")
+
+        monkeypatch.setattr(
+            "vibeocr.runtime.recognition.mineru_api._load_api_parser",
+            lambda: _NeverParser,
+        )
+        probe_calls: list[tuple[str, str]] = []
+
+        def reject(url: str, *, api_key: str = "") -> dict:
+            probe_calls.append((url, api_key))
+            raise MineruConfigError(ErrorCode.VALIDATION_ERROR, reason)
+
+        monkeypatch.setattr(
+            "vibeocr.runtime.recognition.mineru_service.verify_remote_server", reject
+        )
+        isolated_connection.configure_connection(
+            isolated_connection.connection_from_extra(REMOTE_EXTRA)
+        )
+        from vibeocr.runtime.recognition.mineru_service import MinerUService
+
+        service = MinerUService.__new__(MinerUService)
+        executor = MinerUExecutor(
+            adapter_factory=lambda: MinerUProcessAdapter(client_factory=lambda: service)
+        )
+        executor.configure_settings(_snapshot(REMOTE_EXTRA))
+        reg = JobRegistry(instance_id="mineru-remote-server-gate")
+        record = reg.create(
+            kind=JobKind.MINERU_PARSE,
+            priority=JobPriority.INTERACTIVE,
+            items=[
+                JobItem(
+                    item_id=f"it-{index}",
+                    display_name=f"doc{index}.pdf",
+                    state=ItemState.QUEUED,
+                )
+                for index in range(2)
+            ],
+            progress_total=2,
+        )
+        record.pipeline = PipelineSelection(
+            "MinerU", mineru=MineruConfig(tier=MineruTier.FLASH)
+        )
+        record.transition(JobState.QUEUED)
+        pdf = tmp_path / "doc.pdf"
+        pdf.write_bytes(b"%PDF-1.4 remote upload")
+        staged = [
+            StagedInput(
+                item_id=f"it-{index}",
+                display_name=f"doc{index}.pdf",
+                path=pdf,
+                size_bytes=len(b"%PDF-1.4 remote upload"),
+                content_type="application/pdf",
+            )
+            for index in range(2)
+        ]
+
+        executor.execute(record, staged)
+
+        snap = record.snapshot()
+        assert parser_constructed == []  # 门禁先于 SDK 客户端
+        assert snap.state is JobState.FAILED
+        for index in range(2):
+            assert snap.items[index].state is ItemState.FAILED
+            assert record.item_errors[f"it-{index}"] == "VALIDATION_ERROR"
+            assert snap.items[index].error == reason  # 稳定 reason 码，不含 URL/key
+        # 探测的是配置的远程根地址与 key；示例域名不会被真实请求。
+        assert probe_calls
+        assert {url for url, _ in probe_calls} == {
+            REMOTE_EXTRA["mineru_connection"]["api_url"]
+        }
+        assert all(
+            key == REMOTE_EXTRA["mineru_connection"]["api_key"]
+            for _, key in probe_calls
+        )
 
 
 # ---------------------------------------------------------------------------

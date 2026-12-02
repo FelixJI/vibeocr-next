@@ -448,6 +448,7 @@ function LinesBlock({
   modes,
   mode,
   onUpdateLine,
+  onEditingChange,
   highlightLineIndex,
   onHoverLine,
   activateLineRequest,
@@ -456,6 +457,7 @@ function LinesBlock({
   readonly modes: ResultTextModes;
   readonly mode: ResultTextMode;
   readonly onUpdateLine?: LineEditHandler;
+  readonly onEditingChange?: (editing: boolean) => void;
   /** 双向高亮：左侧图上行框悬停时对应行加亮（同一宿主行下标）。 */
   readonly highlightLineIndex?: number;
   readonly onHoverLine?: (index: number | undefined) => void;
@@ -468,6 +470,11 @@ function LinesBlock({
     { index: number } | undefined
   >(undefined);
   const listRef = useRef<HTMLOListElement | null>(null);
+  useEffect(() => {
+    if (editing === undefined) return;
+    onEditingChange?.(true);
+    return () => onEditingChange?.(false);
+  }, [editing, onEditingChange]);
   const knownScores = lines.filter((line) => line.score !== null);
   const lowCount = lines.filter((line) => isLowConfidence(line.score)).length;
   // 展示用宿主预计算的模式文本（拼接权威）；缺失时由页级选择器禁用，
@@ -494,6 +501,18 @@ function LinesBlock({
       .item(consumedRequest.index)
       ?.scrollIntoView({ block: "nearest" });
   }, [consumedRequest]);
+  const renderLineEditor = (index: number, line: ResultTextLine) => (
+    <LineEditor
+      label={`编辑第 ${index + 1} 行`}
+      initialText={line.text}
+      onSubmit={async (newText) => {
+        const applied = await onUpdateLine!(index, line.text, newText);
+        if (applied) setEditing(undefined);
+        return applied;
+      }}
+      onCancel={() => setEditing(undefined)}
+    />
+  );
   return (
     <section className="structured-block" aria-label="识别行文本">
       <p className="result-lines-summary">
@@ -530,20 +549,7 @@ function LinesBlock({
                 {...trigger}
               >
                 {editing === index && editable ? (
-                  <LineEditor
-                    label={`编辑第 ${index + 1} 行`}
-                    initialText={line.text}
-                    onSubmit={async (newText) => {
-                      const applied = await onUpdateLine!(
-                        index,
-                        line.text,
-                        newText,
-                      );
-                      if (applied) setEditing(undefined);
-                      return applied;
-                    }}
-                    onCancel={() => setEditing(undefined)}
-                  />
+                  renderLineEditor(index, line)
                 ) : (
                   <>
                     {line.text}
@@ -565,9 +571,18 @@ function LinesBlock({
           {mapModeTextLineSegments(modeText, lines).map((segment, position) =>
             segment.lineIndex === undefined ? (
               segment.text
+            ) : editing === segment.lineIndex && onUpdateLine ? (
+              <span key={position}>
+                {renderLineEditor(segment.lineIndex, lines[segment.lineIndex]!)}
+              </span>
             ) : (
               <span
                 key={position}
+                {...(onUpdateLine && editing === undefined
+                  ? startEditOnEnterOrDoubleActivate(() =>
+                      setEditing(segment.lineIndex),
+                    )
+                  : undefined)}
                 className={
                   highlightLineIndex === segment.lineIndex
                     ? "result-raw-line line-hovered"
@@ -596,6 +611,7 @@ export function StructuredResult({
   onCopy,
   onCopyCells,
   onUpdateLine,
+  onEditingChange,
   highlightLineIndex,
   onHoverLine,
   activateLineRequest,
@@ -605,6 +621,7 @@ export function StructuredResult({
   readonly onCopy: StructuredCopyHandler;
   readonly onCopyCells?: CellsCopyHandler;
   readonly onUpdateLine?: LineEditHandler;
+  readonly onEditingChange?: (editing: boolean) => void;
   /** 双向高亮：与左侧校对图共享的悬停行下标（仅 lines 块消费）。 */
   readonly highlightLineIndex?: number;
   readonly onHoverLine?: (index: number | undefined) => void;
@@ -650,6 +667,7 @@ export function StructuredResult({
               modes={lineModes}
               mode={mode}
               onUpdateLine={onUpdateLine}
+              onEditingChange={onEditingChange}
               highlightLineIndex={highlightLineIndex}
               onHoverLine={onHoverLine}
               activateLineRequest={activateLineRequest}

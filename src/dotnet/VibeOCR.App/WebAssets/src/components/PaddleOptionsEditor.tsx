@@ -211,13 +211,6 @@ export function PaddleOptionsEditor<Scope extends TaskScope>({
         >
           保存参数
         </Button>
-        <Button
-          appearance="secondary"
-          disabled={!enabled}
-          onClick={() => actions.navigate("settings")}
-        >
-          修改默认识别类型
-        </Button>
       </div>
       <output aria-live="polite">{message}</output>
       {reasonCode ? <p className="form-note">当前环境：{reasonCode}</p> : null}

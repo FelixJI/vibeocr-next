@@ -4,7 +4,9 @@
 连接配置无解析与门禁。官方 SDK 4.1.3 起 Bearer/错误脱敏/取消等传输
 安全合同由 ``mineru_sdk_contract/``（真实 SDK + 受控服务器）覆盖；本
 文件聚焦连接解析 fail-closed、repr 不泄漏、观察集、语言门禁与远程
-构造不启动本地 API。
+构造不启动本地 API，以及远程服务端门禁（/v1/health 版本范围与客户端
+契约，#378）在服务层的接线：探测先于 SDK 客户端、拒绝时不触达客户端、
+不回退本地。门禁本身的契约由 ``test_mineru_server_contract.py`` 覆盖。
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from unittest.mock import patch
 
 import pytest
 from vibeocr.runtime.recognition import mineru_readiness as readiness
+from vibeocr.runtime.recognition import mineru_service
 from vibeocr.runtime.recognition.mineru_api import (
     MineruApiError,
     MineruDocument,
@@ -291,7 +294,30 @@ class _RecordingClient:
         return {name: self.result for name, _ in files}
 
 
+class _ServerProbe:
+    """``verify_remote_server`` 假件：记录调用，可按需以配置错误拒绝。"""
+
+    def __init__(self, events: list) -> None:
+        self.events = events
+        self.calls: list[tuple[str, str]] = []
+        self.reject_with: Exception | None = None
+
+    def __call__(self, api_url: str, *, api_key: str = "") -> dict:
+        self.calls.append((api_url, api_key))
+        self.events.append(("probe", api_url))
+        if self.reject_with is not None:
+            raise self.reject_with
+        return {"status": "ok", "version": "4.2.3"}
+
+
 class TestMinerUServiceRemote:
+    @pytest.fixture(autouse=True)
+    def _server_probe(self, monkeypatch: pytest.MonkeyPatch) -> _ServerProbe:
+        """远程门禁默认按“服务端已验证”运行：记录调用，不联网、不导入 SDK。"""
+        probe = _ServerProbe(events=[])
+        monkeypatch.setattr(mineru_service, "verify_remote_server", probe)
+        return probe
+
     @pytest.fixture(autouse=True)
     def _reset_singleton(self):
         from vibeocr.runtime.recognition.core.singleton_meta import SingletonMeta
@@ -372,6 +398,115 @@ class TestMinerUServiceRemote:
         ensure.assert_not_called()
         shutdown.assert_not_called()
         assert recording.calls  # 远程端点确实被调用过一次后失败
+
+    # ------------------------------------------------------------------
+    # 服务端门禁接线：探测先于 SDK 客户端，越界/无法验证即拒绝
+    # ------------------------------------------------------------------
+
+    def test_remote_call_verifies_server_before_sdk_client(
+        self, isolated_connection, monkeypatch, _server_probe
+    ):
+        recording = _RecordingClient(result=self._readiness_document())
+
+        def fake_client(url, *, timeout, api_key=None):
+            _server_probe.events.append(("client", url))
+            recording.url, recording.api_key = url, api_key
+            return recording
+
+        monkeypatch.setattr(mineru_service, "MineruApiClient", fake_client)
+        readiness.configure_connection(_remote_connection())
+        service = MinerUService.__new__(MinerUService)
+        service._call_api(b"pdf", "input.pdf", MineruConfig(tier=MineruTier.BASIC))
+        # 门禁拿到同一根地址与 key（经鉴权网关部署时只有携带 Bearer 才能验证）。
+        assert _server_probe.calls == [(REMOTE_URL, REMOTE_KEY)]
+        assert _server_probe.events == [("probe", REMOTE_URL), ("client", REMOTE_URL)]
+        assert len(recording.calls) == 1
+
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "mineru_server_version_unsupported",
+            "mineru_server_contract_unsupported",
+            "mineru_server_unreachable",
+            "mineru_server_not_ready",
+        ],
+    )
+    def test_remote_call_rejects_unverified_server_before_sdk_client(
+        self, isolated_connection, monkeypatch, _server_probe, reason
+    ):
+        """门禁拒绝 → 原样上抛稳定 reason；不构造客户端，也不回退本地。"""
+        _server_probe.reject_with = MineruConfigError(
+            ErrorCode.VALIDATION_ERROR, reason
+        )
+        created = []
+        monkeypatch.setattr(
+            mineru_service,
+            "MineruApiClient",
+            lambda url, **kwargs: created.append(url),
+        )
+        readiness.configure_connection(_remote_connection())
+        service = MinerUService.__new__(MinerUService)
+        with (
+            patch.object(MinerUService, "_ensure_api_running") as ensure,
+            patch.object(MinerUService, "shutdown") as shutdown,
+            pytest.raises(MineruConfigError) as caught,
+        ):
+            service._call_api(b"pdf", "input.pdf", MineruConfig(tier=MineruTier.BASIC))
+        assert (caught.value.code, caught.value.reason) == (
+            ErrorCode.VALIDATION_ERROR,
+            reason,
+        )
+        # 异常消息只是 reason 码：不回显 URL/key。
+        assert REMOTE_URL not in str(caught.value)
+        assert REMOTE_KEY not in str(caught.value)
+        assert created == []
+        ensure.assert_not_called()
+        shutdown.assert_not_called()
+
+    def test_remote_prepare_rejects_unverified_server_and_leaves_tiers_unready(
+        self, isolated_connection, monkeypatch, _server_probe
+    ):
+        """设置页“验证并准备”走同一门禁：首个 tier 即拒绝，零解析、零就绪。"""
+        _server_probe.reject_with = MineruConfigError(
+            ErrorCode.VALIDATION_ERROR, "mineru_server_version_unsupported"
+        )
+
+        def fail_if_constructed(url, **kwargs):
+            raise AssertionError(
+                "SDK client must not be constructed for an unverified server"
+            )
+
+        monkeypatch.setattr(mineru_service, "MineruApiClient", fail_if_constructed)
+        readiness.configure_connection(_remote_connection())
+        service = MinerUService.__new__(MinerUService)
+        with pytest.raises(MineruConfigError) as caught:
+            service.prepare()
+        assert caught.value.reason == "mineru_server_version_unsupported"
+        assert _server_probe.calls == [(REMOTE_URL, REMOTE_KEY)]
+        for tier in MineruTier:
+            with pytest.raises(MineruConfigError) as not_ready:
+                readiness.require_ready(tier)
+            assert not_ready.value.code == ErrorCode.MINERU_TIER_PREPARATION_REQUIRED
+
+    def test_local_call_does_not_probe_remote_server(
+        self, isolated_connection, monkeypatch, _server_probe
+    ):
+        """本地子进程不经过远程门禁（本地就绪轮询按同一契约校验 health）。"""
+        recording = _RecordingClient(result=self._readiness_document())
+        monkeypatch.setattr(
+            mineru_service, "MineruApiClient", lambda url, **kwargs: recording
+        )
+        readiness.configure_connection(readiness.MineruConnection())
+        MinerUService._api_url = "http://127.0.0.1:9999"
+        service = MinerUService.__new__(MinerUService)
+        with patch.object(MinerUService, "_check_api_running", return_value=True):
+            service._call_api(
+                b"pdf",
+                "input.pdf",
+                MineruConfig(tier=MineruTier.FLASH, ocr_mode=MineruOcrMode.TXT),
+            )
+        assert _server_probe.calls == []
+        assert len(recording.calls) == 1
 
     @pytest.mark.parametrize(
         ("connection", "config", "reaches_client"),

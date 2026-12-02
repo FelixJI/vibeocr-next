@@ -158,7 +158,7 @@ public sealed partial class App
       foreach (var theme in new[] { FloatingToolbarTheme.Light, FloatingToolbarTheme.Dark })
       {
         toolbar.ApplyTheme(theme);
-        foreach (int hovered in new[] { 0, 1, 2, 3, 4, 5, -1 })
+        foreach (int hovered in Enumerable.Range(0, toolbar.CommandButtonCount).Append(-1))
         {
           // 48 和 88 是前两个按钮的中心，16 位于把手。采样点避开图标和圆角。
           target = new PointL { X = X(hovered < 0 ? 16 : 48 + hovered * 40), Y = Y(22) };
@@ -175,7 +175,7 @@ public sealed partial class App
             int Offset(int x, int y) => (Y(y) - bounds.Y) * frame.Stride + (X(x) - bounds.X) * 4;
             int Difference(int x) => Enumerable.Range(0, 3).Max(channel =>
                 Math.Abs(frame.Pixels[Offset(x, 5) + channel] - frame.Pixels[Offset(x, 8) + channel]));
-            return Enumerable.Range(0, 6).All(i => i == hovered
+            return Enumerable.Range(0, toolbar.CommandButtonCount).All(i => i == hovered
                 ? Difference(48 + i * 40) >= 35 : Difference(48 + i * 40) < 8);
           }
           await WaitForCaptureUiAsync(HasExpectedOutline, $"Toolbar did not visibly highlight only button {hovered} in {theme}.");

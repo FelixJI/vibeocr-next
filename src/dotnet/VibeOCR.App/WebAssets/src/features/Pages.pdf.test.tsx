@@ -78,12 +78,14 @@ function setup(
     },
   };
   const view = render(<PdfPage viewState={state} actions={actions} />);
-  // 低频页操作/插入/参数收进“高级与导出”：默认展开供各用例直接触达；
-  // 空状态不渲染该入口。
-  const advanced = screen.queryByText("高级与导出");
-  if (advanced) fireEvent.click(advanced);
+  // 低频页操作/插入/参数收在页脚“高级与导出”弹出的面板里：用例默认展开一次；
+  // 面板外的点击会把它收起，需要时用 openTools() 重新展开；空状态没有入口。
+  const openTools = () =>
+    fireEvent.click(screen.getByRole("button", { name: "高级与导出" }));
+  if (screen.queryByRole("button", { name: "高级与导出" })) openTools();
   return Object.assign(actions, {
     unmount: () => view.unmount(),
+    openTools,
     openFromNative: () =>
       ((nativeFlush ?? retiredNativeFlush)?.() ?? Promise.resolve()).then(
         () => actions.run({ type: "pdf.open" }),
@@ -149,6 +151,8 @@ describe("PDF text layer actions", () => {
       degrees: -90,
       range: "all",
     });
+    // 工具栏属于面板外：点过它面板已收起，面板内操作前重新展开。
+    actions.openTools();
     fireEvent.click(screen.getByRole("button", { name: "横放" }));
     expect(actions.run).toHaveBeenLastCalledWith({
       ...pdfBinding,
@@ -203,6 +207,7 @@ describe("PDF text layer actions", () => {
       ...pdfBinding,
       type: "pdf.ocrPages",
     });
+    actions.openTools();
     fireEvent.click(screen.getByRole("button", { name: "添加整本文字层" }));
     expect(actions.run).toHaveBeenLastCalledWith({
       ...pdfBinding,
@@ -221,19 +226,13 @@ describe("PDF text layer actions", () => {
       overwrite: true,
     });
   });
-  it("freezes confirmed deletion pages and revision and explains visible text", () => {
+  it("deletes the selected text layers directly without a confirmation dialog", () => {
     const actions = setup();
+    // 高级与导出收在页脚入口的面板里，不再弹确认框；安全提示就地一行可见。
+    expect(screen.queryByRole("button", { name: "确认删除文字层" })).toBeNull();
+    const advanced = screen.getByRole("dialog", { name: "高级与导出" });
+    expect(advanced).toHaveTextContent("不是安全脱敏工具");
     fireEvent.click(screen.getByRole("button", { name: "删除选中文字层" }));
-    expect(
-      actions.run.mock.calls.every(
-        ([command]) => command.type === "pdf.setPreviewPosition",
-      ),
-    ).toBe(true);
-    expect(screen.getByRole("alertdialog")).toHaveTextContent("原有可见文字");
-    expect(screen.getByRole("alertdialog")).toHaveTextContent(
-      "不是安全脱敏工具",
-    );
-    fireEvent.click(screen.getByRole("button", { name: "确认删除文字层" }));
     expect(actions.run).toHaveBeenLastCalledWith({
       ...pdfBinding,
       type: "pdf.deleteTextLayers",
@@ -241,6 +240,7 @@ describe("PDF text layer actions", () => {
       revision: 8,
       confirmed: true,
     });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
   });
   it("retains extraction when geometry is unavailable", () => {
     setup({ canAddTextLayer: false });
@@ -760,6 +760,7 @@ describe("PDF workspace identity", () => {
       documentId: "second",
       documentRevision: 3,
     });
+    actions.openTools();
     expect(
       screen.getByText(/导出副本保留原文档修改状态和保存目标/),
     ).toBeInTheDocument();
@@ -1432,6 +1433,25 @@ describe("PDF on-demand page demand (canDemandPages)", () => {
     ).toBeDisabled();
     expect(
       screen.getByRole("button", { name: "添加整本文字层" }),
+    ).toBeDisabled();
+  });
+
+  it("enables deleting text layers for the selected pages without whole-book detection in demand mode", () => {
+    // 按需模式下检测失败页不再永久卡住删除入口；宿主会对选中页按需检测并跳过无层页。
+    const demandView = setup({ canDemandPages: true, detectedCount: 3 });
+    fireEvent.click(screen.getByRole("button", { name: "删除选中文字层" }));
+    expect(demandView.run).toHaveBeenLastCalledWith({
+      ...pdfBinding,
+      type: "pdf.deleteTextLayers",
+      pages: [69],
+      revision: 8,
+      confirmed: true,
+    });
+    demandView.unmount();
+    // legacy 无 capability：仍要求全书检测完成。
+    setup({ detectedCount: 3 });
+    expect(
+      screen.getByRole("button", { name: "删除选中文字层" }),
     ).toBeDisabled();
   });
 

@@ -807,6 +807,33 @@ it("edits a line in place via double-click or Enter through the host handler", a
   ).not.toBeInTheDocument();
 });
 
+it("在默认原文中双击映射行并保存到对应宿主行", async () => {
+  const onUpdateLine = vi.fn(async () => true);
+  render(
+    <StructuredResult
+      source={JSON.stringify([
+        linesBlock(
+          [
+            { text: "第一行", score: 1, bbox: null },
+            { text: "第二行", score: 1, bbox: null },
+          ],
+          { raw: "第一行\n第二行" },
+        ),
+      ])}
+      onCopy={vi.fn(async () => true)}
+      onUpdateLine={onUpdateLine}
+    />,
+  );
+  fireEvent.dblClick(screen.getByText("第二行"));
+  const editor = screen.getByRole("textbox", { name: "编辑第 2 行" });
+  expect(editor.closest(".result-document")).not.toBeNull();
+  fireEvent.change(editor, { target: { value: "更正" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() =>
+    expect(onUpdateLine).toHaveBeenCalledWith(1, "第二行", "更正"),
+  );
+});
+
 it("跳转编辑请求让对应行滚动到位并直接进入编辑", async () => {
   // jsdom 未实现 scrollIntoView：stub 记录调用以断言滚动定位发生。
   const scrollIntoView = vi.fn();

@@ -16,7 +16,7 @@ internal sealed class WorkbenchSelectionOwner(Func<CancellationToken, Task>? ens
 
   /// <summary>
   /// 单次/批量/PDF 共用的继承解析：显式本次 override 优先；能力已声明时
-  /// 绑定回显默认，Invalid/Unread 在提交协商时明确拒绝并指向设置修复，
+  /// 绑定回显默认，Invalid/Unread 在提交协商时明确拒绝并指向任务面板，
   /// 不猜 paddle_text；仅能力缺失走旧语义。
   /// </summary>
   internal static string? EffectiveModeIdOrDefault(
@@ -38,7 +38,7 @@ internal sealed class WorkbenchSelectionOwner(Func<CancellationToken, Task>? ens
         if (requireUsable)
         {
           throw new RecognitionModeUnavailableException(
-            "当前默认识别模式无效或尚未读取，已拒绝按通用文字识别执行；请在设置 · 识别默认模式中重新选择并保存。");
+            "当前默认识别模式无效或尚未读取，已拒绝按通用文字识别执行；请在任务面板选择本次识别类型。");
         }
         return null;
     }
@@ -181,7 +181,7 @@ internal sealed class WorkbenchSelectionOwner(Func<CancellationToken, Task>? ens
     if (RecognitionModeCatalog.IsRetiredModeId(taskEngine))
     {
       throw new RecognitionModeUnavailableException(
-        $"识别模式 {SettingsViewModel.DisplayName(taskEngine)} 已退役，已拒绝按通用文字识别执行；请在设置或任务面板重新选择可用模式。", retired: true);
+        $"识别模式 {SettingsViewModel.DisplayName(taskEngine)} 已退役，已拒绝按通用文字识别执行；请在任务面板重新选择可用模式。", retired: true);
     }
     throw new RecognitionModeUnavailableException(selection is null
       ? $"任务识别模式 {taskEngine} 需要的识别模式目录尚未加载（运行环境可能未就绪），已拒绝按通用文字识别执行；请在设置中检查运行环境后重试。"

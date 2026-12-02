@@ -910,6 +910,11 @@ public sealed class BatchViewModelSupervisorTests
             {
                 ("mineru_api_endpoint_incompatible", "连接地址"),
                 ("mineru_api_authentication_failed", "鉴权"),
+                // 服务端门禁（/v1/health 版本范围与客户端契约）同样给出可行动提示。
+                ("mineru_server_version_unsupported", "4.1.3"),
+                ("mineru_server_contract_unsupported", "默认输出格式"),
+                ("mineru_server_unreachable", "无法连接"),
+                ("mineru_server_not_ready", "未就绪"),
             })
             {
                 var files = new FakeBatchFileSource();

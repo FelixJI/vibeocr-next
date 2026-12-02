@@ -161,6 +161,13 @@ export function PdfInspection({
   const [blocks, setBlocks] = useState<readonly Block[]>([]);
   const [error, setError] = useState("");
   const [truncated, setTruncated] = useState(false);
+  const [inspectionUrl, setInspectionUrl] = useState(inspect?.url);
+  if (inspectionUrl !== inspect?.url) {
+    setInspectionUrl(inspect?.url);
+    setBlocks([]);
+    setTruncated(false);
+    setError("");
+  }
   const [imageFailed, setImageFailed] = useState(false);
   const [imageDimensions, setImageDimensions] = useState({
     width: 612,
@@ -417,6 +424,8 @@ export function PdfInspection({
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
+    // 宿主撤下检查资源（显式刷新、修订切换）时立即清掉旧文字框，不让旧框
+    // 叠在新预览上等待重新下发。
     if (!inspect) return;
     const cancellation = new AbortController();
     void fetch(inspect.url, {
@@ -439,6 +448,7 @@ export function PdfInspection({
       .then((value) => {
         if (!cancellation.signal.aborted) {
           setBlocks(value);
+          setError("");
         }
       })
       .catch(() => {
@@ -524,6 +534,15 @@ export function PdfInspection({
       if (alive.current) setSubmitting(false);
     }
   };
+  // 显式刷新：清除失败态，检查资源替换时再清除归属旧 URL 的文字框。
+  // 宿主读取当前页高清预览与检查
+  // 数据（legacy 释放后重拉；按需模式驱逐当前页缓存后重新下发）。
+  const refresh = () => {
+    setError("");
+    setImageFailed(false);
+    progressivePreviewDecoder.retry(previewOwner);
+    void actions.run({ type: "pdf.retryPageInspect" });
+  };
   return (
     <div className="pdf-inspection" aria-busy={busy || submitting}>
       <div className="pdf-inspection-tools" aria-label="高清页面操作">
@@ -545,6 +564,13 @@ export function PdfInspection({
         </Button>
         <Button onClick={() => setZoom(null)}>适应页面</Button>
         <Button onClick={() => setZoom(1)}>100%</Button>
+        <Button
+          appearance="subtle"
+          disabled={busy || submitting}
+          onClick={refresh}
+        >
+          刷新预览
+        </Button>
         <Checkbox
           label="显示文字框"
           checked={showBoxes}

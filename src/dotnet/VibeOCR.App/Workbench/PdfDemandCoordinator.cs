@@ -187,11 +187,26 @@ internal sealed class PdfDemandCoordinator(
     if (ModelSession(model) is not { } session || session != active) return;
     int page = model.SelectedPage;
     var (first, target) = PreviewJobs(session, page);
+    bool repairingFailure = false;
     foreach (Job? job in new[] { first, target, MakeJob(session, page, Kind.Inspect, 0) })
-      if (job is not null) session.Failed.Remove(job.Key);
+      if (job is not null) repairingFailure |= session.Failed.Remove(job.Key);
+    // 显式刷新同样是重新读取：驱逐当前页已缓存的检查/预览（含 current/previous
+    // 预览槽与暖缓存），否则 fulfilled 条目不会再次下发，文字框仍是旧数据。
+    if (!repairingFailure) EvictPageReads(session, page);
     RecoverUnconfirmedSessions();
     Recover(session);
     Kick();
+  }
+
+  private void EvictPageReads(Session session, int page)
+  {
+    // 预览槽先于暖缓存清理：ChangePreview(null) 会把 current 挪入 previous。
+    if (current is { } image && image.Key.Session == session.Id && Matches(session, page, image.Key))
+      ChangePreview(null);
+    if (previous is { } stale && stale.Key.Session == session.Id && Matches(session, page, stale.Key))
+    { previous = null; ReleaseIfUnowned(stale); }
+    foreach (Entry entry in lru.ToArray())
+      if (entry.Key.Session == session.Id && entry.Key.Kind != Kind.Thumbnail && Matches(session, page, entry.Key)) RemoveWarm(entry);
   }
 
   internal Projection GetProjection(PdfViewModel model)

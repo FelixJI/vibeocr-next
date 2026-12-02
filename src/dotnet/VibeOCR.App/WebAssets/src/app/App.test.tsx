@@ -1276,7 +1276,9 @@ describe("AppShell", () => {
     // 随包基础能力展示已移除（纯视觉）：二维码能力不受设置页影响。
     expect(screen.queryByText("二维码与条形码")).not.toBeInTheDocument();
     expect(screen.queryByText("随包可用")).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "识别默认模式" })).toBeVisible();
+    expect(
+      screen.queryByRole("heading", { name: "识别默认模式" }),
+    ).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Python 包下载源")).not.toBeInTheDocument();
     const modelSource = screen.getByLabelText("模型下载源");
     expect(modelSource).toHaveValue("");
@@ -1925,7 +1927,7 @@ describe("AppShell", () => {
     });
     unmount();
   });
-  it("shows the resolved runtime default and routes to settings from the inherit option", async () => {
+  it("shows the resolved runtime default on the inherit option", async () => {
     window.location.hash = "#/recognition";
     const user = userEvent.setup();
     const actions: AppActions = {
@@ -1978,10 +1980,10 @@ describe("AppShell", () => {
         name: "跟随默认（Windows OCR（系统内置））",
       }),
     ).toBeInTheDocument();
-    // 可点击入口直达设置页的默认识别模式区（收纳在“识别参数”内）。
     await user.click(screen.getByText("识别参数"));
-    await user.click(screen.getByRole("button", { name: "修改默认识别类型" }));
-    expect(actions.navigate).toHaveBeenCalledWith("settings");
+    expect(
+      screen.queryByRole("button", { name: "修改默认识别类型" }),
+    ).not.toBeInTheDocument();
     unmount();
   });
 
@@ -2088,194 +2090,10 @@ describe("AppShell", () => {
     unmount();
   });
 
-  it("saves the default recognition mode from the settings panel", async () => {
-    window.location.hash = "#/settings";
-    const user = userEvent.setup();
-    const actions: AppActions = {
-      run: vi.fn().mockResolvedValue(true),
-      navigate: vi.fn(),
-      setTheme: vi.fn(),
-    };
-    const viewState: AppViewState = {
-      connected: true,
-      revision: 63,
-      route: "settings",
-      theme: "light",
-      capabilities: ["settings.selection"],
-      features: {
-        settings: {
-          theme: "light",
-          isBusy: false,
-          statusCode: "settings.ready",
-          backend: "cpu",
-          startupEnabled: false,
-          pendingBackend: "cpu",
-          sources: [],
-          features: [],
-          defaultRecognitionMode: {
-            supported: true,
-            modeId: "paddle_text",
-            stored: true,
-          },
-          recognitionModes: [
-            {
-              id: "paddle_text",
-              displayName: "通用 OCR（PaddleOCR）",
-              availability: "ready",
-            },
-            {
-              id: "windows_text",
-              displayName: "Windows OCR（系统内置）",
-              availability: "ready",
-            },
-            {
-              id: "paddle_structure",
-              displayName: "文档结构识别（PP-StructureV3）",
-              availability: "preparation_required",
-            },
-          ],
-        },
-      },
-      runtimeLabel: "原生宿主已连接",
-    };
-
-    const { unmount } = await renderLoaded(
-      <App actions={actions} viewState={viewState} />,
-    );
-
-    const selector = screen.getByLabelText("默认识别类型");
-    expect(selector).toHaveValue("paddle_text");
-    // 未就绪模式不可选为默认，且可用性如实标注。
-    expect(
-      screen.getByRole("option", {
-        name: /文档结构识别（PP-StructureV3）（需准备依赖）/,
-      }),
-    ).toBeDisabled();
-    await user.selectOptions(selector, "windows_text");
-    await user.click(screen.getByRole("button", { name: "保存默认识别模式" }));
-    expect(actions.run).toHaveBeenCalledWith({
-      type: "settings.setDefaultRecognitionMode",
-      mode: "windows_text",
-    });
-    expect(screen.getByText(/已在运行\/排队的任务参数不受影响/)).toBeVisible();
-    unmount();
-  });
-
-  it("keeps the default recognition mode read-only on backends without the capability", async () => {
-    window.location.hash = "#/settings";
-    const actions: AppActions = {
-      run: vi.fn(),
-      navigate: vi.fn(),
-      setTheme: vi.fn(),
-    };
-    const viewState: AppViewState = {
-      connected: true,
-      revision: 64,
-      route: "settings",
-      theme: "light",
-      capabilities: ["settings.selection"],
-      features: {
-        settings: {
-          theme: "light",
-          isBusy: false,
-          statusCode: "settings.ready",
-          backend: "cpu",
-          startupEnabled: false,
-          pendingBackend: "cpu",
-          sources: [],
-          features: [],
-          defaultRecognitionMode: {
-            supported: false,
-            modeId: null,
-            stored: false,
-          },
-        },
-      },
-      runtimeLabel: "原生宿主已连接",
-    };
-
-    const { unmount } = await renderLoaded(
-      <App actions={actions} viewState={viewState} />,
-    );
-
-    expect(
-      screen.getByText(/当前识别服务未声明 ocr\.default-recognition-mode\.v1/),
-    ).toBeVisible();
-    expect(screen.getByText(/按通用 OCR（PaddleOCR）执行/)).toBeVisible();
-    expect(
-      screen.queryByRole("button", { name: "保存默认识别模式" }),
-    ).not.toBeInTheDocument();
-    unmount();
-  });
-
-  it("marks an unparsable stored default and routes recovery through saving a valid mode", async () => {
-    window.location.hash = "#/settings";
-    const user = userEvent.setup();
-    const actions: AppActions = {
-      run: vi.fn().mockResolvedValue(true),
-      navigate: vi.fn(),
-      setTheme: vi.fn(),
-    };
-    const viewState: AppViewState = {
-      connected: true,
-      revision: 65,
-      route: "settings",
-      theme: "light",
-      capabilities: ["settings.selection"],
-      features: {
-        settings: {
-          theme: "light",
-          isBusy: false,
-          statusCode: "settings.ready",
-          backend: "cpu",
-          startupEnabled: false,
-          pendingBackend: "cpu",
-          sources: [],
-          features: [],
-          defaultRecognitionMode: {
-            supported: true,
-            // Runtime 对显式 null/非字符串持久值原样回显。
-            modeId: null,
-            stored: true,
-          },
-          recognitionModes: [
-            {
-              id: "paddle_text",
-              displayName: "通用 OCR（PaddleOCR）",
-              availability: "ready",
-            },
-          ],
-        },
-      },
-      runtimeLabel: "原生宿主已连接",
-    };
-
-    const { unmount } = await renderLoaded(
-      <App actions={actions} viewState={viewState} />,
-    );
-
-    expect(
-      screen.getByRole("option", { name: "请重新选择（当前值无法解析）" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/保存的默认值无法解析，未显式选择的任务会拒绝提交/),
-    ).toBeVisible();
-    const selector = screen.getByLabelText("默认识别类型");
-    expect(selector).toHaveValue("");
-    await user.selectOptions(selector, "paddle_text");
-    // 修复项选择后 selector 真实回显新值，不被无效旧值强制回空白。
-    expect(selector).toHaveValue("paddle_text");
-    await user.click(screen.getByRole("button", { name: "保存默认识别模式" }));
-    expect(actions.run).toHaveBeenCalledWith({
-      type: "settings.setDefaultRecognitionMode",
-      mode: "paddle_text",
-    });
-    unmount();
-  });
   it.each([
     [
       "workbench.error.recognitionModeRetired",
-      "识别模式已退役，请在设置或任务面板重新选择可用模式。",
+      "识别模式已退役，请在任务面板重新选择可用模式。",
     ],
     [
       "workbench.error.recognitionModeUnknown",
@@ -2305,85 +2123,6 @@ describe("AppShell", () => {
         />,
       );
       expect(screen.getByRole("alert")).toHaveTextContent(message);
-      mounted.unmount();
-    },
-  );
-
-  it.each([true, false])(
-    "renders the host retired default reason with catalog=%s",
-    async (hasCatalog) => {
-      window.location.hash = "#/settings";
-      const user = userEvent.setup();
-      const actions: AppActions = {
-        run: vi.fn().mockResolvedValue(true),
-        navigate: vi.fn(),
-        setTheme: vi.fn(),
-      };
-      const mounted = await renderLoaded(
-        <App
-          actions={actions}
-          viewState={{
-            connected: true,
-            revision: 1,
-            route: "settings",
-            theme: "light",
-            capabilities: ["settings.selection"],
-            runtimeLabel: "原生宿主已连接",
-            features: {
-              settings: {
-                theme: "light",
-                isBusy: false,
-                statusCode: "settings.ready",
-                backend: "cpu",
-                startupEnabled: false,
-                pendingBackend: "cpu",
-                sources: [],
-                features: [],
-                defaultRecognitionMode: {
-                  supported: true,
-                  modeId: "paddle_formula",
-                  stored: true,
-                  reasonCode: "recognition_mode_retired",
-                },
-                recognitionModes: hasCatalog
-                  ? [
-                      {
-                        id: "paddle_text",
-                        displayName: "通用 OCR（PaddleOCR）",
-                        availability: "ready",
-                      },
-                    ]
-                  : [],
-              },
-            },
-          }}
-        />,
-      );
-      if (hasCatalog) {
-        expect(
-          screen.getByRole("option", { name: "请重新选择（当前模式已退役）" }),
-        ).toBeVisible();
-      }
-      expect(
-        screen.getByText(/当前默认识别模式已退役，请重新选择可用模式并保存/),
-      ).toBeVisible();
-      if (hasCatalog) {
-        await user.selectOptions(
-          screen.getByLabelText("默认识别类型"),
-          "paddle_text",
-        );
-        await user.click(
-          screen.getByRole("button", { name: "保存默认识别模式" }),
-        );
-        expect(actions.run).toHaveBeenCalledWith({
-          type: "settings.setDefaultRecognitionMode",
-          mode: "paddle_text",
-        });
-      } else {
-        expect(
-          screen.queryByRole("button", { name: "保存默认识别模式" }),
-        ).not.toBeInTheDocument();
-      }
       mounted.unmount();
     },
   );

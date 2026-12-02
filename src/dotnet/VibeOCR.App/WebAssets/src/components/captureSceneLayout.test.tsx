@@ -2,7 +2,11 @@ import type { CaptureScene } from "../bridge/captureScene";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ImageCanvasEditor } from "./ImageCanvasEditor";
-import { captureSceneStyle } from "./captureSceneLayout";
+import {
+  CAPTURE_TOOLS_MARGIN,
+  captureSceneStyle,
+  measureCaptureTools,
+} from "./captureSceneLayout";
 import { openToolbarMenu } from "../test/toolSelection";
 
 const scene: CaptureScene = {
@@ -196,5 +200,134 @@ describe("截图原位编辑", () => {
     expect(
       captureSceneStyle({ ...scene, width: 3000 }, 1280, 720),
     ).toBeUndefined();
+  });
+  it("主排实测自然宽超过预算时放大预算：容器整体左移而不是主排内滚动", () => {
+    // 1280 视口、选区靠右：未实测沿用 1200 预算 → 左缘 80px。
+    expect(
+      captureSceneStyle({ ...scene, x: 1200 }, 1280, 720)![
+        "--capture-tools-left"
+      ],
+    ).toBe("80px");
+    // 实测 1289 + 右缘留白 8 = 1297 > 视口：左缘钳到 0，主排不再被预算截断。
+    expect(
+      captureSceneStyle({ ...scene, x: 1200 }, 1280, 720, 64, 1289)![
+        "--capture-tools-left"
+      ],
+    ).toBe("0px");
+    // 1920 视口：左缘 = 1920 - 1289 - 8 = 623，容器 max-width 恰好容纳主排；
+    // 选区更靠左时仍贴选区左缘。
+    expect(
+      captureSceneStyle({ ...scene, x: 1500 }, 1920, 1080, 64, 1289)![
+        "--capture-tools-left"
+      ],
+    ).toBe("623px");
+    expect(
+      captureSceneStyle({ ...scene, x: 400 }, 1920, 1080, 64, 1289)![
+        "--capture-tools-left"
+      ],
+    ).toBe("300px");
+    // 实测小于预算、未知或非法值时不收缩预算，也不产生 NaN。
+    for (const measured of [900, undefined, Number.NaN]) {
+      expect(
+        captureSceneStyle(scene, 1280, 720, 64, measured)![
+          "--capture-tools-left"
+        ],
+      ).toBe("80px");
+    }
+    expect(CAPTURE_TOOLS_MARGIN).toBe(8);
+  });
+  it("实测主排自然宽按子项累加并加上核心区、间距与容器 chrome", () => {
+    const editor = document.createElement("div");
+    editor.innerHTML = `
+      <div class="editor-toolbar-main">
+        <div class="editor-scene-scroll">
+          <div class="editor-tools-group"><span data-w="100"></span><span data-w="80"></span></div>
+          <div class="editor-tools-group"><span data-w="60"></span></div>
+        </div>
+        <div class="editor-scene-core"></div>
+      </div>`;
+    document.body.append(editor);
+    // 间距/内边距/边框用内联样式表达（jsdom 会解析进 getComputedStyle）。
+    editor.style.padding = "6px";
+    editor.style.border = "1px solid";
+    const toolbar = editor.querySelector<HTMLElement>(".editor-toolbar-main")!;
+    toolbar.style.columnGap = "6px";
+    toolbar.style.padding = "0 2px";
+    editor.querySelector<HTMLElement>(".editor-scene-scroll")!.style.columnGap =
+      "4px";
+    editor.querySelector<HTMLElement>(".editor-scene-core")!.style.marginLeft =
+      "4px";
+    const rects = vi
+      .spyOn(Element.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: Element) {
+        const width = this.classList.contains("editor-scene-core")
+          ? 240
+          : Number(this.getAttribute("data-w") ?? "0");
+        return {
+          width,
+          height: 0,
+          top: 0,
+          left: 0,
+          right: width,
+          bottom: 0,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect;
+      });
+    // 子项 100+80+60 + 子项间距 4×2 + 核心区间距 6 + 核心区外边距 4
+    // + 核心区 240 = 498；主排工具栏内边距 4 + 容器内边距/边框 14 → 516，
+    // 向上取整并留 1px。
+    expect(measureCaptureTools(editor)).toEqual({ height: 2, width: 517 });
+    rects.mockRestore();
+    editor.remove();
+  });
+  it("无布局环境或非现场结构时不回报宽度（组件沿用 1200 预算）", () => {
+    const editor = document.createElement("div");
+    editor.innerHTML =
+      '<div class="editor-scene-scroll"><div><span></span></div></div><div class="editor-scene-core"></div>';
+    document.body.append(editor);
+    // jsdom 无布局：子项宽度为 0，视为未测得。
+    expect(measureCaptureTools(editor)).toEqual({
+      height: 2,
+      width: undefined,
+    });
+    editor.remove();
+    expect(measureCaptureTools(document.createElement("div"))).toEqual({
+      height: 2,
+      width: undefined,
+    });
+  });
+  it("现场不渲染显示缩放与工具栏定制面板，属性排保留颜色选择器入口", () => {
+    const { unmount } = render(
+      <ImageCanvasEditor
+        actions={{
+          run: vi.fn().mockResolvedValue(true),
+          navigate: vi.fn(),
+          setTheme: vi.fn(),
+        }}
+        canExport
+        canRecognize
+        source={scene.inputUrl}
+        captureScene={scene}
+        session={{ sessionId: "capture", revision: 0 }}
+      />,
+    );
+    // 显示缩放会破坏原位几何（画布宽 = 选区宽 × zoom），定制面板只会撑高浮层。
+    expect(screen.queryByLabelText("显示缩放")).toBeNull();
+    expect(screen.queryByText("输出预设与工具栏定制")).toBeNull();
+    expect(document.querySelector(".editor-preferences-lock")).toBeNull();
+    // 颜色选择器入口（EditorColorPicker）与常用颜色色块在属性排可用。
+    fireEvent.click(screen.getByRole("button", { name: "矩形" }));
+    const settings = within(
+      screen.getByRole("toolbar", { name: "当前工具设置" }),
+    );
+    expect(
+      settings.getByRole("button", { name: "自定义颜色" }),
+    ).toBeInTheDocument();
+    expect(
+      settings.getByRole("button", { name: "常用颜色 #1f6feb" }),
+    ).toBeInTheDocument();
+    unmount();
   });
 });

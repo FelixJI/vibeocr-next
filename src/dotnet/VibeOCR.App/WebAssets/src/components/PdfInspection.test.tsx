@@ -134,6 +134,43 @@ describe("PDF HD inspection", () => {
     expect(screen.queryByLabelText("校正文字")).not.toBeInTheDocument();
     expect(screen.getByText(/仅检查/)).toBeInTheDocument();
   });
+  it("retains confirmed boxes until refresh replaces the inspection resource", async () => {
+    resource({ page: 0, ocr_blocks: [ocr] });
+    const value = props();
+    const view = render(<PdfInspection {...value} />);
+    await screen.findByRole("button", {
+      name: /OCR · 置信度未知 · 人工修改 · 原文/,
+    });
+    // 刷新入口常驻（不只在失败态出现），忙态禁用。
+    expect(screen.getByRole("button", { name: "刷新预览" })).toBeEnabled();
+    view.rerender(<PdfInspection {...value} busy />);
+    expect(screen.getByRole("button", { name: "刷新预览" })).toBeDisabled();
+    view.rerender(<PdfInspection {...value} />);
+    fireEvent.click(screen.getByRole("button", { name: "刷新预览" }));
+    expect(value.actions.run).toHaveBeenLastCalledWith({
+      type: "pdf.retryPageInspect",
+    });
+    // 请求仍在途或只修复预览时，保留当前有效文字框。宿主撤下旧检查资源才清框。
+    expect(
+      screen.queryByRole("button", {
+        name: /OCR · 置信度未知 · 人工修改 · 原文/,
+      }),
+    ).toBeInTheDocument();
+    view.rerender(<PdfInspection {...value} inspect={undefined} />);
+    expect(
+      screen.queryByRole("button", {
+        name: /OCR · 置信度未知 · 人工修改 · 原文/,
+      }),
+    ).toBeNull();
+    view.rerender(
+      <PdfInspection {...value} inspect={{ url: "/inspect-2.json" }} />,
+    );
+    expect(
+      await screen.findByRole("button", {
+        name: /OCR · 置信度未知 · 人工修改 · 原文/,
+      }),
+    ).toBeInTheDocument();
+  });
   it("rejects a mismatched page, retries resource failures and supports keyboard paging/zoom", async () => {
     resource({ page: 1, ocr_blocks: [ocr] });
     const value = props();

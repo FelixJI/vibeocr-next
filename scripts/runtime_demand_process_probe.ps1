@@ -171,6 +171,9 @@ public sealed class DemandWorkingSetSampler : IDisposable {
     readonly bool useCensus;
     (int Pid, long Created, string Path)? pendingReceipt;
     (int Pid, long Created)? censusRoot;
+    int samplesStarted;
+    int awaitedSample;
+    TaskCompletionSource<int> sampleWaiter;
     public DemandWorkingSetSampler(string path) : this(path, false) { }
     public DemandWorkingSetSampler(string path, bool useCensus) : this(path, useCensus, false) { }
     public DemandWorkingSetSampler(string path, bool useCensus, bool pipelineDetails) {
@@ -183,7 +186,11 @@ public sealed class DemandWorkingSetSampler : IDisposable {
                 // any descendants discovered before CIM has their command lines.
                 var verified = new Dictionary<int, long>();
                 (int Pid, long Created)? root;
-                lock (receiptGate) root = censusRoot;
+                int sequence;
+                lock (receiptGate) {
+                    root = censusRoot;
+                    sequence = ++samplesStarted;
+                }
                 if (root is { } identity)
                     DemandProcessCensus.VisitOwned(identity.Pid, identity.Created, started.ToFileTime(), (pid, created, name) => {
                         string role = name.Equals("msedgewebview2.exe", StringComparison.OrdinalIgnoreCase) ? "unknown" : "";
@@ -259,6 +266,12 @@ public sealed class DemandWorkingSetSampler : IDisposable {
                         File.Move(temp, request.Path, true);
                     }
                 }
+                lock (receiptGate) {
+                    if (sampleWaiter != null && sequence == awaitedSample) {
+                        sampleWaiter.SetResult(sequence);
+                        sampleWaiter = null;
+                    }
+                }
                 await Task.Delay(250, stop.Token);
             }
         });
@@ -271,6 +284,28 @@ public sealed class DemandWorkingSetSampler : IDisposable {
             if (useCensus) censusRoot = (pid, created);
         }
     }
+
+    // Self-check waits for newly started, committed samples. A sample already
+    // being read when a phase changes cannot satisfy the phase's assertions.
+    public async Task<int> WaitForSamplesAsync(int count, TimeSpan timeout) {
+        var waiter = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (receiptGate) {
+            if (sampleWaiter != null) throw new InvalidOperationException("A sample wait is already pending.");
+            awaitedSample = samplesStarted + count;
+            sampleWaiter = waiter;
+        }
+        try {
+            Task first = await Task.WhenAny(waiter.Task, worker).WaitAsync(timeout);
+            if (first == worker) {
+                await worker;
+                throw new InvalidOperationException("The sampler stopped before committing the requested samples.");
+            }
+            return await waiter.Task;
+        } finally {
+            lock (receiptGate) if (ReferenceEquals(sampleWaiter, waiter)) sampleWaiter = null;
+        }
+    }
+
     public void Dispose() {
         stop.Cancel();
         try { worker.GetAwaiter().GetResult(); }
@@ -291,16 +326,18 @@ if ($SelfCheck) {
     $created = [string]$process.StartTime.ToUniversalTime().ToFileTimeUtc()
     $wrongReceipt = Join-Path $OutputRoot 'selfcheck-wrong-receipt.json'
     $goodReceipt = Join-Path $OutputRoot 'selfcheck-root-receipt.json'
+    $sampleTimeout = [TimeSpan]::FromSeconds(5)
     $sampler = [DemandWorkingSetSampler]::new($samplePath)
     try {
         $sampler.Observe($PID, [long]($created) + 10, 'pwsh.exe', $null)
-        Start-Sleep -Milliseconds 350
-        if (@(Get-Content -LiteralPath $samplePath | ForEach-Object { ($_ | ConvertFrom-Json).procs }).Count) {
+        $sampleCount = $sampler.WaitForSamplesAsync(1, $sampleTimeout).GetAwaiter().GetResult()
+        if (@(Get-Content -LiteralPath $samplePath -TotalCount $sampleCount |
+                ForEach-Object { ($_ | ConvertFrom-Json).procs }).Count) {
             throw 'Sampler adopted a reused PID'
         }
         # 握手回归：错误身份（创建时间不匹配）登记后不得回执。
         $sampler.IssueReceiptWhenRootSampled($PID, [long]($created) + 10, $wrongReceipt)
-        Start-Sleep -Milliseconds 300
+        $null = $sampler.WaitForSamplesAsync(1, $sampleTimeout).GetAwaiter().GetResult()
         if (Test-Path -LiteralPath $wrongReceipt) { throw 'Receipt issued for a wrong identity' }
         # 延迟登记：root 只在此刻注册；回执必须等待含 root 的完整样本落盘。
         $sampler.Observe($PID, [long]$created, 'pwsh.exe', $null)
@@ -308,19 +345,17 @@ if ($SelfCheck) {
         # pid，也不得按 pid-only 匹配签发错误 creation 回执。
         $crossReceipt = Join-Path $OutputRoot 'selfcheck-cross-receipt.json'
         $sampler.IssueReceiptWhenRootSampled($PID, [long]($created) + 10, $crossReceipt)
-        Start-Sleep -Milliseconds 600
+        $sampleCount = $sampler.WaitForSamplesAsync(2, $sampleTimeout).GetAwaiter().GetResult()
+        $sample = Get-Content -LiteralPath $samplePath -TotalCount $sampleCount | Select-Object -Last 1 | ConvertFrom-Json
+        if ($sample.procs.pid -notcontains $PID) { throw 'Wrong-grid check did not sample the registered PID' }
         if (Test-Path -LiteralPath $crossReceipt) {
             throw 'Receipt signed from a pid-only match with a wrong-grid creation'
         }
         $sampler.IssueReceiptWhenRootSampled($PID, [long]$created, $goodReceipt)
         $started = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-        # Simulate blocked CIM discovery without blocking the owned-process sampler.
-        Start-Sleep -Milliseconds 1200
+        # Block this discovery thread until the independent worker commits three samples.
+        $null = $sampler.WaitForSamplesAsync(3, $sampleTimeout).GetAwaiter().GetResult()
         $completed = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-        $receiptDeadline = [DateTimeOffset]::UtcNow.AddSeconds(3)
-        while (-not (Test-Path -LiteralPath $goodReceipt) -and [DateTimeOffset]::UtcNow -lt $receiptDeadline) {
-            Start-Sleep -Milliseconds 50
-        }
         if (-not (Test-Path -LiteralPath $goodReceipt)) { throw 'Root first-sample receipt was not issued' }
     } finally { $sampler.Dispose(); $process.Dispose() }
     $length = (Get-Item -LiteralPath $samplePath).Length
@@ -365,22 +400,19 @@ if ($SelfCheck) {
         try {
             $censusSampler.Observe($PID, [long]$created, 'pwsh.exe', $null)
             $censusSampler.IssueReceiptWhenRootSampled($PID, [long]$created + 10, $badCensusReceipt)
-            $wait = [Diagnostics.Stopwatch]::StartNew()
-            do {
-                if ($wait.Elapsed.TotalSeconds -ge 5) { throw 'No sample with root for census identity check' }
-                Start-Sleep -Milliseconds 50
-                if (-not (Test-Path -LiteralPath $censusPath)) { continue }
-                $sample = Get-Content -LiteralPath $censusPath | Select-Object -Last 1 | ConvertFrom-Json
-            } until ($sample.procs.pid -contains $PID)
+            $sampleCount = $censusSampler.WaitForSamplesAsync(1, $sampleTimeout).GetAwaiter().GetResult()
+            $sample = Get-Content -LiteralPath $censusPath -TotalCount $sampleCount | Select-Object -Last 1 | ConvertFrom-Json
+            if ($sample.procs.pid -notcontains $PID) { throw 'No sample with root for census identity check' }
             if ($sample.procs.pid -contains $fixture.Id -or (Test-Path -LiteralPath $badCensusReceipt)) {
                 throw 'Census adopted a child of an invalid root identity'
             }
             $censusSampler.IssueReceiptWhenRootSampled($PID, [long]$created, $censusReceipt)
-            $wait.Restart()
+            $wait = [Diagnostics.Stopwatch]::StartNew()
             do {
-                if ($wait.Elapsed.TotalSeconds -ge 5) { throw 'Census missed a live child before CIM registration' }
-                Start-Sleep -Milliseconds 50
-                $sample = Get-Content -LiteralPath $censusPath | Select-Object -Last 1 | ConvertFrom-Json
+                $remaining = $sampleTimeout - $wait.Elapsed
+                if ($remaining -le [TimeSpan]::Zero) { throw 'Census missed a live child before CIM registration' }
+                $sampleCount = $censusSampler.WaitForSamplesAsync(1, $remaining).GetAwaiter().GetResult()
+                $sample = Get-Content -LiteralPath $censusPath -TotalCount $sampleCount | Select-Object -Last 1 | ConvertFrom-Json
                 $childSample = @($sample.procs | Where-Object { $_.pid -eq $fixture.Id })
             } until ((Test-Path -LiteralPath $censusReceipt) -and $childSample.Count -gt 0)
             $fixtureCreation = $fixture.StartTime.ToUniversalTime().ToFileTimeUtc().ToString()
@@ -391,12 +423,9 @@ if ($SelfCheck) {
             $fixture.Kill()
             if (-not $fixture.WaitForExit(3000)) { throw 'Census fixture did not exit' }
             $exitedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-            $wait.Restart()
-            do {
-                if ($wait.Elapsed.TotalSeconds -ge 5) { throw 'No sample after census fixture exit' }
-                Start-Sleep -Milliseconds 50
-                $sample = Get-Content -LiteralPath $censusPath | Select-Object -Last 1 | ConvertFrom-Json
-            } until ($sample.started_at_ms -ge $exitedAt)
+            $sampleCount = $censusSampler.WaitForSamplesAsync(1, $sampleTimeout).GetAwaiter().GetResult()
+            $sample = Get-Content -LiteralPath $censusPath -TotalCount $sampleCount | Select-Object -Last 1 | ConvertFrom-Json
+            if ($sample.started_at_ms -lt $exitedAt) { throw 'No sample after census fixture exit' }
             if ($sample.procs.pid -contains $fixture.Id) { throw 'Census included an exited child' }
         } finally { $censusSampler.Dispose() }
     } finally {

@@ -120,6 +120,10 @@ public static class BatchCommands
     {
         "mineru_api_endpoint_incompatible" => "MinerU 连接地址不可用或不兼容（HTTP 404/405）；请在设置中检查 MinerU 连接地址。",
         "mineru_api_authentication_failed" => "MinerU 远程鉴权失败（HTTP 401/403）；请在设置中检查 MinerU 连接令牌。",
+        "mineru_server_version_unsupported" => "MinerU 远程服务端版本不在受支持范围（4.1.3 及以上、低于 5）；请在设置中检查 MinerU 连接。",
+        "mineru_server_contract_unsupported" => "MinerU 远程服务端未声明解析所需能力（上传与默认输出格式）；请在设置中检查 MinerU 连接。",
+        "mineru_server_unreachable" => "无法连接 MinerU 远程服务或健康检查失败；请在设置中检查 MinerU 连接地址与网络。",
+        "mineru_server_not_ready" => "MinerU 远程服务未就绪（模型加载中或失败）；请稍后重试。",
         _ => code ?? "INFERENCE_FAILED",
     };
 

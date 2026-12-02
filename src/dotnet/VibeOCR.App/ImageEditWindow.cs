@@ -2,6 +2,7 @@ using Microsoft.UI.System;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using System.Runtime.InteropServices;
 using VibeOCR.App.Features.Recognition;
 using VibeOCR.App.Services;
@@ -64,6 +65,7 @@ internal sealed class ImageEditWindow : IAsyncDisposable
   // 根容器随工作台主题设置同步 RequestedTheme（高对比优先回落 Default；
   // scene 复用截图窗 Root 时仅影响主题资源，不碰像素内容与生命周期）。
   private readonly FrameworkElement contentRoot;
+  private readonly KeyEventHandler recoveryKeyDown;
   private readonly ThemeSettings themeSettings;
   private WorkbenchTheme workbenchTheme = WorkbenchTheme.System;
 
@@ -112,13 +114,8 @@ internal sealed class ImageEditWindow : IAsyncDisposable
     content.Drop += OnDrop;
     content.Children.Add(webView);
     content.Children.Add(recovery);
-    content.AddHandler(UIElement.PreviewKeyDownEvent,
-      new Microsoft.UI.Xaml.Input.KeyEventHandler((_, args) =>
-      {
-        if (recovery.Visibility != Visibility.Visible || args.Key != Windows.System.VirtualKey.Escape) return;
-        args.Handled = true;
-        Close();
-      }), true);
+    recoveryKeyDown = OnRecoveryKeyDown;
+    content.AddHandler(UIElement.PreviewKeyDownEvent, recoveryKeyDown, true);
     webView.Loaded += OnLoaded;
     if (captureScene is null) window.Content = content;
     window.Closed += OnClosed;
@@ -190,6 +187,13 @@ internal sealed class ImageEditWindow : IAsyncDisposable
     }
   }
 
+  private void OnRecoveryKeyDown(object sender, KeyRoutedEventArgs args)
+  {
+    if (recovery.Visibility != Visibility.Visible || args.Key != Windows.System.VirtualKey.Escape) return;
+    args.Handled = true;
+    Close();
+  }
+
   private async void OnDrop(object sender, DragEventArgs args)
   {
     var deferral = args.GetDeferral();
@@ -247,6 +251,7 @@ internal sealed class ImageEditWindow : IAsyncDisposable
   {
     if (closed) return;
     presented.TrySetCanceled();
+    if (captureScene?.ToolLoadingHint is { } hint) hint.Visibility = Visibility.Collapsed;
     recoveryMessage.Text = message;
     // 失效 WebView 移出 Tab 链，避免焦点停在不可见错误页。
     webView.Visibility = Visibility.Collapsed;
@@ -314,6 +319,7 @@ internal sealed class ImageEditWindow : IAsyncDisposable
       return;
     }
     if (state != (captureScene is null ? "bridge-ready" : "capture-pixel-ready")) return;
+    if (captureScene?.ToolLoadingHint is { } hint) hint.Visibility = Visibility.Collapsed;
     webView.Opacity = 1;
     presented.TrySetResult(System.Diagnostics.Stopwatch.GetTimestamp());
   }
@@ -346,6 +352,9 @@ internal sealed class ImageEditWindow : IAsyncDisposable
   private async Task DisposeCoreAsync()
   {
     closed = true;
+    contentRoot.DragOver -= OnDragOver;
+    contentRoot.Drop -= OnDrop;
+    contentRoot.RemoveHandler(UIElement.PreviewKeyDownEvent, recoveryKeyDown);
     host.RecoveryRequired -= ShowRecovery;
     host.StateChanged -= OnHostStateChanged;
     host.ThemeObserved -= ApplyWorkbenchTheme;

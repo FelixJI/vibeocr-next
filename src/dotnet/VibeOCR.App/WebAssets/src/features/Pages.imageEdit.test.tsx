@@ -338,6 +338,39 @@ describe("RecognitionPage lean editor", () => {
     unmount();
   });
 
+  it("lays the editor out to fill the image panel in edit mode", () => {
+    // #378-8：编辑图片态不再用 69vh 画布 + 多行 chrome（竖图会出滚动条），
+    // 编辑器填满面板剩余高度，帮助入口与显示缩放合并为一行。
+    const { unmount } = render(
+      <RecognitionPage
+        actions={actions()}
+        viewState={viewState({ recognition: recognitionWithResult }, [
+          ...editorCapabilities,
+          "recognition.results",
+        ])}
+      />,
+    );
+    // 默认校对模式；切到「编辑图片」后编辑器以填充布局展示。
+    fireEvent.click(screen.getByRole("button", { name: "编辑图片" }));
+    const stage = screen.getByLabelText("图片视口");
+    const editor = stage.closest(".canvas-editor")!;
+    expect(editor).toHaveClass("is-recognition-edit");
+    expect(editor).not.toHaveClass("is-proofreading");
+    // 帮助与显示缩放同在 meta 行：普通编辑页透传为独立行，识别态合并。
+    const metaRow = screen
+      .getByLabelText("显示缩放")
+      .closest(".editor-meta-row");
+    expect(metaRow).not.toBeNull();
+    expect(
+      editor.querySelector(".editor-help")!.closest(".editor-meta-row"),
+    ).toBe(metaRow);
+    // 图片视口声明画布宽高比（默认 900×600 → 1.5）与缩放变量，供按剩余高度
+    // 等比适配；缩放初值仍为 1（e2e 契约）。
+    expect(stage.style.getPropertyValue("--canvas-aspect")).toBe("1.5");
+    expect(stage.style.getPropertyValue("--editor-zoom")).toBe("1");
+    unmount();
+  });
+
   it("dispatches recognition-scoped edit entry commands", async () => {
     // 移除单次识别对 imageEdit.selectImage/readClipboard 的耦合：
     // 编辑入口改发 recognition scope 专用命令（宿主命令约定分离）。

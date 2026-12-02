@@ -13,6 +13,18 @@ pytest.importorskip("httpx", reason="httpx not installed")
 from vibeocr.runtime.recognition.mineru_service import MinerUService
 from vibeocr.runtime_contracts import MineruConfig, MineruOcrMode, MineruTier
 
+# 真实 4.1.3+ api_server 的 /v1/health 正文：就绪轮询按完整契约校验，
+# 旧 4.0.2 形状（仅 version 键）不再被接受为可用 API。
+_HEALTH_4_1_3 = {
+    "status": "ok",
+    "version": "4.2.3",
+    "features": {
+        "webhook": False,
+        "task_output_formats": ["default", "docx", "html", "latex"],
+        "sources": ["upload", "url"],
+    },
+}
+
 
 def _make_api_response(md_content="", content_list=None, images=None):
     """构造模拟的 API 响应"""
@@ -71,7 +83,7 @@ class TestMinerUService:
 
         mock_health_resp = MagicMock()
         mock_health_resp.status_code = 200
-        mock_health_resp.json.return_value = {"version": "4.0.2"}
+        mock_health_resp.json.return_value = _HEALTH_4_1_3
 
         with (
             patch.object(
@@ -116,7 +128,7 @@ class TestMinerUService:
 
         mock_health_resp = MagicMock()
         mock_health_resp.status_code = 200
-        mock_health_resp.json.return_value = {"version": "4.0.2"}
+        mock_health_resp.json.return_value = _HEALTH_4_1_3
 
         with (
             patch.object(
