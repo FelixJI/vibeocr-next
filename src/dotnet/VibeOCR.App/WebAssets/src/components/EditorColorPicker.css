@@ -1,0 +1,37 @@
+/* EditorColorPicker 面板的组件级样式。global.css 的 .editor-color-popup 只
+   给了宽度/最大高与网格间距；这里把 RGB 通道压成“名称 + 滑块”单行，并在
+   顶部加一行可见色盘，使面板在 360×480 这类短窄视口（截图现场主排换行后
+   更高）仍能完整翻转到工具栏上方，且不依赖原生颜色窗口。 */
+
+/* 一行 8 格色盘：每格正方形，选中项与工具栏色块同样加焦点环。 */
+.editor-color-popup .editor-color-palette {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 4px;
+}
+.editor-color-popup .editor-color-palette-swatch {
+  width: 100%;
+  aspect-ratio: 1;
+  min-height: 24px;
+  padding: 0;
+  border: 1px solid var(--colorNeutralStroke1);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.editor-color-popup .editor-color-palette-swatch[aria-pressed="true"] {
+  outline: 2px solid var(--colorStrokeFocus2);
+  outline-offset: 1px;
+}
+
+/* RGB 通道：名称与数值占固定窄列，滑块占余下宽度（高度 32 → 一行）。 */
+.editor-color-popup label.editor-color-channel {
+  display: grid;
+  grid-template-columns: 3em 1fr;
+  align-items: center;
+  gap: 8px;
+}
+.editor-color-popup label.editor-color-channel > span {
+  font-size: 12px;
+  color: var(--colorNeutralForeground2);
+  white-space: nowrap;
+}

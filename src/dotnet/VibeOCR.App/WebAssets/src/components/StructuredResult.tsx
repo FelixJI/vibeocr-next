@@ -494,6 +494,18 @@ function LinesBlock({
       .item(consumedRequest.index)
       ?.scrollIntoView({ block: "nearest" });
   }, [consumedRequest]);
+  const renderLineEditor = (index: number, line: ResultTextLine) => (
+    <LineEditor
+      label={`编辑第 ${index + 1} 行`}
+      initialText={line.text}
+      onSubmit={async (newText) => {
+        const applied = await onUpdateLine!(index, line.text, newText);
+        if (applied) setEditing(undefined);
+        return applied;
+      }}
+      onCancel={() => setEditing(undefined)}
+    />
+  );
   return (
     <section className="structured-block" aria-label="识别行文本">
       <p className="result-lines-summary">
@@ -530,20 +542,7 @@ function LinesBlock({
                 {...trigger}
               >
                 {editing === index && editable ? (
-                  <LineEditor
-                    label={`编辑第 ${index + 1} 行`}
-                    initialText={line.text}
-                    onSubmit={async (newText) => {
-                      const applied = await onUpdateLine!(
-                        index,
-                        line.text,
-                        newText,
-                      );
-                      if (applied) setEditing(undefined);
-                      return applied;
-                    }}
-                    onCancel={() => setEditing(undefined)}
-                  />
+                  renderLineEditor(index, line)
                 ) : (
                   <>
                     {line.text}
@@ -565,9 +564,18 @@ function LinesBlock({
           {mapModeTextLineSegments(modeText, lines).map((segment, position) =>
             segment.lineIndex === undefined ? (
               segment.text
+            ) : editing === segment.lineIndex && onUpdateLine ? (
+              <span key={position}>
+                {renderLineEditor(segment.lineIndex, lines[segment.lineIndex]!)}
+              </span>
             ) : (
               <span
                 key={position}
+                {...(onUpdateLine && editing === undefined
+                  ? startEditOnEnterOrDoubleActivate(() =>
+                      setEditing(segment.lineIndex),
+                    )
+                  : undefined)}
                 className={
                   highlightLineIndex === segment.lineIndex
                     ? "result-raw-line line-hovered"

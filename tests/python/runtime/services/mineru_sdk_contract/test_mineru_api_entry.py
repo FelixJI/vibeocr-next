@@ -21,6 +21,7 @@ import pytest
 from vibeocr.runtime.recognition.mineru_api_entry import (
     apply_locked_sdk_metacommand_policy,
 )
+from vibeocr.runtime.recognition.mineru_server_contract import check_health_payload
 
 
 class _FakeDmlSession:
@@ -319,9 +320,10 @@ def test_entry_gpu_intent_flash_parse_needs_no_dml_or_hardware_probe(
                 response = httpx.get(
                     f"{base_url}/v1/health", timeout=3, trust_env=False
                 )
+                # 与生产就绪轮询同一契约：旧 4.0 health / 版本越界不算就绪。
                 if (
                     response.status_code == 200
-                    and str(response.json().get("version", "")).split(".")[0] == "4"
+                    and check_health_payload(response.json()) is None
                 ):
                     healthy = True
                     break

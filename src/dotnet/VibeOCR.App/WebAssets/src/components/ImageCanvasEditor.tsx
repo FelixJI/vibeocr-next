@@ -1,4 +1,5 @@
 import { EditorColorPicker } from "./EditorColorPicker";
+import "./ImageCanvasEditor.css";
 import {
   TOOL_FAMILIES,
   familyMenuLabel,
@@ -27,6 +28,7 @@ import {
   Input,
   Menu,
   MenuItem,
+  MenuItemCheckbox,
   MenuList,
   MenuPopover,
   MenuTrigger,
@@ -153,7 +155,7 @@ import {
   type WireEditorState,
   uploadProjectContribution,
 } from "./project/projectWire";
-import { captureSceneStyle } from "./captureSceneLayout";
+import { captureSceneStyle, measureCaptureTools } from "./captureSceneLayout";
 import type { CaptureScene } from "../bridge/captureScene";
 import { CapturePixelPresentation } from "./capturePixelPresentation";
 import { ImageTextLayer } from "./ImageTextLayer";
@@ -1215,18 +1217,24 @@ export function ImageCanvasEditor({
   const editorRef = useRef<HTMLDivElement>(null);
   // 单排工具栏的初始高度预算：ResizeObserver 回报实际值后收敛。
   const [toolsHeight, setToolsHeight] = useState(64);
+  // 主排自然宽（布局环境实测；未知时沿用 1200 预算）：决定容器左缘钳制。
+  const [toolsWidth, setToolsWidth] = useState<number | undefined>();
   useLayoutEffect(() => {
-    if (!captureGeometry || typeof ResizeObserver === "undefined") return;
     const element = editorRef.current;
-    if (!element) return;
-    const measure = () => setToolsHeight(element.scrollHeight + 2);
+    if (!captureGeometry || !element || typeof ResizeObserver === "undefined")
+      return;
+    const measure = () => {
+      const next = measureCaptureTools(element);
+      setToolsHeight(next.height);
+      setToolsWidth(next.width);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
-    for (const child of element.children)
-      if (!child.classList.contains("canvas-stage")) observer.observe(child);
+    const toolbar = element.querySelector(".editor-toolbar-stack");
+    if (toolbar) observer.observe(toolbar);
     return () => observer.disconnect();
-  });
+  }, [captureGeometry]);
   const [sceneViewport, setSceneViewport] = useState(() => ({
     width: window.innerWidth,
     height: window.innerHeight,
@@ -1246,6 +1254,7 @@ export function ImageCanvasEditor({
     sceneViewport.width,
     sceneViewport.height,
     toolsHeight,
+    toolsWidth,
   );
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [displayCanvas, setDisplayCanvas] = useState<HTMLCanvasElement | null>(
@@ -6356,10 +6365,10 @@ export function ImageCanvasEditor({
   }, []);
 
   // —— 工具栏组合片段 ——
-  // 现场两排（与原生框选悬浮栏同构）：上排承载全部工具与操作，不换行，
-  // 过宽靠容器内水平滚动保持单行可达；下排仅当前工具属性，可换行收纳。
-  // 普通页仍是单条工具栏+底部 footer，两种布局共用片段，可访问名称与
-  // 命令不随布局变化。
+  // 现场两排（与原生框选悬浮栏同构）：上排承载全部工具与核心动作，
+  // 宽视口单行，放不下时按区响应式换行（不横向滚动）；下排仅当前工具
+  // 属性，可换行收纳。普通页仍是单条工具栏+底部 footer，两种布局共用
+  // 片段，可访问名称与命令不随布局变化。
   // 工具按家族视觉分组：仅分组不改子工具 id——mark 模型、快捷键与偏好
   // order/hidden/shortcuts 仍按原工具寻址。族主按钮展示族内"当前子工具"
   // （可访问名=子工具名），▾ 展开族内全部可见工具；只剩一个可见子工具的
@@ -7501,34 +7510,31 @@ export function ImageCanvasEditor({
     setOperationMessage("已清空全部屏蔽区；可用撤销恢复。");
   }
 
-  // 历史操作：旋转/撤销/重做属操作，现场排上排，普通页在工具栏末尾；
-  // 清空屏蔽在现场收入“更多”菜单，普通页仍为按钮。
+  // 历史操作：旋转/撤销/重做属操作，普通页在工具栏末尾直出按钮；截图现场
+  // 把整图旋转等低频动作收进「更多操作」菜单（主排只留工具与核心动作，
+  // 避免横向滚动）。清空屏蔽在现场同样收入“更多”菜单。
+  function rotateImage() {
+    // 整图旋转：进行中的折线/裁剪/修补草稿坐标随旋转失效，统一放弃，
+    // 不留在旧坐标叠加渲染或被 Enter/双击复活。
+    cancelDrawing();
+    const image = imageRef.current;
+    const canvas = canvasRef.current;
+    const nextRotation = (state.rotation + 90) % 360;
+    if (
+      !commit(
+        image && canvas
+          ? rotateEditorState(state, image, canvasSize(canvas), nextRotation)
+          : { ...state, rotation: nextRotation },
+      )
+    )
+      return;
+  }
   const rotateControl = (
     <ToolbarButton
       title="旋转 90°"
-      icon={captureStyle ? undefined : <ToolbarIcon name="rotate" />}
+      icon={<ToolbarIcon name="rotate" />}
       aria-label="旋转 90°"
-      onClick={() => {
-        // 整图旋转：进行中的折线/裁剪/修补草稿坐标随旋转失效，统一放弃，
-        // 不留在旧坐标叠加渲染或被 Enter/双击复活。
-        cancelDrawing();
-        const image = imageRef.current;
-        const canvas = canvasRef.current;
-        const nextRotation = (state.rotation + 90) % 360;
-        if (
-          !commit(
-            image && canvas
-              ? rotateEditorState(
-                  state,
-                  image,
-                  canvasSize(canvas),
-                  nextRotation,
-                )
-              : { ...state, rotation: nextRotation },
-          )
-        )
-          return;
-      }}
+      onClick={rotateImage}
     >
       旋转 90°
     </ToolbarButton>
@@ -7798,7 +7804,9 @@ export function ImageCanvasEditor({
         </ToolbarButton>
       </MenuTrigger>
       <MenuPopover>
-        <MenuList>
+        <MenuList
+          checkedValues={{ composition: compositionOpen ? ["open"] : [] }}
+        >
           {/* 截图现场手形不入主排（空格平移可用），经此入口补位。 */}
           {captureStyle &&
             TOOLSETS[toolset].includes("hand") &&
@@ -7818,6 +7826,33 @@ export function ImageCanvasEditor({
               {TOOL_LABELS[value]}
             </MenuItem>
           ))}
+          {/* 截图现场低频动作：整图旋转与画布排版不占主排（1280/1024/窄屏
+              都不横向滚动），经此菜单可达；排版开关带勾选态。 */}
+          {captureStyle && (
+            <>
+              <MenuItem onClick={rotateImage}>旋转 90°</MenuItem>
+              {toolset === "full" && (
+                <MenuItemCheckbox
+                  name="composition"
+                  value="open"
+                  onClick={() => setCompositionOpen((open) => !open)}
+                >
+                  画布排版
+                </MenuItemCheckbox>
+              )}
+              {toolset === "full" && (compositionOpen || state.composition) && (
+                <MenuItem
+                  disabled={!state.composition || isExporting || !!textEdit}
+                  onClick={() => {
+                    cancelDrawing();
+                    commit({ ...state, composition: undefined });
+                  }}
+                >
+                  重置排版
+                </MenuItem>
+              )}
+            </>
+          )}
           <MenuItem
             disabled={!hasExclusions}
             icon={
@@ -7861,10 +7896,12 @@ export function ImageCanvasEditor({
     </Menu>
   );
 
-  // 现场主排中段（可滚动）：只保留全局低频动作。当前工具的上下文流程
-  // 动作（对象/修补/重复匹配/文字编辑态/取字/强调区域/重置属性）下沉到
-  // 第二排（属性排），与该工具属性同区呈现。
-  const sceneSecondaryActions = (
+  // 普通页主排中段：排版/重置排版/旋转/清空屏蔽直出按钮。截图现场把
+  // 这些低频动作收进「更多操作」菜单，主排只留工具与核心动作（主排在
+  // 1280/1024/窄屏都不横向滚动）。当前工具的上下文流程动作（对象/修补/
+  // 重复匹配/文字编辑态/取字/强调区域/重置属性）下沉到第二排（属性排），
+  // 与该工具属性同区呈现。
+  const secondaryActions = (
     <>
       {toolset === "full" && (
         <ToolbarButton
@@ -8108,7 +8145,10 @@ export function ImageCanvasEditor({
       ref={editorRef}
       className={`canvas-editor${
         captureStyle ? " capture-scene-editor" : ""
-      }${proofreading ? " is-proofreading" : ""}`}
+      }${proofreading ? " is-proofreading" : ""}${
+        // 单次识别页「编辑图片」：编辑器填满图片面板，画面按剩余高度适配。
+        toolset === "recognition" ? " is-recognition-edit" : ""
+      }`}
       style={captureStyle}
       inert={interactionLocked}
       data-screenshot-session={session?.sessionId ?? ""}
@@ -8174,8 +8214,9 @@ export function ImageCanvasEditor({
           </div>,
           document.body,
         )}
-      {/* 主排：全部工具与操作同排（过宽时容器内水平滚动保持单行可达，
-          不把工具挪离主排）；下排仅当前工具属性，无属性时收起。 */}
+      {/* 主排：工具与核心动作同排，放不下时按区响应式换行（工具区与核心
+          动作区各自作为一个整体换行，区内再按项换行），不用横向滚动；
+          低频动作收进「更多操作」。下排仅当前工具属性，无属性时收起。 */}
       <div className="editor-toolbar-stack">
         <Toolbar
           aria-label="图片编辑工具"
@@ -8186,14 +8227,11 @@ export function ImageCanvasEditor({
         >
           {captureStyle ? (
             <>
-              {/* 现场主排：工具+次要动作在自身有限宽度内横向滚动；核心动作
-                  （输出开关/格式/识别/完成/更多）固定右缘独立分区，
-                  不随滚动离开可视区，也不遮挡工具。 */}
+              {/* 现场主排：工具区（弹性，占满剩余宽度）+ 核心动作区
+                  （撤销/重做/复制/识别/输出/结束/更多）；两区在窄视口下
+                  整体换行，内容始终完整可见、可点。 */}
               <div className="editor-scene-scroll">
                 <div className="editor-tools-group">{toolButtons}</div>
-                <div className="editor-actions-group">
-                  {sceneSecondaryActions}
-                </div>
               </div>
               <div className="editor-scene-core">{sceneCoreActions}</div>
             </>
@@ -8201,7 +8239,7 @@ export function ImageCanvasEditor({
             <>
               <div className="editor-tools-group">{toolButtons}</div>
               <div className="editor-actions-group">
-                {sceneSecondaryActions}
+                {secondaryActions}
                 {sceneCoreActions}
                 {captureStyle ? null : clearEditsButton}
               </div>
@@ -8218,7 +8256,7 @@ export function ImageCanvasEditor({
             <summary>识别未就绪</summary>
             <p>
               {unavailableModeHints.join("；")}
-              。请在设置中检查运行环境与默认识别类型。
+              。请检查运行环境，或在单次识别页选择可用模式。
             </p>
           </details>
         )}
@@ -8321,7 +8359,9 @@ export function ImageCanvasEditor({
             选择模式下，拼接和背景中的完整文字可在“排版”的输出预览中选择复制。
           </p>
         )}
-      {toolset === "full" && (
+      {/* 截图现场不渲染工具栏定制面板：主排工具由 editorPreferences 决定，
+          面板本身只会撑高浮层（与显示缩放同属现场移除项）。 */}
+      {toolset === "full" && !captureStyle && (
         <fieldset className="editor-preferences-lock" disabled={isExporting}>
           <EditorPreferencesPanel
             key={JSON.stringify(preferences)}
@@ -8449,83 +8489,91 @@ export function ImageCanvasEditor({
           </Toolbar>
         </details>
       )}
-      {/* 静态帮助按需展开，当前任务状态仍直接可见。 */}
-      <details className="editor-help">
-        <summary>使用帮助与图像信息</summary>
-        <p className="editor-guidance">
-          {toolset === "full"
-            ? captureStyle
-              ? "拖拽绘制标注；拖动选区四边与四角可调整裁剪范围。矩形/椭圆选中后可拖八点手柄缩放，直线/箭头/说明可拖端点；文字可双击继续编辑，上排完成或取消。说明从指向位置拖到文字位置。按住 Shift 约束正方形/正圆/45°，按住 Alt 以起点为中心绘制；折线单击加点、双击或 Enter 完成，Esc 放弃草稿。手形或按住 Space 可平移；滚轮可调线宽。马赛克/模糊支持矩形与笔刷，强度连续可调（兼容旧弱/中/强档位），选中已绘区域可再调强度；遮挡为纯色不透明像素，与屏蔽区（仅识别输入）分开；聚光灯在底图范围内按对象层级叠加，一对象多区域强调（选中后可添加区域、拖手柄编辑、Alt+点击删区域），放大镜采样底图与已应用的修补；效果写入复制、保存副本及显式识别输入；画面缩放不改变内容。"
-              : "拖拽绘制或裁剪；选择标注后可拖动，矩形/椭圆可拖八点手柄缩放，直线/箭头/说明可拖端点；文字可双击继续编辑，上排完成或取消。说明从指向位置拖到文字位置；已提交裁剪框的四边/四角可继续拖拽调整。按住 Shift 约束正方/正圆/45°，按住 Alt 以起点为中心绘制；折线单击加点、双击或 Enter 完成，Esc 放弃草稿。手形或按住 Space 可平移；滚轮可调线宽。选择工具下可 Ctrl+点击增减选择、空白拖动框选（完整包含）、Ctrl+A 全选，上排提供复制/粘贴/重复、层级、对齐等距、组合/锁定与旋转/镜像/缩放；方向键微移、Delete 删除。马赛克/模糊支持矩形与笔刷，强度连续可调（兼容旧弱/中/强档位），选中已绘区域可再调强度；遮挡为纯色不透明像素，与屏蔽区（仅识别输入）分开；聚光灯在底图范围内按对象层级叠加，拖拽创建多区域强调（选中后“添加区域”新增孔洞、拖八点手柄编辑单区域、Alt+点击删除区域，整对象可移动/撤销），放大镜为可移动导出对象（采样底图与已应用的修补，不采样标注），橡皮擦一次拖动擦除命中未锁定对象（整次一次撤销）；文字/图片对象可调不透明度作水印。效果写入复制、保存副本及显式识别输入；画面缩放不改变内容。"
-            : "拖拽框选“屏蔽”区，识别时忽略其中内容；“去水印”先框选、预览修补再应用；旋转调整整图方向。按住 Space 可平移，画面缩放不改变内容。"}
-        </p>
-        {tool === "inpaint" && (
+      {/* 静态帮助按需展开，当前任务状态仍直接可见。
+          与显示缩放同组：普通页透传为独立行（display: contents），
+          单次识别编辑态合并为一行以留出画面高度。 */}
+      <div className="editor-meta-row">
+        <details className="editor-help">
+          <summary>使用帮助与图像信息</summary>
           <p className="editor-guidance">
-            去水印（Beta）：拖拽框选要去水印的区域，先“预览修补”对比前后效果，确认后“应用修补”才写入编辑历史（可撤销，原图始终保留）；应用前可随时取消。
-            掩膜支持矩形/笔刷的添加与移除：掩膜内的洞与掩膜外每字节（含透明度）原样保留；整图≤8MP、单次掩膜≤1MP，历史修补总量另有预算，超限会明确提示而不是丢弃撤销。
-            本地修补基于周边颜色扩散，复杂纹理或大面积覆盖效果有限，不是无损还原。
+            {toolset === "full"
+              ? captureStyle
+                ? "拖拽绘制标注；拖动选区四边与四角可调整裁剪范围。矩形/椭圆选中后可拖八点手柄缩放，直线/箭头/说明可拖端点；文字可双击继续编辑，上排完成或取消。说明从指向位置拖到文字位置。按住 Shift 约束正方形/正圆/45°，按住 Alt 以起点为中心绘制；折线单击加点、双击或 Enter 完成，Esc 放弃草稿。手形或按住 Space 可平移；滚轮可调线宽。马赛克/模糊支持矩形与笔刷，强度连续可调（兼容旧弱/中/强档位），选中已绘区域可再调强度；遮挡为纯色不透明像素，与屏蔽区（仅识别输入）分开；聚光灯在底图范围内按对象层级叠加，一对象多区域强调（选中后可添加区域、拖手柄编辑、Alt+点击删区域），放大镜采样底图与已应用的修补；效果写入复制、保存副本及显式识别输入；画面缩放不改变内容。"
+                : "拖拽绘制或裁剪；选择标注后可拖动，矩形/椭圆可拖八点手柄缩放，直线/箭头/说明可拖端点；文字可双击继续编辑，上排完成或取消。说明从指向位置拖到文字位置；已提交裁剪框的四边/四角可继续拖拽调整。按住 Shift 约束正方/正圆/45°，按住 Alt 以起点为中心绘制；折线单击加点、双击或 Enter 完成，Esc 放弃草稿。手形或按住 Space 可平移；滚轮可调线宽。选择工具下可 Ctrl+点击增减选择、空白拖动框选（完整包含）、Ctrl+A 全选，上排提供复制/粘贴/重复、层级、对齐等距、组合/锁定与旋转/镜像/缩放；方向键微移、Delete 删除。马赛克/模糊支持矩形与笔刷，强度连续可调（兼容旧弱/中/强档位），选中已绘区域可再调强度；遮挡为纯色不透明像素，与屏蔽区（仅识别输入）分开；聚光灯在底图范围内按对象层级叠加，拖拽创建多区域强调（选中后“添加区域”新增孔洞、拖八点手柄编辑单区域、Alt+点击删除区域，整对象可移动/撤销），放大镜为可移动导出对象（采样底图与已应用的修补，不采样标注），橡皮擦一次拖动擦除命中未锁定对象（整次一次撤销）；文字/图片对象可调不透明度作水印。效果写入复制、保存副本及显式识别输入；画面缩放不改变内容。"
+              : "拖拽框选“屏蔽”区，识别时忽略其中内容；“去水印”先框选、预览修补再应用；旋转调整整图方向。按住 Space 可平移，画面缩放不改变内容。"}
           </p>
-        )}
-        {tool === "dupmatch" && (
+          {tool === "inpaint" && (
+            <p className="editor-guidance">
+              去水印（Beta）：拖拽框选要去水印的区域，先“预览修补”对比前后效果，确认后“应用修补”才写入编辑历史（可撤销，原图始终保留）；应用前可随时取消。
+              掩膜支持矩形/笔刷的添加与移除：掩膜内的洞与掩膜外每字节（含透明度）原样保留；整图≤8MP、单次掩膜≤1MP，历史修补总量另有预算，超限会明确提示而不是丢弃撤销。
+              本地修补基于周边颜色扩散，复杂纹理或大面积覆盖效果有限，不是无损还原。
+            </p>
+          )}
+          {tool === "dupmatch" && (
+            <p className="editor-guidance">
+              重复匹配：拖拽框选一处重复内容（如水印），点击“查找重复”在同尺度平移下搜索其他副本（低纹理或超大图会明确拒绝）；候选可逐项勾选增删，
+              “确认应用”才一次性写入遮挡补丁（取候选周边环境色、不透明真实像素，可撤销）；确认前不修改内容，换图/编辑/选区变化会作废候选。
+            </p>
+          )}
+          {state.composition && (
+            <p className="editor-guidance">
+              排版会应用于复制、保存、钉图和识别/取字。复用图片对象与屏蔽区相交时，该图片在拼接/背景中的整幅复用区域也会从识别与取字排除；普通副本保留像素。排版最终尺寸见排版输出预览。
+            </p>
+          )}
           <p className="editor-guidance">
-            重复匹配：拖拽框选一处重复内容（如水印），点击“查找重复”在同尺度平移下搜索其他副本（低纹理或超大图会明确拒绝）；候选可逐项勾选增删，
-            “确认应用”才一次性写入遮挡补丁（取候选周边环境色、不透明真实像素，可撤销）；确认前不修改内容，换图/编辑/选区变化会作废候选。
+            屏蔽区只用于识别输入及显式屏蔽副本；普通复制/保存与钉图画面保留原图内容，钉图取字仍会忽略被屏蔽文字。整图被屏蔽时无法识别。
           </p>
-        )}
-        {state.composition && (
           <p className="editor-guidance">
-            排版会应用于复制、保存、钉图和识别/取字。复用图片对象与屏蔽区相交时，该图片在拼接/背景中的整幅复用区域也会从识别与取字排除；普通副本保留像素。排版最终尺寸见排版输出预览。
+            {toolset === "full"
+              ? sourceSize && currentOutputSize
+                ? `原图 ${sourceSize.width}×${sourceSize.height}${
+                    typeof sourceByteLength === "number"
+                      ? ` · ${formatBytes(sourceByteLength)}`
+                      : ""
+                  } → ${state.composition ? "排版前尺寸" : "输出"} ${currentOutputSize.width}×${
+                    currentOutputSize.height
+                  } · ${
+                    outputFormat === "image/jpeg"
+                      ? `JPEG 质量 ${Math.round(jpegQuality * 100)}%`
+                      : "PNG 无损"
+                  }。${
+                    outputFormat === "image/jpeg"
+                      ? "JPEG 不保留透明：透明区域将合成白色背景。"
+                      : "PNG 保留透明度；文件大小可用“检查文件大小”按需查看。"
+                  }`
+                : "图片解码完成后显示原图与输出尺寸。"
+              : sourceSize
+                ? `原图 ${sourceSize.width}×${sourceSize.height}${
+                    typeof sourceByteLength === "number"
+                      ? ` · ${formatBytes(sourceByteLength)}`
+                      : ""
+                  } · 识别、复制与保存使用原始像素的 PNG。`
+                : "图片解码完成后显示原图尺寸。"}
           </p>
+        </details>
+        {(tool === "select" || tool === "textSelect") && textLayerHint && (
+          <p className="editor-guidance">{textLayerHint}</p>
         )}
-        <p className="editor-guidance">
-          屏蔽区只用于识别输入及显式屏蔽副本；普通复制/保存与钉图画面保留原图内容，钉图取字仍会忽略被屏蔽文字。整图被屏蔽时无法识别。
-        </p>
-        <p className="editor-guidance">
-          {toolset === "full"
-            ? sourceSize && currentOutputSize
-              ? `原图 ${sourceSize.width}×${sourceSize.height}${
-                  typeof sourceByteLength === "number"
-                    ? ` · ${formatBytes(sourceByteLength)}`
-                    : ""
-                } → ${state.composition ? "排版前尺寸" : "输出"} ${currentOutputSize.width}×${
-                  currentOutputSize.height
-                } · ${
-                  outputFormat === "image/jpeg"
-                    ? `JPEG 质量 ${Math.round(jpegQuality * 100)}%`
-                    : "PNG 无损"
-                }。${
-                  outputFormat === "image/jpeg"
-                    ? "JPEG 不保留透明：透明区域将合成白色背景。"
-                    : "PNG 保留透明度；文件大小可用“检查文件大小”按需查看。"
-                }`
-              : "图片解码完成后显示原图与输出尺寸。"
-            : sourceSize
-              ? `原图 ${sourceSize.width}×${sourceSize.height}${
-                  typeof sourceByteLength === "number"
-                    ? ` · ${formatBytes(sourceByteLength)}`
-                    : ""
-                } · 识别、复制与保存使用原始像素的 PNG。`
-              : "图片解码完成后显示原图尺寸。"}
-        </p>
-      </details>
-      {(tool === "select" || tool === "textSelect") && textLayerHint && (
-        <p className="editor-guidance">{textLayerHint}</p>
-      )}
-      <label className="editor-style-control">
-        <span>显示缩放</span>
-        <Select
-          aria-label="显示缩放"
-          size="small"
-          value={String(zoom)}
-          onChange={(_, data) => setZoom(Number(data.value))}
-        >
-          {[0.5, 0.75, 1, 1.25, 1.5, 2].map((value) => (
-            <option key={value} value={String(value)}>
-              {Math.round(value * 100)}%
-            </option>
-          ))}
-        </Select>
-      </label>
+        {/* 截图现场不提供显示缩放：画布宽度 = 选区宽 × zoom，缩放会破坏
+            原位几何；该控件仅保留在识别页与普通编辑页。 */}
+        {!captureStyle && (
+          <label className="editor-style-control">
+            <span>显示缩放</span>
+            <Select
+              aria-label="显示缩放"
+              size="small"
+              value={String(zoom)}
+              onChange={(_, data) => setZoom(Number(data.value))}
+            >
+              {[0.5, 0.75, 1, 1.25, 1.5, 2].map((value) => (
+                <option key={value} value={String(value)}>
+                  {Math.round(value * 100)}%
+                </option>
+              ))}
+            </Select>
+          </label>
+        )}
+      </div>
       <div
         aria-label="图片视口"
         className={`canvas-stage${panning ? " is-panning" : ""}`}
@@ -8533,6 +8581,9 @@ export function ImageCanvasEditor({
         tabIndex={0}
         style={{
           ["--editor-zoom" as string]: zoom,
+          // 单次识别编辑态按剩余高度等比适配画面时的宽高比（与画布 aspectRatio 同源）。
+          ["--canvas-aspect" as string]:
+            (projectFrame?.width ?? 900) / (projectFrame?.height ?? 600),
           borderRadius: captureCornerRadius,
           overflow: "auto",
           maxHeight: "70vh",

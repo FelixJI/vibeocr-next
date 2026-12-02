@@ -1,0 +1,227 @@
+/* PDF 工作台紧凑布局（#378）：右栏纵向流为“常用命令 → 页面检查 → 页脚”，
+   低频页操作/插入/导出/参数收在页脚入口弹出的面板里，不占常驻高度。只作用
+   于 .pdf-page 内的专属类名与面板根类名，不改共享样式；加载顺序在
+   global.css 之后。 */
+.pdf-page .pdf-workspace {
+  gap: 10px;
+}
+.pdf-page .pdf-main {
+  gap: 8px;
+}
+
+/* 常用命令单行：范围下拉与按钮同排；按钮降为 28px 高、取消 96px 最小宽。 */
+.pdf-page .pdf-command-bar.fui-Toolbar {
+  gap: 4px 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--colorNeutralStroke1);
+  border-radius: 8px;
+  background: var(--colorNeutralBackground1);
+}
+.pdf-page .pdf-command-bar .fui-Button,
+.pdf-page .pdf-busy .fui-Button,
+.pdf-tools-sheet .fui-Button {
+  min-width: 0;
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.pdf-command-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--colorNeutralForeground2);
+  white-space: nowrap;
+}
+.pdf-page .pdf-command-scope select {
+  min-width: 96px;
+  height: 28px;
+  min-height: 28px;
+  font-size: 13px;
+}
+
+/* 页面检查面板的头/内容区收紧间距；高清操作行按钮与命令栏同高。 */
+.pdf-page .pdf-inspection-panel .panel-heading {
+  min-height: 30px;
+  padding: 4px 10px;
+}
+.pdf-page .pdf-inspection-panel .panel-content {
+  gap: 6px;
+  padding: 8px 10px;
+}
+.pdf-page .pdf-inspection-panel .pdf-inspection-tools .fui-Button {
+  min-width: 0;
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 13px;
+}
+
+/* 页脚：高级与导出入口与状态行同排，入口常驻只占一行；面板向上弹出，
+   覆盖在预览上方而不挤压页面检查高度。 */
+.pdf-page .pdf-footer {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.pdf-page .pdf-footer .status-line {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pdf-page .pdf-tools-toggle.fui-Button {
+  flex: 0 0 auto;
+  min-width: 0;
+  min-height: 24px;
+  padding: 0 8px;
+  color: var(--colorBrandForeground1);
+  font-size: 13px;
+  font-weight: 600;
+}
+.pdf-page .pdf-tools-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+/* 弹出面板渲染在 body 门户里，只能用面板根类名限定。宽度由脚本跟随页脚；
+   高度由 Fluent 按可用空间约束，分组区自身可滚动。 */
+.pdf-tools-sheet.fui-PopoverSurface {
+  max-width: calc(100vw - 16px);
+  padding: 10px 12px;
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 20px;
+}
+.pdf-tools-sheet-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-bottom: 8px;
+}
+.pdf-tools-sheet-header .form-note {
+  margin: 0;
+}
+.pdf-tool-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 8px 16px;
+  /* 上限给上方常用命令留出一行，窄矮窗口下分组区自行滚动。 */
+  max-height: max(200px, calc(100vh - 350px));
+  overflow: auto;
+  padding: 2px;
+}
+/* 每组“小标题列 + 控件列”：控件按行内排布，说明文字占满控件列。 */
+.pdf-tool-group {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.pdf-tool-group > h3 {
+  margin: 0;
+  padding-top: 5px;
+  color: var(--colorNeutralForeground2);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.pdf-tool-group > .pdf-tool-body,
+.pdf-tool-group > .pdf-parameters {
+  grid-column: 2;
+  min-width: 0;
+}
+.pdf-tool-body {
+  display: grid;
+  gap: 4px;
+}
+.pdf-tool-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+.pdf-tool-controls label,
+.pdf-tools-sheet .pdf-parameters label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--colorNeutralForeground2);
+  white-space: nowrap;
+}
+.pdf-tools-sheet .pdf-insertion {
+  margin: 0;
+}
+.pdf-tools-sheet .pdf-insertion input[type="number"],
+.pdf-tools-sheet .pdf-parameters input[type="number"] {
+  min-width: 0;
+  width: 76px;
+}
+.pdf-tools-sheet .fui-Input input {
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+.pdf-export-items {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.pdf-tools-sheet .pdf-parameters fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* 后台忙态：阶段、进度、取消与说明合并为一行可换行的横幅。 */
+.pdf-page .pdf-busy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--colorNeutralStroke2);
+  border-left: 3px solid var(--colorBrandStroke1);
+  border-radius: 6px;
+  background: var(--colorNeutralBackground2);
+  font-size: 12px;
+  color: var(--colorNeutralForeground2);
+}
+.pdf-page .pdf-busy .fui-ProgressBar {
+  flex: 1 1 160px;
+  min-width: 120px;
+}
+.pdf-page .pdf-busy > .form-note {
+  flex-basis: 100%;
+}
+
+@media (max-width: 640px) {
+  .pdf-tool-group {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pdf-tool-group > h3 {
+    padding-top: 0;
+  }
+  .pdf-tool-group > .pdf-tool-body,
+  .pdf-tool-group > .pdf-parameters {
+    grid-column: 1;
+  }
+}
+@media (min-width: 901px) and (min-height: 560px) {
+  /* 页面检查占满剩余高度；页脚固定一行，弹出面板不参与布局。 */
+  .pdf-page .pdf-main > .work-panel.pdf-inspection-panel {
+    flex: 1 1 280px;
+  }
+}

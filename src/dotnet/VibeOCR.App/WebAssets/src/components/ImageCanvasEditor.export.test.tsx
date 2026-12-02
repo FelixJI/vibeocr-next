@@ -610,6 +610,10 @@ describe("editor export pixels and previews", () => {
       screen.queryByRole("button", { name: "公式识别" }),
     ).not.toBeInTheDocument();
     expect(screen.getByText(/识别目录未就绪/)).toBeInTheDocument();
+    // 引导指向单次识别页的可用模式，而不是让用户回设置页改默认识别类型。
+    expect(
+      screen.getByText(/请检查运行环境，或在单次识别页选择可用模式/),
+    ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "识别文字" })).toBeDisabled();
     expect(state.toBlobCalls).toBe(0);
     unmount();

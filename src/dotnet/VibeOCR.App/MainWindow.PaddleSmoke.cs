@@ -548,6 +548,7 @@ public sealed partial class MainWindow
     int[] pageIndexes = structurePages ? [0, 1] : [0];
     if (structurePages)
     {
+      await OpenPdfToolsSmokeAsync();
       await WorkbenchWebView.CoreWebView2.ExecuteScriptAsync(
         "(() => { const e=document.querySelector('input[name=renderDpi]'); e.closest('details').open=true; })()");
       await EnterSmokeTextAsync("input[name=renderDpi]", "216");
@@ -730,6 +731,7 @@ public sealed partial class MainWindow
     await ClickWorkbenchSmokeButtonAsync("取消校正");
     PdfWorkbenchState cancelled = await WaitForPaddlePdfAsync(state => !state.IsBusy, TimeSpan.FromSeconds(30));
     if (cancelled.Revision != layered.Revision) throw new InvalidOperationException("Cancelling a draft changed PDF revision.");
+    await OpenPdfToolsSmokeAsync();
     await ClickWorkbenchSmokeButtonAsync("插入空白页");
     PdfWorkbenchState inserted = await WaitForPaddlePdfAsync(state => !state.IsBusy && state.PageCount == layered.PageCount + 1, TimeSpan.FromSeconds(30));
     await SelectBlockAsync(indices[0]); await SetDraftAsync("PAGE_SWITCH_DRAFT201");
@@ -813,6 +815,16 @@ public sealed partial class MainWindow
       reopened.PageCount, reopened_resources = new { reopened.PagePreview, reopened.PageInspect }, reopened_labels = reopenedLabels, editing_screenshot = editingScreenshot, full_text_verification = "external-extraction-required",
       window_scale = scale, window_dpi = PaddleSmokeNative.GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)), viewport = viewportEvidence };
   }
+  private async Task OpenPdfToolsSmokeAsync()
+  {
+    // “高级与导出”是页脚入口弹出的面板：点面板外会收起，冒烟在每个面板内
+    // 操作前先确认已展开（已展开则不再点入口，避免把它切换收起）。
+    string open = await WorkbenchWebView.CoreWebView2.ExecuteScriptAsync("!!document.querySelector('.pdf-tools-sheet')");
+    if (open != "true")
+      await ClickWorkbenchSmokeButtonAsync("高级与导出");
+    await WaitForSmokeDomAsync("!!document.querySelector('.pdf-tools-sheet')", TimeSpan.FromSeconds(30));
+  }
+
   private async Task<object> RunPaddlePdfWorkspaceAsync(PdfWorkbenchState layered, string fixture, int timeoutMinutes)
   {
     if (layered.PageCount != 75 || layered.DocumentId is null) throw new InvalidOperationException("Workspace fixture A must contain 75 pages.");
@@ -855,7 +867,7 @@ public sealed partial class MainWindow
       Directory.CreateDirectory(directory);
       // 重试轮次会保留上一批的逐文件失败残留为 pdf.failed；快照不触终态守卫。
       long previousGeneration = (await WaitForPaddlePdfAsync(_ => true, TimeSpan.FromSeconds(30), tolerateDocumentTerminalIssue: true)).ExportGeneration;
-      await WorkbenchWebView.CoreWebView2.ExecuteScriptAsync("(() => { const e=document.querySelector('details.pdf-export'); if(!e.open)e.querySelector('summary').click(); })()");
+      await OpenPdfToolsSmokeAsync();
       if (!cancel)
       {
         await ClickWorkbenchSmokeButtonAsync(retry ? "重试未完成项" : "选择目录并导出");
@@ -920,6 +932,7 @@ public sealed partial class MainWindow
     }
     RecordPaddleSmokeStage("workspace overwrite, explicit native deletion, orientation and structure");
     await SampleResourcesAsync("initial-75");
+    await OpenPdfToolsSmokeAsync();
     string overwritten = await WorkbenchWebView.CoreWebView2.ExecuteScriptAsync("""
       (() => {const label=[...document.querySelectorAll('label')].find(e=>e.textContent.includes('显式覆盖已有文字层'));
         if(!label)return false;label.click();return document.getElementById(label.htmlFor)?.checked===true;})()
@@ -930,10 +943,12 @@ public sealed partial class MainWindow
     RecordPaddleSmokeStage("PDF add text layer click returned");
     await WaitForPaddlePdfAsync(state => !state.IsBusy && state.Revision > revision && state.AddedCount == 1, TimeSpan.FromMinutes(timeoutMinutes));
     await SelectPageAsync(1);
+    await OpenPdfToolsSmokeAsync();
     await ClickWorkbenchSmokeButtonAsync("删除选中文字层");
-    await ClickWorkbenchSmokeButtonAsync("确认删除文字层");
+    // 删除文字层不再弹确认框：按钮直接下发 confirmed 命令。
     await WaitForPaddlePdfAsync(state => !state.IsBusy && state.Pages?.FirstOrDefault(page => page.Index == 1)?.HasTextLayer == false, TimeSpan.FromSeconds(30));
     await SelectPageAsync(0);
+    await OpenPdfToolsSmokeAsync();
     await ClickWorkbenchSmokeButtonAsync("自动文字朝向");
     PdfWorkbenchState oriented = await WaitForPaddlePdfAsync(state => !state.IsBusy && state.Summary.Contains("失败 0 页", StringComparison.Ordinal) && state.Summary.Contains("未处理 0 页", StringComparison.Ordinal), TimeSpan.FromMinutes(timeoutMinutes));
     await EnterSmokeTextAsync("#pdf-insert-after", "75");
@@ -946,6 +961,7 @@ public sealed partial class MainWindow
     RecordPaddleSmokeStage("workspace restore OCR page to first position");
     await WaitForSmokeDomAsync("(() => {const button=document.querySelector('button[aria-label=\"第 2 页向前移动\"]');if(!button||button.disabled)return false;button.focus();button.click();return true;})()", TimeSpan.FromSeconds(30));
     PdfWorkbenchState ready = await WaitForPaddlePdfAsync(state => !state.IsBusy && state.Revision > moved.Revision && state.SelectedPage == 0 && state.PageInspectStatusCode == "pdf.inspect.ready", TimeSpan.FromSeconds(30));
+    await OpenPdfToolsSmokeAsync();
     await EnterSmokeTextAsync("#pdf-insert-after", "76");
     object editing = await RunPaddlePdfEditingAsync(ready, workspace: true);
     JsonElement editEvidence = JsonSerializer.SerializeToElement(editing);
@@ -1084,6 +1100,7 @@ public sealed partial class MainWindow
     await SelectSmokeValueAsync("#pdf-operation-range", "all");
     int before = smokeSubmitAttempts!();
     RecordPaddleSmokeStage("correct all eight orientation pages through public UI");
+    await OpenPdfToolsSmokeAsync();
     await ClickWorkbenchSmokeButtonAsync("自动文字朝向");
     PdfWorkbenchState corrected = await WaitForPaddlePdfAsync(state => !state.IsBusy && state.Summary.Contains("已纠正 6 页、无需处理 2 页、失败 0 页、未处理 0 页", StringComparison.Ordinal), TimeSpan.FromMinutes(timeoutMinutes));
     int[] expectedRotations = [0, 0, 270, 270, 180, 180, 90, 90];
@@ -1115,6 +1132,7 @@ public sealed partial class MainWindow
     long revision = layered.Revision;
     await ClickWorkbenchSmokeButtonAsync("顺时针 90°");
     await WaitForPaddlePdfAsync(state => !state.IsBusy && state.Revision > revision, TimeSpan.FromMinutes(2));
+    await OpenPdfToolsSmokeAsync();
     await EnterSmokeTextAsync("#pdf-insert-after", "1");
     await EnterSmokeTextAsync("#pdf-blank-width", "640");
     await EnterSmokeTextAsync("#pdf-blank-height", "480");

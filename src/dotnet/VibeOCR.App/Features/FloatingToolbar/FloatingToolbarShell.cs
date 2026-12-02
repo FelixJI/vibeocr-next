@@ -22,21 +22,18 @@ internal sealed class FloatingToolbarShell : IDisposable
     // 具体窗口引用只用于命令失败反馈（接口保持最小，测试 fake 不受影响）。
     private readonly FloatingToolbarWindow? _window;
     private readonly Func<string, bool> _dispatchAction;
-    private readonly Action _openSettings;
     private bool _disposed;
 
     private FloatingToolbarShell(
         FloatingToolbarController controller,
         IFloatingToolbarView view,
         FloatingToolbarWindow? window,
-        Func<string, bool> dispatchAction,
-        Action openSettings)
+        Func<string, bool> dispatchAction)
     {
         _controller = controller;
         _view = view;
         _window = window;
         _dispatchAction = dispatchAction;
-        _openSettings = openSettings;
         view.CommandInvoked += OnCommandInvoked;
         // #236 悬浮栏右键打开统一截图模式菜单（screenshot_menu 动作）。
         view.ModeMenuRequested += (_, _) => _dispatchAction(HotkeyActionCatalog.ScreenshotMenu);
@@ -49,7 +46,6 @@ internal sealed class FloatingToolbarShell : IDisposable
     public static FloatingToolbarShell? TryCreate(
         PortableLayout layout,
         Func<string, bool> dispatchAction,
-        Action openSettings,
         bool forceEnabled = false)
     {
         ArgumentNullException.ThrowIfNull(layout);
@@ -86,8 +82,7 @@ internal sealed class FloatingToolbarShell : IDisposable
             controller,
             window,
             window,
-            dispatchAction,
-            openSettings);
+            dispatchAction);
         controller.Start();
         return shell;
     }
@@ -161,22 +156,11 @@ internal sealed class FloatingToolbarShell : IDisposable
                 case FloatingToolbarCommand.CaptureScreenshot:
                     _dispatchAction(HotkeyActionCatalog.ScreenshotRecognize);
                     break;
-                case FloatingToolbarCommand.ScreenshotEdit:
-                    _dispatchAction(HotkeyActionCatalog.ScreenshotEdit);
-                    break;
                 case FloatingToolbarCommand.ClipboardRecognize:
                     _dispatchAction(HotkeyActionCatalog.ClipboardRecognize);
                     break;
                 case FloatingToolbarCommand.ShowMainWindow:
                     _dispatchAction(HotkeyActionCatalog.ShowWorkbench);
-                    break;
-                case FloatingToolbarCommand.OpenSettings:
-                    _openSettings();
-                    break;
-                case FloatingToolbarCommand.DismissToolbar:
-                    // 旧“收回到边缘”按用户预期改为明确主动隐藏：
-                    // 感应条一并撤防，鼠标路过不恢复。
-                    _controller.Hide();
                     break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(command), command, null);

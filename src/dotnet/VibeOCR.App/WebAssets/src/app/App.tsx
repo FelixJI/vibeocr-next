@@ -480,7 +480,7 @@ export function App({
 function commandProblemLabel(messageKey: string): string {
   const messages: Readonly<Record<string, string>> = {
     "workbench.error.recognitionModeRetired":
-      "识别模式已退役，请在设置或任务面板重新选择可用模式。",
+      "识别模式已退役，请在任务面板重新选择可用模式。",
     "workbench.error.recognitionModeUnknown":
       "无法识别所选模式，请重新选择当前目录中的可用模式。",
     "workbench.error.recognitionModeUnavailable":

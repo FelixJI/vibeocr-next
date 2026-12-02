@@ -19,6 +19,27 @@ pytest.importorskip("httpx", reason="httpx not installed")
 
 from vibeocr.runtime.recognition.mineru_service import MinerUService
 
+# 真实 4.1.3+ api_server 的 /v1/health 正文（HealthResponse/HealthFeatures 缺省）。
+_HEALTH_4_1_3 = {
+    "status": "ok",
+    "version": "4.2.3",
+    "features": {
+        "webhook": False,
+        "task_output_formats": ["default", "docx", "html", "latex"],
+        "sources": ["upload", "url"],
+    },
+}
+# 旧 4.0.x health：features 键是另一套（无 upload/无 default 任务输出）。
+_LEGACY_4_0_HEALTH = {
+    "status": "ok",
+    "version": "4.0.2",
+    "features": {
+        "webhook": False,
+        "output_formats": ["markdown", "middle_json", "structured_content", "zip"],
+        "sources": ["file_id", "url", "inline"],
+    },
+}
+
 
 def _make_service():
     """构造不触发 __init__ 的 MinerUService 实例。"""
@@ -207,18 +228,82 @@ class TestCheckApiRunning:
         assert s._check_api_running("http://127.0.0.1:1") is False
 
     def test_200_returns_true(self, monkeypatch):
-        """status_code == 200 → True。"""
+        """status_code == 200 且 health 满足契约（真实 4.1.3+ 形状）→ True。"""
         s = _make_service()
         import vibeocr.runtime.recognition.mineru_service as mod
 
         resp = MagicMock()
         resp.status_code = 200
-        resp.json.return_value = {"version": "4.0.2"}
+        resp.json.return_value = _HEALTH_4_1_3
         resp.reason_phrase = "OK"
         resp.headers = {}
         resp.content = b""
         monkeypatch.setattr(mod.httpx, "get", lambda *a, **k: resp)
         assert s._check_api_running("http://127.0.0.1:1") is True
+
+    @pytest.mark.parametrize(
+        ("payload", "reason"),
+        [
+            # 旧 4.0.2 health：主版本仍是 4，但 Tasks 协议尚不存在。
+            (_LEGACY_4_0_HEALTH, "mineru_server_version_unsupported"),
+            # 5.x 未经验证。
+            (
+                {**_HEALTH_4_1_3, "version": "5.0.0"},
+                "mineru_server_version_unsupported",
+            ),
+            # 无法证明客户端契约：缺 features / 无 upload source。
+            (
+                {"status": "ok", "version": "4.2.3"},
+                "mineru_server_contract_unsupported",
+            ),
+            (
+                {
+                    **_HEALTH_4_1_3,
+                    "features": {**_HEALTH_4_1_3["features"], "sources": ["url"]},
+                },
+                "mineru_server_contract_unsupported",
+            ),
+            # 旧实现只查 version 键的形状（无版本号）。
+            ({"version": "four"}, "mineru_server_contract_unsupported"),
+        ],
+        ids=[
+            "legacy-4.0-health",
+            "major-5",
+            "missing-features",
+            "no-upload-source",
+            "unparsable-version",
+        ],
+    )
+    def test_200_with_unverified_health_returns_false(
+        self, monkeypatch, caplog, payload, reason
+    ):
+        """200 但契约不符不得视为可用 API，并记录稳定 reason。"""
+        s = _make_service()
+        import vibeocr.runtime.recognition.mineru_service as mod
+
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = payload
+        resp.reason_phrase = "OK"
+        resp.headers = {}
+        resp.content = b""
+        monkeypatch.setattr(mod.httpx, "get", lambda *a, **k: resp)
+        with caplog.at_level(logging.WARNING, logger=mod.__name__):
+            assert s._check_api_running("http://127.0.0.1:1") is False
+        assert any(reason in record.getMessage() for record in caplog.records)
+
+    def test_200_with_non_json_body_returns_false(self, monkeypatch):
+        s = _make_service()
+        import vibeocr.runtime.recognition.mineru_service as mod
+
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.side_effect = ValueError("not json")
+        resp.reason_phrase = "OK"
+        resp.headers = {}
+        resp.content = b"<html>"
+        monkeypatch.setattr(mod.httpx, "get", lambda *a, **k: resp)
+        assert s._check_api_running("http://127.0.0.1:1") is False
 
 
 class TestResolvePythonExecutable:

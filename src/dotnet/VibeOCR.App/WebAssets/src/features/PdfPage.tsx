@@ -2,6 +2,9 @@ import {
   Button,
   Checkbox,
   Input,
+  Popover,
+  PopoverSurface,
+  PopoverTrigger,
   ProgressBar,
   Select,
   Toolbar,
@@ -11,6 +14,7 @@ import {
 import {
   ArrowDown,
   ArrowUp,
+  ChevronUp,
   FolderOpen,
   RotateCcw,
   RotateCw,
@@ -64,6 +68,8 @@ import { statusLabel } from "./FeatureValues";
 import { recognitionEngines } from "./TaskEngineValues";
 
 import { TaskEngineSelector } from "./TaskEngineSelection";
+
+import "./PdfPage.css";
 
 type PdfDemandAction = Extract<PdfActionIntent, { type: "pdf.setDemand" }>;
 
@@ -156,7 +162,7 @@ function PdfParameters({
     ["minFontSize", "最小字号（pt）", 4, 1, 72, 0.5],
   ] as const;
   return (
-    <section className="pdf-parameters" aria-label="PDF 参数">
+    <div className="pdf-parameters">
       <form
         key={JSON.stringify(settings)}
         onSubmit={(event) => {
@@ -215,7 +221,7 @@ function PdfParameters({
           <Button type="submit">保存 PDF 参数</Button>
         </fieldset>
       </form>
-    </section>
+    </div>
   );
 }
 
@@ -234,10 +240,6 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
   const [pageWidth, setPageWidth] = useState(612);
   const [pageHeight, setPageHeight] = useState(792);
   const draggingPage = useRef<number | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState<readonly number[] | null>(
-    null,
-  );
-  const [confirmRevision, setConfirmRevision] = useState(0);
   const [replaceLayers, setReplaceLayers] = useState(false);
   const state = feature(viewState, "pdf");
   const documentId =
@@ -334,6 +336,14 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
     (canDemandPages || detected === numberValue(state.pageCount));
   const engines = recognitionEngines(state.engines);
   const pageCount = numberValue(state.pageCount);
+  // 删除选中页文字层同样不要求全书检测完成：宿主删除前会对选中页按需
+  // presence 检测并跳过无文字层页，检测失败页不再永久卡住按钮。
+  const canDeleteLayers = canDemandPages || detected === pageCount;
+  // “高级与导出”是页脚入口弹出的面板：常驻只占页脚一行，展开时覆盖在预览
+  // 上方而不挤压页面检查高度；点面板外、Esc 或再次点击入口即收起。
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [sheetWidth, setSheetWidth] = useState<number>();
+  const footerRef = useRef<HTMLDivElement>(null);
   const selectedPage = numberValue(state.selectedPage);
   const hasCurrentPage =
     stringValue(state.sessionId) !== undefined &&
@@ -957,22 +967,24 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
             />
           ) : (
             <>
-              <div className="pdf-selection-actions">
-                <label htmlFor="pdf-operation-range">方向操作范围</label>
-                <Select
-                  id="pdf-operation-range"
-                  value={operationRange}
-                  disabled={busy}
-                  onChange={(_, { value }) => {
-                    if (value === "selected" || value === "all")
-                      setOperationRange(value);
-                  }}
-                >
-                  <option value="selected">选中页</option>
-                  <option value="all">全文件</option>
-                </Select>
-              </div>
-              <Toolbar aria-label="PDF 页面命令">
+              {/* 常用命令单行：范围下拉与旋转/删除/提取/文字层同排，页面检查紧随。 */}
+              <Toolbar aria-label="PDF 页面命令" className="pdf-command-bar">
+                <div className="pdf-command-scope">
+                  <label htmlFor="pdf-operation-range">方向操作范围</label>
+                  <Select
+                    id="pdf-operation-range"
+                    value={operationRange}
+                    disabled={busy}
+                    onChange={(_, { value }) => {
+                      if (value === "selected" || value === "all")
+                        setOperationRange(value);
+                    }}
+                  >
+                    <option value="selected">选中页</option>
+                    <option value="all">全文件</option>
+                  </Select>
+                </div>
+                <ToolbarDivider />
                 <CapabilityGate
                   capability="pdf.rotate"
                   capabilities={viewState.capabilities}
@@ -1097,7 +1109,7 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
                   )}
                 </div>
               )}
-              <Panel title="页面检查">
+              <Panel title="页面检查" className="pdf-inspection-panel">
                 {hasCurrentPage && state.canInspectPage === true ? (
                   <PdfInspection
                     key={inspectionKey}
@@ -1162,277 +1174,10 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
                   </>
                 )}
               </Panel>
-              <details
-                className="pdf-advanced"
-                open={state.exporting === true || undefined}
-              >
-                <summary>高级与导出</summary>
-                <div className="pdf-advanced-content">
-                  {/* 低频页操作：方向三件套、整本文字层、删除文字层与覆盖开关。 */}
-                  <div
-                    className="pdf-selection-actions"
-                    aria-label="方向与整本文字层操作"
-                  >
-                    <CapabilityGate
-                      capability="pdf.rotate"
-                      capabilities={viewState.capabilities}
-                      action={{
-                        type: "pdf.orient",
-                        landscape: true,
-                        range: operationRange,
-                      }}
-                      actions={actions}
-                      disabled={operationDisabled}
-                    >
-                      横放
-                    </CapabilityGate>
-                    <CapabilityGate
-                      capability="pdf.rotate"
-                      capabilities={viewState.capabilities}
-                      action={{
-                        type: "pdf.orient",
-                        landscape: false,
-                        range: operationRange,
-                      }}
-                      actions={actions}
-                      disabled={operationDisabled}
-                    >
-                      纵放
-                    </CapabilityGate>
-                    <CapabilityGate
-                      capability="pdf.rotate"
-                      capabilities={viewState.capabilities}
-                      action={{
-                        type: "pdf.correctOrientation",
-                        range: operationRange,
-                      }}
-                      actions={actions}
-                      disabled={operationDisabled}
-                    >
-                      自动文字朝向
-                    </CapabilityGate>
-                    <CapabilityGate
-                      capability="pdf.edit"
-                      capabilities={viewState.capabilities}
-                      action={{
-                        type: "pdf.addTextLayers",
-                        range: "unlayered",
-                        overwrite: false,
-                      }}
-                      actions={actions}
-                      disabled={
-                        busy ||
-                        !canAdd ||
-                        layers === pageCount ||
-                        pageCount === 0
-                      }
-                    >
-                      为全部无层页添加
-                    </CapabilityGate>
-                    <CapabilityGate
-                      capability="pdf.edit"
-                      capabilities={viewState.capabilities}
-                      action={{
-                        type: "pdf.addTextLayers",
-                        range: "all",
-                        overwrite: replaceLayers,
-                      }}
-                      actions={actions}
-                      disabled={busy || !canAdd || pageCount === 0}
-                    >
-                      添加整本文字层
-                    </CapabilityGate>
-                    <Button
-                      disabled={
-                        busy ||
-                        selectedPages.length === 0 ||
-                        detected !== pageCount
-                      }
-                      onClick={() => {
-                        setConfirmDelete([...selectedPages]);
-                        setConfirmRevision(numberValue(state.revision));
-                      }}
-                    >
-                      删除选中文字层
-                    </Button>
-                    <Checkbox
-                      checked={replaceLayers}
-                      disabled={busy}
-                      label="显式覆盖已有文字层（默认跳过）"
-                      onChange={(_, data) =>
-                        setReplaceLayers(data.checked === true)
-                      }
-                    />
-                  </div>
-                  <div className="pdf-insertion" aria-label="插入页面">
-                    <label htmlFor="pdf-insert-after">
-                      插入到第几页后（0 为开头）
-                    </label>
-                    <Input
-                      id="pdf-insert-after"
-                      type="number"
-                      min={0}
-                      max={pageCount}
-                      value={String(insertAfter)}
-                      disabled={busy}
-                      onChange={(_, data) => setInsertAfter(Number(data.value))}
-                    />
-                    <label htmlFor="pdf-blank-width">空白页宽度 pt</label>
-                    <Input
-                      id="pdf-blank-width"
-                      type="number"
-                      min={1}
-                      value={String(pageWidth)}
-                      disabled={busy}
-                      onChange={(_, data) => setPageWidth(Number(data.value))}
-                    />
-                    <label htmlFor="pdf-blank-height">空白页高度 pt</label>
-                    <Input
-                      id="pdf-blank-height"
-                      type="number"
-                      min={1}
-                      value={String(pageHeight)}
-                      disabled={busy}
-                      onChange={(_, data) => setPageHeight(Number(data.value))}
-                    />
-                    <CapabilityGate
-                      capability="pdf.edit"
-                      capabilities={viewState.capabilities}
-                      actions={actions}
-                      action={{
-                        type: "pdf.insertBlank",
-                        afterIndex: insertAfter - 1,
-                        width: pageWidth,
-                        height: pageHeight,
-                        revision: numberValue(state.revision),
-                      }}
-                      disabled={insertionDisabled}
-                    >
-                      插入空白页
-                    </CapabilityGate>
-                    <CapabilityGate
-                      capability="pdf.edit"
-                      capabilities={viewState.capabilities}
-                      actions={actions}
-                      action={{
-                        type: "pdf.insertFrom",
-                        afterIndex: insertAfter - 1,
-                        revision: numberValue(state.revision),
-                      }}
-                      disabled={
-                        busy ||
-                        pageCount === 0 ||
-                        !Number.isInteger(insertAfter) ||
-                        insertAfter < 0 ||
-                        insertAfter > pageCount
-                      }
-                    >
-                      插入其他 PDF
-                    </CapabilityGate>
-                  </div>
-                  <div className="pdf-export">
-                    <p>
-                      导出副本保留原文档修改状态和保存目标。默认避让同名文件；目标竞争导致的失败可重试。
-                    </p>
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={modifiedOnly}
-                        onChange={(event) =>
-                          setModifiedOnly(event.target.checked)
-                        }
-                      />
-                      仅已修改文档
-                    </label>
-                    <Button
-                      disabled={
-                        state.canCopyExport !== true || state.exporting === true
-                      }
-                      onClick={() =>
-                        void actions.run({
-                          type: "pdf.exportDocuments",
-                          modifiedOnly,
-                          retry: false,
-                        })
-                      }
-                    >
-                      选择目录并导出
-                    </Button>
-                    <ul>
-                      {exports.map((item) => (
-                        <li key={stringValue(item.documentId)}>
-                          {stringValue(item.name)} ·{" "}
-                          {item.status === "saved"
-                            ? "成功"
-                            : item.status === "saving"
-                              ? "提交中"
-                              : item.status === "unconfirmed"
-                                ? "结果未确认"
-                                : item.status === "failed"
-                                  ? "失败"
-                                  : item.status === "cancelled"
-                                    ? "取消"
-                                    : "未开始"}
-                          {stringValue(item.output)
-                            ? ` · ${stringValue(item.output)}`
-                            : ""}
-                          {stringValue(item.error)
-                            ? ` · ${stringValue(item.error)}`
-                            : ""}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                  <p aria-live="polite">
-                    已检测 {detected}/{pageCount} 页 · 有文字层 {layers} 页 ·
-                    无文字层 {Math.max(0, detected - layers)} 页 ·{" "}
-                    {state.isModified === true
-                      ? "当前修订尚未保存"
-                      : "当前修订已保存"}
-                  </p>
-                  <p className="form-note">
-                    自动文字朝向需要已就绪的 Paddle 通用文字
-                    OCR；缺少能力或模型时请在组件设置中检查。
-                  </p>
-                  {!canAdd && pageCount > 0 && (
-                    <p>
-                      添加文字层需要全部页检测完成，并使用具有可逆页坐标的文字
-                      OCR 模式，关闭文档去扭曲。提取/解析仍可使用。
-                    </p>
-                  )}
-                  <Button onClick={() => actions.navigate("settings")}>
-                    打开组件设置
-                  </Button>
-                  <PdfParameters state={state} actions={actions} busy={busy} />
-                </div>
-              </details>
             </>
           )}
-          {confirmDelete && (
-            <div role="alertdialog" aria-label="确认删除文字层">
-              <p>
-                将删除第 {confirmDelete.map((index) => index + 1).join("、")}{" "}
-                页的全部文字，包括原有可见文字，页面外观可能变化；扫描图像和其它图元保留。这不是安全脱敏工具。
-              </p>
-              <Button
-                disabled={busy}
-                onClick={() => {
-                  actions.run({
-                    type: "pdf.deleteTextLayers",
-                    pages: confirmDelete,
-                    revision: confirmRevision,
-                    confirmed: true,
-                  });
-                  setConfirmDelete(null);
-                }}
-              >
-                确认删除文字层
-              </Button>
-              <Button onClick={() => setConfirmDelete(null)}>返回</Button>
-            </div>
-          )}
           {busy && (
-            <div aria-live="polite">
+            <div className="pdf-busy" aria-live="polite">
               <p>
                 {(
                   {
@@ -1463,10 +1208,347 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
               <p>取消不会撤销已完成写入；后台实际收尾后才可继续操作。</p>
             </div>
           )}
-          <StatusLine>
-            {statusLabel(state.statusCode, "尚未建立 PDF 会话。")}{" "}
-            {stringValue(state.summary)}
-          </StatusLine>
+          {/* 低频页操作/插入/导出/参数收在页脚入口弹出的面板里：常驻只占
+           * 页脚一行，展开时覆盖在预览上方，不挤压页面检查高度。 */}
+          <div className="pdf-footer" ref={footerRef}>
+            <Popover
+              open={toolsOpen}
+              onOpenChange={(_, data) => {
+                if (data.open) {
+                  // 面板宽度跟随页脚（右栏宽度）；无布局信息时交给内容自适应。
+                  const width =
+                    footerRef.current?.getBoundingClientRect().width;
+                  setSheetWidth(width ? width : undefined);
+                }
+                setToolsOpen(data.open);
+              }}
+              positioning={{
+                position: "above",
+                align: "start",
+                offset: 6,
+                autoSize: "height",
+              }}
+              size="small"
+            >
+              <PopoverTrigger disableButtonEnhancement>
+                <Button
+                  appearance="subtle"
+                  size="small"
+                  className="pdf-tools-toggle"
+                  icon={<ChevronUp aria-hidden="true" size={14} />}
+                  iconPosition="after"
+                >
+                  高级与导出
+                </Button>
+              </PopoverTrigger>
+              <PopoverSurface
+                role="dialog"
+                aria-label="高级与导出"
+                className="pdf-tools-sheet"
+                style={{ width: sheetWidth }}
+              >
+                <div className="pdf-tools-sheet-header">
+                  <Button
+                    appearance="subtle"
+                    size="small"
+                    onClick={() => actions.navigate("settings")}
+                  >
+                    打开组件设置
+                  </Button>
+                </div>
+                <div className="pdf-tool-groups">
+                  <section className="pdf-tool-group" aria-label="方向与文字层">
+                    <h3>方向 / 文字层</h3>
+                    <div className="pdf-tool-body">
+                      <div
+                        className="pdf-tool-controls"
+                        role="group"
+                        aria-label="方向"
+                      >
+                        <CapabilityGate
+                          capability="pdf.rotate"
+                          capabilities={viewState.capabilities}
+                          action={{
+                            type: "pdf.orient",
+                            landscape: true,
+                            range: operationRange,
+                          }}
+                          actions={actions}
+                          disabled={operationDisabled}
+                        >
+                          横放
+                        </CapabilityGate>
+                        <CapabilityGate
+                          capability="pdf.rotate"
+                          capabilities={viewState.capabilities}
+                          action={{
+                            type: "pdf.orient",
+                            landscape: false,
+                            range: operationRange,
+                          }}
+                          actions={actions}
+                          disabled={operationDisabled}
+                        >
+                          纵放
+                        </CapabilityGate>
+                        <CapabilityGate
+                          capability="pdf.rotate"
+                          capabilities={viewState.capabilities}
+                          action={{
+                            type: "pdf.correctOrientation",
+                            range: operationRange,
+                          }}
+                          actions={actions}
+                          disabled={operationDisabled}
+                        >
+                          自动文字朝向
+                        </CapabilityGate>
+                      </div>
+                      <div
+                        className="pdf-tool-controls"
+                        role="group"
+                        aria-label="整本文字层"
+                      >
+                        <CapabilityGate
+                          capability="pdf.edit"
+                          capabilities={viewState.capabilities}
+                          action={{
+                            type: "pdf.addTextLayers",
+                            range: "unlayered",
+                            overwrite: false,
+                          }}
+                          actions={actions}
+                          disabled={
+                            busy ||
+                            !canAdd ||
+                            layers === pageCount ||
+                            pageCount === 0
+                          }
+                        >
+                          为全部无层页添加
+                        </CapabilityGate>
+                        <CapabilityGate
+                          capability="pdf.edit"
+                          capabilities={viewState.capabilities}
+                          action={{
+                            type: "pdf.addTextLayers",
+                            range: "all",
+                            overwrite: replaceLayers,
+                          }}
+                          actions={actions}
+                          disabled={busy || !canAdd || pageCount === 0}
+                        >
+                          添加整本文字层
+                        </CapabilityGate>
+                        <Button
+                          disabled={
+                            busy ||
+                            selectedPages.length === 0 ||
+                            !canDeleteLayers
+                          }
+                          onClick={() =>
+                            void actions.run({
+                              type: "pdf.deleteTextLayers",
+                              pages: [...selectedPages],
+                              revision: numberValue(state.revision),
+                              confirmed: true,
+                            })
+                          }
+                        >
+                          删除选中文字层
+                        </Button>
+                        <Checkbox
+                          checked={replaceLayers}
+                          disabled={busy}
+                          label="显式覆盖已有文字层（默认跳过）"
+                          onChange={(_, data) =>
+                            setReplaceLayers(data.checked === true)
+                          }
+                        />
+                      </div>
+                      <p className="form-note">
+                        删除文字层会移除选中页的全部文字（含原有可见文字），不是安全脱敏工具；保存后生效。
+                      </p>
+                      <p className="form-note">
+                        自动文字朝向需要已就绪的 Paddle 通用文字
+                        OCR；缺少能力或模型时请在组件设置中检查。
+                      </p>
+                      {!canAdd && pageCount > 0 && (
+                        <p className="form-note">
+                          {canDemandPages
+                            ? "添加文字层需要使用具有可逆页坐标的文字 OCR 模式并关闭文档去扭曲；提取/解析仍可使用。"
+                            : "添加文字层需要全部页检测完成，并使用具有可逆页坐标的文字 OCR 模式，关闭文档去扭曲。提取/解析仍可使用。"}
+                        </p>
+                      )}
+                    </div>
+                  </section>
+                  <section className="pdf-tool-group" aria-label="插入页面">
+                    <h3>插入页面</h3>
+                    <div className="pdf-tool-body">
+                      <div
+                        className="pdf-tool-controls pdf-insertion"
+                        role="group"
+                        aria-label="插入位置与空白页尺寸"
+                      >
+                        <label htmlFor="pdf-insert-after">
+                          插入到第几页后（0 为开头）
+                        </label>
+                        <Input
+                          id="pdf-insert-after"
+                          type="number"
+                          min={0}
+                          max={pageCount}
+                          value={String(insertAfter)}
+                          disabled={busy}
+                          onChange={(_, data) =>
+                            setInsertAfter(Number(data.value))
+                          }
+                        />
+                        <label htmlFor="pdf-blank-width">空白页宽度 pt</label>
+                        <Input
+                          id="pdf-blank-width"
+                          type="number"
+                          min={1}
+                          value={String(pageWidth)}
+                          disabled={busy}
+                          onChange={(_, data) =>
+                            setPageWidth(Number(data.value))
+                          }
+                        />
+                        <label htmlFor="pdf-blank-height">空白页高度 pt</label>
+                        <Input
+                          id="pdf-blank-height"
+                          type="number"
+                          min={1}
+                          value={String(pageHeight)}
+                          disabled={busy}
+                          onChange={(_, data) =>
+                            setPageHeight(Number(data.value))
+                          }
+                        />
+                      </div>
+                      <div className="pdf-tool-controls">
+                        <CapabilityGate
+                          capability="pdf.edit"
+                          capabilities={viewState.capabilities}
+                          actions={actions}
+                          action={{
+                            type: "pdf.insertBlank",
+                            afterIndex: insertAfter - 1,
+                            width: pageWidth,
+                            height: pageHeight,
+                            revision: numberValue(state.revision),
+                          }}
+                          disabled={insertionDisabled}
+                        >
+                          插入空白页
+                        </CapabilityGate>
+                        <CapabilityGate
+                          capability="pdf.edit"
+                          capabilities={viewState.capabilities}
+                          actions={actions}
+                          action={{
+                            type: "pdf.insertFrom",
+                            afterIndex: insertAfter - 1,
+                            revision: numberValue(state.revision),
+                          }}
+                          disabled={
+                            busy ||
+                            pageCount === 0 ||
+                            !Number.isInteger(insertAfter) ||
+                            insertAfter < 0 ||
+                            insertAfter > pageCount
+                          }
+                        >
+                          插入其他 PDF
+                        </CapabilityGate>
+                      </div>
+                    </div>
+                  </section>
+                  <section className="pdf-tool-group" aria-label="导出副本">
+                    <h3>导出副本</h3>
+                    <div className="pdf-tool-body">
+                      <div className="pdf-tool-controls">
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={modifiedOnly}
+                            onChange={(event) =>
+                              setModifiedOnly(event.target.checked)
+                            }
+                          />
+                          仅已修改文档
+                        </label>
+                        <Button
+                          disabled={
+                            state.canCopyExport !== true ||
+                            state.exporting === true
+                          }
+                          onClick={() =>
+                            void actions.run({
+                              type: "pdf.exportDocuments",
+                              modifiedOnly,
+                              retry: false,
+                            })
+                          }
+                        >
+                          选择目录并导出
+                        </Button>
+                      </div>
+                      <p className="form-note">
+                        导出副本保留原文档修改状态和保存目标。默认避让同名文件；目标竞争导致的失败可重试。
+                      </p>
+                      {exports.length > 0 && (
+                        <ul className="pdf-export-items">
+                          {exports.map((item) => (
+                            <li key={stringValue(item.documentId)}>
+                              {stringValue(item.name)} ·{" "}
+                              {item.status === "saved"
+                                ? "成功"
+                                : item.status === "saving"
+                                  ? "提交中"
+                                  : item.status === "unconfirmed"
+                                    ? "结果未确认"
+                                    : item.status === "failed"
+                                      ? "失败"
+                                      : item.status === "cancelled"
+                                        ? "取消"
+                                        : "未开始"}
+                              {stringValue(item.output)
+                                ? ` · ${stringValue(item.output)}`
+                                : ""}
+                              {stringValue(item.error)
+                                ? ` · ${stringValue(item.error)}`
+                                : ""}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  </section>
+                  <section className="pdf-tool-group" aria-label="PDF 参数">
+                    <h3>PDF 参数</h3>
+                    <PdfParameters
+                      state={state}
+                      actions={actions}
+                      busy={busy}
+                    />
+                  </section>
+                </div>
+                <p className="form-note" aria-live="polite">
+                  已检测 {detected}/{pageCount} 页 · 有文字层 {layers} 页 ·
+                  无文字层 {Math.max(0, detected - layers)} 页 ·{" "}
+                  {state.isModified === true
+                    ? "当前修订尚未保存"
+                    : "当前修订已保存"}
+                </p>
+              </PopoverSurface>
+            </Popover>
+            <StatusLine>
+              {statusLabel(state.statusCode, "尚未建立 PDF 会话。")}{" "}
+              {stringValue(state.summary)}
+            </StatusLine>
+          </div>
         </div>
       </div>
     </Workspace>

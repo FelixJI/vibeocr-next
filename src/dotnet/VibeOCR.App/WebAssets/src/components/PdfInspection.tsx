@@ -417,7 +417,13 @@ export function PdfInspection({
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
-    if (!inspect) return;
+    // 宿主撤下检查资源（显式刷新、修订切换）时立即清掉旧文字框，不让旧框
+    // 叠在新预览上等待重新下发。
+    if (!inspect) {
+      setBlocks((previous) => (previous.length ? [] : previous));
+      setTruncated(false);
+      return;
+    }
     const cancellation = new AbortController();
     void fetch(inspect.url, {
       cache: "no-store",
@@ -439,6 +445,7 @@ export function PdfInspection({
       .then((value) => {
         if (!cancellation.signal.aborted) {
           setBlocks(value);
+          setError("");
         }
       })
       .catch(() => {
@@ -524,6 +531,16 @@ export function PdfInspection({
       if (alive.current) setSubmitting(false);
     }
   };
+  // 显式刷新：先清掉旧文字框与失败态，再让宿主重取当前页高清预览与检查
+  // 数据（legacy 释放后重拉；按需模式驱逐当前页缓存后重新下发）。
+  const refresh = () => {
+    setBlocks([]);
+    setTruncated(false);
+    setError("");
+    setImageFailed(false);
+    progressivePreviewDecoder.retry(previewOwner);
+    void actions.run({ type: "pdf.retryPageInspect" });
+  };
   return (
     <div className="pdf-inspection" aria-busy={busy || submitting}>
       <div className="pdf-inspection-tools" aria-label="高清页面操作">
@@ -545,6 +562,13 @@ export function PdfInspection({
         </Button>
         <Button onClick={() => setZoom(null)}>适应页面</Button>
         <Button onClick={() => setZoom(1)}>100%</Button>
+        <Button
+          appearance="subtle"
+          disabled={busy || submitting}
+          onClick={refresh}
+        >
+          刷新预览
+        </Button>
         <Checkbox
           label="显示文字框"
           checked={showBoxes}

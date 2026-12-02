@@ -58,7 +58,7 @@ export function LineEditor({
         value={draft}
         disabled={pending}
         onChange={(event) => setDraft(event.target.value)}
-        rows={Math.min(6, Math.max(2, draft.split("\n").length))}
+        rows={1}
       />
       <span className="result-line-actions">
         <Button size="small" disabled={pending} onClick={() => void save()}>

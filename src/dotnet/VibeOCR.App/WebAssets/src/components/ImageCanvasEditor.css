@@ -1,0 +1,125 @@
+/* ImageCanvasEditor 的组件级样式：只覆盖截图现场与单次识别「编辑图片」态，
+   普通编辑页沿用 global.css 的网格布局不变。 */
+
+/* —— 截图现场（框选后原位编辑） —— */
+
+/* 主排响应式换行（替代 global.css 的容器内横向滚动）：工具区与核心动作区
+   各自作为整体换行，区内再按项换行；1280/1024/窄屏都不出现横向滚动条，
+   所有按钮完整可见可点。低频动作（排版/旋转/清空屏蔽）已收进「更多操作」，
+   主排自然宽约 1.2k：1280 视口单行、1024/640 两行、360 四行。 */
+.capture-scene-editor
+  .editor-toolbar-stack
+  .editor-toolbar.editor-toolbar-main {
+  flex-wrap: wrap;
+  overflow: visible;
+  row-gap: 4px;
+}
+.capture-scene-editor
+  .editor-toolbar.editor-toolbar-main
+  > .editor-scene-scroll {
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: wrap;
+  overflow: visible;
+  row-gap: 4px;
+}
+.capture-scene-editor .editor-toolbar.editor-toolbar-main > .editor-scene-core {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+/* 属性下排占满容器宽度；容器宽度由主排自然宽决定（captureSceneLayout 的
+   实测预算），颜色/线宽等不再被挤压。行内留 2px 呼吸空间。 */
+.capture-scene-editor
+  .editor-toolbar-stack
+  .editor-toolbar.editor-toolbar-settings {
+  padding-block: 2px;
+}
+
+/* global.css 把现场工具栏按钮统一为 min-height:32px，但属性排的色块本是
+   18px 方块、自定义颜色钮是 24px 方块：被拉成 18×32 / 24×32 的竖条，
+   看起来像“颜色过窄”。这里恢复为 24×24 方块（与主排 24px 最小按钮令牌
+   一致），自定义颜色钮即颜色选择器入口，白底色也靠边框保持可见。 */
+.capture-scene-editor .editor-toolbar-settings .editor-color-swatch,
+.capture-scene-editor .editor-toolbar-settings button[aria-label="自定义颜色"] {
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 1px solid var(--colorNeutralStroke1);
+  border-radius: 6px;
+}
+
+/* —— 单次识别页「编辑图片」 —— */
+
+/* 默认透传：帮助/说明/显示缩放仍是编辑器网格的独立行（普通编辑页不变）。 */
+.editor-meta-row {
+  display: contents;
+}
+
+/* 编辑器填满图片面板剩余高度；画面在剩余空间内等比适配，不再因 69vh 画布
+   + 多行 chrome 产生面板滚动条（极短视口仍由面板 overflow:auto 兑底）。 */
+.canvas-editor.is-recognition-edit:not(.is-proofreading) {
+  flex: 1 1 0;
+  min-height: min-content;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.canvas-editor.is-recognition-edit:not(.is-proofreading) > * {
+  flex: none;
+}
+/* 帮助入口与显示缩放合并为一行：说明段独占整行，缩放靠右。 */
+.canvas-editor.is-recognition-edit:not(.is-proofreading) > .editor-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+}
+.canvas-editor.is-recognition-edit .editor-meta-row > .editor-help {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+.canvas-editor.is-recognition-edit .editor-meta-row > .editor-guidance {
+  flex-basis: 100%;
+}
+.canvas-editor.is-recognition-edit .editor-meta-row > .editor-style-control {
+  flex: none;
+  margin-left: auto;
+}
+/* 画面容器：占据剩余高度（下限 180px），作为尺寸容器供画布按宽高比适配；
+   内联的 70vh 上限在这里取消。画布仍顶对齐（文字层框以 top:0 对位）。 */
+.canvas-editor.is-recognition-edit:not(.is-proofreading) > .canvas-stage {
+  flex: 1 1 0;
+  min-height: 180px;
+  max-height: none !important;
+  container-type: size;
+}
+/* 画布宽 = min(容器宽, 容器高 × 宽高比) × 显示缩放：缩放仍以适配尺寸为
+   基准；水平居中，放大后从起点可滚动。 */
+.canvas-editor.is-recognition-edit .canvas-stage > .inspection-canvas,
+.canvas-editor.is-recognition-edit .canvas-stage > .image-text-frame {
+  width: calc(
+    min(100cqw, calc(100cqh * var(--canvas-aspect, 1.5))) *
+      var(--editor-zoom, 1)
+  );
+  max-width: none;
+  margin: 0 auto;
+}
+
+@media (max-width: 680px) {
+  .capture-scene-editor .editor-toolbar-main .editor-tools-group,
+  .capture-scene-editor .editor-toolbar-main .editor-actions-group,
+  .capture-scene-editor .editor-toolbar-main .editor-scene-core {
+    column-gap: 2px;
+  }
+  .capture-scene-editor .editor-toolbar-main button {
+    padding-inline: 3px;
+    min-width: 24px;
+  }
+}

@@ -465,8 +465,9 @@ describe("截图现场主排（全部工具+操作）与属性下排", () => {
       />,
     );
     expect(document.querySelector(".editor-toolbar-stack")).not.toBeNull();
-    // 主排（图片编辑工具）：全部工具家族与操作同排，不把工具挪去下排；
-    // 族主按钮展示当前子工具，其余成员经族内菜单可达。
+    // 主排（图片编辑工具）：全部工具家族与核心操作同排，不把工具挪去下排；
+    // 族主按钮展示当前子工具，其余成员经族内菜单可达。低频动作（旋转/
+    // 排版）在现场收进「更多操作」，不占主排宽度（避免横向滚动）。
     const main = within(screen.getByRole("toolbar", { name: "图片编辑工具" }));
     for (const name of [
       "选择",
@@ -483,7 +484,6 @@ describe("截图现场主排（全部工具+操作）与属性下排", () => {
       "遮挡工具选项",
       "强调工具选项",
       "修补工具选项",
-      "旋转 90°",
       "撤销",
       "重做",
       "复制标注图",
@@ -493,6 +493,8 @@ describe("截图现场主排（全部工具+操作）与属性下排", () => {
     ]) {
       expect(main.getByRole("button", { name })).toBeInTheDocument();
     }
+    expect(main.queryByRole("button", { name: "旋转 90°" })).toBeNull();
+    expect(main.queryByRole("button", { name: "画布排版" })).toBeNull();
     for (const name of ["椭圆", "箭头", "屏蔽", "遮挡", "放大镜", "重复匹配"]) {
       await expectToolbarToolAvailable(name);
     }
@@ -524,6 +526,27 @@ describe("截图现场主排（全部工具+操作）与属性下排", () => {
       inpaintSettings.getByLabelText("修补掩膜绘制方式"),
     ).toBeInTheDocument();
     expect(main.queryByLabelText("修补掩膜绘制方式")).toBeNull();
+    // 低频动作经「更多操作」可达：整图旋转、画布排版（勾选项）与重置排版。
+    fireEvent.click(main.getByRole("button", { name: "更多操作" }));
+    expect(
+      screen.getByRole("menuitem", { name: "旋转 90°" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "重置排版" })).toBeNull();
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "画布排版" }));
+    expect(
+      screen.getByRole("region", { name: "画布排版属性" }),
+    ).toBeInTheDocument();
+    // 菜单项点击后若菜单未自动关闭（jsdom 事件差异）则保持；已关闭则重新打开。
+    if (!screen.queryByRole("menuitemcheckbox", { name: "画布排版" })) {
+      fireEvent.click(main.getByRole("button", { name: "更多操作" }));
+    }
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: "画布排版" }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("menuitem", { name: "重置排版" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
   });
 
   it("截图现场主排为纯中文文字（无 SVG 图标）；更多菜单按可用状态收纳低频操作", async () => {
@@ -545,7 +568,6 @@ describe("截图现场主排（全部工具+操作）与属性下排", () => {
       "选择",
       "矩形",
       "画笔",
-      "旋转 90°",
       "撤销",
       "重做",
       "复制标注图",
@@ -587,6 +609,13 @@ describe("截图现场主排（全部工具+操作）与属性下排", () => {
     expect(
       screen.queryByRole("menuitem", { name: "清空屏蔽" }),
     ).not.toBeInTheDocument();
+    // 低频动作（整图旋转/画布排版）同样经此菜单可达，菜单项纯文字。
+    fireEvent.click(main.getByRole("button", { name: "更多操作" }));
+    const rotateItem = screen.getByRole("menuitem", { name: "旋转 90°" });
+    expect(rotateItem.querySelector("svg")).toBeNull();
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: "画布排版" }),
+    ).toBeInTheDocument();
   });
 
   it("屏蔽分支：屏蔽副本收入更多菜单并走会话命令；主排按钮为纯文字标签", async () => {

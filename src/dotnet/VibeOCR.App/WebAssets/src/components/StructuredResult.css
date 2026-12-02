@@ -59,10 +59,28 @@
   border-left: 3px solid #ff8c00;
 }
 
-.result-line textarea {
-  flex: 1;
+.structured-block .line-editor {
+  display: inline-grid;
+  width: 100%;
+  gap: 3px;
+}
+.structured-block .line-editor textarea {
+  field-sizing: content;
+  width: 100%;
+  min-width: 0;
+  min-height: 1lh;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 1px solid var(--colorBrandStroke1);
+  outline: none;
+  background: transparent;
+  color: inherit;
   font: inherit;
-  min-width: 12em;
+  resize: none;
+}
+.result-raw-line[tabindex] {
+  cursor: text;
 }
 
 .result-line-actions {

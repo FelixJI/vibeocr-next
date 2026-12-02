@@ -1,4 +1,4 @@
-import { Button, Select } from "@fluentui/react-components";
+import { Select } from "@fluentui/react-components";
 
 import type { TaskScope } from "../app/actions";
 import type { TaskControls } from "../app/types";
@@ -128,7 +128,7 @@ export function TaskEngineSelector<Scope extends TaskScope>({
       )}
       {!activeIsPaddle && active && (
         // 非 Paddle 模式的参数由运行环境或服务端管理：同一“识别参数”折叠
-        // 区只承载环境、生命周期提示与默认模式入口，保持单一折叠语义。
+        // 区只承载环境与生命周期提示，保持单一折叠语义。
         <details className="recognition-options">
           <summary>识别参数</summary>
           <p className="form-note">该模式的参数由运行环境或服务端管理。</p>
@@ -138,15 +138,6 @@ export function TaskEngineSelector<Scope extends TaskScope>({
           {lifecycleHint(active) ? (
             <p className="form-note">{lifecycleHint(active)}</p>
           ) : null}
-          <div className="button-row">
-            <Button
-              appearance="secondary"
-              disabled={!enabled}
-              onClick={() => actions.navigate("settings")}
-            >
-              修改默认识别类型
-            </Button>
-          </div>
         </details>
       )}
     </div>

@@ -185,7 +185,7 @@ public sealed class DefaultRecognitionModeWorkbenchTests
       RecognitionModeUnavailableException>(() =>
         DesktopWorkbenchCommandHandler.EffectiveModeIdOrDefault(
           snapshot, taskEngine: null, requireUsable: true));
-    Assert.Contains("设置 · 识别默认模式", refused.Message);
+    Assert.Contains("在任务面板选择本次识别类型", refused.Message);
     // 状态投影不抛：不绑定也不猜默认。
     Assert.Null(DesktopWorkbenchCommandHandler.EffectiveModeIdOrDefault(
       snapshot, taskEngine: null, requireUsable: false));

@@ -50,6 +50,10 @@ from vibeocr.runtime.recognition.mineru_readiness import (
     current_connection,
 )
 from vibeocr.runtime.recognition.mineru_result import project_document
+from vibeocr.runtime.recognition.mineru_server_contract import (
+    check_health_payload,
+    verify_remote_server,
+)
 from vibeocr.runtime.recognition.models.ocr_result import (
     DISCARDED_BLOCK_TYPES,
     OCRResult,
@@ -167,7 +171,12 @@ class MinerUService(metaclass=SingletonMeta):
         t.start()
 
     def _check_api_running(self, url: str) -> bool:
-        """检查 mineru-api 是否运行"""
+        """检查 mineru-api 是否运行且 health 满足服务端契约（版本范围 + features）。
+
+        与远程门禁同一契约：只查主版本会放行 4.0.x 的旧 uploads/jobs 协议，
+        而 SDK 客户端对它讲不了 Tasks 协议。启动窗口内 503（模型预载中）
+        视为未就绪继续轮询；200 但契约不符同样不算可用 API。
+        """
         request_url = f"{url}/v1/health"
         started = time.perf_counter()
         try:
@@ -181,10 +190,13 @@ class MinerUService(metaclass=SingletonMeta):
                 elapsed_ms=(time.perf_counter() - started) * 1000,
                 response_bytes=guess_response_size(dict(resp.headers), resp.content),
             )
-            return (
-                resp.status_code == 200
-                and str(resp.json().get("version", "")).split(".")[0] == "4"
-            )
+            if resp.status_code != 200:
+                return False
+            reason = check_health_payload(resp.json())
+            if reason is not None:
+                _logger.warning("[MinerU] mineru-api health rejected: %s", reason)
+                return False
+            return True
         except Exception as exc:
             _logger.warning(
                 "[MinerU] GET %s failed after %.1f ms: %s",
@@ -578,6 +590,13 @@ class MinerUService(metaclass=SingletonMeta):
                 raise MineruCancelled("MinerU request canceled")
             if connection.mode == CONNECTION_REMOTE:
                 # 远程自部署服务器：绝不回退本地，失败原样上抛。
+                # 探测（prepare）与运行时同一门禁：真实解析前先按 /v1/health
+                # 验证服务端版本在受支持范围且满足解析客户端契约；越界或
+                # 无法验证的端点以稳定 reason 的 MineruConfigError 拒绝，
+                # 不把请求交给 SDK 盲试后才在 404 上猜测接口不兼容。
+                verify_remote_server(connection.api_url, api_key=connection.api_key)
+                if cancelled():
+                    raise MineruCancelled("MinerU request canceled")
                 result = MineruApiClient(
                     connection.api_url,
                     timeout=Constants.Timeout.MINERU_HTTP_TOTAL,

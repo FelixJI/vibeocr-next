@@ -64,6 +64,18 @@ EMPTY_MIDDLE: dict = {
 # 1x1 灰度 JPEG（合法 JFIF 字节，供 zip sidecar 使用）。
 TINY_JPEG = bytes.fromhex("ffd8ffe000104a46494600010100000100010000ffdb004300ffd9")
 
+# 真实 4.1.3+ api_server 的 /v1/health 正文形状（HealthResponse/HealthFeatures
+# 缺省）；受控服务器缺省声明锁定版本 4.2.3，门禁用例按需改写。
+TASKS_ERA_HEALTH: dict = {
+    "status": "ok",
+    "version": "4.2.3",
+    "features": {
+        "webhook": False,
+        "task_output_formats": ["default", "docx", "html", "latex"],
+        "sources": ["upload", "url"],
+    },
+}
+
 
 class TasksServer:
     """实现官方 SDK Tasks 协议的受控自部署服务器假件。
@@ -91,6 +103,11 @@ class TasksServer:
         # 结果 zip 的附加素材（路径 -> 字节）；omit_sidecars 时跳过全部素材。
         self.sidecars: dict[str, bytes] = {}
         self.omit_sidecars = False
+        # /v1/health 行为开关：缺省满足 Tasks 时代契约；用例可声明旧版本、
+        # 功能缺失、未就绪（503）或干脆不提供该端点。
+        self.health_enabled = True
+        self.health_status = 200
+        self.health_payload: dict = json.loads(json.dumps(TASKS_ERA_HEALTH))
         # task_id -> {task_id, file_id, file_name, bytes, tier}
         self._tasks: dict[str, dict] = {}
         self._lock = threading.Lock()
@@ -294,7 +311,12 @@ class TasksServer:
             def do_GET(self) -> None:  # noqa: N802
                 path = self.path
                 self._record("GET")
-                if path.startswith("/v1/tasks/"):
+                if path == "/v1/health":
+                    if not server.health_enabled:
+                        self._send_json({"error": {"code": "not_found"}}, 404)
+                        return
+                    self._send_json(server.health_payload, server.health_status)
+                elif path.startswith("/v1/tasks/"):
                     self._task_detail(path.removeprefix("/v1/tasks/"))
                 elif path.startswith("/result/"):
                     task_id = path.removeprefix("/result/")

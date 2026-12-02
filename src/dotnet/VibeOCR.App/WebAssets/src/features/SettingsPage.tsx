@@ -32,10 +32,7 @@ import { Panel } from "./FeaturePanels";
 
 import { statusLabel } from "./FeatureValues";
 
-import {
-  isProductRuntimeDamaged,
-  modeAvailabilityLabel,
-} from "./FeatureValues";
+import { isProductRuntimeDamaged } from "./FeatureValues";
 
 interface SourceOptionState {
   readonly kind: string;
@@ -239,59 +236,6 @@ function mineruRecognition(value: unknown): MineruRecognitionState | undefined {
   };
 }
 
-interface DefaultRecognitionModeState {
-  readonly reasonCode?: string | null;
-  readonly supported: boolean;
-  readonly modeId: string | null;
-  readonly stored: boolean;
-}
-
-// 默认识别模式投影：modeId=null 表示能力未声明或首读未完成。
-function defaultRecognitionMode(
-  value: unknown,
-): DefaultRecognitionModeState | undefined {
-  if (value === null || typeof value !== "object" || Array.isArray(value))
-    return undefined;
-  const candidate = value as Partial<DefaultRecognitionModeState>;
-  return typeof candidate.supported === "boolean" &&
-    typeof candidate.stored === "boolean" &&
-    (candidate.modeId === null || typeof candidate.modeId === "string")
-    ? {
-        supported: candidate.supported,
-        modeId: candidate.modeId ?? null,
-        stored: candidate.stored,
-        reasonCode:
-          typeof candidate.reasonCode === "string"
-            ? candidate.reasonCode
-            : null,
-      }
-    : undefined;
-}
-
-interface RecognitionModeOptionState {
-  readonly id: string;
-  readonly displayName: string;
-  readonly availability: string;
-  readonly reasonCode?: string | null;
-}
-
-// 设置页可选识别模式目录（来自 ocr.recognition-modes.v1 目录投影）。
-function recognitionModeOptions(
-  value: unknown,
-): readonly RecognitionModeOptionState[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((entry): entry is RecognitionModeOptionState => {
-    if (entry === null || typeof entry !== "object" || Array.isArray(entry))
-      return false;
-    const option = entry as Partial<RecognitionModeOptionState>;
-    return (
-      typeof option.id === "string" &&
-      typeof option.displayName === "string" &&
-      typeof option.availability === "string"
-    );
-  });
-}
-
 function WorkerIdleEditor({
   paddleSeconds,
   mineruSeconds,
@@ -454,7 +398,6 @@ export function SettingsPage({ viewState, actions }: FeatureProps) {
   const serviceText = stringValue(state.serviceStatus) ?? "等待宿主同步";
   const mineru = mineruConnection(state.mineruConnection);
   const recognition = mineruRecognition(state.mineruRecognition);
-  const defaultMode = defaultRecognitionMode(state.defaultRecognitionMode);
   return (
     <Workspace title="设置" className="reading-limited">
       <div className="settings-grid">
@@ -514,16 +457,6 @@ export function SettingsPage({ viewState, actions }: FeatureProps) {
             remote={mineru?.mode === "remote"}
             busy={booleanValue(state.isBusy)}
             workers={state.workers}
-            actions={actions}
-          />
-        </Panel>
-        <Panel title="识别默认模式" className="settings-default-mode-panel">
-          <DefaultRecognitionModeEditor
-            key={defaultMode?.modeId ?? ""}
-            mode={defaultMode}
-            modes={recognitionModeOptions(state.recognitionModes)}
-            locked={false}
-            hostBusy={booleanValue(state.isBusy)}
             actions={actions}
           />
         </Panel>
@@ -1083,9 +1016,8 @@ function MineruConnectionEditor({
             />
           </div>
           <p className="form-note">
-            填自部署 MinerU 4 解析服务的根地址（如
-            https://mineru4.example.com）： 不要带 /file_parse
-            等具体路径，也不要填 OpenAI/VLM 兼容地址。
+            支持 MinerU 4.1.3 及以上、低于 5 的自部署服务。请填服务根地址，省略
+            /file_parse 等接口路径。
           </p>
           <div className="setting-row">
             <label htmlFor="mineru-api-key">API Key（可选）</label>
@@ -1153,162 +1085,8 @@ function MineruConnectionEditor({
         </div>
       ) : null}
       <p className="form-note">
-        远程模式由识别服务将解析请求转发到自部署的 MinerU 4 服务，不要求本地
-        MinerU 组件、模型或
-        GPU；保存只写入配置，不验证服务连通性，实际效果以识别任务结果为准。
-      </p>
-      <p className="form-note">
-        “验证并准备远程服务”由识别服务
-        首次调用远程服务完成准备并刷新可用性；不宣称未验证的连接可解析。
-      </p>
-      <p className="form-note">
-        本地模式下的预热与进程空闲退出只作用于自有本地资源，不控制远程服务。
-      </p>
-    </>
-  );
-}
-
-// 默认识别模式编辑器。能力未声明时只读展示准确兼容说明，绝不向旧
-// Backend 写未知键；未知/不可用持久值明确提示并引导重选，不伪造回退。
-function DefaultRecognitionModeEditor({
-  mode,
-  modes,
-  locked,
-  hostBusy,
-  actions,
-}: {
-  readonly mode: DefaultRecognitionModeState | undefined;
-  readonly modes: readonly RecognitionModeOptionState[];
-  readonly locked: boolean;
-  readonly hostBusy: boolean;
-  readonly actions: AppActions;
-}) {
-  const loaded = mode !== undefined;
-  const supported = mode?.supported === true;
-  const currentId = mode?.modeId ?? null;
-  const retired = mode?.reasonCode === "recognition_mode_retired";
-  // 本地选择直接控制显示：旧值合法时初始化为它，否则从空白开始；
-  // 修复期间的新选择立即反映在 selector 上，不被旧值强制回空白。
-  const inCatalog = modes.some((option) => option.id === currentId);
-  const [selected, setSelected] = useState<string>(
-    inCatalog && currentId !== null ? currentId : "",
-  );
-  const current = modes.find((option) => option.id === currentId);
-  const selectedOption = modes.find((option) => option.id === selected);
-  const ready = selectedOption?.availability === "ready";
-  const save = async () => {
-    if (!ready) return;
-    await actions.run({
-      type: "settings.setDefaultRecognitionMode",
-      mode: selected,
-    });
-  };
-  if (!loaded) {
-    return (
-      <p className="form-note">
-        默认识别模式等待运行环境目录同步；可点击“重新检查状态”后配置。
-      </p>
-    );
-  }
-  if (!supported) {
-    return (
-      <>
-        <p className="form-note" role="note">
-          当前识别服务未声明 ocr.default-recognition-mode.v1，暂不支持配置默认
-          识别类型；兼容行为：任务未显式选择时按通用 OCR（PaddleOCR）执行。更新
-          识别服务后可在此设置。
-        </p>
-      </>
-    );
-  }
-  if (modes.length === 0) {
-    return (
-      <>
-        {retired && (
-          <p className="form-note" role="alert">
-            当前默认识别模式已退役，请重新选择可用模式并保存。旧配置保留到显式保存。
-          </p>
-        )}
-        <p className="form-note">
-          识别服务尚未提供模式目录。请重新检查服务状态后设置默认识别模式。
-        </p>
-      </>
-    );
-  }
-  return (
-    <>
-      <div className="setting-row">
-        <label htmlFor="default-recognition-mode">默认识别类型</label>
-        <Select
-          id="default-recognition-mode"
-          value={selected}
-          disabled={locked || hostBusy}
-          onChange={(_, data) => setSelected(String(data.value))}
-        >
-          {!inCatalog ? (
-            <option value="">
-              {retired
-                ? "请重新选择（当前模式已退役）"
-                : currentId !== null
-                  ? "请重新选择（当前值不在目录）"
-                  : mode.stored
-                    ? "请重新选择（当前值无法解析）"
-                    : "请选择"}
-            </option>
-          ) : null}
-          {modes.map((option) => (
-            <option
-              key={option.id}
-              value={option.id}
-              disabled={option.availability !== "ready"}
-            >
-              {`${option.displayName}（${modeAvailabilityLabel(option.availability, option.reasonCode)}）`}
-            </option>
-          ))}
-        </Select>
-      </div>
-      {retired ? (
-        <p className="form-note" role="alert">
-          当前默认识别模式已退役，请重新选择可用模式并保存。旧配置保留到显式保存。
-        </p>
-      ) : null}
-      {currentId !== null && !inCatalog && !retired ? (
-        <p className="form-note" role="alert">
-          已保存的默认模式 “{currentId}”
-          不在当前目录中。请重新选择并保存，或在任务中显式选择可用模式。
-        </p>
-      ) : null}
-      {currentId === null && mode.stored ? (
-        <p className="form-note" role="alert">
-          当前运行环境保存的默认值无法解析，未显式选择的任务会拒绝提交；
-          请重新选择并保存以修复。
-        </p>
-      ) : null}
-      {current?.reasonCode && current.availability !== "ready" ? (
-        <p className="form-note" role="alert">
-          当前默认 {current.displayName}（
-          {modeAvailabilityLabel(current.availability, current.reasonCode)}：
-          {current.reasonCode}
-          ）：未显式选择模式的任务提交会被拒绝，不会静默回退其他识别。
-          {isProductRuntimeDamaged(current.reasonCode)
-            ? "随包运行组件损坏；请通过应用内更新或重新获取完整安装包修复，应用不会在线安装依赖。"
-            : "请检查识别服务或选择其他可用模式。"}
-        </p>
-      ) : null}
-      <div className="setting-row">
-        <Button
-          disabled={locked || hostBusy || !ready || selected === currentId}
-          onClick={() => void save()}
-          icon={<Save aria-hidden="true" size={16} />}
-        >
-          保存默认识别模式
-        </Button>
-      </div>
-      <p className="form-note">
-        保存的是 Runtime 持久默认：单次、批量、PDF 与截图任务未显式选择时继承
-        它；已在运行/排队的任务参数不受影响，任务中的显式选择始终优先。
-        仅“就绪”模式可设为默认。
-        截图工具栏的“文字识别”使用此处保存的文字或文档模式；若选择表格模式，文字识别按钮会提示重新设置文字引擎。
+        远程识别不要求本地 MinerU 模型或
+        GPU。保存配置不验证服务连通性，“验证并准备远程服务”会检查版本和解析能力。本地空闲策略不控制远程服务。
       </p>
     </>
   );

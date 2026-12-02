@@ -246,6 +246,10 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
       await pdf.DeleteTextLayersAsync(pages, ct);
       if (generation == Volatile.Read(ref pdfGeneration))
       {
+        // 删除后先撤下当前页检查/高清预览并立即发布：旧文字框马上消失，
+        // 高清预览刷新不再排在整窗缩略图重渲染之后。
+        ReleasePdfPageResources();
+        operations.Publish(PdfState(pdf));
         ReleasePdfWindowResources();
         operations.Publish(await PdfStateAsync(pdf, CancellationToken.None));
       }

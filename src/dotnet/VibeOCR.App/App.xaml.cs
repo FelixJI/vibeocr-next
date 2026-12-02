@@ -457,7 +457,6 @@ public sealed partial class App : Application
         _floatingToolbar = FloatingToolbarShell.TryCreate(
             layout,
             _actionDispatcher!.TryDispatch,
-            () => _window!.ShowAndNavigate("settings"),
             forceEnabled: floatingToolbarSelfTest);
         if (floatingToolbarSelfTest)
         {
@@ -850,8 +849,7 @@ public sealed partial class App : Application
         // 保存成功但实例创建失败：不把“已启用”当作实际运行成功，如实报错。
         FloatingToolbarShell? created = FloatingToolbarShell.TryCreate(
             layout,
-            _actionDispatcher!.TryDispatch,
-            () => _window!.ShowAndNavigate("settings"));
+            _actionDispatcher!.TryDispatch);
         if (created is null)
         {
             return "悬浮工具栏设置已保存，但本次未能创建窗口；将随下次启动生效。";

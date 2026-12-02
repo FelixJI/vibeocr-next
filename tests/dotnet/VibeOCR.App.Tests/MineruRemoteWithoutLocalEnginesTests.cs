@@ -59,9 +59,26 @@ public sealed class MineruRemoteWithoutLocalEnginesTests
   {
     { "mineru_api_endpoint_incompatible", HttpV2ErrorCode.ValidationError },
     { "mineru_api_authentication_failed", HttpV2ErrorCode.ValidationError },
+    { "mineru_server_version_unsupported", HttpV2ErrorCode.ValidationError },
+    { "mineru_server_contract_unsupported", HttpV2ErrorCode.ValidationError },
+    { "mineru_server_unreachable", HttpV2ErrorCode.ValidationError },
+    { "mineru_server_not_ready", HttpV2ErrorCode.ValidationError },
     { "some_other_reason", HttpV2ErrorCode.ValidationError },
     { "mineru_api_endpoint_incompatible", HttpV2ErrorCode.InternalError },
+    { "mineru_server_version_unsupported", HttpV2ErrorCode.InternalError },
   };
+
+  // 白名单 reason → 本地化文案必须包含的片段（版本范围、能力、健康检查、就绪）。
+  private static readonly Dictionary<string, string> PreparationHints =
+    new(StringComparer.Ordinal)
+    {
+      ["mineru_api_endpoint_incompatible"] = "/file_parse",
+      ["mineru_api_authentication_failed"] = "API Key",
+      ["mineru_server_version_unsupported"] = "4.1.3",
+      ["mineru_server_contract_unsupported"] = "/v1/health",
+      ["mineru_server_unreachable"] = "GET /v1/health",
+      ["mineru_server_not_ready"] = "未就绪",
+    };
 
   [Theory]
   [MemberData(nameof(PreparationFailureCases))]
@@ -78,15 +95,9 @@ public sealed class MineruRemoteWithoutLocalEnginesTests
     string status = SettingsViewModel.LocalizeMineruPreparationFailure(exception);
 
     if (code == HttpV2ErrorCode.ValidationError &&
-        reason == "mineru_api_endpoint_incompatible")
+        PreparationHints.TryGetValue(reason, out var hint))
     {
-      Assert.Contains("根地址", status);
-      Assert.Contains("/file_parse", status);
-    }
-    else if (code == HttpV2ErrorCode.ValidationError &&
-             reason == "mineru_api_authentication_failed")
-    {
-      Assert.Contains("API Key", status);
+      Assert.Contains(hint, status);
     }
     else
     {

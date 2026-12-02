@@ -9,8 +9,9 @@ import {
   sendState,
 } from "./workbench-host";
 
-/** 工具/操作单排同列（与原生 ScreenRegionPicker 对齐），内容高度决定浮层位置；
- * 窄屏与高 DPI 靠容器内水平滚动保持动作可达。 */
+/** 工具/操作同排（与原生 ScreenRegionPicker 对齐），内容高度决定浮层位置；
+ * 宽视口单行，1024/窄屏与高 DPI 由主排响应式换行承接（不横向滚动），
+ * 低频动作经「更多操作」菜单可达。 */
 
 test.beforeEach(async ({ page }) => {
   await page.route("**/__annotation/*", (route) =>
@@ -100,41 +101,81 @@ async function mountScene(
     ).toBeVisible();
 }
 
-/** 主排内按钮的视觉行数（按按钮中心 y 去重；滚动不改变单行）。 */
-async function mainRowCount(page: Page): Promise<number> {
-  return page
-    .getByRole("toolbar", { name: "图片编辑工具" })
-    .locator("button")
-    .evaluateAll(
-      (buttons) =>
-        new Set(
-          buttons.map((button) => {
-            const box = button.getBoundingClientRect();
-            return Math.round(box.top + box.height / 2);
-          }),
-        ).size,
-    );
+interface SceneLayout {
+  readonly rows: number;
+  readonly overlayLeft: number;
+  readonly overlayRight: number;
+  readonly overlayTop: number;
+  readonly overlayBottom: number;
+  readonly overlayScrollWidth: number;
+  readonly overlayClientWidth: number;
+  readonly boxes: Record<
+    "主排" | "工具区" | "核心区" | "属性排",
+    { scrollWidth: number; clientWidth: number; overflowX: string } | null
+  >;
 }
 
-/** 主排滚动到最右后，末尾按钮是否可达（仍在工具栏盒内可见）。 */
-async function mainRowScrollableToEnd(page: Page): Promise<boolean> {
+/** 真实几何（getBoundingClientRect/scrollWidth）：覆盖层位置、主排行数与
+ *  各容器的横向溢出量，用于断言“不横向滚动且内容完整可见”。 */
+async function sceneLayout(page: Page): Promise<SceneLayout> {
   return page.evaluate(() => {
-    // 截图现场：滚动区是主排内的工具+次要动作区；普通页是整条主排。
-    const toolbar =
-      document.querySelector<HTMLElement>(".editor-scene-scroll") ??
-      document.querySelector<HTMLElement>(".editor-toolbar-main");
-    if (!toolbar) return false;
-    toolbar.scrollLeft = toolbar.scrollWidth;
-    const box = toolbar.getBoundingClientRect();
-    const buttons = Array.from(toolbar.querySelectorAll("button"));
-    const last = buttons[buttons.length - 1];
-    if (!last) return false;
-    const button = last.getBoundingClientRect();
-    return button.right <= box.right + 0.5 && button.width > 0;
+    const measure = (selector: string) => {
+      const element = document.querySelector<HTMLElement>(selector);
+      return element
+        ? {
+            scrollWidth: element.scrollWidth,
+            clientWidth: element.clientWidth,
+            overflowX: getComputedStyle(element).overflowX,
+          }
+        : null;
+    };
+    const overlay = document.querySelector<HTMLElement>(
+      ".capture-scene-editor",
+    );
+    const box = overlay?.getBoundingClientRect();
+    const rows = new Set(
+      Array.from(
+        document.querySelectorAll<HTMLElement>(".editor-toolbar-main button"),
+      ).map((button) => {
+        const rect = button.getBoundingClientRect();
+        return Math.round(rect.top + rect.height / 2);
+      }),
+    ).size;
+    return {
+      rows,
+      overlayLeft: box?.left ?? Number.NaN,
+      overlayRight: box?.right ?? Number.NaN,
+      overlayTop: box?.top ?? Number.NaN,
+      overlayBottom: box?.bottom ?? Number.NaN,
+      overlayScrollWidth: overlay?.scrollWidth ?? Number.NaN,
+      overlayClientWidth: overlay?.clientWidth ?? Number.NaN,
+      boxes: {
+        主排: measure(".editor-toolbar-main"),
+        工具区: measure(".editor-scene-scroll"),
+        核心区: measure(".editor-scene-core"),
+        属性排: measure(".editor-toolbar-settings"),
+      },
+    };
   });
 }
 
-/** 工具栏盒自身是否越出视口（溢出应被容器滚动承接，不撑破页面）。 */
+/** 不横向滚动：各容器 scrollWidth 不超过 clientWidth，且 overflow-x 不是
+ *  auto/scroll（global.css 的容器内滚动已被组件样式覆盖）。 */
+function expectNoHorizontalScroll(layout: SceneLayout) {
+  for (const [name, box] of Object.entries(layout.boxes)) {
+    if (!box) continue;
+    expect(box.scrollWidth, `${name} scrollWidth`).toBeLessThanOrEqual(
+      box.clientWidth + 1,
+    );
+    expect(box.overflowX, `${name} overflow-x`).not.toBe("auto");
+    expect(box.overflowX, `${name} overflow-x`).not.toBe("scroll");
+  }
+  expect(layout.overlayScrollWidth).toBeLessThanOrEqual(
+    layout.overlayClientWidth + 1,
+  );
+}
+
+/** 工具栏盒自身是否越出视口（换行后仍不得撑破页面）。 */
 async function toolbarWithinViewport(page: Page): Promise<boolean> {
   return page.evaluate(() => {
     const toolbars = Array.from(
@@ -163,7 +204,8 @@ test("宽视口：工具与操作单排同列，属性下排位于背景内", as
   );
   // 主排在上、属性下排在下。
   expect(mainTop).toBeLessThan(settingsTop);
-  // 主排全部按钮单行（工具+操作同排，不折行）。
+  // 主排全部按钮单行（工具+核心动作同排，低频动作已收进「更多操作」），
+  // 且任何容器都不横向滚动。
   const mainWidth = await main.evaluate(
     (element: HTMLElement) => element.getBoundingClientRect().width,
   );
@@ -171,7 +213,27 @@ test("宽视口：工具与操作单排同列，属性下排位于背景内", as
     type: "main-row-width",
     description: `${mainWidth.toFixed(1)}px`,
   });
-  expect(await mainRowCount(page)).toBe(1);
+  const layout = await sceneLayout(page);
+  test.info().annotations.push({
+    type: "scene-layout",
+    description: JSON.stringify(layout),
+  });
+  expect(layout.rows).toBe(1);
+  expect(layout.overlayRight).toBeLessThanOrEqual(1280 + 0.5);
+  expect(layout.overlayLeft).toBeGreaterThanOrEqual(-0.5);
+  expectNoHorizontalScroll(layout);
+  // 低频动作不在主排占位：整图旋转/画布排版经「更多操作」菜单可达。
+  await expect(
+    main.getByRole("button", { name: "旋转 90°", exact: true }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "更多操作", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: "旋转 90°" })).toBeVisible();
+  await expect(
+    page.getByRole("menuitemcheckbox", { name: "画布排版" }),
+  ).toBeVisible();
+  // 再次点击触发器关闭菜单（不走 Esc：Esc 在现场另有“退工具”语义）。
+  await page.getByRole("button", { name: "更多操作", exact: true }).click();
+  await expect(page.getByRole("menu")).toBeHidden();
   // 按钮尺寸与原生 ScreenRegionPicker token 对齐（高 32/字号 14/圆角 6）。
   const token = await main
     .getByRole("button", { name: "矩形", exact: true })
@@ -214,20 +276,29 @@ test("宽视口：工具与操作单排同列，属性下排位于背景内", as
   });
 });
 
-for (const width of [640, 360]) {
-  test(`窄视口 ${width}px：工具和动作保持单排，识别与下排属性可见可交互`, async ({
+// 真实几何契约：1280 单行；1024/640 两行（工具区 + 核心动作区整体换行）；
+// 360 四五行（区内再按项换行）。任何宽度都不横向滚动，所有按钮完整可见。
+for (const [width, maxRows] of [
+  [1024, 2],
+  [640, 2],
+  [360, 5],
+] as const) {
+  test(`视口 ${width}px：主排响应式换行不横向滚动，识别与下排属性可见可交互`, async ({
     page,
   }) => {
     await mountScene(page, width, 720);
-    // 覆盖层自身不超出视口右缘。
-    const overlay = page.locator(".capture-scene-editor");
-    const box = await overlay.boundingBox();
-    expect(box).not.toBeNull();
+    const layout = await sceneLayout(page);
     test.info().annotations.push({
-      type: `overlay-${width}`,
-      description: `x=${box!.x.toFixed(1)} width=${box!.width.toFixed(1)}`,
+      type: `scene-layout-${width}`,
+      description: JSON.stringify(layout),
     });
-    expect(box!.x + box!.width).toBeLessThanOrEqual(width + 0.5);
+    // 覆盖层自身不超出视口左右缘，也不横向滚动。
+    expect(layout.overlayLeft).toBeGreaterThanOrEqual(-0.5);
+    expect(layout.overlayRight).toBeLessThanOrEqual(width + 0.5);
+    expectNoHorizontalScroll(layout);
+    // 换行后的行数上限（1280 契约见宽视口用例）。
+    expect(layout.rows).toBeGreaterThanOrEqual(1);
+    expect(layout.rows).toBeLessThanOrEqual(maxRows);
     expect(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= window.innerWidth,
@@ -235,9 +306,19 @@ for (const width of [640, 360]) {
     ).toBe(true);
     expect(await toolbarWithinViewport(page)).toBe(true);
     await expectContentsContained(page);
-    // 主排保持单行，且滚动到最右后末尾按钮（更多）可达。
-    expect(await mainRowCount(page)).toBe(1);
-    expect(await mainRowScrollableToEnd(page)).toBe(true);
+    // 末尾按钮（更多操作）与主动作（识别文字）无需滚动即可完整点到。
+    await expect(
+      page.getByRole("button", { name: "更多操作", exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+    await expect(
+      page.getByRole("button", { name: "识别文字", exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+    await page.getByRole("button", { name: "更多操作", exact: true }).click();
+    await expect(
+      page.getByRole("menuitem", { name: "旋转 90°" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "更多操作", exact: true }).click();
+    await expect(page.getByRole("menu")).toBeHidden();
     // 下排可见且可交互：点选常用色；线宽选择器在属性排且不出视口。
     const settings = page.getByRole("toolbar", { name: "当前工具设置" });
     await expect(
@@ -340,6 +421,12 @@ test("选区覆盖工具栏时前景有实色背景，颜色面板在窄屏底�
   expect(box.y).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(360);
   expect(box.y + box.height).toBeLessThanOrEqual(480);
+  // 面板内可见色盘：一键选色即应用到工具属性（无需原生颜色窗口）。
+  await popup.getByRole("button", { name: "色盘 #12a150" }).click();
+  await expect(
+    page.getByRole("button", { name: "常用颜色 #12a150" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(popup).toBeVisible();
   await popup.getByLabel("十六进制颜色").fill("#123456");
   await expect(
     popup.getByRole("slider", { name: "红", exact: true }),
@@ -454,39 +541,53 @@ for (const [action, format] of [
   });
 }
 
+/** 工具栏内全部按钮/输入/选择器完整落在覆盖层盒与视口内（无裁剪、无需滚动）。 */
 async function expectContentsContained(page: Page) {
   await expect(
     page.getByRole("button", { name: "识别文字", exact: true }),
   ).toBeInViewport();
-  expect(
-    await page.locator(".capture-scene-editor").evaluate((editor) => {
+  const escaped = () =>
+    page.locator(".capture-scene-editor").evaluate((editor) => {
       const box = editor.getBoundingClientRect();
+      const viewport = {
+        left: 0,
+        top: 0,
+        right: window.innerWidth,
+        bottom: window.innerHeight,
+      };
       return [
         ...editor.querySelectorAll<HTMLElement>(
           ".editor-toolbar-stack button, .editor-toolbar-settings input, .editor-toolbar-settings select",
         ),
-      ].every((child) => {
-        const rect = child.getBoundingClientRect();
-        // 主排单行横向滚动：滚出部分被滚动容器裁剪，按裁剪后的可见部分
-        // 判定；未滚出的控件仍须完整落在浮层盒内。
-        const scroller = child.closest(
-          ".editor-scene-scroll, .editor-toolbar-main",
+      ]
+        .filter((child) => {
+          const rect = child.getBoundingClientRect();
+          // 无尺寸的隐藏输入（如透明 checkbox 覆层）不参与几何判定。
+          if (rect.width < 1 || rect.height < 1) return false;
+          const inside = (
+            left: number,
+            top: number,
+            right: number,
+            bottom: number,
+          ) =>
+            rect.top >= top - 0.5 &&
+            rect.bottom <= bottom + 0.5 &&
+            rect.left >= left - 0.5 &&
+            rect.right <= right + 0.5;
+          return !(
+            inside(box.left, box.top, box.right, box.bottom) &&
+            inside(viewport.left, viewport.top, viewport.right, viewport.bottom)
+          );
+        })
+        .map(
+          (child) =>
+            child.getAttribute("aria-label") ??
+            child.textContent?.trim() ??
+            child.tagName,
         );
-        const clip = scroller ? scroller.getBoundingClientRect() : null;
-        const left = clip ? Math.max(rect.left, clip.left) : rect.left;
-        const right = clip ? Math.min(rect.right, clip.right) : rect.right;
-        const top = clip ? Math.max(rect.top, clip.top) : rect.top;
-        const bottom = clip ? Math.min(rect.bottom, clip.bottom) : rect.bottom;
-        if (right - left < 1 || bottom - top < 1) return true;
-        return (
-          top >= box.top &&
-          bottom <= box.bottom + 1 &&
-          left >= box.left &&
-          right <= box.right + 1
-        );
-      });
-    }),
-  ).toBe(true);
+    });
+  // 换行后不再有滚动裁剪：任何控件越出浮层盒或视口都算失败。
+  await expect.poll(escaped).toEqual([]);
 }
 
 test("未就绪时保留明确文字识别按钮与可展开原因", async ({ page }) => {
@@ -507,10 +608,15 @@ test.describe("高 DPI", () => {
   test.use({ deviceScaleFactor: 2 });
   test("短屏工具栏随内容高度翻转且所有动作仍可达", async ({ page }) => {
     await mountScene(page, 640, 480, { y: 0, height: 1360 });
+    const layout = await sceneLayout(page);
+    test.info().annotations.push({
+      type: "scene-layout-dpi2",
+      description: JSON.stringify(layout),
+    });
+    expectNoHorizontalScroll(layout);
+    expect(layout.overlayTop).toBeGreaterThanOrEqual(-0.5);
+    expect(layout.overlayBottom).toBeLessThanOrEqual(480 + 0.5);
     await expectContentsContained(page);
-    const bounds = (await page.locator(".capture-scene-editor").boundingBox())!;
-    expect(bounds.y).toBeGreaterThanOrEqual(0);
-    expect(bounds.y + bounds.height).toBeLessThanOrEqual(480);
     await page.screenshot({
       path: test.info().outputPath("capture-toolbar-dpi2.png"),
     });

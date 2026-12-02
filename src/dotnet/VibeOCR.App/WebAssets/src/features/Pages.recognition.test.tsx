@@ -148,9 +148,7 @@ describe("recognition page result actions", () => {
       />,
     );
     expect(
-      screen.getByText(
-        "所选识别模式已退役，请在设置或任务面板重新选择可用模式。",
-      ),
+      screen.getByText("所选识别模式已退役，请在任务面板重新选择可用模式。"),
     ).toBeVisible();
     expect(run).not.toHaveBeenCalled();
   });

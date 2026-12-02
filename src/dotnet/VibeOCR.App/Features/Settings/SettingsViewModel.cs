@@ -668,8 +668,11 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     /// <summary>
     /// 远程准备失败的本地化：仅对 Runtime 白名单化的 ValidationError
     /// reason（mineru_api_endpoint_incompatible /
-    /// mineru_api_authentication_failed）给出可操作建议；其余按既有
-    /// v2 错误码本地化，不回显远程服务正文、URL 或 API Key。
+    /// mineru_api_authentication_failed，以及服务端门禁的
+    /// mineru_server_version_unsupported / mineru_server_contract_unsupported /
+    /// mineru_server_unreachable / mineru_server_not_ready）给出可操作建议；
+    /// 其余按既有 v2 错误码本地化，不回显远程服务正文、URL 或 API Key。
+    /// 版本范围的事实源在识别服务（mineru_server_contract），这里只承载文案。
     /// </summary>
     internal static string LocalizeMineruPreparationFailure(InferenceClientException error)
     {
@@ -680,9 +683,17 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             switch (reason.GetString())
             {
                 case "mineru_api_endpoint_incompatible":
-                    return "远程 MinerU 服务接口不匹配：请填自部署 MinerU 4 解析服务的根地址（如 https://mineru4.example.com），不要带 /file_parse 等具体路径，也不要填 OpenAI/VLM 兼容地址；修正后保存再重试。";
+                    return "远程 MinerU 服务接口不匹配：请填自部署 MinerU 4（4.1.3 及以上）解析服务的根地址（如 https://mineru4.example.com），不要带 /file_parse 等具体路径，也不要填 OpenAI/VLM 兼容地址；修正后保存再重试。";
                 case "mineru_api_authentication_failed":
                     return "远程 MinerU 服务拒绝了认证：请检查已保存的 API Key 是否正确且对该服务有效；修正后保存再重试。";
+                case "mineru_server_version_unsupported":
+                    return "远程 MinerU 服务版本不受支持：自部署服务端须为 MinerU 4.1.3 及以上且低于 5（4.0.x 旧接口与 5.x 不受支持）；请升级或更换服务端后重试。";
+                case "mineru_server_contract_unsupported":
+                    return "远程 MinerU 服务未声明解析所需的能力（上传与默认输出格式）：请检查服务端 /v1/health 与启动配置后重试。";
+                case "mineru_server_unreachable":
+                    return "无法连接远程 MinerU 服务或服务未按预期响应健康检查（GET /v1/health）：请检查根地址、网络/代理与证书后重试。";
+                case "mineru_server_not_ready":
+                    return "远程 MinerU 服务未就绪（模型加载中或加载失败）：请稍后重试；持续出现时请检查服务端日志。";
             }
         }
         return LocalizeV2(error);
