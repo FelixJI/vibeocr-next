@@ -115,22 +115,9 @@ class QrcodeService:
         fg_color = options.get("fg_color", "#000000")
         bg_color = options.get("bg_color", "#FFFFFF")
 
-        writer = ImageWriter()
-        writer.set_options(
-            {
-                "foreground": fg_color,
-                "background": bg_color,
-            }
-        )
-
         barcode_class = barcode.get_barcode_class(fmt)
-        bc = barcode_class(text, writer=writer)
-
-        buffer = io.BytesIO()
-        bc.write(buffer)
-        buffer.seek(0)
-        img: Image.Image = Image.open(buffer)
-        img = img.convert("RGB")
+        bc = barcode_class(text, writer=ImageWriter())
+        img = bc.render({"foreground": fg_color, "background": bg_color})
 
         target_size = options.get("size", 300)
         w, h = img.size
