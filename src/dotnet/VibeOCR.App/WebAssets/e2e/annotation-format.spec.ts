@@ -266,6 +266,33 @@ test("failed output preview preserves editing and reports failure without stayin
 
 test.describe("高 DPI 编辑画布", () => {
   test.use({ deviceScaleFactor: 2 });
+  test("跨屏改变 DPI 后按物理像素重绘相同尺寸的画布", async ({ page }) => {
+    await setupAnnotationFormatHost(page);
+    const canvas = page.getByLabel("图片检查画布");
+    const session = await page.context().newCDPSession(page);
+    const viewport = page.viewportSize()!;
+    const bounds = await canvas.boundingBox();
+    if (!bounds) throw new Error("编辑画布未显示");
+    for (const deviceScaleFactor of [1.25, 1.5, 2]) {
+      await session.send("Emulation.setDeviceMetricsOverride", {
+        ...viewport,
+        deviceScaleFactor,
+        mobile: false,
+      });
+      // CDP 单独改 DPR 不会通知媒体查询；刷新等价的屏幕媒体环境。
+      await session.send("Emulation.setEmulatedMedia", {
+        media: deviceScaleFactor === 1.5 ? "" : "screen",
+      });
+      await expect
+        .poll(() =>
+          canvas.evaluate((c: HTMLCanvasElement) => [c.width, c.height]),
+        )
+        .toEqual([
+          Math.round(bounds.width * deviceScaleFactor),
+          Math.round(bounds.height * deviceScaleFactor),
+        ]);
+    }
+  });
   test("显示缩放增加绘制分辨率但不改变输出像素和标注位置", async ({ page }) => {
     const { uploads } = await setupAnnotationFormatHost(page);
     const canvas = page.getByLabel("图片检查画布");

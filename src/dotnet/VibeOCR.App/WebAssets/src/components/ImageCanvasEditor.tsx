@@ -2214,11 +2214,22 @@ export function ImageCanvasEditor({
       canvas.height = height;
       scheduleDraw();
     };
+    // CSS 尺寸不变也可能跨 DPI；每次切换后监听新显示器的分辨率。
+    let resolution: MediaQueryList | undefined;
+    const watchResolution = () => {
+      resolution?.removeEventListener("change", watchResolution);
+      resolution = window.matchMedia?.(
+        `(resolution: ${window.devicePixelRatio || 1}dppx)`,
+      );
+      resolution?.addEventListener("change", watchResolution);
+      resize();
+    };
     const observer = new ResizeObserver(resize);
     observer.observe(canvas);
     window.addEventListener("resize", resize);
-    resize();
+    watchResolution();
     return () => {
+      resolution?.removeEventListener("change", watchResolution);
       observer.disconnect();
       window.removeEventListener("resize", resize);
     };
