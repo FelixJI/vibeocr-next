@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
@@ -85,6 +86,54 @@ def test_result_asset_binding_read_and_export(tmp_path, kind, pdf_module):
 
 def test_asset_name_rejects_traversal():
     assert sanitize_asset_name("a/../../secret", fallback="safe.png") == "safe.png"
+
+
+@pytest.mark.parametrize("cleanup_blocked", [False, True])
+def test_partial_asset_write_accounts_for_remaining_bytes(
+    tmp_path, monkeypatch, cleanup_blocked
+):
+    image = Image.new("RGB", (4, 4), "green")
+    with io.BytesIO() as buffer:
+        image.save(buffer, format="PNG")
+        limit = buffer.tell()
+    budget = ResultAssetBudget(tmp_path, max_total_bytes=limit)
+    sink = ResultAssetSink(tmp_path, "it-0000", budget)
+    file_open = Path.open
+
+    @contextmanager
+    def fail_write(path, mode="r", *args, **kwargs):
+        with file_open(path, mode, *args, **kwargs) as stream:
+
+            class PartialWriter:
+                def write(self, data):
+                    stream.write(data[:8])
+                    raise OSError("disk full")
+
+            yield PartialWriter()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", fail_write)
+        if cleanup_blocked:
+
+            def deny_cleanup(path, *, missing_ok):
+                raise PermissionError("file is locked")
+
+            patch.setattr(Path, "unlink", deny_cleanup)
+        assert sink.save(image) == {"available": False, "reason": REASON_ENCODE_FAILED}
+
+    # A later compute batch builds a new budget from the actual directory.
+    fresh_budget = ResultAssetBudget(tmp_path, max_total_bytes=limit)
+    if cleanup_blocked:
+        (partial,) = tmp_path.iterdir()
+        assert partial.stat().st_size == 8
+        assert not budget.try_reserve(1)
+        assert fresh_budget.try_reserve(limit - 8)
+        assert not fresh_budget.try_reserve(1)
+        return
+    assert list(tmp_path.iterdir()) == []
+    assert budget.try_reserve(limit)
+    next_batch = ResultAssetSink(tmp_path, "it-0001", fresh_budget)
+    assert next_batch.save(image)["size_bytes"] == limit
 
 
 def test_reference_image_bind_and_authorized_fetch(pdf_module):
