@@ -129,6 +129,8 @@ async function dragOnCanvas(
   to: { x: number; y: number },
 ): Promise<void> {
   const canvas = page.locator('canvas[aria-label="图片检查画布"]');
+  // 工具栏和帮助开合会重排画布；等候浏览器确认布局稳定再换算坐标。
+  await canvas.scrollIntoViewIfNeeded();
   const box = await canvas.boundingBox();
   expect(box).toBeTruthy();
   const toClient = (at: { x: number; y: number }) => ({

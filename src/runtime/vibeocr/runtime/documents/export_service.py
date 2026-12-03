@@ -3,7 +3,6 @@
 支持将 OCR 结果导出为 Markdown、HTML、Word、Excel、纯文本格式。
 """
 
-import base64
 import io
 import logging
 import ntpath
@@ -21,6 +20,7 @@ from vibeocr.runtime.documents.tables.blocks import table_model_from_block
 from vibeocr.runtime.documents.tables.contracts import TableModelV1
 from vibeocr.runtime.documents.tables.projections import table_model_to_grid
 from vibeocr.runtime.documents.tables.reducer import build_result_projections
+from vibeocr.runtime.documents.utils.html_images import embed_html_images
 from vibeocr.runtime.documents.utils.html_tables import tables_from_result
 from vibeocr.runtime.documents.utils.markdown_converter import (
     HTML_STYLE,
@@ -329,19 +329,7 @@ class ExportService:
                 raise RuntimeError("structured HTML projection was cancelled")
             html_body = projections[2]
 
-        # 将 markdown 中的图片引用替换为 base64 内嵌
-        if result.images:
-            for img_name, data in result.images.items():
-                if isinstance(data, bytes):
-                    b64 = base64.b64encode(data).decode("ascii")
-                    ext = Path(img_name).suffix.lstrip(".") or "png"
-                    mime = f"image/{ext}" if ext != "jpg" else "image/jpeg"
-                    data_uri = f"data:{mime};base64,{b64}"
-                    # 替换 markdown 图片语法
-                    html_body = html_body.replace(f"({img_name})", f"({data_uri})")
-                    html_body = html_body.replace(
-                        f'src="{img_name}"', f'src="{data_uri}"'
-                    )
+        html_body = embed_html_images(html_body, result.images)
 
         full_html = (
             "<!DOCTYPE html>\n<html lang='zh-CN'>\n<head>\n"
