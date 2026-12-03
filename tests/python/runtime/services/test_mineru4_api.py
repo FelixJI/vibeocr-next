@@ -213,7 +213,7 @@ def test_missing_referenced_sidecar_fails_closed():
         project_document(MineruDocument("", structured, middle))
 
 
-def test_real_native_table_and_embedded_image():
+def test_real_native_table_and_embedded_image(tmp_path):
     middle = json.loads(
         (FIXTURES / "table-image-middle.json").read_text(encoding="utf8")
     )
@@ -226,7 +226,26 @@ def test_real_native_table_and_embedded_image():
     assert table["table"]["row_count"] == 3
     image = next(b for b in result.content_list if b["type"] == "image")
     assert result.images[image["img_path"]].startswith(b"\xff\xd8")
-    assert "blue product sample" in result.raw_text
+    caption = "Figure: blue product sample"
+    assert result.raw_text.count(caption) == 1
+    assert result.markdown_text.count(caption) == 1
+    assert result.html_text.count(caption) == 1
+
+    from docx import Document
+    from openpyxl import load_workbook
+    from vibeocr.runtime.documents.export_service import ExportService
+
+    word = tmp_path / "inventory.docx"
+    sheet = tmp_path / "inventory.xlsx"
+    ExportService.publish(result, word, "docx", overwrite=False)
+    ExportService.publish(result, sheet, "xlsx", overwrite=False)
+    assert [p.text for p in Document(word).paragraphs].count(caption) == 1
+    book = load_workbook(sheet, read_only=True)
+    try:
+        cells = book["文本汇总"].values
+        assert sum(row.count(caption) for row in cells) == 1
+    finally:
+        book.close()
 
 
 def test_catalog_requires_actual_execution_not_just_installed_packages(monkeypatch):
