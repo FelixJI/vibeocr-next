@@ -839,14 +839,14 @@ def rotate_pages(sid: str, req: RotateRequest) -> MutateResponse:
     try:
         with _fitz_op(s), s.fitz_lock:
             PdfService.rotate_pages(s.doc, s.pdf_document, req.pages, req.angle)
-        return MutateResponse(
-            diff=_diff_pages(
-                s.pdf_document,
-                req.pages,
-                invalidate_thumbnails=req.pages,
-                modified=True,
+            return MutateResponse(
+                diff=_diff_pages(
+                    s.pdf_document,
+                    req.pages,
+                    invalidate_thumbnails=req.pages,
+                    modified=True,
+                )
             )
-        )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
@@ -861,7 +861,7 @@ def delete_pages(sid: str, req: DeletePagesRequest) -> MutateResponse:
             PdfService.delete_pages(s.doc, s.pdf_document, req.pages)
             if s.block_editor is not None:
                 s.block_editor.prune()
-        return MutateResponse(diff=_diff_full(s.pdf_document))
+            return MutateResponse(diff=_diff_full(s.pdf_document))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
@@ -876,7 +876,7 @@ def insert_blank(sid: str, req: InsertBlankRequest) -> MutateResponse:
             PdfService.insert_blank_page(
                 s.doc, s.pdf_document, req.after_index, req.width, req.height
             )
-        return MutateResponse(diff=_diff_full(s.pdf_document))
+            return MutateResponse(diff=_diff_full(s.pdf_document))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
@@ -891,7 +891,7 @@ def insert_from(sid: str, req: InsertFromRequest) -> MutateResponse:
             PdfService.insert_pages_from(
                 s.doc, s.pdf_document, req.source_path, req.after_index
             )
-        return MutateResponse(diff=_diff_full(s.pdf_document))
+            return MutateResponse(diff=_diff_full(s.pdf_document))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
@@ -904,7 +904,7 @@ def move_page(sid: str, req: MovePageRequest) -> MutateResponse:
     try:
         with _fitz_op(s), s.fitz_lock:
             PdfService.move_page(s.doc, s.pdf_document, req.from_index, req.to_index)
-        return MutateResponse(diff=_diff_full(s.pdf_document))
+            return MutateResponse(diff=_diff_full(s.pdf_document))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
@@ -917,7 +917,7 @@ def reorder(sid: str, req: ReorderRequest) -> MutateResponse:
     try:
         with _fitz_op(s), s.fitz_lock:
             PdfService.reorder_pages(s.doc, s.pdf_document, req.new_order)
-        return MutateResponse(diff=_diff_full(s.pdf_document))
+            return MutateResponse(diff=_diff_full(s.pdf_document))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
@@ -952,23 +952,24 @@ def add_text_layer(sid: str, req: AddTextLayerRequest) -> MutateResponse:
             text_blocks=text_blocks,
             preproc_angle=int(ocr_result_data.get("preproc_angle", 0) or 0),
         )
-        with _fitz_op(s), s.fitz_lock, _invalidate_block_edits(s, [req.page]):
-            PdfService.add_text_layer(
-                s.doc,
-                s.pdf_document,
-                req.page,
-                ocr_result,
-                pdf_settings=_settings_from_dict(req.pdf_settings),
-                overwrite=req.overwrite,
+        with _fitz_op(s), s.fitz_lock:
+            with _invalidate_block_edits(s, [req.page]):
+                PdfService.add_text_layer(
+                    s.doc,
+                    s.pdf_document,
+                    req.page,
+                    ocr_result,
+                    pdf_settings=_settings_from_dict(req.pdf_settings),
+                    overwrite=req.overwrite,
+                )
+            return MutateResponse(
+                diff=_diff_pages(
+                    s.pdf_document,
+                    [req.page],
+                    invalidate_thumbnails=[req.page],
+                    modified=True,
+                )
             )
-        return MutateResponse(
-            diff=_diff_pages(
-                s.pdf_document,
-                [req.page],
-                invalidate_thumbnails=[req.page],
-                modified=True,
-            )
-        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"加文字层失败: {e}") from e
 
@@ -981,75 +982,69 @@ def add_text_layer_batch(sid: str, req: BatchAddTextLayerRequest) -> MutateRespo
     全批共享，避免每页一份独立子集字体放大体积。聚合逻辑复用
     PdfService.add_text_layer_batch（参照 save_with_rewrite 的整文档子集模式）。
 
-    save=True 时，写层成功后紧跟一次 incremental save 把本批落盘
-    （崩溃只丢最后一批）。extra.saved 标记是否成功落盘（False=回滚，调用方不写 sidecar）。
+    save=True 时，写层和落盘在同一个租约内完成。落盘失败通过
+    extra.saved=False 报告，调用方不写 sidecar。
     """
     s = _get_registry().get(sid)
     pages_data = [{"page": p.page, "ocr_result": p.ocr_result} for p in req.pages]
-    # 写层与落盘分离：写层成功后，落盘失败（文件占用/磁盘满/备份失败）不应
-    # 导致整批 500（文字层已在内存 doc 中，用户可手动保存）。落盘失败仅记
-    # 日志并返回 extra.saved=False，调用方不写 sidecar。
     try:
-        with (
-            _fitz_op(s),
-            s.fitz_lock,
-            _invalidate_block_edits(s, [page.page for page in req.pages]),
-        ):
-            results = PdfService.add_text_layer_batch(
-                s.doc,
-                s.pdf_document,
-                pages_data,
-                pdf_settings=_settings_from_dict(req.pdf_settings),
-                overwrite=req.overwrite,
-                cancel_check=s.cancel_event.is_set,
+        with _fitz_op(s), s.fitz_lock:
+            # 先在当前 doc 上结束资源回收，再让落盘替换 doc。
+            try:
+                with _invalidate_block_edits(s, [page.page for page in req.pages]):
+                    results = PdfService.add_text_layer_batch(
+                        s.doc,
+                        s.pdf_document,
+                        pages_data,
+                        pdf_settings=_settings_from_dict(req.pdf_settings),
+                        overwrite=req.overwrite,
+                        cancel_check=s.cancel_event.is_set,
+                    )
+            except TextLayerBatchError as error:
+                logger.error("[pdf-backend] 文字层批次部分提交失败: %s", error)
+                results = error.results
+
+            written_pages = sorted(results.keys())
+            saved = True
+            if req.save and written_pages:
+                save_path = s.pdf_document.file_path
+                if save_path:
+                    s.block_editor = None
+                    try:
+                        try:
+                            fresh = PdfService.save_incremental(s.doc, save_path)
+                        except PdfSaveError:
+                            raise
+                        except Exception:
+                            logger.exception("Incremental checkpoint unavailable")
+                            fresh = False
+                        if fresh is False:
+                            fresh = PdfService._compress_in_place(
+                                s.doc, save_path, clean=False
+                            )
+                        s.doc = fresh
+                        saved = True
+                    except PdfSaveError as error:
+                        _recover_save_session(s, error)
+                        saved = error.committed
+                        logger.exception("PDF checkpoint recovery: %s", error)
+                    except Exception:
+                        saved = False
+                        logger.exception("PDF checkpoint failed; edits remain unsaved")
+                if saved:
+                    # 本批文字层已经持久化；保持后端规范模型与磁盘状态一致。
+                    s.pdf_document.is_modified = False
+            return MutateResponse(
+                diff=_diff_pages(
+                    s.pdf_document,
+                    written_pages,
+                    invalidate_thumbnails=written_pages,
+                    modified=s.pdf_document.is_modified,
+                ),
+                extra={"results": results, **({"saved": saved} if req.save else {})},
             )
-    except TextLayerBatchError as error:
-        logger.error("[pdf-backend] 文字层批次部分提交失败: %s", error)
-        results = error.results
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"批量加文字层失败: {e}") from e
-
-    with _fitz_op(s), s.fitz_lock:
-        written_pages = sorted(results.keys())
-        saved = True
-        if req.save and written_pages:
-            save_path = s.pdf_document.file_path
-            if save_path:
-                s.block_editor = None
-                try:
-                    try:
-                        fresh = PdfService.save_incremental(s.doc, save_path)
-                    except PdfSaveError:
-                        raise
-                    except Exception:
-                        logger.exception("Incremental checkpoint unavailable")
-                        fresh = False
-                    if fresh is False:
-                        fresh = PdfService._compress_in_place(
-                            s.doc, save_path, clean=False
-                        )
-                    s.doc = fresh
-                    saved = True
-                except PdfSaveError as error:
-                    _recover_save_session(s, error)
-                    saved = error.committed
-                    logger.exception("PDF checkpoint recovery: %s", error)
-                except Exception:
-                    saved = False
-                    logger.exception("PDF checkpoint failed; edits remain unsaved")
-            if saved:
-                # 本批文字层已经持久化；保持后端规范模型与磁盘状态一致。后续 OCR
-                # 收尾可据此跳过没有必要的整文档重写。
-                s.pdf_document.is_modified = False
-        return MutateResponse(
-            diff=_diff_pages(
-                s.pdf_document,
-                written_pages,
-                invalidate_thumbnails=written_pages,
-                modified=s.pdf_document.is_modified,
-            ),
-            extra={"results": results, **({"saved": saved} if req.save else {})},
-        )
 
 
 @app.post("/session/{sid}/rewrite_text_layer", response_model=MutateResponse)
@@ -1069,26 +1064,27 @@ def rewrite_text_layer(sid: str, req: RewriteTextLayerRequest) -> MutateResponse
             )
             for b in req.text_blocks
         ]
-        with _fitz_op(s), s.fitz_lock, _invalidate_block_edits(s, [req.page]):
-            written, skipped = PdfService.rewrite_text_layer(
-                s.doc,
-                s.pdf_document,
-                req.page,
-                blocks,
-                req.preproc_angle,
-                pdf_settings=_settings_from_dict(req.pdf_settings),
+        with _fitz_op(s), s.fitz_lock:
+            with _invalidate_block_edits(s, [req.page]):
+                written, skipped = PdfService.rewrite_text_layer(
+                    s.doc,
+                    s.pdf_document,
+                    req.page,
+                    blocks,
+                    req.preproc_angle,
+                    pdf_settings=_settings_from_dict(req.pdf_settings),
+                )
+            if written == 0:
+                # 零写入＝整页未提交，明确 422 而非假成功；纯 OCR 部分写入仍沿既有语义成功。
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"块写入未全部成功，已保留原内容（written=0, skipped={skipped}）",
+                )
+            return MutateResponse(
+                diff=_diff_pages(
+                    s.pdf_document, [req.page], modified=s.pdf_document.is_modified
+                )
             )
-        if written == 0:
-            # 零写入＝整页未提交，明确 422 而非假成功；纯 OCR 部分写入仍沿既有语义成功。
-            raise HTTPException(
-                status_code=422,
-                detail=f"块写入未全部成功，已保留原内容（written=0, skipped={skipped}）",
-            )
-        return MutateResponse(
-            diff=_diff_pages(
-                s.pdf_document, [req.page], modified=s.pdf_document.is_modified
-            )
-        )
     except HTTPException:
         raise
     except Exception as e:
@@ -1188,12 +1184,12 @@ def update_block_text(sid: str, req: UpdateBlockTextRequest) -> MutateResponse:
                     status_code=422,
                     detail="块写入未全部成功，已保留原内容",
                 )
-        return MutateResponse(
-            diff=_diff_pages(
-                s.pdf_document, [req.page], modified=s.pdf_document.is_modified
-            ),
-            extra={"changed": True},
-        )
+            return MutateResponse(
+                diff=_diff_pages(
+                    s.pdf_document, [req.page], modified=s.pdf_document.is_modified
+                ),
+                extra={"changed": True},
+            )
     except HTTPException:
         raise
     except ValueError as e:
@@ -1369,19 +1365,21 @@ def save(sid: str, req: SaveRequest) -> SaveResponse:
             if new_doc is not None:
                 s.block_editor = None
                 s.doc = new_doc
-        saved_path = result.path or s.pdf_document.file_path or ""
-        # 保存只改变持久化状态，不改变页内容/结构。返回完整文档会把数百页 OCR
-        # 块重复序列化进 WorkerHost 控制帧；现场 682 页回包达 15.5 MiB，超过
-        # 8 MiB 帧上限并在保存已经成功后误报连接失败。
-        return SaveResponse(
-            path=saved_path,
-            diff=ModelDiff(
-                modified_flag=s.pdf_document.is_modified if req.copy_export else False,
-                structural_flag=s.pdf_document.has_structural_change
-                if req.copy_export
-                else False,
-            ),
-        )
+            saved_path = result.path or s.pdf_document.file_path or ""
+            # 保存只改变持久化状态，不改变页内容/结构。返回完整文档会把数百页 OCR
+            # 块重复序列化进 WorkerHost 控制帧；现场 682 页回包达 15.5 MiB，超过
+            # 8 MiB 帧上限并在保存已经成功后误报连接失败。
+            return SaveResponse(
+                path=saved_path,
+                diff=ModelDiff(
+                    modified_flag=s.pdf_document.is_modified
+                    if req.copy_export
+                    else False,
+                    structural_flag=s.pdf_document.has_structural_change
+                    if req.copy_export
+                    else False,
+                ),
+            )
     except HTTPException:
         raise
     except (FileExistsError, ValueError) as e:
