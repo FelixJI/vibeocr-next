@@ -210,14 +210,15 @@ class PdfBackendClient:
                 env=self._get_backend_env(),
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
             )
-            # 绑定 Job Object:主进程崩溃时内核连带终止后端
-            self._job_guard = JobObjectGuard(name="vibeocr_pdf_backend")
-            self._job_guard.assign_from_popen(self._process)
-            self._start_log_reader(self._process)
-
-            # 等待就绪
-            self._wait_ready()
-            # http client 改为按线程懒建(见 _ensure_started),此处不再预建
+            try:
+                # 绑定 Job Object:主进程崩溃时内核连带终止后端
+                self._job_guard = JobObjectGuard(name="vibeocr_pdf_backend")
+                self._job_guard.assign_from_popen(self._process)
+                self._start_log_reader(self._process)
+                self._wait_ready()
+            except BaseException:
+                self._stop_locked()
+                raise
             self._started = True
 
     def _is_alive(self) -> bool:
@@ -386,7 +387,11 @@ class PdfBackendClient:
     # ---- HTTP 调用辅助 ---------------------------------------------------
 
     def _post(
-        self, path: str, payload: object | None = None, *, timeout=None
+        self,
+        path: str,
+        payload: object | None = None,
+        *,
+        timeout=httpx.USE_CLIENT_DEFAULT,
     ) -> httpx.Response:
         client = self._ensure_started()
         started = time.perf_counter()
@@ -422,7 +427,7 @@ class PdfBackendClient:
             )
         return resp
 
-    def _get(self, path: str, *, timeout=None) -> httpx.Response:
+    def _get(self, path: str, *, timeout=httpx.USE_CLIENT_DEFAULT) -> httpx.Response:
         client = self._ensure_started()
         started = time.perf_counter()
         try:

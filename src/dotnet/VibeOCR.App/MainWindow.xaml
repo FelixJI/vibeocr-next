@@ -4,13 +4,14 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Grid
         x:Name="RootLayout"
+        Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
         AllowDrop="True"
         DragOver="OnDragOver"
         Drop="OnDrop"
         Loaded="OnWorkbenchLoaded">
         <WebView2
             x:Name="WorkbenchWebView"
-            DefaultBackgroundColor="Transparent" />
+            DefaultBackgroundColor="{Binding Background.Color, ElementName=RootLayout}" />
 
         <Border
             x:Name="RecoveryPanel"

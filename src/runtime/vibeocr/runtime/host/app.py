@@ -1116,7 +1116,10 @@ def create_app(
         try:
             body = await _pdf_body(request, wire.DetectTextLayersRequest)
             page = int(body.get("page", 0))
-            return _pdf_response(_pdf_adapter().detect_text_layers(session_id, page))
+            result = await asyncio.to_thread(
+                _pdf_adapter().detect_text_layers, session_id, page
+            )
+            return _pdf_response(result)
         except Exception as exc:
             return _pdf_error(exc)
 

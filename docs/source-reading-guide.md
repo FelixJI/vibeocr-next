@@ -56,7 +56,7 @@ Python 旧生成/解码路由仍有内部契约消费者，本次保留为兼容
 
 1. 读 `global.json`，确认 SDK 锁定策略。
 2. 找到 Bootstrapper 的 `.csproj` 与入口，理解它与 WinUI App 的职责分界；正式包的 .NET/Windows App Runtime 随包、Bootstrapper 与诊断检查随包载荷；WebView2 使用系统 Evergreen（注册表检测，缺失时报修引导安装）。
-3. 读 `src/dotnet/VibeOCR.App/App.xaml.cs` 的 `OnLaunched`，注意 `Web/WebView2ProductEnvironment.cs` 如何在首个 WebView 创建前绑定产品私有 WebView2 运行库目录与便携 userData 根（未打包 dev/test 允许系统 Evergreen，随包缺失则明确失败不回退）。
+3. 从 `src/dotnet/VibeOCR.App/App.xaml.cs` 的 `OnLaunched` 跟到 `Web/WebView2ProductEnvironment.cs`。各窗口共用一个 WebView2 环境，用户数据默认写入 `state/webview2`。应用目录旁存在可用的旧版 `WebView2Runtime` 时优先使用该目录，否则使用系统 Evergreen。
 4. 读 `Inference/RuntimeDemandCoordinator` 与 `ManagedRuntimeConnection`，查看首窗后台自动准备、按需共享等待、维护归属与唯一活动连接；再搜索 `InferenceSupervisorProcess` 的 ready envelope 与 shutdown。
 5. 搜索 capability 的消费位置，确认功能如何协商。
 6. 对照 `VibeOCR.Platform.Tests` 与 `VibeOCR.App.Tests` 的启动/失败测试。
