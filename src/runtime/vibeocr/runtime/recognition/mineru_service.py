@@ -16,7 +16,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -61,6 +61,7 @@ from vibeocr.runtime.recognition.models.ocr_result import (
     normalize_bbox,
     normalize_content_list,
 )
+from vibeocr.runtime.recognition.result_assets import ResultAssetSink
 from vibeocr.runtime_contracts import (
     ErrorCode,
     MineruConfig,
@@ -704,6 +705,7 @@ class MinerUService(metaclass=SingletonMeta):
         options: OCROptions | MineruConfig | None = None,
         backend: str | None = None,
         cancelled: Callable[[], bool] = lambda: False,
+        asset_sinks: Mapping[str, ResultAssetSink] | None = None,
     ) -> dict[str, dict[str, Any]]:
         if not files:
             return {}
@@ -717,11 +719,19 @@ class MinerUService(metaclass=SingletonMeta):
 
         result = {}
         for filename, document in documents.items():
+            if cancelled():
+                raise MineruCancelled("MinerU result publication canceled")
+            result_key = Path(filename).stem
             if isinstance(document, MineruApiError):
-                result[Path(filename).stem] = {"mineru_error": str(document)}
+                result[result_key] = {"mineru_error": str(document)}
                 continue
+            sink = None
+            if asset_sinks is not None:
+                sink = asset_sinks.get(result_key) or ResultAssetSink(None, "")
             try:
-                projected = project_document(document)
+                projected = project_document(
+                    document, asset_sink=sink, cancelled=cancelled
+                )
             except MineruCancelled:
                 # 取消必须无条件上抛，绝不允许波及为文件错误。
                 raise
@@ -729,9 +739,11 @@ class MinerUService(metaclass=SingletonMeta):
                 # 投影契约失败对同一结果是确定性的：按文件隔离为
                 # mineru_error（与上游 per-file 失败同语义），不进入
                 # supervisor 通用恢复路径重发整批解析，同批其他文件继续成功。
-                result[Path(filename).stem] = {"mineru_error": str(exc)}
+                result[result_key] = {"mineru_error": str(exc)}
                 continue
-            result[Path(filename).stem] = ocr_result_to_payload(projected)
+            result[result_key] = ocr_result_to_payload(projected)
+        if cancelled():
+            raise MineruCancelled("MinerU result publication canceled")
         return result
 
     def _get_extension(self, mime_type: str) -> str:

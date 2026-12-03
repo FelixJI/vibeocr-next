@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import base64
 import binascii
+import io
 import re
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import PurePosixPath
 
@@ -18,6 +20,7 @@ from vibeocr.runtime.documents.tables.reducer import rebuild_result_projections
 from vibeocr.runtime.documents.utils.markdown_converter import extract_plain_text
 from vibeocr.runtime.recognition.mineru_api import (
     MineruApiError,
+    MineruCancelled,
     MineruDocument,
     object_value,
     string_value,
@@ -28,6 +31,17 @@ from vibeocr.runtime.recognition.models.ocr_result import (
     TextBlock,
     normalize_bbox,
 )
+from vibeocr.runtime.recognition.result_assets import (
+    MAX_ASSET_IMAGE_BYTES,
+    REASON_ENCODE_FAILED,
+    REASON_STORE_UNAVAILABLE,
+    REASON_TOO_LARGE,
+    ResultAssetSink,
+    unavailable_asset,
+)
+
+_MAX_JOB_ASSET_PIXELS = 16_000_000
+_MAX_JOB_ASSET_SIDE = 8192
 
 _TYPE_MAP = {
     "doc_title": "title",
@@ -102,7 +116,61 @@ def _read_images(document: MineruDocument) -> dict[str, bytes]:
     return images
 
 
-def project_document(document: MineruDocument) -> OCRResult:
+def _save_job_image(data: bytes, sink: ResultAssetSink) -> dict:
+    if not sink.available:
+        return unavailable_asset(REASON_STORE_UNAVAILABLE)
+    if len(data) > MAX_ASSET_IMAGE_BYTES:
+        return unavailable_asset(REASON_TOO_LARGE)
+
+    from PIL import Image
+
+    try:
+        with Image.open(
+            io.BytesIO(data), formats=("PNG", "JPEG", "WEBP", "GIF")
+        ) as image:
+            width, height = image.size
+            if (
+                max(width, height) > _MAX_JOB_ASSET_SIDE
+                or width * height > _MAX_JOB_ASSET_PIXELS
+            ):
+                return unavailable_asset(REASON_TOO_LARGE)
+            if image.mode != "RGBA" and image.has_transparency_data:
+                with image.convert("RGBA") as rgba:
+                    return sink.save(rgba)
+            return sink.save(image)
+    except Image.DecompressionBombError:
+        return unavailable_asset(REASON_TOO_LARGE)
+    except (OSError, SyntaxError, ValueError):
+        return unavailable_asset(REASON_ENCODE_FAILED)
+
+
+def _publish_job_images(
+    blocks: list[dict],
+    images: dict[str, bytes],
+    sink: ResultAssetSink,
+    cancelled: Callable[[], bool],
+) -> None:
+    refs: dict[str, dict] = {}
+    for block in blocks:
+        if cancelled():
+            raise MineruCancelled("MinerU result publication canceled")
+        source = block.pop("img_path", None)
+        if not isinstance(source, str) or block["type"] in DISCARDED_BLOCK_TYPES:
+            continue
+        if source not in refs:
+            refs[source] = _save_job_image(images[source], sink)
+        ref = refs[source]
+        block["image"] = ref
+        if "name" in ref:
+            block["img_path"] = ref["name"]
+
+
+def project_document(
+    document: MineruDocument,
+    *,
+    asset_sink: ResultAssetSink | None = None,
+    cancelled: Callable[[], bool] = lambda: False,
+) -> OCRResult:
     middle = document.middle_json
     if (
         middle.get("schema") != "docvortex.middle"
@@ -302,6 +370,9 @@ def project_document(document: MineruDocument) -> OCRResult:
                             content_id=block_id,
                         )
                     )
+    if asset_sink is not None:
+        _publish_job_images(blocks, images, asset_sink, cancelled)
+        images = {}
     result = OCRResult(
         raw_text="\n".join(raw_parts),
         markdown_text=document.markdown,
