@@ -59,12 +59,21 @@ def _add_docx_picture(doc, data: bytes) -> bool:
     return True
 
 
+class XlsxCellTextTooLong(ValueError):
+    """单元格文本超过 XLSX 写入器可完整保留的上限。"""
+
+    MAX_LENGTH = 32_767
+
+
 def _xlsx_append_row(ws, values: list[str]) -> None:
     """以 OCR 原文追加一行，避免 Excel 将文本解释为公式或错误值。"""
     from openpyxl.cell import Cell
 
     cells = []
     for value in values:
+        # openpyxl 会静默截断超长文本，必须在构造 Cell 之前检查。
+        if isinstance(value, str) and len(value) > XlsxCellTextTooLong.MAX_LENGTH:
+            raise XlsxCellTextTooLong("XLSX cell text exceeds the character limit")
         cell = Cell(ws, value=value)
         if isinstance(value, str):
             cell.data_type = "s"

@@ -37,6 +37,32 @@ async def test_existing_target_requires_overwrite(client, tmp_path, options):
     assert response.json()["detail"]["reason"] == "target_exists"
 
 
+async def test_xlsx_overlong_cell_preserves_existing_workbook(client, tmp_path):
+    from contextlib import closing
+
+    from openpyxl import load_workbook
+
+    target = tmp_path / "result.xlsx"
+    text = "字" * 32_767
+    response = await client.post(
+        "/v2/export", json=payload(target, text, format="xlsx")
+    )
+    assert response.status_code == 200
+    with closing(load_workbook(target, read_only=True)) as workbook:
+        assert workbook.active["A1"].value == text
+    original = target.read_bytes()
+
+    response = await client.post(
+        "/v2/export",
+        json=payload(target, text + "尾", format="xlsx", overwrite=True),
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"]["reason"] == "xlsx_cell_text_too_long"
+    assert target.read_bytes() == original
+    assert not list(tmp_path.glob(".vibeocr-export-*"))
+
+
 async def test_late_target_creation_wins(client, tmp_path, monkeypatch):
     target = tmp_path / "result.txt"
     export_txt = ExportService._export_txt
