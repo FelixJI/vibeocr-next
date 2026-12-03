@@ -59,26 +59,17 @@ def _add_docx_picture(doc, data: bytes) -> bool:
     return True
 
 
-def _xlsx_text_cell(ws, row: int, column: int, value: str) -> None:
-    """把 OCR 文本写入单元格，阻断公式注入。
+def _xlsx_append_row(ws, values: list[str]) -> None:
+    """以 OCR 原文追加一行，避免 Excel 将文本解释为公式或错误值。"""
+    from openpyxl.cell import Cell
 
-    openpyxl 对以 ``=`` 开头的字符串会按公式存储，Excel 打开后即执行；
-    OCR 结果是不可信文本，必须始终以字符串写入（data_type="s"）。
-    """
-
-    cell = ws.cell(row=row, column=column, value=value)
-    if isinstance(value, str) and value.startswith("="):
-        cell.data_type = "s"
-
-
-def _xlsx_append_row(ws, values: list) -> None:
-    """按 ws.append 语义追加一行，但逐格阻断公式注入（见上）。"""
-
-    ws.append(values)
-    row = ws.max_row
-    for offset, value in enumerate(values, start=1):
-        if isinstance(value, str) and value.startswith("="):
-            ws.cell(row=row, column=offset).data_type = "s"
+    cells = []
+    for value in values:
+        cell = Cell(ws, value=value)
+        if isinstance(value, str):
+            cell.data_type = "s"
+        cells.append(cell)
+    ws.append(cells)
 
 
 @dataclass(slots=True)
@@ -548,14 +539,13 @@ class ExportService:
         )
         table.style = "Table Grid"
 
+        # Table.cell() 每次都会遍历整张表。合并区域互不重叠，可先按原坐标定位。
+        rows = [row.cells for row in table.rows]
         for cell in table_model.cells:
-            anchor = table.cell(cell.row, cell.column)
+            anchor = rows[cell.row][cell.column]
             if cell.rowspan > 1 or cell.colspan > 1:
                 anchor = anchor.merge(
-                    table.cell(
-                        cell.row + cell.rowspan - 1,
-                        cell.column + cell.colspan - 1,
-                    )
+                    rows[cell.row + cell.rowspan - 1][cell.column + cell.colspan - 1]
                 )
             anchor.text = cell.text
         return True
@@ -706,9 +696,8 @@ class ExportService:
             return table_count
         table_count += 1
         ws = wb.create_sheet(title=f"表格 {table_count}")
-        for row_idx, row in enumerate(rows_data):
-            for col_idx, cell_text in enumerate(row):
-                _xlsx_text_cell(ws, row_idx + 1, col_idx + 1, cell_text)
+        for row in rows_data:
+            _xlsx_append_row(ws, row)
         for min_row, min_col, max_row, max_col in table_model.merged_ranges():
             ws.merge_cells(
                 start_row=min_row + 1,

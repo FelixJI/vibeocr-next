@@ -817,3 +817,39 @@ async def test_read_cancel_reaches_worker_while_render_adapter_waits(
             release.set()
             result = await pending
         assert result.status_code == 200
+
+
+async def test_health_responds_while_pdf_text_layer_detection_waits(
+    pdf_app, fake_pdf_adapter, supervisor_token, monkeypatch
+):
+    import asyncio
+    import threading
+
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    entered = asyncio.Event()
+    release = threading.Event()
+    adapter_detect = fake_pdf_adapter.detect_text_layers
+
+    def detect(session_id: str, page: int):
+        loop.call_soon_threadsafe(entered.set)
+        assert threading.get_ident() != loop_thread
+        assert release.wait(5)
+        return adapter_detect(session_id, page)
+
+    monkeypatch.setattr(fake_pdf_adapter, "detect_text_layers", detect)
+    async with _http(supervisor_token, pdf_app) as http:
+        pending = asyncio.create_task(
+            http.post("/v2/pdf/sessions/sid-1/detect_text_layers", json={"page": 0})
+        )
+        try:
+            async with asyncio.timeout(5):
+                await entered.wait()
+                health = await http.get("/v2/health")
+            assert health.status_code == 200
+            assert not pending.done()
+        finally:
+            release.set()
+            result = await pending
+        assert result.status_code == 200, result.text
+        assert result.json()["text_layers"] == []
