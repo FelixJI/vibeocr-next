@@ -69,26 +69,16 @@ class QrcodeService:
         ec_level = QR_ERROR_CORRECTION_MAP.get(options.get("error_correction", "M"), 0)
         target_size = options.get("size", 300)
 
-        # 先用 box_size=1 生成，确定模块数量
-        qr_temp = qrcode.QRCode(
-            version=None, error_correction=ec_level, box_size=1, border=4
-        )
-        qr_temp.add_data(text)
-        qr_temp.make(fit=True)
-        total_modules = qr_temp.modules_count + 8  # modules + 4 border * 2
-
-        # box_size 取整确保每个模块像素对齐，actual_size <= target_size
-        box_size = max(1, target_size // total_modules)
-        actual_size = box_size * total_modules
-
         qr = qrcode.QRCode(
-            version=None,
-            error_correction=ec_level,
-            box_size=box_size,
-            border=4,
+            version=None, error_correction=ec_level, box_size=1, border=4
         )
         qr.add_data(text)
         qr.make(fit=True)
+
+        # 编码确定矩阵后，仅调整每个模块的渲染像素数。
+        total_modules = qr.modules_count + 2 * qr.border
+        qr.box_size = max(1, target_size // total_modules)
+        actual_size = qr.box_size * total_modules
 
         fg_color = options.get("fg_color", "#000000")
         bg_color = options.get("bg_color", "#FFFFFF")
