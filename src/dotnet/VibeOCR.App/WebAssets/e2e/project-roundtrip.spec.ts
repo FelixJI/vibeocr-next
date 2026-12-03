@@ -76,9 +76,7 @@ async function action(page: Page, name: string) {
 async function proxyProductionAssets(page: Page) {
   await page.route("https://app.vibeocr/**", async (route) => {
     const url = new URL(route.request().url());
-    const response = await page.request.get(
-      `http://127.0.0.1:4174${url.pathname}${url.search}`,
-    );
+    const response = await page.request.get(url.pathname + url.search);
     await route.fulfill({ response });
   });
 }

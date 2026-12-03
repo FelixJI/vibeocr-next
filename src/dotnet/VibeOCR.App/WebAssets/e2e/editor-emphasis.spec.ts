@@ -428,9 +428,7 @@ test("watermark: text and imported image opacity edit, undo, and project payload
   // （与 editor-import 同一模式），本地静态资产经代理回源。
   await page.route("https://app.vibeocr/**", async (route) => {
     const url = new URL(route.request().url());
-    const response = await page.request.get(
-      `http://127.0.0.1:4174${url.pathname}${url.search}`,
-    );
+    const response = await page.request.get(url.pathname + url.search);
     await route.fulfill({ response });
   });
   await page.route(baseUrl, (route) =>
@@ -829,9 +827,7 @@ test("F5b image watermark: real semi-transparent pixels blend with opacity", asy
   const importPng = Buffer.from(pngs.image, "base64");
   await page.route("https://app.vibeocr/**", async (route) => {
     const url = new URL(route.request().url());
-    const response = await page.request.get(
-      `http://127.0.0.1:4174${url.pathname}${url.search}`,
-    );
+    const response = await page.request.get(url.pathname + url.search);
     await route.fulfill({ response });
   });
   await page.route(baseUrl, (route) =>
@@ -954,9 +950,7 @@ test("F5c emphasis save-restore keeps spotlight/magnifier/watermark pixels", asy
   const importPng = Buffer.from(pngs.image, "base64");
   await page.route("https://app.vibeocr/**", async (route) => {
     const url = new URL(route.request().url());
-    const response = await page.request.get(
-      `http://127.0.0.1:4174${url.pathname}${url.search}`,
-    );
+    const response = await page.request.get(url.pathname + url.search);
     await route.fulfill({ response });
   });
   await page.route(baseUrl, (route) =>
@@ -2025,9 +2019,7 @@ test("H7 exclusion box budget: over-budget lens projections reject recognition/p
   const sourceBytes = Buffer.from(base64, "base64");
   await page.route("https://app.vibeocr/**", async (route) => {
     const url = new URL(route.request().url());
-    const response = await page.request.get(
-      `http://127.0.0.1:4174${url.pathname}${url.search}`,
-    );
+    const response = await page.request.get(url.pathname + url.search);
     await route.fulfill({ response });
   });
   await page.route("**/budget-source.png", (route) =>
