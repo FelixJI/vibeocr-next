@@ -387,7 +387,11 @@ class PdfBackendClient:
     # ---- HTTP 调用辅助 ---------------------------------------------------
 
     def _post(
-        self, path: str, payload: object | None = None, *, timeout=None
+        self,
+        path: str,
+        payload: object | None = None,
+        *,
+        timeout=httpx.USE_CLIENT_DEFAULT,
     ) -> httpx.Response:
         client = self._ensure_started()
         started = time.perf_counter()
@@ -423,7 +427,7 @@ class PdfBackendClient:
             )
         return resp
 
-    def _get(self, path: str, *, timeout=None) -> httpx.Response:
+    def _get(self, path: str, *, timeout=httpx.USE_CLIENT_DEFAULT) -> httpx.Response:
         client = self._ensure_started()
         started = time.perf_counter()
         try:

@@ -431,3 +431,24 @@ class TestXlsxFormulaInjection:
         ws = wb.active
         assert ws.cell(1, 1).data_type == "s"
         assert ws.cell(1, 1).value == "=cmd|' /C calc'!A0"
+
+
+def test_xlsx_preserves_excel_error_literals_as_ocr_text(tmp_path):
+    from contextlib import closing
+
+    from openpyxl import load_workbook
+
+    result = _make_ocr_result(
+        content_list=[
+            {"type": "text", "text": "#N/A"},
+            {"type": "table", "table_body": "<tr><td>#REF!</td></tr>"},
+        ]
+    )
+    out = tmp_path / "literal-text.xlsx"
+    ExportService.publish(result, out, "xlsx", overwrite=False)
+
+    with closing(load_workbook(out, read_only=True)) as workbook:
+        for sheet, expected in (("文本汇总", "#N/A"), ("表格 1", "#REF!")):
+            cell = workbook[sheet]["A1"]
+            assert cell.value == expected
+            assert cell.data_type == "s"
