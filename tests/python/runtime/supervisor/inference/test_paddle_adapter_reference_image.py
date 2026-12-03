@@ -219,6 +219,33 @@ def test_unwarped_preprocessed_png_delivered_verbatim_at_angle0(
     )
 
 
+@pytest.mark.parametrize("operation", ["iterdir", "stat"])
+def test_unreadable_asset_budget_preserves_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    existing = tmp_path / "previous.png"
+    existing.write_bytes(b"previous batch")
+    inaccessible = tmp_path if operation == "iterdir" else existing
+    original = getattr(Path, operation)
+
+    def read(path, *args, **kwargs):
+        if path == inaccessible:
+            raise PermissionError("asset storage unavailable")
+        return original(path, *args, **kwargs)
+
+    service = _ResultService(_ocr_result(preprocessed=_png((0, 0, 0))))
+    with monkeypatch.context() as storage:
+        storage.setattr(Path, operation, read)
+        payload = _recognize(service, _item(asset_dir=str(tmp_path)))
+
+    assert payload["raw_text"] == "旋转文本"
+    assert payload["reference_image"] == {
+        "available": False,
+        "reason": "asset_store_unavailable",
+    }
+    assert list(tmp_path.iterdir()) == [existing]
+
+
 def test_missing_preprocessed_image_is_unavailable_not_original_fallback(
     tmp_path: Path,
 ) -> None:

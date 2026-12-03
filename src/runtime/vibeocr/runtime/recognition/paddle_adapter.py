@@ -292,7 +292,11 @@ class PaddlePipelineAdapter:
         asset_items = [item for item in items if getattr(item, "asset_dir", "")]
         if not asset_items:
             return None
-        budget = ResultAssetBudget(asset_dir=Path(asset_items[0].asset_dir))
+        try:
+            budget = ResultAssetBudget(asset_dir=Path(asset_items[0].asset_dir))
+        except OSError as exc:
+            logger.warning("无法读取配图存储用量，跳过本批配图 (errno=%s)", exc.errno)
+            return None
         return [
             ResultAssetSink(item.asset_dir, item.item_id, budget)
             if getattr(item, "asset_dir", "")
