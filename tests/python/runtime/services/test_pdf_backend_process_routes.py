@@ -7,6 +7,7 @@ _render_page_pixels 错误路径。不启动真实子进程。
 from __future__ import annotations
 
 import sys
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
@@ -1695,3 +1696,100 @@ class TestEditedBlockRectangle:
         else:
             assert saved_text == text_before
             assert "TAIL201" not in saved_text
+
+
+def _after_first_native_operation(backend, monkeypatch, run_next):
+    native_operation = backend._fitz_op
+    waiting = True
+
+    @contextmanager
+    def handoff(session):
+        nonlocal waiting
+        with native_operation(session):
+            yield
+        # Another request can take the same session as soon as this lease ends.
+        if waiting:
+            waiting = False
+            run_next()
+
+    monkeypatch.setattr(backend, "_fitz_op", handoff)
+
+
+def test_rotate_snapshot_survives_concurrent_page_deletion(opened_session, monkeypatch):
+    client, backend, sid, _ = opened_session
+    _after_first_native_operation(
+        backend,
+        monkeypatch,
+        lambda: backend.delete_pages(sid, backend.DeletePagesRequest(pages=[0])),
+    )
+
+    response = client.post(f"/session/{sid}/rotate", json={"pages": [0], "angle": 90})
+    response.raise_for_status()
+    assert response.json()["diff"]["replaced_pages"][0]["rotation"] == 90
+    model = client.post(f"/session/{sid}/model").json()
+    assert len(model["pages"]) == 2 and model["pages"][0]["rotation"] == 0
+
+
+def test_copy_save_snapshot_survives_concurrent_page_deletion(
+    opened_session, tmp_path, monkeypatch
+):
+    client, backend, sid, _ = opened_session
+    _after_first_native_operation(
+        backend,
+        monkeypatch,
+        lambda: backend.delete_pages(sid, backend.DeletePagesRequest(pages=[0])),
+    )
+    copy_path = tmp_path / "copy.pdf"
+
+    response = client.post(
+        f"/session/{sid}/save",
+        json={
+            "path": str(copy_path),
+            "copy_export": True,
+            "rewrite_text_layers": False,
+        },
+    )
+    response.raise_for_status()
+    assert response.json()["diff"]["modified_flag"] is False
+    assert response.json()["diff"]["structural_flag"] is False
+    model = client.post(f"/session/{sid}/model").json()
+    assert model["is_modified"] and model["has_structural_change"]
+    with fitz.open(copy_path) as exported:
+        assert exported.page_count == 3
+
+
+def test_batch_checkpoints_committed_pages_before_concurrent_close(
+    opened_session, monkeypatch
+):
+    client, backend, sid, source = opened_session
+    _after_first_native_operation(
+        backend, monkeypatch, lambda: backend.session_close(sid)
+    )
+
+    response = client.post(
+        f"/session/{sid}/add_text_layer_batch",
+        json={
+            "pages": [
+                {
+                    "page": 0,
+                    "ocr_result": {
+                        "preproc_angle": 0,
+                        "text_blocks": [
+                            {
+                                "text": "CHECKPOINT",
+                                "score": 1,
+                                "bbox": [50, 50, 200, 100],
+                            }
+                        ],
+                    },
+                }
+            ],
+            "overwrite": True,
+            "save": True,
+        },
+    )
+    response.raise_for_status()
+    assert response.json()["extra"] == {"results": {"0": [1, 0]}, "saved": True}
+    assert client.post(f"/session/{sid}/model").status_code == 404
+    with fitz.open(source) as saved:
+        assert "CHECKPOINT" in saved[0].get_text()
