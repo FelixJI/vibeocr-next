@@ -19,6 +19,15 @@ from vibeocr.runtime.documents.tables.projections import (
 from vibeocr.runtime.recognition.models.ocr_result import DISCARDED_BLOCK_TYPES
 
 
+def figure_body_text(block: dict[str, Any]) -> str:
+    """An explicit empty body is distinct from legacy text-only figures."""
+    for field in ("image_body", "chart_body"):
+        body = block.get(field)
+        if isinstance(body, str):
+            return body
+    return str(block.get("text") or "")
+
+
 def update_table_cell(
     block: dict[str, Any],
     *,
@@ -216,10 +225,7 @@ def build_result_projections(
             body = str(
                 block.get("text", "")
                 if block_type == "table_unparsed"
-                else block.get("image_body")
-                or block.get("chart_body")
-                or block.get("text")
-                or ""
+                else figure_body_text(block)
             )
             image_ref = block.get("image")
             source = (

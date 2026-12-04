@@ -19,7 +19,10 @@ from pathlib import Path
 from vibeocr.runtime.documents.tables.blocks import table_model_from_block
 from vibeocr.runtime.documents.tables.contracts import TableModelV1
 from vibeocr.runtime.documents.tables.projections import table_model_to_grid
-from vibeocr.runtime.documents.tables.reducer import build_result_projections
+from vibeocr.runtime.documents.tables.reducer import (
+    build_result_projections,
+    figure_body_text,
+)
 from vibeocr.runtime.documents.utils.html_images import embed_html_images
 from vibeocr.runtime.documents.utils.html_tables import tables_from_result
 from vibeocr.runtime.documents.utils.markdown_converter import (
@@ -387,11 +390,12 @@ class ExportService:
                             "text": "表格图片" if prefix == "table" else "图片",
                         }
                     )
-                body = (
-                    block.get("text", "")
-                    if kind == "table_unparsed"
-                    else block.get(f"{kind}_body") or block.get("text", "")
-                )
+                if kind in {"image", "chart"}:
+                    body = figure_body_text(block)
+                elif kind == "table_unparsed":
+                    body = block.get("text", "")
+                else:
+                    body = block.get(f"{kind}_body") or block.get("text", "")
                 if body:
                     blocks.append(
                         {"type": "code", "code_body": body}
