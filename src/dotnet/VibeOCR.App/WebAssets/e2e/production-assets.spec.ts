@@ -40,9 +40,9 @@ test("Windows socket workaround preserves the locked Playwright feature defaults
  */
 test("workbench e2e loads prebuilt production assets without on-demand source transforms", async ({
   page,
+  baseURL,
 }) => {
-  const baseURL = test.info().project.use.baseURL ?? "http://127.0.0.1:4174";
-  const origin = new URL(baseURL).origin;
+  const origin = new URL("/", baseURL).origin;
   const sameOriginPaths: string[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
