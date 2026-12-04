@@ -1,6 +1,7 @@
 """Markdown 转 HTML 工具"""
 
 import logging
+from html.parser import HTMLParser
 
 from vibeocr.runtime.documents.utils.indent_processor import IndentProcessor
 
@@ -240,41 +241,35 @@ def _process_latex_formulas(text: str) -> str:
     )
 
 
+class _PlainTextParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.parts: list[str] = []
+        self.in_style = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "style":
+            self.in_style = True
+        elif tag == "br":
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag == "style":
+            self.in_style = False
+        elif tag in {"p", "div", "tr", "li"}:
+            self.parts.append("\n")
+        elif tag in {"td", "th"}:
+            self.parts.append("\t")
+
+    def handle_data(self, data):
+        if not self.in_style:
+            self.parts.append(data.replace("\xa0", " "))
+
+
 def extract_plain_text(html_text: str) -> str:
-    """从 HTML 中提取纯文本
-
-    Args:
-        html_text: HTML 格式的文本
-
-    Returns:
-        纯文本
-    """
-    if not html_text:
-        return ""
-
-    import re
-
-    # 移除 style 标签
-    text = re.sub(r"<style.*?</style>", "", html_text, flags=re.DOTALL | re.IGNORECASE)
-
-    # 将块级元素替换为换行
-    text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
-    text = re.sub(r"</p>", "\n", text, flags=re.IGNORECASE)
-    text = re.sub(r"</div>", "\n", text, flags=re.IGNORECASE)
-    text = re.sub(r"</tr>", "\n", text, flags=re.IGNORECASE)
-    text = re.sub(r"</td>", "\t", text, flags=re.IGNORECASE)
-    text = re.sub(r"</th>", "\t", text, flags=re.IGNORECASE)
-
-    # 移除所有 HTML 标签
-    text = re.sub(r"<[^>]+>", "", text)
-
-    # 解码 HTML 实体
-    text = text.replace("&amp;", "&")
-    text = text.replace("&lt;", "<")
-    text = text.replace("&gt;", ">")
-    text = text.replace("&nbsp;", " ")
-    text = text.replace("&quot;", '"')
-
-    # 清理多余空白
-    lines = [line.strip() for line in text.split("\n")]
+    """提取 HTML 正文，保留表格、列表与段落的文本边界。"""
+    parser = _PlainTextParser()
+    parser.feed(html_text)
+    parser.close()
+    lines = (line.strip() for line in "".join(parser.parts).split("\n"))
     return "\n".join(line for line in lines if line)
