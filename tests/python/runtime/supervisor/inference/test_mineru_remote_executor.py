@@ -7,9 +7,21 @@
 
 from __future__ import annotations
 
+import base64
+import io
+import json
+from copy import deepcopy
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from zipfile import ZipFile
 
 import pytest
+from PIL import Image
+from vibeocr.runtime.documents.export import (
+    OcrExportRequest,
+    resolve_export_images,
+    write_export,
+)
 from vibeocr.runtime.environments.settings_store import RuntimeSettingsStoreError
 from vibeocr.runtime.host import composition
 from vibeocr.runtime.jobs.budgets import InputItem
@@ -44,8 +56,6 @@ from vibeocr.runtime_contracts import (
 from vibeocr.runtime_contracts.dtos import JobItem, OcrEngine
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from pytest import MonkeyPatch
 
 REMOTE_EXTRA = {
@@ -785,6 +795,99 @@ class TestProjectionFailureIsolatedOncePerItem:
         assert record.results["it-good"]["raw_text"] == "good remote text"
 
 
+def test_mineru_job_figures_survive_serialization_and_export(
+    isolated_connection, pdf_module, tmp_path, monkeypatch
+):
+    from vibeocr.runtime.recognition.mineru_service import MinerUService
+
+    fixtures = Path(__file__).resolve().parents[2] / "services/fixtures/mineru4"
+    middle = json.loads((fixtures / "table-image-middle.json").read_text("utf-8"))
+    structured = json.loads(
+        (fixtures / "table-image-structured.json").read_text("utf-8")
+    )
+    figure = next(b for b in structured["pages"][0]["blocks"] if b["type"] == "image")
+    original = base64.b64decode(figure["image_source"].split(",", 1)[1])
+
+    class FixtureClient:
+        def parse(self, files, config, *, cancelled):
+            documents = {}
+            for name, data in files:
+                if data == b"%PDF-bad-image":
+                    # Keep a valid OCR response with an unreadable embedded figure.
+                    damaged = deepcopy(structured)
+                    block = next(
+                        b for b in damaged["pages"][0]["blocks"] if b["type"] == "image"
+                    )
+                    block["image_source"] = "data:image/jpeg;base64,YmFk"
+                    documents[name] = MineruDocument("", damaged, middle)
+                else:
+                    documents[name] = MineruDocument("", structured, middle)
+            return documents
+
+    monkeypatch.setattr(
+        "vibeocr.runtime.recognition.mineru_service.MineruApiClient",
+        lambda *args, **kwargs: FixtureClient(),
+    )
+    executor = MinerUExecutor(
+        adapter_factory=lambda: MinerUProcessAdapter(
+            client_factory=lambda: MinerUService.__new__(MinerUService)
+        )
+    )
+    executor.configure_settings(_snapshot(REMOTE_EXTRA))
+    staged, items = pdf_module.stager.stage_job_with_item_errors(
+        "figures",
+        [
+            ("same.pdf", "application/pdf", data)
+            for data in (b"%PDF-good", b"%PDF-bad-image")
+        ],
+    )
+    record = pdf_module.registry.create(
+        job_id="figures",
+        kind=JobKind.MINERU_PARSE,
+        priority=JobPriority.INTERACTIVE,
+        items=items,
+        progress_total=len(items),
+    )
+    record.pipeline = PipelineSelection(
+        "MinerU", mineru=MineruConfig(tier=MineruTier.FLASH)
+    )
+    record.transition(JobState.QUEUED)
+    executor.execute(record, staged)
+
+    assert all(item.state is ItemState.SUCCEEDED for item in record.snapshot().items)
+    good, bad = (record.results[item.item_id] for item in items)
+    for payload in (good, bad):
+        assert "blue product sample" in payload["raw_text"]
+        assert "data:image/" not in json.dumps(payload)
+    resolve = pdf_module.resolve_result_asset
+    images, missing = resolve_export_images(good["content_list"], resolve)
+    assert missing == 0 and len(images) == 1
+    name, data = next(iter(images.items()))
+    assert name in good["markdown_text"] and name in good["html_text"]
+    with (
+        Image.open(io.BytesIO(data)) as stored,
+        Image.open(io.BytesIO(original)) as source,
+    ):
+        assert stored.format == "PNG"
+        assert stored.size == source.size
+        assert stored.convert("RGB").tobytes() == source.convert("RGB").tobytes()
+    assert resolve_export_images(bad["content_list"], resolve) == ({}, 1)
+
+    export = OcrExportRequest(
+        good["raw_text"],
+        good["markdown_text"],
+        good["html_text"],
+        good["content_list"],
+        tmp_path / "report.docx",
+        "docx",
+    )
+    assert write_export(export, images=images)
+    with ZipFile(export.output_path) as docx:
+        assert [
+            docx.read(p) for p in docx.namelist() if p.startswith("word/media/")
+        ] == [data]
+
+
 class TestUserCancelDuringParseMarksItemsCancelled:
     """解析中用户取消：items 收敛为 CANCELLED，不按错误失败、不重试。
 
@@ -808,6 +911,7 @@ class TestUserCancelDuringParseMarksItemsCancelled:
                 options: Any = None,
                 backend: str | None = None,
                 cancelled: Any = lambda: False,
+                asset_sinks: Any = None,
             ) -> Any:
                 # 模拟用户在解析中按下取消：record 标记取消后，
                 # mineru_api.check_cancelled 抛 MineruCancelled。

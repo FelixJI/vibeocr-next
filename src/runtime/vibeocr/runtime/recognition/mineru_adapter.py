@@ -34,6 +34,7 @@ from vibeocr.runtime.documents.utils.mime_types import (
 )
 from vibeocr.runtime.jobs.budgets import AdapterCapability, InputItem
 from vibeocr.runtime.recognition.mineru_api import MineruCancelled
+from vibeocr.runtime.recognition.result_assets import ResultAssetBudget, ResultAssetSink
 from vibeocr.runtime.recognition.worker_idle import WorkerIdleOwner
 from vibeocr.runtime_contracts import ErrorCode, PipelineSelection
 
@@ -234,6 +235,8 @@ class MinerUProcessAdapter:
             # Build unique-stem file list preserving input order.
             files: list[tuple[str, bytes]] = []
             stem_to_index: dict[str, int] = {}
+            asset_sinks: dict[str, ResultAssetSink] = {}
+            budgets: dict[Path, ResultAssetBudget | None] = {}
             for idx, item in enumerate(items):
                 raw = getattr(item, "data", b"")
                 if not isinstance(raw, (bytes, bytearray)) or len(raw) == 0:
@@ -243,9 +246,21 @@ class MinerUProcessAdapter:
                 display = getattr(item, "display_name", None) or f"input-{idx}"
                 content_type = getattr(item, "content_type", "") or ""
                 stem = unique_stem(display, idx, content_type=content_type)
+                result_key = Path(stem).stem
                 stem_to_index[stem] = idx
-                stem_to_index[Path(stem).stem] = idx
+                stem_to_index[result_key] = idx
                 files.append((stem, bytes(raw)))
+                if item.asset_dir:
+                    directory = Path(item.asset_dir)
+                    if directory not in budgets:
+                        try:
+                            budgets[directory] = ResultAssetBudget(directory)
+                        except OSError:
+                            budgets[directory] = None
+                    budget = budgets[directory]
+                    asset_sinks[result_key] = ResultAssetSink(
+                        directory if budget is not None else None, item.item_id, budget
+                    )
             # A request-provided backend (user-selected pipeline option) wins
             # over the adapter default: file_parse's ``backend`` kwarg would
             # override options.backend, so pass None when the request already
@@ -258,6 +273,7 @@ class MinerUProcessAdapter:
                 options=service_options,
                 backend=backend_override,
                 cancelled=lambda: cancelled() or self._idle.closed,
+                **({"asset_sinks": asset_sinks} if asset_sinks else {}),
             )
             payloads = self._map_results_back(raw_results, stem_to_index, len(items))
         except MineruCancelled:

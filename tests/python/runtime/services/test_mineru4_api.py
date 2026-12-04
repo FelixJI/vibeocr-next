@@ -6,10 +6,12 @@
 caption/footnote、data URI）与 tier 目录门禁。
 """
 
+import io
 import json
 from pathlib import Path
 
 import pytest
+from PIL import Image
 from vibeocr.runtime.recognition import mineru_readiness as readiness
 from vibeocr.runtime.recognition.mineru_api import (
     MineruApiError,
@@ -20,6 +22,7 @@ from vibeocr.runtime.recognition.mineru_config import (
     resolve_mineru_config,
 )
 from vibeocr.runtime.recognition.mineru_result import project_document
+from vibeocr.runtime.recognition.result_assets import ResultAssetSink
 from vibeocr.runtime_contracts import (
     ErrorCode,
     MineruConfig,
@@ -28,6 +31,72 @@ from vibeocr.runtime_contracts import (
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "mineru4"
+
+
+@pytest.mark.parametrize(("image_format", "second_alpha"), [("PNG", 128), ("GIF", 255)])
+def test_job_reuses_paletted_sidecar_and_preserves_transparency(
+    tmp_path, image_format, second_alpha
+):
+    sidecar_name = f"images/figure.{image_format.lower()}"
+    with Image.new("P", (2, 1)) as source, io.BytesIO() as buffer:
+        # Identical RGB colors with different opacity cannot be represented by an RGB color key.
+        source.putpalette([255, 0, 0, 255, 0, 0])
+        source.putdata([0, 1])
+        transparency = bytes((0, second_alpha)) if image_format == "PNG" else 0
+        source.save(
+            buffer, format=image_format, transparency=transparency, optimize=False
+        )
+        sidecar = buffer.getvalue()
+    middle = {
+        "schema": "docvortex.middle",
+        "schema_version": "2.0",
+        "pages": [
+            {
+                "page_idx": 0,
+                "blocks": [
+                    {
+                        "type": "image",
+                        "index": index,
+                        "content": [
+                            {
+                                "type": "image_body",
+                                "index": 0,
+                                "image_path": sidecar_name,
+                                "content": "",
+                            }
+                        ],
+                    }
+                    for index in range(2)
+                ],
+            }
+        ],
+    }
+    structured = {
+        "pages": [
+            {
+                "page_idx": 0,
+                "blocks": [
+                    {"type": "image", "content": "", "image_source": sidecar_name}
+                    for _ in range(2)
+                ],
+            }
+        ]
+    }
+    results = tmp_path / "results"
+    projected = project_document(
+        MineruDocument("", structured, middle, images={sidecar_name: sidecar}),
+        asset_sink=ResultAssetSink(results, "it-0"),
+    )
+
+    first, second = (block["image"] for block in projected.content_list)
+    assert first["asset_id"] == second["asset_id"]
+    [asset] = results.iterdir()
+    assert asset.name == f"it-0-{first['name']}"
+    with Image.open(asset) as saved:
+        assert saved.format == "PNG"
+        with saved.convert("RGBA") as rgba:
+            assert rgba.getpixel((0, 0))[3] == 0
+            assert rgba.getpixel((1, 0)) == (255, 0, 0, second_alpha)
 
 
 def test_real_basic_three_page_projection():
