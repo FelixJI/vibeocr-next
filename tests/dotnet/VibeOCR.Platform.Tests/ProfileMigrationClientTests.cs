@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using VibeOCR.Platform.Bootstrap;
 using VibeOCR.Platform.Migration;
@@ -84,6 +85,59 @@ public sealed class ProfileMigrationClientTests
             MigrationResult result = ProfileMigrationClient.MigrateConfig(layout);
             Assert.Equal("skipped", result.Status);
             Assert.Contains("newer", result.Message);
+        }
+        finally
+        {
+            TestDirectory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("utf-8", false, "FF")]
+    [InlineData("utf-8", true, "FF")]
+    [InlineData("utf-16", true, "00D8")]
+    public void InvalidEncodedTextIsSkippedBeforeWriting(string name, bool bom, string invalidBytes)
+    {
+        PortableLayout layout = CreateLayout(out string root);
+        try
+        {
+            Encoding encoding = Encoding.GetEncoding(name);
+            byte[] original = [
+                .. (bom ? encoding.GetPreamble() : Array.Empty<byte>()),
+                .. encoding.GetBytes("{\"label\":\""),
+                .. Convert.FromHexString(invalidBytes),
+                .. encoding.GetBytes("\"}"),
+            ];
+            File.WriteAllBytes(layout.ConfigFile, original);
+
+            MigrationResult result = ProfileMigrationClient.MigrateConfig(layout);
+
+            Assert.Equal("skipped", result.Status);
+            Assert.Equal("invalid text encoding", result.Message);
+            Assert.Null(result.BackupPath);
+            Assert.Equal(original, File.ReadAllBytes(layout.ConfigFile));
+            Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(layout.ConfigFile)!, "*.bak"));
+        }
+        finally
+        {
+            TestDirectory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void MigratesBomEncodedUnicodeWithALiteralReplacementCharacter()
+    {
+        PortableLayout layout = CreateLayout(out string root);
+        try
+        {
+            const string label = "中文\uFFFD";
+            File.WriteAllText(layout.ConfigFile, "{\"label\":\"" + label + "\"}", Encoding.Unicode);
+
+            MigrationResult result = ProfileMigrationClient.MigrateConfig(layout);
+
+            Assert.Equal("migrated", result.Status);
+            using var document = JsonDocument.Parse(File.ReadAllBytes(layout.ConfigFile));
+            Assert.Equal(label, document.RootElement.GetProperty("label").GetString());
         }
         finally
         {

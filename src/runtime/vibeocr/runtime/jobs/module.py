@@ -709,6 +709,7 @@ class SupervisorModule:
                         )
                     ),
                 )
+                _require_request_active(cancelled)
                 new_record.transition(JobState.QUEUED)
                 new_record.append_event("retry_queued", detail={"source": job_id})
                 self._dispatch(new_record, staged)

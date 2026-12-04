@@ -633,6 +633,103 @@ public sealed class InferenceHttpClientTests
             "../wrong", "it-2", "asset", TestContext.Current.CancellationToken));
     }
 
+    [Theory]
+    [InlineData("application/octet-stream", false)]
+    [InlineData("image/png", true)]
+    public async Task ResultAssetRejectsInvalidHeadersBeforeReading(string mediaType, bool tooLarge)
+    {
+        var body = new ResultAssetBody();
+        var content = new StreamContent(body);
+        content.Headers.ContentType = new(mediaType);
+        if (tooLarge)
+            content.Headers.ContentLength = (8L << 20) + 1;
+        await using var client = new InferenceHttpClient(Base, "tok", new ResultAssetHandler(content));
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => client.FetchResultAssetAsync(
+            "job-1", "it-2", "asset-1", TestContext.Current.CancellationToken));
+
+        Assert.False(body.ReadStarted.Task.IsCompleted);
+        Assert.True(body.IsDisposed);
+    }
+
+    [Fact]
+    public async Task ResultAssetReadsAndDisposesSmallBodyWithoutContentLength()
+    {
+        var body = new ResultAssetBody();
+        var content = new StreamContent(body);
+        content.Headers.ContentType = new("image/png");
+        Assert.Null(content.Headers.ContentLength);
+        await using var client = new InferenceHttpClient(Base, "tok", new ResultAssetHandler(content));
+
+        byte[] image = await client.FetchResultAssetAsync(
+            "job-1", "it-2", "asset-1", TestContext.Current.CancellationToken);
+
+        Assert.Equal(new byte[] { 1, 2, 3 }, image);
+        Assert.True(body.ReadStarted.Task.IsCompleted);
+        Assert.True(body.IsDisposed);
+    }
+
+    [Fact]
+    public async Task ResultAssetPreservesCallerCancellationWhileReadingBody()
+    {
+        var body = new ResultAssetBody(blockReads: true);
+        var content = new StreamContent(body);
+        content.Headers.ContentType = new("image/png");
+        await using var client = new InferenceHttpClient(Base, "tok", new ResultAssetHandler(content));
+        CancellationToken testToken = TestContext.Current.CancellationToken;
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(testToken);
+
+        Task<byte[]> fetch = client.FetchResultAssetAsync("job-1", "it-2", "asset-1", cancel.Token);
+        await body.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), testToken);
+        await cancel.CancelAsync();
+
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fetch);
+        Assert.Equal(cancel.Token, error.CancellationToken);
+        Assert.True(body.IsDisposed);
+    }
+
+    [Fact]
+    public async Task ResultAssetDisposingClientCancelsBodyRead()
+    {
+        var body = new ResultAssetBody(blockReads: true);
+        var content = new StreamContent(body);
+        content.Headers.ContentType = new("image/png");
+        await using var client = new InferenceHttpClient(Base, "tok", new ResultAssetHandler(content));
+        CancellationToken testToken = TestContext.Current.CancellationToken;
+        using var cleanup = CancellationTokenSource.CreateLinkedTokenSource(testToken);
+
+        Task<byte[]> fetch = client.FetchResultAssetAsync("job-1", "it-2", "asset-1", cleanup.Token);
+        try
+        {
+            await body.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), testToken);
+            await client.DisposeAsync();
+            await client.DisposeAsync();
+
+            var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                fetch.WaitAsync(TimeSpan.FromSeconds(2), testToken));
+            Assert.IsNotType<TimeoutException>(error.InnerException);
+            Assert.True(body.IsDisposed);
+        }
+        finally
+        {
+            await cleanup.CancelAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ResultAssetPreservesTypedHttpErrors()
+    {
+        var handler = new FakeHandler(
+            """{"schema_version":2,"instance_id":"test","code":"RESOURCE_NOT_FOUND","message":"missing","category":"validation","retryable":false,"detail":{},"job_id":null}""",
+            HttpStatusCode.NotFound);
+        await using var client = new InferenceHttpClient(Base, "tok", handler);
+
+        var error = await Assert.ThrowsAsync<InferenceClientException>(() => client.FetchResultAssetAsync(
+            "job-1", "it-2", "asset-1", TestContext.Current.CancellationToken));
+
+        Assert.Equal(HttpV2ErrorCode.ResourceNotFound, error.Code);
+    }
+
     [Fact]
     public async Task PdfMutationsPostWirePayloadsAndReadResultsAsync()
     {
@@ -777,6 +874,43 @@ public sealed class InferenceHttpClientTests
             },
         ],
     };
+
+    private sealed class ResultAssetHandler(HttpContent content) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+    }
+
+    private sealed class ResultAssetBody(bool blockReads = false) : MemoryStream(new byte[] { 1, 2, 3 })
+    {
+        public override bool CanSeek => false;
+        public TaskCompletionSource ReadStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool IsDisposed { get; private set; }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await StartReadAsync(cancellationToken);
+            return await base.ReadAsync(buffer, cancellationToken);
+        }
+
+        public override async Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken)
+        {
+            await StartReadAsync(cancellationToken);
+            await base.CopyToAsync(destination, bufferSize, cancellationToken);
+        }
+
+        private Task StartReadAsync(CancellationToken cancellationToken)
+        {
+            ReadStarted.TrySetResult();
+            return blockReads ? Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken) : Task.CompletedTask;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            IsDisposed = true;
+            base.Dispose(disposing);
+        }
+    }
 
     private sealed class FakeHandler : HttpMessageHandler
     {
