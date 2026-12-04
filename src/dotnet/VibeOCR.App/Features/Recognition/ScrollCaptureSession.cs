@@ -4,7 +4,6 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using VibeOCR.App.Services;
@@ -72,8 +71,9 @@ internal static partial class ScrollCaptureSession
     private Image _previewImage = null!;
     private Button _finishButton = null!;
     private Button _cancelButton = null!;
-    private ToggleButton[] _directionSegments = [];
-    private CheckBox _automaticBox = null!;
+    private Button _manualStart = null!;
+    private Button _automaticStart = null!;
+    private ComboBox _directionPicker = null!;
     private NumberBox _leadingBox = null!;
     private NumberBox _trailingBox = null!;
     private NumberBox _offsetBox = null!;
@@ -217,33 +217,25 @@ internal static partial class ScrollCaptureSession
         TextWrapping = TextWrapping.Wrap,
         Visibility = Visibility.Collapsed,
       };
-      _directionSegments = CreateDirectionSegments();
-      var directionGrid = new Grid();
-      for (int index = 0; index < _directionSegments.Length; index++)
-      {
-        directionGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        Grid.SetColumn(_directionSegments[index], index);
-        directionGrid.Children.Add(_directionSegments[index]);
-      }
-      // 分段控制器：滚动方向是唯一必选项，选定即开始默认自动滚动采集。
-      var directionControl = new Border
-      {
-        Child = directionGrid,
-        Padding = new Thickness(2),
-        CornerRadius = new CornerRadius(6),
-        VerticalAlignment = VerticalAlignment.Center,
-      };
-      AutomationProperties.SetAutomationId(directionControl, "scroll-capture-direction");
-      AutomationProperties.SetName(directionControl, "滚动方向");
+      _manualStart = new Button { Content = "鼠标滚动" };
+      AutomationProperties.SetAutomationId(_manualStart, "scroll-capture-manual");
+      _manualStart.Click += (_, _) => StartCapture(SelectedDirection, automatic: false);
+      _automaticStart = new Button { Content = "自动滚动" };
+      AutomationProperties.SetAutomationId(_automaticStart, "scroll-capture-automatic");
+      _automaticStart.Click += (_, _) => StartCapture(SelectedDirection, automatic: true);
       _finishButton = new Button { Content = "完成", IsEnabled = false };
       AutomationProperties.SetAutomationId(_finishButton, "scroll-capture-finish");
       _finishButton.Click += OnFinish;
       _cancelButton = new Button { Content = "取消" };
       AutomationProperties.SetAutomationId(_cancelButton, "scroll-capture-cancel");
       _cancelButton.Click += OnCancel;
-      // 可选设置收进 Flyout：默认自动滚动、宽高与固定边缘校准能力保留，主工具栏只留必需动作。
-      _automaticBox = new CheckBox { Content = "自动滚动", IsChecked = true };
-      AutomationProperties.SetAutomationId(_automaticBox, "scroll-capture-automatic");
+      _directionPicker = new ComboBox { Header = "拼接方向" };
+      foreach ((string label, ScrollCaptureDirection direction) in new[] {
+        ("自动识别", ScrollCaptureDirection.Auto), ("向下", ScrollCaptureDirection.Down),
+        ("向上", ScrollCaptureDirection.Up), ("向右", ScrollCaptureDirection.Right), ("向左", ScrollCaptureDirection.Left) })
+        _directionPicker.Items.Add(new ComboBoxItem { Content = label, Tag = direction });
+      _directionPicker.SelectedIndex = 0;
+      AutomationProperties.SetAutomationId(_directionPicker, "scroll-capture-direction");
       _widthBox = EdgeNumber("宽", "scroll-capture-width");
       _heightBox = EdgeNumber("高", "scroll-capture-height");
       _widthBox.Value = _bounds.Width;
@@ -255,16 +247,23 @@ internal static partial class ScrollCaptureSession
       _leadingBox = EdgeNumber("固定顶部 / 左侧（px）", "scroll-capture-leading");
       _trailingBox = EdgeNumber("固定底部 / 右侧（px）", "scroll-capture-trailing");
       var settings = new StackPanel { Spacing = 6, Width = 240 };
-      settings.Children.Add(_automaticBox);
+      settings.Children.Add(_directionPicker);
       settings.Children.Add(_widthBox);
       settings.Children.Add(_heightBox);
       settings.Children.Add(resize);
       settings.Children.Add(_leadingBox);
       settings.Children.Add(_trailingBox);
+      void UpdateFixedEdgeInputs()
+      {
+        _leadingBox.IsEnabled = _trailingBox.IsEnabled = SelectedDirection != ScrollCaptureDirection.Auto;
+      }
+      UpdateFixedEdgeInputs();
+      _directionPicker.SelectionChanged += (_, _) => UpdateFixedEdgeInputs();
       _settingsButton = new Button { Content = "设置", Flyout = new Flyout { Content = settings } };
       AutomationProperties.SetAutomationId(_settingsButton, "scroll-capture-settings");
       var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-      buttons.Children.Add(directionControl);
+      buttons.Children.Add(_manualStart);
+      buttons.Children.Add(_automaticStart);
       buttons.Children.Add(_finishButton);
       buttons.Children.Add(_cancelButton);
       buttons.Children.Add(_settingsButton);
@@ -346,7 +345,9 @@ internal static partial class ScrollCaptureSession
       double dpiScale = _source.Dpi > 0 ? _source.Dpi / 96.0 : 1;
       PhysicalRectangle work = GetWorkArea(_bounds);
       int sideSpace = Math.Max(work.Right - _bounds.Right, _bounds.X - work.X) - PlacementGapPx - 6;
-      bool horizontal = _state.Direction is ScrollCaptureDirection.Left or ScrollCaptureDirection.Right;
+      bool horizontal = _state.Direction == ScrollCaptureDirection.Auto
+          ? width > height
+          : _state.Direction is ScrollCaptureDirection.Left or ScrollCaptureDirection.Right;
       double maxWidth = Math.Clamp(sideSpace / dpiScale, 48, horizontal ? 380 : 140);
       bool pending = _pendingImage.Visibility == Visibility.Visible && _pendingImage.Source is BitmapImage;
       double preferredScale = horizontal ? 96.0 / height : 140.0 / width;
@@ -549,7 +550,7 @@ internal static partial class ScrollCaptureSession
             if (!_state.CanPresentCaptureProgress || _state.Stitcher?.FrameCount != 1) return;
             _statusText.Text = _state.Automatic
                 ? "已收首帧 · 自动滚动中，完成后点击“完成”"
-                : "已收首帧 · 请按所选方向滚动源窗口，完成后点击“完成”";
+                : "已收首帧 · 请滚动源窗口，完成后点击“完成”";
           });
           break;
         case ScrollCaptureUpdate.Accepted:
@@ -564,12 +565,15 @@ internal static partial class ScrollCaptureSession
             _finishButton.IsEnabled = _state.CanFinish;
           });
           break;
+        case ScrollCaptureUpdate.AmbiguousOverlap:
         case ScrollCaptureUpdate.OverlapMissing:
           RunOnUi(() =>
           {
             if (_state.Review is not null || !_state.OverlapMissing) return;
             _finishButton.IsEnabled = false;
-            _errorText.Text = "滚动过快或内容变化，请向回滚动到预览末尾，再缓慢继续；长时间无新增时将要求确认交付已收选段。";
+            _errorText.Text = change.Update == ScrollCaptureUpdate.AmbiguousOverlap
+                ? "有多处像素相同，无法确定方向和位移。请向回滚动到上次已收画面，再小幅滚动。"
+                : "滚动过快或内容变化，请向回滚动到上次已收画面，再缓慢继续；长时间无新增时将要求确认交付已收选段。";
             _errorText.Visibility = Visibility.Visible;
           });
           break;
@@ -826,7 +830,7 @@ internal static partial class ScrollCaptureSession
         // 固定高度窗口中为错误说明和取消按钮腾出空间。
         _previewImage.Visibility = Visibility.Collapsed;
         _previewWindow?.AppWindow.Hide();
-        foreach (ToggleButton segment in _directionSegments) segment.IsEnabled = false;
+        DisableStartControls();
         _finishButton.IsEnabled = false;
         _cancelButton.IsEnabled = true;
         _statusText.Text = "采集已停止 · 取消退出";
@@ -1000,6 +1004,7 @@ internal static partial class ScrollCaptureSession
       lock (_state.Gate)
       {
         if (!_state.ResumeReview(review)) return;
+        UpdateModeButtons();
         HideReview();
         _finishButton.IsEnabled = _state.CanFinish;
         _statusText.Text = "滚动源窗口 · 完成后核对结果";
@@ -1009,78 +1014,57 @@ internal static partial class ScrollCaptureSession
 
     private void SetReadyUi()
     {
-      _statusText.Text = "选择滚动方向后立即开始自动滚动采集；如需手动滚动或调整宽高/固定边缘，请先打开“设置”。";
+      _statusText.Text = "鼠标滚动可上下左右拼接；自动滚动默认向下。需要固定边缘时可在设置中指定方向。";
     }
 
-    /// <summary>分段控制器回调：方向是唯一必选项，选定并校验后直达采集循环。</summary>
-    private void OnDirectionPicked(object sender, RoutedEventArgs args)
+    private ScrollCaptureDirection SelectedDirection =>
+        (ScrollCaptureDirection)((ComboBoxItem)_directionPicker.SelectedItem).Tag;
+
+    private void DisableStartControls()
     {
-      StartWithDirection(Array.IndexOf(_directionSegments, sender));
+      _manualStart.IsEnabled = _automaticStart.IsEnabled = _settingsButton.IsEnabled = false;
     }
 
-    private void StartWithDirection(int index)
+    private void StartCapture(ScrollCaptureDirection direction, bool automatic)
     {
-      if (_loop is not null || !_state.IsActive)
+      if (!_state.IsActive) return;
+      if (_loop is not null)
       {
-        return; // 防止两轮采集同时运行。
-      }
-
-      if (index is < 0 or > 3)
-      {
-        ResetDirectionSelection();
+        if (_state.TryChangeScrollMode(automatic)) ShowScrollMode();
         return;
       }
-
-      int axis = index >= 2 ? _bounds.Width : _bounds.Height;
-      if (!double.IsFinite(_leadingBox.Value) || !double.IsFinite(_trailingBox.Value) ||
-          _leadingBox.Value != Math.Truncate(_leadingBox.Value) || _trailingBox.Value != Math.Truncate(_trailingBox.Value) ||
-          _leadingBox.Value < 0 || _trailingBox.Value < 0 || _leadingBox.Value + _trailingBox.Value > axis - 64)
+      bool detect = direction == ScrollCaptureDirection.Auto;
+      int axis = detect ? Math.Max(_bounds.Width, _bounds.Height) :
+          direction is ScrollCaptureDirection.Left or ScrollCaptureDirection.Right ? _bounds.Width : _bounds.Height;
+      double leading = detect ? 0 : _leadingBox.Value;
+      double trailing = detect ? 0 : _trailingBox.Value;
+      if (!double.IsFinite(leading) || !double.IsFinite(trailing) ||
+          leading != Math.Truncate(leading) || trailing != Math.Truncate(trailing) ||
+          leading < 0 || trailing < 0 || leading + trailing > axis - 64)
       {
         _errorText.Text = "固定范围必须是非负整数像素，且至少留下 64 像素滚动内容。";
         _errorText.Visibility = Visibility.Visible;
-        ResetDirectionSelection();
         return;
       }
-      if (!_state.Start((ScrollCaptureDirection)index, _automaticBox?.IsChecked == true,
-          (int)_leadingBox.Value, (int)_trailingBox.Value)) return;
-      if (_settingsButton is not null) _settingsButton.IsEnabled = false;
-      foreach (ToggleButton segment in _directionSegments) segment.IsEnabled = false;
+      if (!_state.Start(direction, automatic, (int)leading, (int)trailing)) return;
+      DisableStartControls();
       _errorText.Visibility = Visibility.Collapsed;
-      _statusText.Text = _state.Automatic
-          ? "采集中：自动滚动中，可随时手动微调，完成后点击“完成”。"
-          : "采集中：请按所选方向滚动源窗口，完成后点击“完成”。";
-      ScrollCaptureDriver.RestoreForeground(_state, _source.Handle); // 焦点归还源窗口以接收滚轮输入。
+      ShowScrollMode();
       _driver = new ScrollCaptureDriver(_state, _bounds, _source, _owner, _controlHandle, _previewHandle, _mask);
       _loop = Task.Run(RunLoopAsync);
     }
 
-    private void ResetDirectionSelection()
+    private void ShowScrollMode()
     {
-      foreach (ToggleButton segment in _directionSegments) segment.IsChecked = false;
+      UpdateModeButtons();
+      _statusText.Text = _state.Automatic ? "自动滚动中 · 点击完成结束采集" : "请滚动源窗口 · 点击完成结束采集";
+      ScrollCaptureDriver.RestoreForeground(_state, _source.Handle);
     }
 
-    // 默认样式的 ToggleButton 排成紧凑分段：选定即启动并禁用全部分段，天然单选；
-    // 默认样式自带高对比度与选中态，不引入自定义模板或样式抽象。
-    private ToggleButton[] CreateDirectionSegments()
+    private void UpdateModeButtons()
     {
-      string[] labels = ["向下", "向上", "向右", "向左"];
-      string[] ids = ["down", "up", "right", "left"];
-      var segments = new ToggleButton[labels.Length];
-      for (int index = 0; index < segments.Length; index++)
-      {
-        var segment = new ToggleButton
-        {
-          Content = labels[index],
-          MinWidth = 52,
-          Padding = new Thickness(10, 4, 10, 4),
-        };
-        AutomationProperties.SetAutomationId(segment, $"scroll-capture-direction-{ids[index]}");
-        AutomationProperties.SetName(segment, labels[index]);
-        ToolTipService.SetToolTip(segment, $"选择{labels[index]}后立即开始滚动采集");
-        segment.Checked += OnDirectionPicked;
-        segments[index] = segment;
-      }
-      return segments;
+      _manualStart.IsEnabled = _state.CanChangeScrollMode && _state.Automatic;
+      _automaticStart.IsEnabled = _state.CanChangeScrollMode && !_state.Automatic;
     }
 
     private void OnFinish(object sender, RoutedEventArgs args)
@@ -1088,6 +1072,7 @@ internal static partial class ScrollCaptureSession
       lock (_state.Gate)
       {
         if (!_state.TryRequestFinish()) return;
+        DisableStartControls();
         HideReview();
         _finishButton.IsEnabled = false;
         _statusText.Text = "请停止滚动，正在收尾…";
@@ -1156,7 +1141,7 @@ internal static partial class ScrollCaptureSession
           try
           {
             action();
-            if (_loop is not null && _automaticBox is not null) _automaticBox.IsChecked = _state.Automatic;
+            if (_loop is not null) UpdateModeButtons();
             FitToolbar();
           }
           catch (Exception error)
