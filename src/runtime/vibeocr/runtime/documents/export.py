@@ -58,8 +58,8 @@ def resolve_export_images(
     ``(bytes, media_type) | None``）。返回 ``(images, missing)``：
     ``images`` 以引用的 ``name``（缺省 asset_id.png）为键，供既有
     markdown/html 导出图片代码直接内嵌/落盘；``missing`` 为无法解析的
-    引用数（含上游标记 available=false 的块）——调用方必须向客户端
-    报告 incomplete，不得当作完整成功。
+    引用数，包括上游标记 available=false 的块，以及仅有逻辑路径而无可用资产的图像。
+    调用方据此向客户端报告 incomplete。
     """
 
     from vibeocr.runtime.recognition.result_assets import sanitize_asset_name
@@ -94,6 +94,19 @@ def resolve_export_images(
         if key in images and images[key] != data:
             raise ValueError("different export images share the same reference")
         images[key] = data
+
+    # MinerU 结果可能只有逻辑图片名；先解析所有任务资产，允许其他块提供同名图片。
+    for block in raw_blocks:
+        if not isinstance(block, dict) or isinstance(block.get("image"), dict):
+            continue
+        name = block.get("img_path")
+        if not isinstance(name, str) or not name or name in images:
+            continue
+        kind = block.get("type")
+        if kind in ("image", "figure", "chart", "table_unparsed") or (
+            kind == "equation" and not block.get("text")
+        ):
+            missing += 1
     return images, missing
 
 

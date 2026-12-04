@@ -35,7 +35,20 @@ public static class ProfileMigrationClient
     string text;
     try
     {
-      text = File.ReadAllText(path.FullName, Encoding.UTF8);
+      // Automatic BOM detection selects a new decoder. Choose the strict fallback
+      // after detection so legacy UTF-16/32 profiles get the same protection as UTF-8.
+      using FileStream stream = File.OpenRead(path.FullName);
+      using var detector = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: true);
+      _ = detector.Peek();
+      var encoding = (Encoding)detector.CurrentEncoding.Clone();
+      encoding.DecoderFallback = DecoderFallback.ExceptionFallback;
+      stream.Position = 0;
+      using var reader = new StreamReader(stream, encoding, detectEncodingFromByteOrderMarks: false);
+      text = reader.ReadToEnd();
+    }
+    catch (DecoderFallbackException)
+    {
+      return new MigrationResult("skipped", configPath, null, CurrentSchemaVersion, "invalid text encoding");
     }
     catch (Exception error) when (
         error is IOException or UnauthorizedAccessException or NotSupportedException)
