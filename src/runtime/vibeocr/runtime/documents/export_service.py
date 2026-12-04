@@ -365,7 +365,10 @@ class ExportService:
                 blocks.append({**block, "type": "title"})
             elif kind == "formula":
                 blocks.append({**block, "type": "equation"})
-            elif kind == "index":
+            elif kind == "index" or (
+                result.pipeline_type == "PP-StructureV3"
+                and kind in DISCARDED_BLOCK_TYPES - {"seal"}
+            ):
                 blocks.append({**block, "type": "text"})
             elif (
                 kind in {"chart", "seal", "table_unparsed"}

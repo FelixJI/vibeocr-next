@@ -129,6 +129,8 @@ public static class WorkbenchBridgeCodec
     ["resourceUri", "mode"];
   private static readonly HashSet<string> CellsCopyArgumentFields =
     ["resourceUri", "blockIndex", "rowStart", "rowEnd", "columnStart", "columnEnd"];
+  private static readonly HashSet<string> TableCellEditArgumentFields =
+    ["resourceUri", "blockIndex", "row", "column", "expectedOldText", "newText"];
   private static readonly HashSet<string> LineEditArgumentFields =
     ["resourceUri", "lineIndex", "expectedOldText", "newText"];
   private static readonly HashSet<string> SessionSelectionArgumentFields =
@@ -777,6 +779,21 @@ public static class WorkbenchBridgeCodec
           rowEnd,
           columnStart,
           columnEnd);
+      }
+      case ("recognition", "updateTableCell"):
+      {
+        EnsureObjectWithFields(arguments, TableCellEditArgumentFields, "command arguments");
+        int blockIndex = arguments.GetProperty("blockIndex").GetInt32();
+        int row = arguments.GetProperty("row").GetInt32();
+        int column = arguments.GetProperty("column").GetInt32();
+        string? expected = arguments.GetProperty("expectedOldText").GetString();
+        string? value = arguments.GetProperty("newText").GetString();
+        if (blockIndex is < 0 or > 4095 || row is < 0 or >= StructuredResultClipboard.MaxRows ||
+          column is < 0 or >= StructuredResultClipboard.MaxColumns ||
+          expected is null or { Length: > 10_000 } || value is null or { Length: > 10_000 })
+          throw new WorkbenchBridgeProtocolException("Workbench recognition table cell edit is invalid.");
+        return new UpdateRecognitionTableCellCommand(
+          ParseStructuredResourceUri(arguments), blockIndex, row, column, expected, value);
       }
       case ("recognition", "updateLine"):
       {
@@ -1790,6 +1807,7 @@ public static class WorkbenchBridgeCodec
       recognition.IsBusy,
       recognition.StatusCode,
       recognition.StatusMessage,
+      recognition.CanEditTableCells,
       recognitionModes = recognition.RecognitionModes ?? [],
       recognition.Input,
       recognition.Result,

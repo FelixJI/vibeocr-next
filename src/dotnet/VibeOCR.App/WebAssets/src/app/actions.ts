@@ -176,6 +176,16 @@ type NonDocumentAction =
       }
     >
   | Action<
+      "recognition.updateTableCell",
+      Resource & {
+        blockIndex: number;
+        row: number;
+        column: number;
+        expectedOldText: string;
+        newText: string;
+      }
+    >
+  | Action<
       "recognition.updateLine",
       Resource & { lineIndex: number; expectedOldText: string; newText: string }
     >

@@ -18,6 +18,10 @@ namespace VibeOCR.Platform.Inference;
 /// </summary>
 public sealed class InferenceHttpClient : IInferenceClient
 {
+    private static readonly JsonSerializerOptions ExportJsonOptions = new()
+    {
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+    };
     private const int MaxResultAssetBytes = 8 * 1024 * 1024;
     private readonly RuntimeHttpClient _runtime;
     private readonly JsonSerializerOptions _options;
@@ -236,6 +240,17 @@ public sealed class InferenceHttpClient : IInferenceClient
         return await ReadAsync<SettingsSnapshot>(response, cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<Wire.TableCellEditResponse> EditTableCellAsync(Wire.TableCellEditRequest request, CancellationToken cancellationToken)
+    {
+        using StringContent content = _runtime.CreateJsonContent(request);
+        using HttpResponseMessage response = await _runtime.PostAsync(
+            RuntimeOperationPaths.EditOcrTableCell, content, cancellationToken).ConfigureAwait(false);
+        await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
+        using JsonDocument document = await _runtime.ReadJsonDocumentAsync(response, cancellationToken).ConfigureAwait(false);
+        return document.RootElement.Deserialize<Wire.TableCellEditResponse>()
+            ?? throw new InvalidDataException("Runtime returned no edited table result.");
+    }
+
     public async Task<ExportResult> ExportAsync(ExportRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -249,7 +264,8 @@ public sealed class InferenceHttpClient : IInferenceClient
                 format = request.Format,
                 overwrite = request.Overwrite,
                 raw_blocks = request.ContentBlocks ?? [],
-            });
+                pipeline_type = request.PipelineType,
+            }, ExportJsonOptions);
         using HttpResponseMessage response = await _runtime.PostAsync(
             RuntimeOperationPaths.ExportOcr, content, cancellationToken)
             .ConfigureAwait(false);

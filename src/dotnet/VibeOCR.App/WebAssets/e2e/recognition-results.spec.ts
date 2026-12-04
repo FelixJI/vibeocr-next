@@ -26,6 +26,7 @@ const structuredPayload = [
       schema_version: 1,
       row_count: 2,
       column_count: 2,
+      coordinate_space: "pixel",
       cells: [
         {
           row: 0,
@@ -34,8 +35,16 @@ const structuredPayload = [
           colspan: 1,
           text: "甲",
           is_header: true,
+          bbox: [0, 0, 160, 20],
         },
-        { row: 0, column: 1, rowspan: 1, colspan: 1, text: "乙" },
+        {
+          row: 0,
+          column: 1,
+          rowspan: 1,
+          colspan: 1,
+          text: "乙",
+          bbox: [160, 0, 240, 20],
+        },
         { row: 1, column: 0, rowspan: 1, colspan: 1, text: "丙" },
         { row: 1, column: 1, rowspan: 1, colspan: 1, text: "丁" },
       ],
@@ -130,6 +139,7 @@ async function mountRecognitionResults(page: Page): Promise<void> {
       recognition: {
         isBusy: false,
         statusCode: "recognition.completed",
+        canEditTableCells: true,
         input: {
           url: INPUT_URL,
           mediaType: "image/png",
@@ -241,6 +251,8 @@ test("table cell selection via drag, shift-click and keyboard", async ({
   const secondBox = await second.boundingBox();
   expect(firstBox).not.toBeNull();
   expect(secondBox).not.toBeNull();
+  // 列宽由识别到的几何确定，首列应为次列的两倍。
+  expect(firstBox!.width / secondBox!.width).toBeCloseTo(2, 1);
   await page.mouse.move(
     firstBox!.x + firstBox!.width / 2,
     firstBox!.y + firstBox!.height / 2,
@@ -306,6 +318,19 @@ test("table cell selection via drag, shift-click and keyboard", async ({
   await expect(merged).toHaveAttribute("rowspan", "2");
   await merged.click();
   await expect(merged).toBeFocused();
+  await page.keyboard.press("Control+c");
+  await expectCommand(page, {
+    scope: "recognition",
+    action: "copyStructuredCells",
+    arguments: {
+      resourceUri: STRUCTURED_URL,
+      blockIndex: 4,
+      rowStart: 0,
+      rowEnd: 1,
+      columnStart: 0,
+      columnEnd: 1,
+    },
+  });
   await page.keyboard.press("ArrowRight");
   await expect(
     page.getByRole("cell", { name: "右上", exact: true }),
@@ -319,8 +344,106 @@ test("table cell selection via drag, shift-click and keyboard", async ({
     .locator('[data-row="0"][data-column="2"]')
     .click({ modifiers: ["Shift"] });
   await expect(merged).toHaveClass(/cell-selected/);
+  await page.keyboard.press("Control+c");
+  await expectCommand(page, {
+    scope: "recognition",
+    action: "copyStructuredCells",
+    arguments: {
+      resourceUri: STRUCTURED_URL,
+      blockIndex: 4,
+      rowStart: 0,
+      rowEnd: 1,
+      columnStart: 0,
+      columnEnd: 2,
+    },
+  });
   await page.screenshot({
     path: testInfo.outputPath("cell-selection.png"),
+  });
+});
+
+test("edits a merged anchor with multiline text and preserves a rejected draft", async ({
+  page,
+}) => {
+  await mountRecognitionResults(page);
+  const merged = page.locator("th").filter({ hasText: "合并块" });
+  await merged.dblclick();
+  const editor = page.getByRole("textbox", { name: "编辑第 1 行第 1 列" });
+  await expect(editor).toBeFocused();
+  await expect(merged).toHaveAttribute("rowspan", "2");
+  await editor.fill("修正");
+  await editor.press("End");
+  await editor.press("Enter");
+  await page.keyboard.insertText("次行");
+  await rejectNextCommand(page);
+  await editor.press("Control+Enter");
+  await expect(page.getByText(/保存失败.*草稿已保留/)).toBeVisible();
+  await expect(editor).toHaveValue("修正\n次行");
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await expectCommand(page, {
+    scope: "recognition",
+    action: "updateTableCell",
+    arguments: {
+      resourceUri: STRUCTURED_URL,
+      blockIndex: 4,
+      row: 0,
+      column: 0,
+      expectedOldText: "合并块",
+      newText: "修正\n次行",
+    },
+  });
+  await expect(editor).toHaveCount(0);
+  await expect(merged).toBeFocused();
+  await merged.press("F2");
+  await editor.fill("取消的修改");
+  await editor.press("Escape");
+  await expect(merged).toHaveText("合并块");
+});
+
+test("pastes multiline text into a single cell as an editable draft with native undo", async ({
+  page,
+}) => {
+  await mountRecognitionResults(page);
+  const right = page.getByRole("cell", { name: "右上", exact: true });
+  const merged = page.locator("th").filter({ hasText: "合并块" });
+  const editor = page.getByRole("textbox", { name: "编辑第 1 行第 1 列" });
+  // 通过编辑框标准复制准备测试数据；不读取任何原有剪贴板内容。
+  await right.dblclick();
+  const source = page.getByRole("textbox", { name: "编辑第 1 行第 3 列" });
+  await source.fill("单元格\n第二行");
+  await source.press("Control+a");
+  await source.press("Control+c");
+  await source.press("Escape");
+
+  await merged.click();
+  await merged.press("Control+v");
+  await expect(editor).toHaveValue("单元格\n第二行");
+  await editor.press("Control+z");
+  await expect(editor).toHaveValue("合并块");
+  await editor.press("Control+v");
+  await expect(editor).toHaveValue("单元格\n第二行");
+  await editor.press("Escape");
+  await expect(merged).toHaveText("合并块");
+
+  await right.click({ modifiers: ["Shift"] });
+  await right.press("Control+v");
+  await expect(page.getByRole("textbox", { name: /编辑第.*列/ })).toHaveCount(
+    0,
+  );
+  await merged.click();
+  await merged.press("Control+v");
+  await editor.press("Control+Enter");
+  await expectCommand(page, {
+    scope: "recognition",
+    action: "updateTableCell",
+    arguments: {
+      resourceUri: STRUCTURED_URL,
+      blockIndex: 4,
+      row: 0,
+      column: 0,
+      expectedOldText: "合并块",
+      newText: "单元格\n第二行",
+    },
   });
 });
 

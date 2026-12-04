@@ -1,28 +1,37 @@
 import { Button } from "@fluentui/react-components";
 import { useEffect, useRef, useState } from "react";
+import { isImeCompositionEvent } from "../app/keyboard";
 export function LineEditor({
   label,
   initialText,
   submitButtonText = "保存",
+  lengthLimit,
+  errorMessage = "保存失败：结果已更新或该行内容已变化，请重试。",
   onSubmit,
   onCancel,
 }: {
   readonly label: string;
   readonly initialText: string;
   readonly submitButtonText?: string;
+  readonly lengthLimit?: number;
+  readonly errorMessage?: string;
   readonly onSubmit: (newText: string) => Promise<boolean>;
   readonly onCancel: () => void;
 }) {
   const [draft, setDraft] = useState(initialText);
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
+  const tooLong = lengthLimit !== undefined && draft.length > lengthLimit;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     textareaRef.current?.focus();
     textareaRef.current?.select();
   }, []);
+  useEffect(() => {
+    if (failed && !pending) textareaRef.current?.focus();
+  }, [failed, pending]);
   const save = async () => {
-    if (pending) return;
+    if (pending || tooLong) return;
     if (draft === initialText) {
       onCancel();
       return;
@@ -43,6 +52,7 @@ export function LineEditor({
     <span
       className="line-editor"
       onKeyDown={(event) => {
+        if (isImeCompositionEvent(event.nativeEvent)) return;
         if (event.key === "Escape" && !pending) {
           event.stopPropagation();
           onCancel();
@@ -55,13 +65,18 @@ export function LineEditor({
       <textarea
         ref={textareaRef}
         aria-label={label}
+        aria-invalid={tooLong || undefined}
         value={draft}
         disabled={pending}
         onChange={(event) => setDraft(event.target.value)}
         rows={1}
       />
       <span className="result-line-actions">
-        <Button size="small" disabled={pending} onClick={() => void save()}>
+        <Button
+          size="small"
+          disabled={pending || tooLong}
+          onClick={() => void save()}
+        >
           {submitButtonText}
         </Button>
         <Button
@@ -73,9 +88,11 @@ export function LineEditor({
           取消
         </Button>
       </span>
-      {failed && (
+      {(tooLong || failed) && (
         <span role="alert" className="form-note">
-          保存失败：结果已更新或该行内容已变化，请重试。
+          {tooLong
+            ? `草稿长 ${draft.length} 个 UTF-16 代码单元，最多可保存 ${lengthLimit} 个。请缩短后保存。`
+            : errorMessage}
         </span>
       )}
     </span>

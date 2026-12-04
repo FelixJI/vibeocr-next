@@ -85,6 +85,9 @@ public interface IInferenceClient : IAsyncDisposable
     /// <summary>Export OCR result to a file (txt/markdown/html) via the supervisor.</summary>
     Task<ExportResult> ExportAsync(ExportRequest request, CancellationToken cancellationToken);
 
+    Task<Wire.TableCellEditResponse> EditTableCellAsync(Wire.TableCellEditRequest request, CancellationToken cancellationToken) =>
+        Task.FromException<Wire.TableCellEditResponse>(new NotSupportedException("Table cell editing is unavailable."));
+
     /// <summary>Fetch an authorized, job-bound PNG result asset.</summary>
     Task<byte[]> FetchResultAssetAsync(
         string jobId, string itemId, string assetId, CancellationToken cancellationToken) =>
@@ -156,7 +159,7 @@ public sealed record JobCommandResult(
 public sealed record ExportRequest(
     string RawText, string MarkdownText, string HtmlText,
     string OutputPath, string Format, bool Overwrite,
-    IReadOnlyList<System.Text.Json.JsonElement>? ContentBlocks = null);
+    IReadOnlyList<System.Text.Json.JsonElement>? ContentBlocks = null, string? PipelineType = null);
 
 /// <summary>Export result from the v2 supervisor.</summary>
 public sealed record ExportResult(

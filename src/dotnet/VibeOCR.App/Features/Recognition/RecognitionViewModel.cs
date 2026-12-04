@@ -1,6 +1,9 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Wire = VibeOCR.Runtime.Contracts.Generated.Wire;
 using VibeOCR.App.Inference;
 using VibeOCR.App.Services;
 using VibeOCR.Contracts.HttpV2;
@@ -300,14 +303,48 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
         return true;
     }
 
-    internal bool TryCommitLineEdit(RecognizeResponse expected, RecognizeResponse updated)
+    internal async Task<RecognizeResponse> PrepareTableCellEditAsync(
+        RecognizeResponse expected, int blockIndex, int row, int column,
+        string expectedOldText, string newText, CancellationToken cancellationToken)
     {
-        if (!ReferenceEquals(_result, expected)) return false;
-        _result = updated;
+        if (expected.ContentBlocks is not { } blocks || (uint)blockIndex >= blocks.Length ||
+            !StructuredResultClipboard.TryReadCells(blocks[blockIndex], out var cells, out int rows, out int columns) ||
+            (long)rows * columns > StructuredResultClipboard.MaxGridArea ||
+            !cells.Any(cell => cell.Row == row && cell.Column == column && cell.Text == expectedOldText))
+            throw new InvalidOperationException("表格内容已变化，请刷新后重试。");
+
+        Wire.TableCellEditResponse edit = await _inference.EditTableCellAsync(new Wire.TableCellEditRequest
+        {
+            PipelineType = expected.Pipeline, ContentList = blocks, TextBlocks = expected.RawBlocks ?? [],
+            BlockIndex = blockIndex, Row = row, Column = column, ExpectedOldText = expectedOldText, NewText = newText,
+        }, cancellationToken);
+        JsonElement[] content = [.. blocks];
+        content[blockIndex] = JsonSerializer.SerializeToElement(edit.Block);
+        JsonElement[]? lines = expected.RawBlocks;
+        if (edit.TextBlockIndex is int index)
+        {
+            if (lines is null || (uint)index >= lines.Length)
+                throw new InvalidDataException("Runtime returned an invalid recognition block index.");
+            lines = [.. lines];
+            var line = JsonNode.Parse(lines[index].GetRawText())!.AsObject();
+            line["text"] = edit.Block["text"].GetString();
+            line["is_manually_edited"] = true;
+            lines[index] = JsonSerializer.SerializeToElement(line);
+        }
+        return expected with
+        {
+            Text = edit.RawText, RawText = edit.RawText, MarkdownText = edit.MarkdownText,
+            HtmlText = edit.HtmlText, ContentBlocks = content, RawBlocks = lines,
+        };
+    }
+
+    internal bool TryCommitResultEdit(RecognizeResponse expected, RecognizeResponse updated)
+    {
+        if (!ReferenceEquals(Interlocked.CompareExchange(ref _result, updated, expected), expected)) return false;
         ResultText = updated.Text;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Result)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasResult)));
-        Status = "已更新行文本";
+        Status = "已更新识别文本";
         return true;
     }
 

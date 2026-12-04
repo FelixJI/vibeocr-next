@@ -413,6 +413,45 @@
         }
       }
     },
+    "/v2/ocr/table-cell": {
+      "post": {
+        "operationId": "editOcrTableCell",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TableCellEditRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Projections of the supplied recognition result after editing one table cell",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TableCellEditResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/v2/export": {
       "post": {
         "operationId": "exportOcr",
@@ -2004,6 +2043,91 @@
         },
         "additionalProperties": false
       },
+      "TableCellEditRequest": {
+        "type": "object",
+        "required": [
+          "pipeline_type",
+          "content_list",
+          "text_blocks",
+          "block_index",
+          "row",
+          "column",
+          "expected_old_text",
+          "new_text"
+        ],
+        "properties": {
+          "pipeline_type": {
+            "type": "string"
+          },
+          "content_list": {
+            "type": "array",
+            "items": {},
+            "description": "Opaque ocr.v1 block sequence in source order."
+          },
+          "text_blocks": {
+            "type": "array",
+            "items": {},
+            "description": "Opaque ocr.v1 block sequence in source order."
+          },
+          "block_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4095
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 999
+          },
+          "column": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 999
+          },
+          "expected_old_text": {
+            "type": "string",
+            "maxLength": 10000
+          },
+          "new_text": {
+            "type": "string",
+            "maxLength": 10000
+          }
+        },
+        "additionalProperties": false
+      },
+      "TableCellEditResponse": {
+        "type": "object",
+        "required": [
+          "block",
+          "text_block_index",
+          "raw_text",
+          "markdown_text",
+          "html_text"
+        ],
+        "properties": {
+          "block": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "text_block_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "raw_text": {
+            "type": "string"
+          },
+          "markdown_text": {
+            "type": "string"
+          },
+          "html_text": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "ExportRequest": {
         "type": "object",
         "required": [
@@ -2011,6 +2135,10 @@
           "format"
         ],
         "properties": {
+          "pipeline_type": {
+            "type": "string",
+            "description": "Projection rules of the OCR pipeline that produced the supplied content."
+          },
           "raw_text": {
             "type": "string"
           },

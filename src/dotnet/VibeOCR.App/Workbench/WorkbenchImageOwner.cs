@@ -28,7 +28,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   public event Action<Guid, long>? ScreenshotSessionDetached;
   public event Action<Guid, long>? ScreenshotTextLayerInvalidated;
   public event Action<RecognitionTextLayerState?>? ScreenshotTextLayerChanged;
-  internal bool Handles(WorkbenchCommand command) => command is SavePresetImageCommand or SelectRecognitionImageCommand or RecognizeDroppedFileCommand or ReadRecognitionClipboardCommand or CaptureRecognitionScreenCommand or SelectImageEditFileCommand or ReadImageEditClipboardCommand or OpenDroppedImageEditFileCommand or OpenRecognitionImageForEditCommand or PasteRecognitionImageForEditCommand or CaptureScreenshotSessionCommand or CaptureScreenshotTextSessionCommand or CaptureScrollingScreenshotCommand or CloseScreenshotSessionCommand or CloseImageEditSessionCommand or ClosePinEditSessionCommand or NotifyScreenshotSessionRevisionCommand or NotifyImageEditRevisionCommand or NotifyPinEditRevisionCommand or CopyScreenshotImageCommand or CopyImageEditImageCommand or CopyPinEditImageCommand or SaveScreenshotImageCommand or SaveImageEditImageCommand or SavePinEditImageCommand or PinScreenshotImageCommand or PinImageEditImageCommand or RecognizeScreenshotImageCommand or RecognizeImageEditImageCommand or PrepareScreenshotTextLayerCommand or PrepareImageEditTextLayerCommand or CancelScreenshotTextLayerCommand or CancelImageEditTextLayerCommand or CopyScreenshotSelectionCommand or CopyImageEditSelectionCommand or CopyPinEditAnnotatedImageCommand or SavePinEditAnnotatedImageCommand or ApplyPinEditSnapshotCommand or RejectPinProjectRestoreCommand or AckPinEditImportCommand or RejectPinEditImportCommand or ReleasePinEditAssetsCommand or SetPinHistoryEnabledCommand or ListPinHistoryCommand or ReopenPinHistoryEntryCommand or DeletePinHistoryEntryCommand or ClearPinHistoryCommand or ShowPinManagerCommand or CancelRecognitionCommand or CopyRecognitionResultCommand or CopyStructuredResultCommand or CopyRecognitionLinesCommand or CopyStructuredCellsCommand or UpdateRecognitionLineCommand or ExportRecognitionResultCommand or CopyAnnotatedImageCommand or CopyImageEditAnnotatedImageCommand or SaveAnnotatedImageCommand or SaveImageEditAnnotatedImageCommand or SetTaskEngineCommand or SetTaskModelPresetCommand or SetRecognitionOptionsCommand or PasteImageEditSystemContentCommand or PasteScreenshotSystemContentCommand or ImportDroppedImageEditContentCommand or ImportDroppedScreenshotContentCommand or AckImageEditImportCommand or AckScreenshotImportCommand or RejectImageEditImportCommand or RejectScreenshotImportCommand or ReleaseImageEditAssetsCommand or ReleaseScreenshotAssetsCommand or SaveImageEditProjectCommand or SaveScreenshotProjectCommand or OpenImageEditProjectCommand or AckImageEditProjectOpenCommand or RejectImageEditProjectOpenCommand;
+  internal bool Handles(WorkbenchCommand command) => command is SavePresetImageCommand or SelectRecognitionImageCommand or RecognizeDroppedFileCommand or ReadRecognitionClipboardCommand or CaptureRecognitionScreenCommand or SelectImageEditFileCommand or ReadImageEditClipboardCommand or OpenDroppedImageEditFileCommand or OpenRecognitionImageForEditCommand or PasteRecognitionImageForEditCommand or CaptureScreenshotSessionCommand or CaptureScreenshotTextSessionCommand or CaptureScrollingScreenshotCommand or CloseScreenshotSessionCommand or CloseImageEditSessionCommand or ClosePinEditSessionCommand or NotifyScreenshotSessionRevisionCommand or NotifyImageEditRevisionCommand or NotifyPinEditRevisionCommand or CopyScreenshotImageCommand or CopyImageEditImageCommand or CopyPinEditImageCommand or SaveScreenshotImageCommand or SaveImageEditImageCommand or SavePinEditImageCommand or PinScreenshotImageCommand or PinImageEditImageCommand or RecognizeScreenshotImageCommand or RecognizeImageEditImageCommand or PrepareScreenshotTextLayerCommand or PrepareImageEditTextLayerCommand or CancelScreenshotTextLayerCommand or CancelImageEditTextLayerCommand or CopyScreenshotSelectionCommand or CopyImageEditSelectionCommand or CopyPinEditAnnotatedImageCommand or SavePinEditAnnotatedImageCommand or ApplyPinEditSnapshotCommand or RejectPinProjectRestoreCommand or AckPinEditImportCommand or RejectPinEditImportCommand or ReleasePinEditAssetsCommand or SetPinHistoryEnabledCommand or ListPinHistoryCommand or ReopenPinHistoryEntryCommand or DeletePinHistoryEntryCommand or ClearPinHistoryCommand or ShowPinManagerCommand or CancelRecognitionCommand or CopyRecognitionResultCommand or CopyStructuredResultCommand or CopyRecognitionLinesCommand or CopyStructuredCellsCommand or EditRecognitionResultCommand or ExportRecognitionResultCommand or CopyAnnotatedImageCommand or CopyImageEditAnnotatedImageCommand or SaveAnnotatedImageCommand or SaveImageEditAnnotatedImageCommand or SetTaskEngineCommand or SetTaskModelPresetCommand or SetRecognitionOptionsCommand or PasteImageEditSystemContentCommand or PasteScreenshotSystemContentCommand or ImportDroppedImageEditContentCommand or ImportDroppedScreenshotContentCommand or AckImageEditImportCommand or AckScreenshotImportCommand or RejectImageEditImportCommand or RejectScreenshotImportCommand or ReleaseImageEditAssetsCommand or ReleaseScreenshotAssetsCommand or SaveImageEditProjectCommand or SaveScreenshotProjectCommand or OpenImageEditProjectCommand or AckImageEditProjectOpenCommand or RejectImageEditProjectOpenCommand;
 
   internal async ValueTask<WorkbenchState?> ExecuteAsync(WorkbenchCommand command, CancellationToken cancellationToken) => command switch
   {
@@ -133,8 +133,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     CopyStructuredCellsCommand copyCells => await CopyStructuredCellsAsync(
       copyCells,
       cancellationToken),
-    UpdateRecognitionLineCommand updateLine => await UpdateRecognitionLineAsync(
-      updateLine,
+    EditRecognitionResultCommand edit => await EditRecognitionResultAsync(
+      edit,
       cancellationToken),
     ExportRecognitionResultCommand export => await ExportRecognitionAsync(
       export,
@@ -542,7 +542,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       ResultImage: recognitionChannel.SessionResult is null ? null : resultImage,
       Import: Volatile.Read(ref recognitionImport.PendingDescriptor),
       RecognitionModes: BuildEditorModeEntries(),
-      StatusMessage: RecognitionOwnershipMessage(statusCode));
+      StatusMessage: RecognitionOwnershipMessage(statusCode),
+      CanEditTableCells: CanEditTableCells);
 
   /// <summary>通道会话状态：按通道目标 scope 发布（recognition/imageEdit/pinEdit）。</summary>
   private WorkbenchState SessionState(
@@ -2883,7 +2884,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       ResultImage: result is null ? null : resultImage,
       Import: Volatile.Read(ref recognitionImport.PendingDescriptor),
       RecognitionModes: BuildEditorModeEntries(),
-      StatusMessage: RecognitionOwnershipMessage(statusCode));
+      StatusMessage: RecognitionOwnershipMessage(statusCode),
+      CanEditTableCells: CanEditTableCells);
   }
 
   /// <summary>Runtime 回显的已提交默认识别模式 id；仅 Bound 状态非空。</summary>
@@ -3393,19 +3395,29 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     return null;
   }
 
+  private bool CanEditTableCells => settingsOwner.CurrentModel?.RecognitionSelection?.Catalog.SupportsTableCellEdit is true;
+
   /// <summary>先发布候选资源，复核当前结果后同步提交；失败或过期时回收候选。</summary>
-  private async Task<RecognitionWorkbenchState> UpdateRecognitionLineAsync(
-    UpdateRecognitionLineCommand command, CancellationToken cancellationToken)
+  private async Task<RecognitionWorkbenchState> EditRecognitionResultAsync(
+    EditRecognitionResultCommand command, CancellationToken cancellationToken)
   {
     EnsureCurrentStructuredResource(command.ResourceUri);
     RecognitionViewModel viewModel = RecognitionVm;
     RecognizeResponse expected = viewModel.Result ?? throw new InvalidOperationException("No result is available.");
     long generation = Volatile.Read(ref recognitionChannel.Generation);
-    if (!viewModel.TryPrepareLineEdit(command.LineIndex, command.ExpectedOldText, command.NewText,
-      out RecognizeResponse? updated, out string? error))
-      throw new InvalidOperationException(error);
+    RecognizeResponse updated = command switch
+    {
+      UpdateRecognitionLineCommand line => viewModel.TryPrepareLineEdit(
+        line.LineIndex, line.ExpectedOldText, line.NewText, out var editedLine, out string? error)
+        ? editedLine! : throw new InvalidOperationException(error),
+      UpdateRecognitionTableCellCommand cell when CanEditTableCells =>
+        await viewModel.PrepareTableCellEditAsync(expected, cell.BlockIndex, cell.Row, cell.Column,
+          cell.ExpectedOldText, cell.NewText, cancellationToken),
+      _ => throw new InvalidOperationException("当前运行时不支持表格编辑。"),
+    };
+    EnsureCurrentStructuredResource(command.ResourceUri);
     ResultActions updatedActions = viewModel.CreateResultActions(resultActionPlatform);
-    updatedActions.SetResult(updated!);
+    updatedActions.SetResult(updated, command is UpdateRecognitionTableCellCommand ? updated.Pipeline : null);
     WorkbenchResourceReference? input = null, result = null, structured = null;
     bool inputReused = false;
     bool committed = false;
@@ -3413,13 +3425,16 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     {
       if (recognitionChannel.SessionId is null && viewModel.CurrentInput is not null)
         (input, inputReused) = await PublishInputAsync(viewModel.CurrentInput, cancellationToken);
-      result = await resources.PublishBytesAsync(Encoding.UTF8.GetBytes(updated!.Text),
+      result = await resources.PublishBytesAsync(Encoding.UTF8.GetBytes(updated.Text),
         "text/plain; charset=utf-8", ".txt", cancellationToken);
-      structured = await resources.PublishStructuredResultAsync(updated, viewModel.FetchResultAssetAsync, cancellationToken);
+      structured = command is UpdateRecognitionTableCellCommand tableEdit
+        ? await resources.PublishEditedTableAsync(command.ResourceUri, tableEdit.BlockIndex,
+            updated.ContentBlocks![tableEdit.BlockIndex], cancellationToken)
+        : await resources.PublishStructuredResultAsync(updated, viewModel.FetchResultAssetAsync, cancellationToken);
       cancellationToken.ThrowIfCancellationRequested();
       EnsureCurrentStructuredResource(command.ResourceUri);
       if (generation != Volatile.Read(ref recognitionChannel.Generation) ||
-        !viewModel.TryCommitLineEdit(expected, updated))
+        !viewModel.TryCommitResultEdit(expected, updated))
         throw new InvalidOperationException("识别结果已更新或失效，请刷新后重试。");
       WorkbenchResourceReference? previousResult = recognitionChannel.SessionResult;
       WorkbenchResourceReference? previousStructured = recognitionChannel.SessionStructuredResult;
@@ -3440,7 +3455,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         if (input is not null && !inputReused)
           AdoptInputReference(input, viewModel.CurrentInput);
       }
-      // 行编辑不改变几何：承接原参考图并重绑到新响应，避免后续刷新重复取图/重编码。
+      // 文本校对不改变几何：承接原参考图并重绑到新响应，避免后续刷新重复取图/重编码。
       if (resultImage is not null) resultImageResponse = viewModel.Result;
       return recognitionChannel.SessionId is not null
         ? SessionRecognitionState(false, "recognition.completed")

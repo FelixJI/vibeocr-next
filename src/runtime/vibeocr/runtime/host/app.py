@@ -825,7 +825,22 @@ def create_app(
     # Export (plan §4.1 — bounded export capability)
     # ------------------------------------------------------------------
 
-    export_slots = asyncio.Semaphore(2)
+    def run_table_edit(data: bytes, cancelled: Callable[[], bool]) -> JsonResult:
+        from vibeocr.runtime.documents.tables.reducer import edit_table_cell_snapshot
+
+        try:
+            if cancelled():
+                return _error_response(ErrorCode.CANCELLED, instance_id)
+            body = _strict_wire_payload(json.loads(data), wire.TableCellEditRequest)
+            return edit_table_cell_snapshot(body)
+        except (KeyError, TypeError, ValueError, RecursionError):
+            return _error_response(
+                ErrorCode.VALIDATION_ERROR,
+                instance_id,
+                detail={"reason": "invalid_table_cell_edit"},
+            )
+
+    document_slots = asyncio.Semaphore(2)
 
     def run_export(data: bytes, cancelled: Callable[[], bool]) -> JsonResult:
         from vibeocr.runtime.documents.export import (
@@ -897,24 +912,33 @@ def create_app(
             "images_missing": image_report.missing,
         }
 
-    @app.post("/v2/export", response_model=wire.ExportResponse)
-    async def export_ocr(request: Request) -> JsonResult:
-        await export_slots.acquire()
+    async def run_document_request(
+        request: Request, operation: Callable[[bytes, Callable[[], bool]], JsonResult]
+    ) -> JsonResult:
+        await document_slots.acquire()
         worker = None
         try:
             data = await request.body()
             async with _request_cancellation(request) as cancelled:
                 worker = asyncio.get_running_loop().run_in_executor(
-                    None, run_export, data, cancelled
+                    None, operation, data, cancelled
                 )
                 # HTTP 等待取消时写盘线程仍可能持有文件；只在线程实际退出时归还配额。
-                worker.add_done_callback(lambda _: export_slots.release())
+                worker.add_done_callback(lambda _: document_slots.release())
                 return await asyncio.shield(worker)
         except (ClientDisconnect, ValueError):
             return _error_response(ErrorCode.CANCELLED, instance_id)
         finally:
             if worker is None:
-                export_slots.release()
+                document_slots.release()
+
+    @app.post("/v2/export", response_model=wire.ExportResponse)
+    async def export_ocr(request: Request) -> JsonResult:
+        return await run_document_request(request, run_export)
+
+    @app.post("/v2/ocr/table-cell", response_model=wire.TableCellEditResponse)
+    async def edit_ocr_table_cell(request: Request) -> JsonResult:
+        return await run_document_request(request, run_table_edit)
 
     # ------------------------------------------------------------------
     # PDF session operations (plan §6 — bounded proxy to PDF child)

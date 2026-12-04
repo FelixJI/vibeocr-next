@@ -25,6 +25,7 @@ public static class RuntimeProtocol
     public const string PDF_COPY_EXPORT_V1 = "pdf.copy-export.v1";
     public const string PDF_DEMAND_V1 = "pdf.demand.v1";
     public const string PDF_PREFETCH_PRESENCE_V1 = "pdf.prefetch-presence.v1";
+    public const string OCR_TABLE_CELL_EDIT_V1 = "ocr.table-cell-edit.v1";
     public const int ReadyEnvelopeVersion = 1;
     public const int ProtocolVersion = 2;
     public const int SchemaVersion = 2;
@@ -50,7 +51,8 @@ public static class RuntimeProtocol
         "pdf.block-edit.v1",
         "pdf.copy-export.v1",
         "pdf.demand.v1",
-        "pdf.prefetch-presence.v1"
+        "pdf.prefetch-presence.v1",
+        "ocr.table-cell-edit.v1"
         };
     public static IReadOnlyList<RuntimeOperation> Operations { get; } =
         new RuntimeOperation[]
@@ -65,6 +67,7 @@ public static class RuntimeProtocol
         new("POST", "/v2/export", "exportOcr"),
         new("POST", "/v2/jobs", "submitJob"),
         new("POST", "/v2/jobs/command", "commandJob"),
+        new("POST", "/v2/ocr/table-cell", "editOcrTableCell"),
         new("POST", "/v2/pdf/sessions/open", "openPdfSession"),
         new("POST", "/v2/pdf/sessions/{session_id}/add_text_layer", "addPdfTextLayer"),
         new("POST", "/v2/pdf/sessions/{session_id}/add_text_layer_batch", "addPdfTextLayerBatch"),
@@ -110,6 +113,7 @@ public static class RuntimeOperationPaths
     public const string ExportOcr = "/v2/export";
     public const string SubmitJob = "/v2/jobs";
     public const string CommandJob = "/v2/jobs/command";
+    public const string EditOcrTableCell = "/v2/ocr/table-cell";
     public const string OpenPdfSession = "/v2/pdf/sessions/open";
     public const string AddPdfTextLayer = "/v2/pdf/sessions/{session_id}/add_text_layer";
     public const string AddPdfTextLayerBatch = "/v2/pdf/sessions/{session_id}/add_text_layer_batch";
