@@ -62,6 +62,19 @@ def test_release_verifies_runtime_candidate_after_build() -> None:
     assert "VibeOCRNext" in build_script
 
 
+def test_release_mirrors_take_gitee_username_from_secret() -> None:
+    """Gitee 令牌认证要求用户名是令牌所属账号；硬编码 ``git`` 会被以 403 拒绝。"""
+    config = json.loads((REPO_ROOT / ".ci/project.json").read_text(encoding="utf-8"))
+    workflow = (REPO_ROOT / ".github/workflows/cd.yml").read_text(encoding="utf-8")
+
+    mirrors = {mirror["name"]: mirror for mirror in config["release"]["mirrors"]}
+    assert mirrors["gitee"]["url_env"] == "GITEE_URL"
+    assert mirrors["gitee"]["user_env"] == "GITEE_USER"
+    assert "user" not in mirrors["gitee"]
+    assert "GITEE_USER: ${{ secrets.GITEE_USER }}" in workflow
+    assert mirrors["cnb"]["user"] == "git"
+
+
 def test_release_build_rejects_a_different_checkout_before_touching_outputs(
     tmp_path: Path,
 ) -> None:
