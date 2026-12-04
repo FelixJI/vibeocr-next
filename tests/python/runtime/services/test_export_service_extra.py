@@ -382,6 +382,23 @@ class TestExportHtml:
         content = out.read_text(encoding="utf-8")
         assert "data:image/png;base64," in content
 
+    def test_embeds_only_the_image_source_and_preserves_ocr_text(self, tmp_path):
+        text = '<p>图注 (fig.png) 与 src="fig.png"</p>'
+        metadata = '<div data-src="fig.png">图例</div>'
+        result = _make_result(
+            html_text=f"{text}\n{metadata}\n<IMG alt='图例' SRC = 'fig.png'>",
+            images={"fig.png": b"figure"},
+        )
+        out = tmp_path / "figure.html"
+
+        ExportService.publish(result, out, "html", overwrite=False)
+
+        content = out.read_text(encoding="utf-8")
+        assert text in content
+        assert metadata in content
+        assert 'src="data:image/png;base64,ZmlndXJl"' in content
+        assert content.count("data:image/png;base64,") == 1
+
     def test_jpg_mime_type(self, tmp_path):
         result = _make_result(
             html_text='<img src="pic.jpg">',
