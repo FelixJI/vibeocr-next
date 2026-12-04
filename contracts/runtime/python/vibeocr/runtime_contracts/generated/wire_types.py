@@ -679,6 +679,13 @@ class SubmitRequest(TypedDict, total=False):
     parameters: Required[dict[str, Any]]
 
 
+class TableCellChange(TypedDict, total=False):
+    row: Required[int]
+    column: Required[int]
+    expected_old_text: Required[str]
+    new_text: Required[str]
+
+
 class TableCellEditRequest(TypedDict, total=False):
     pipeline_type: Required[str]
     content_list: Required[list[Any]]
@@ -696,6 +703,14 @@ class TableCellEditResponse(TypedDict, total=False):
     raw_text: Required[str]
     markdown_text: Required[str]
     html_text: Required[str]
+
+
+class TableRangeEditRequest(TypedDict, total=False):
+    pipeline_type: Required[str]
+    content_list: Required[list[Any]]
+    text_blocks: Required[list[Any]]
+    block_index: Required[int]
+    edits: Required[list[TableCellChange]]
 
 
 class TextBlockMirror(TypedDict, total=False):

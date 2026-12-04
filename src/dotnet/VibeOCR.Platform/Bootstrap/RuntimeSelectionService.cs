@@ -248,6 +248,8 @@ public sealed class RuntimeSelectionService
     public Wire.Health Health { get; }
 
     public bool SupportsEngineSelection => _engineCatalog is not null;
+    public bool SupportsTableRangeEdit => Health.Capabilities.Contains(
+        VibeOCR.Runtime.Contracts.Generated.RuntimeProtocol.OCR_TABLE_RANGE_EDIT_V1, StringComparer.Ordinal);
     public bool SupportsTableCellEdit => Health.Capabilities.Contains(
         VibeOCR.Runtime.Contracts.Generated.RuntimeProtocol.OCR_TABLE_CELL_EDIT_V1, StringComparer.Ordinal);
     public bool SupportsRecognitionModes => _recognitionModes is not null;

@@ -413,6 +413,45 @@
         }
       }
     },
+    "/v2/ocr/table-cells": {
+      "post": {
+        "operationId": "editOcrTableCells",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TableRangeEditRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated result projections after one atomic table edit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TableCellEditResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/v2/ocr/table-cell": {
       "post": {
         "operationId": "editOcrTableCell",
@@ -2039,6 +2078,75 @@
               "string",
               "null"
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "TableCellChange": {
+        "type": "object",
+        "required": [
+          "row",
+          "column",
+          "expected_old_text",
+          "new_text"
+        ],
+        "properties": {
+          "row": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 999
+          },
+          "column": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 999
+          },
+          "expected_old_text": {
+            "type": "string",
+            "maxLength": 10000
+          },
+          "new_text": {
+            "type": "string",
+            "maxLength": 10000
+          }
+        },
+        "additionalProperties": false
+      },
+      "TableRangeEditRequest": {
+        "type": "object",
+        "required": [
+          "pipeline_type",
+          "content_list",
+          "text_blocks",
+          "block_index",
+          "edits"
+        ],
+        "properties": {
+          "pipeline_type": {
+            "type": "string"
+          },
+          "content_list": {
+            "type": "array",
+            "items": {},
+            "description": "Opaque ocr.v1 block sequence in source order."
+          },
+          "text_blocks": {
+            "type": "array",
+            "items": {},
+            "description": "Opaque ocr.v1 block sequence in source order."
+          },
+          "block_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4095
+          },
+          "edits": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1024,
+            "items": {
+              "$ref": "#/components/schemas/TableCellChange"
+            }
           }
         },
         "additionalProperties": false

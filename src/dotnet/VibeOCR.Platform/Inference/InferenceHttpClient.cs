@@ -240,11 +240,16 @@ public sealed class InferenceHttpClient : IInferenceClient
         return await ReadAsync<SettingsSnapshot>(response, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<Wire.TableCellEditResponse> EditTableCellAsync(Wire.TableCellEditRequest request, CancellationToken cancellationToken)
+    public Task<Wire.TableCellEditResponse> EditTableCellAsync(Wire.TableCellEditRequest request, CancellationToken cancellationToken) =>
+        SendTableEditAsync(RuntimeOperationPaths.EditOcrTableCell, request, cancellationToken);
+
+    public Task<Wire.TableCellEditResponse> EditTableCellsAsync(Wire.TableRangeEditRequest request, CancellationToken cancellationToken) =>
+        SendTableEditAsync(RuntimeOperationPaths.EditOcrTableCells, request, cancellationToken);
+
+    private async Task<Wire.TableCellEditResponse> SendTableEditAsync<T>(string path, T request, CancellationToken cancellationToken)
     {
         using StringContent content = _runtime.CreateJsonContent(request);
-        using HttpResponseMessage response = await _runtime.PostAsync(
-            RuntimeOperationPaths.EditOcrTableCell, content, cancellationToken).ConfigureAwait(false);
+        using HttpResponseMessage response = await _runtime.PostAsync(path, content, cancellationToken).ConfigureAwait(false);
         await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
         using JsonDocument document = await _runtime.ReadJsonDocumentAsync(response, cancellationToken).ConfigureAwait(false);
         return document.RootElement.Deserialize<Wire.TableCellEditResponse>()

@@ -12,6 +12,7 @@ import "katex/dist/katex.min.css";
 import "./StructuredResult.css";
 import { hasTextSelection, shouldRunDocumentCommand } from "../app/keyboard";
 import { LineEditor } from "./LineEditor";
+import { prepareTablePaste, type TableCellEdit } from "./tableClipboardPaste";
 import { startEditOnEnterOrDoubleActivate } from "./lineEditorTrigger";
 import {
   confidenceLabel,
@@ -72,6 +73,11 @@ export type LineEditHandler = (
   lineIndex: number,
   expectedOldText: string,
   newText: string,
+) => Promise<boolean>;
+
+type RangeEditHandler = (
+  blockIndex: number,
+  edits: readonly TableCellEdit[],
 ) => Promise<boolean>;
 
 export type TableCellEditHandler = (
@@ -319,6 +325,7 @@ function TableBlock({
   onCopy,
   onCopyCells,
   onStartEdit,
+  onUpdateTableCells,
   activeEditor,
 }: {
   readonly block: Block;
@@ -326,11 +333,20 @@ function TableBlock({
   readonly ordinal: number;
   readonly onCopy: StructuredCopyHandler;
   readonly onCopyCells?: CellsCopyHandler;
-  readonly onStartEdit?: (cell: Cell, trigger: HTMLTableCellElement) => void;
+  readonly onStartEdit?: (
+    cell: Cell,
+    trigger: HTMLTableCellElement,
+    initialDraft?: string,
+  ) => void;
+  readonly onUpdateTableCells?: RangeEditHandler;
   readonly activeEditor?: { cell: Cell; content: ReactNode };
 }) {
   const [range, setRange] = useState<{ anchor: Cell; focus: Cell }>();
   const [cellsError, setCellsError] = useState(false);
+  const [pasteNotice, setPasteNotice] = useState<{
+    text: string;
+    error: boolean;
+  }>();
   const tableRef = useRef<HTMLTableElement>(null);
   const cells = tableCells(block);
   const table = block.table!;
@@ -408,15 +424,57 @@ function TableBlock({
       onDoubleClick: (event: MouseEvent<HTMLTableCellElement>) =>
         startEdit?.(cell, event.currentTarget),
       onPaste: (event: React.ClipboardEvent<HTMLTableCellElement>) => {
-        if (!startEdit || !event.clipboardData.types.includes("text/plain"))
+        if (!onStartEdit && !onUpdateTableCells) return;
+        const multi =
+          !!range &&
+          (range.anchor.row !== range.focus.row ||
+            range.anchor.column !== range.focus.column);
+        const rect = multi && selection ? selection : selectionRect(cell, cell);
+        const plan = prepareTablePaste(
+          event.clipboardData.getData("text/html"),
+          event.clipboardData.getData("text/plain"),
+          {
+            row_count: table.row_count,
+            column_count: table.column_count,
+            cells,
+          },
+          rect,
+          multi,
+        );
+        setPasteNotice(undefined);
+        if (plan.kind !== "text") {
+          event.preventDefault();
+          if (plan.kind === "error")
+            setPasteNotice({ text: plan.message, error: true });
+          else if (!plan.edits.length)
+            setPasteNotice({ text: "粘贴内容与当前表格相同。", error: false });
+          else if (!onUpdateTableCells && plan.singleCell && startEdit)
+            startEdit(cell, event.currentTarget, plan.edits[0]!.newText);
+          else if (!onUpdateTableCells)
+            setPasteNotice({
+              text: "当前无法粘贴表格区域，请结束编辑并确认宿主支持范围编辑。",
+              error: true,
+            });
+          else {
+            const failed = () =>
+              setPasteNotice({
+                text: "表格粘贴失败，请确认结果仍有效，并按需缩小范围后重试。",
+                error: true,
+              });
+            void onUpdateTableCells(blockIndex, plan.edits).then((applied) => {
+              if (!applied) failed();
+            }, failed);
+          }
           return;
-        if (
-          range &&
-          [range.anchor, range.focus].some(
-            (endpoint) =>
-              endpoint.row !== cell.row || endpoint.column !== cell.column,
-          )
-        )
+        }
+        if (multi && event.clipboardData.types.includes("text/plain")) {
+          setPasteNotice({
+            text: "多格选区需要相同尺寸的表格内容。",
+            error: true,
+          });
+          return;
+        }
+        if (!startEdit || !event.clipboardData.types.includes("text/plain"))
           return;
         const trigger = event.currentTarget;
         // 在浏览器执行默认粘贴前聚焦编辑框，让文本替换和撤销归原生输入控件。
@@ -580,6 +638,12 @@ function TableBlock({
             "单击、拖选或方向键选择范围，Shift 扩展选择，Ctrl+C 复制。"}
           {(onStartEdit || activeEditor) &&
             "双击或按 F2 编辑，选中单格可直接粘贴文本。"}
+          {onUpdateTableCells && "可从表格软件粘贴到起始单元格或同尺寸选区。"}
+        </p>
+      )}
+      {pasteNotice && (
+        <p className="form-note" role={pasteNotice.error ? "alert" : "status"}>
+          {pasteNotice.text}
         </p>
       )}
       {cellsError && (
@@ -760,6 +824,7 @@ export function StructuredResult({
   onCopyCells,
   onUpdateLine,
   onUpdateTableCell,
+  onUpdateTableCells,
   onTableEditingChange,
   onEditingChange,
   highlightLineIndex,
@@ -772,6 +837,7 @@ export function StructuredResult({
   readonly onCopyCells?: CellsCopyHandler;
   readonly onUpdateLine?: LineEditHandler;
   readonly onUpdateTableCell?: TableCellEditHandler;
+  readonly onUpdateTableCells?: RangeEditHandler;
   readonly onTableEditingChange?: (editing: boolean) => void;
   readonly onEditingChange?: (editing: boolean) => void;
   /** 双向高亮：与左侧校对图共享的悬停行下标（仅 lines 块消费）。 */
@@ -793,7 +859,20 @@ export function StructuredResult({
     blockIndex: number;
     cell: Cell;
     trigger: HTMLTableCellElement;
+    initialDraft?: string;
   }>();
+  const [pasting, setPasting] = useState(false);
+  const submitRange: RangeEditHandler | undefined =
+    !onUpdateTableCells || cellEdit || pasting
+      ? undefined
+      : async (block, edits) => {
+          setPasting(true);
+          try {
+            return await onUpdateTableCells(block, edits);
+          } finally {
+            setPasting(false);
+          }
+        };
   const closeCell = () => {
     cellEdit?.trigger.focus();
     setCellEdit(undefined);
@@ -828,7 +907,7 @@ export function StructuredResult({
               lines={lines}
               modes={lineModes}
               mode={mode}
-              onUpdateLine={cellEdit ? undefined : onUpdateLine}
+              onUpdateLine={cellEdit || pasting ? undefined : onUpdateLine}
               onEditingChange={onEditingChange}
               highlightLineIndex={highlightLineIndex}
               onHoverLine={onHoverLine}
@@ -845,10 +924,16 @@ export function StructuredResult({
               ordinal={tableOrdinals.get(index)!}
               onCopy={copy}
               onCopyCells={onCopyCells}
+              onUpdateTableCells={submitRange}
               onStartEdit={
-                onUpdateTableCell && !cellEdit
-                  ? (cell, trigger) => {
-                      setCellEdit({ blockIndex: index, cell, trigger });
+                onUpdateTableCell && !cellEdit && !pasting
+                  ? (cell, trigger, initialDraft) => {
+                      setCellEdit({
+                        blockIndex: index,
+                        cell,
+                        trigger,
+                        initialDraft,
+                      });
                       onTableEditingChange?.(true);
                     }
                   : undefined
@@ -861,6 +946,7 @@ export function StructuredResult({
                         <LineEditor
                           label={`编辑第 ${cellEdit.cell.row + 1} 行第 ${cellEdit.cell.column + 1} 列`}
                           initialText={cellEdit.cell.text}
+                          initialDraft={cellEdit.initialDraft}
                           lengthLimit={MAX_CELL_EDIT_LENGTH}
                           errorMessage="保存失败，请确认识别结果仍有效。草稿已保留。"
                           onSubmit={async (newText) => {

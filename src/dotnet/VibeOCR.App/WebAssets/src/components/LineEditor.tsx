@@ -4,6 +4,7 @@ import { isImeCompositionEvent } from "../app/keyboard";
 export function LineEditor({
   label,
   initialText,
+  initialDraft = initialText,
   submitButtonText = "保存",
   lengthLimit,
   errorMessage = "保存失败：结果已更新或该行内容已变化，请重试。",
@@ -12,13 +13,14 @@ export function LineEditor({
 }: {
   readonly label: string;
   readonly initialText: string;
+  readonly initialDraft?: string;
   readonly submitButtonText?: string;
   readonly lengthLimit?: number;
   readonly errorMessage?: string;
   readonly onSubmit: (newText: string) => Promise<boolean>;
   readonly onCancel: () => void;
 }) {
-  const [draft, setDraft] = useState(initialText);
+  const [draft, setDraft] = useState(initialDraft);
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
   const tooLong = lengthLimit !== undefined && draft.length > lengthLimit;

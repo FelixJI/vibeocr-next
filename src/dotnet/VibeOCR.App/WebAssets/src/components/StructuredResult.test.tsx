@@ -195,6 +195,47 @@ it("keeps blocks past the host index limit readable while the last supported blo
   expect(screen.getByRole("textbox")).toHaveValue("末个可编辑块");
 });
 
+it("opens a decoded Office cell draft on single-edit hosts and rejects a larger footprint even with one change", async () => {
+  const onUpdate = vi.fn(async () => true);
+  const source = singleTable("原值");
+  source.table.column_count = 2;
+  source.table.cells.push({
+    row: 0,
+    column: 1,
+    rowspan: 1,
+    colspan: 1,
+    text: "末",
+  });
+  render(
+    <StructuredResult
+      source={JSON.stringify([source])}
+      onCopy={vi.fn()}
+      onUpdateTableCell={onUpdate}
+    />,
+  );
+  const first = screen.getByRole("cell", { name: "原值" });
+  const paste = (html: string, plain: string) =>
+    fireEvent.paste(first, {
+      clipboardData: {
+        types: ["text/html", "text/plain"],
+        getData: (type: string) => (type === "text/html" ? html : plain),
+      },
+    });
+  paste("<td>修正<br>次行</td>", '"修正\n次行"\r\n');
+  const editor = screen.getByRole("textbox", { name: "编辑第 1 行第 1 列" });
+  expect(editor).toHaveValue("修正\n次行");
+  expect(onUpdate).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() =>
+    expect(onUpdate).toHaveBeenCalledWith(0, 0, 0, "原值", "修正\n次行"),
+  );
+  await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
+  paste("<tr><td>修正</td><td>末</td></tr>", "修正\t末\r\n");
+  expect(screen.getByRole("alert")).toHaveTextContent("范围编辑");
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(onUpdate).toHaveBeenCalledTimes(1);
+});
+
 it("copies tables and formulas through host block indexes in mixed blocks", async () => {
   // 混排：text(0)、formula(1)、table(2)、image(3)。表格/公式动作必须
   // 提交宿主原始数组下标，不得用显示序号漂移。

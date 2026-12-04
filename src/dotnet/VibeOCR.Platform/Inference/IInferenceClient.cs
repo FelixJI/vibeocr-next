@@ -85,6 +85,9 @@ public interface IInferenceClient : IAsyncDisposable
     /// <summary>Export OCR result to a file (txt/markdown/html) via the supervisor.</summary>
     Task<ExportResult> ExportAsync(ExportRequest request, CancellationToken cancellationToken);
 
+    Task<Wire.TableCellEditResponse> EditTableCellsAsync(Wire.TableRangeEditRequest request, CancellationToken cancellationToken) =>
+        Task.FromException<Wire.TableCellEditResponse>(new NotSupportedException("Table range editing is unavailable."));
+
     Task<Wire.TableCellEditResponse> EditTableCellAsync(Wire.TableCellEditRequest request, CancellationToken cancellationToken) =>
         Task.FromException<Wire.TableCellEditResponse>(new NotSupportedException("Table cell editing is unavailable."));
 

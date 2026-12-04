@@ -96,6 +96,7 @@
     "statusCode": "recognition.ownershipUnknown",
     "statusMessage": "作业 recognition-job 的取消结果未确认（请求 recognition-request）",
     "canEditTableCells": false,
+    "canEditTableRanges": false,
     "recognitionModes": [],
     "input": {
       "url": "https://app.vibeocr/__resource/11111111111111111111111111111111",

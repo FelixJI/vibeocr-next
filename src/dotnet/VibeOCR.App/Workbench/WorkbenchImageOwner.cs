@@ -543,7 +543,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       Import: Volatile.Read(ref recognitionImport.PendingDescriptor),
       RecognitionModes: BuildEditorModeEntries(),
       StatusMessage: RecognitionOwnershipMessage(statusCode),
-      CanEditTableCells: CanEditTableCells);
+      CanEditTableCells: CanEditTableCells,
+      CanEditTableRanges: CanEditTableRanges);
 
   /// <summary>通道会话状态：按通道目标 scope 发布（recognition/imageEdit/pinEdit）。</summary>
   private WorkbenchState SessionState(
@@ -2885,7 +2886,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       Import: Volatile.Read(ref recognitionImport.PendingDescriptor),
       RecognitionModes: BuildEditorModeEntries(),
       StatusMessage: RecognitionOwnershipMessage(statusCode),
-      CanEditTableCells: CanEditTableCells);
+      CanEditTableCells: CanEditTableCells,
+      CanEditTableRanges: CanEditTableRanges);
   }
 
   /// <summary>Runtime 回显的已提交默认识别模式 id；仅 Bound 状态非空。</summary>
@@ -3395,6 +3397,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     return null;
   }
 
+  private bool CanEditTableRanges => settingsOwner.CurrentModel?.RecognitionSelection?.Catalog.SupportsTableRangeEdit is true;
   private bool CanEditTableCells => settingsOwner.CurrentModel?.RecognitionSelection?.Catalog.SupportsTableCellEdit is true;
 
   /// <summary>先发布候选资源，复核当前结果后同步提交；失败或过期时回收候选。</summary>
@@ -3411,13 +3414,17 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         line.LineIndex, line.ExpectedOldText, line.NewText, out var editedLine, out string? error)
         ? editedLine! : throw new InvalidOperationException(error),
       UpdateRecognitionTableCellCommand cell when CanEditTableCells =>
-        await viewModel.PrepareTableCellEditAsync(expected, cell.BlockIndex, cell.Row, cell.Column,
-          cell.ExpectedOldText, cell.NewText, cancellationToken),
+        await viewModel.PrepareTableEditAsync(expected, cell.BlockIndex,
+          new[] { new VibeOCR.Runtime.Contracts.Generated.Wire.TableCellChange {
+            Row = cell.Row, Column = cell.Column, ExpectedOldText = cell.ExpectedOldText, NewText = cell.NewText,
+          } }, range: false, cancellationToken),
+      UpdateRecognitionTableCellsCommand range when CanEditTableRanges =>
+        await viewModel.PrepareTableEditAsync(expected, range.BlockIndex, range.Edits, range: true, cancellationToken),
       _ => throw new InvalidOperationException("当前运行时不支持表格编辑。"),
     };
     EnsureCurrentStructuredResource(command.ResourceUri);
     ResultActions updatedActions = viewModel.CreateResultActions(resultActionPlatform);
-    updatedActions.SetResult(updated, command is UpdateRecognitionTableCellCommand ? updated.Pipeline : null);
+    updatedActions.SetResult(updated, command is EditRecognitionTableCommand ? updated.Pipeline : null);
     WorkbenchResourceReference? input = null, result = null, structured = null;
     bool inputReused = false;
     bool committed = false;
@@ -3427,7 +3434,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         (input, inputReused) = await PublishInputAsync(viewModel.CurrentInput, cancellationToken);
       result = await resources.PublishBytesAsync(Encoding.UTF8.GetBytes(updated.Text),
         "text/plain; charset=utf-8", ".txt", cancellationToken);
-      structured = command is UpdateRecognitionTableCellCommand tableEdit
+      structured = command is EditRecognitionTableCommand tableEdit
         ? await resources.PublishEditedTableAsync(command.ResourceUri, tableEdit.BlockIndex,
             updated.ContentBlocks![tableEdit.BlockIndex], cancellationToken)
         : await resources.PublishStructuredResultAsync(updated, viewModel.FetchResultAssetAsync, cancellationToken);

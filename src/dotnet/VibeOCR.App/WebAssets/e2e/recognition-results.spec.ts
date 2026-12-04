@@ -140,6 +140,7 @@ async function mountRecognitionResults(page: Page): Promise<void> {
         isBusy: false,
         statusCode: "recognition.completed",
         canEditTableCells: true,
+        canEditTableRanges: true,
         input: {
           url: INPUT_URL,
           mediaType: "image/png",
@@ -445,6 +446,48 @@ test("pastes multiline text into a single cell as an editable draft with native 
       newText: "单元格\n第二行",
     },
   });
+});
+
+test("pastes an Office fragment into the matching table and emits one atomic bridge command", async ({
+  page,
+}) => {
+  await mountRecognitionResults(page);
+  const table = page.getByRole("region", { name: "表格 1", exact: true });
+  const first = table.locator("th").first();
+  const paste = async (text: string) => {
+    await first.evaluate((td, text) => {
+      const data = new DataTransfer();
+      data.setData(
+        "text/html",
+        "<tr><td>修正<br>次行</td><td>乙</td></tr><tr><td>丙</td><td>末值</td></tr>",
+      );
+      data.setData("text/plain", text);
+      td.dispatchEvent(
+        new ClipboardEvent("paste", {
+          clipboardData: data,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    }, text);
+  };
+  await first.click();
+  await paste('"修正\n次行"\t乙\r\n丙\t末值\r\n');
+  await expectCommand(page, {
+    scope: "recognition",
+    action: "updateTableCells",
+    arguments: {
+      resourceUri: STRUCTURED_URL,
+      blockIndex: 2,
+      edits: [
+        { row: 0, column: 0, expectedOldText: "甲", newText: "修正\n次行" },
+        { row: 1, column: 1, expectedOldText: "丁", newText: "末值" },
+      ],
+    },
+  });
+  await first.click();
+  await paste("不相容\t范围");
+  await expect(table.getByRole("alert")).toHaveText(/范围不一致/);
 });
 
 test("oversized sparse tables degrade to export guidance without clipboard copy", async ({

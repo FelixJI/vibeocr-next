@@ -14,7 +14,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
-from functools import cache
+from functools import cache, partial
 from importlib.resources import files
 from typing import TYPE_CHECKING, Any, Concatenate
 from weakref import WeakValueDictionary
@@ -825,13 +825,15 @@ def create_app(
     # Export (plan §4.1 — bounded export capability)
     # ------------------------------------------------------------------
 
-    def run_table_edit(data: bytes, cancelled: Callable[[], bool]) -> JsonResult:
+    def run_table_edit(
+        data: bytes, cancelled: Callable[[], bool], *, schema: type
+    ) -> JsonResult:
         from vibeocr.runtime.documents.tables.reducer import edit_table_cell_snapshot
 
         try:
             if cancelled():
                 return _error_response(ErrorCode.CANCELLED, instance_id)
-            body = _strict_wire_payload(json.loads(data), wire.TableCellEditRequest)
+            body = _strict_wire_payload(json.loads(data), schema)
             return edit_table_cell_snapshot(body)
         except (KeyError, TypeError, ValueError, RecursionError):
             return _error_response(
@@ -938,7 +940,15 @@ def create_app(
 
     @app.post("/v2/ocr/table-cell", response_model=wire.TableCellEditResponse)
     async def edit_ocr_table_cell(request: Request) -> JsonResult:
-        return await run_document_request(request, run_table_edit)
+        return await run_document_request(
+            request, partial(run_table_edit, schema=wire.TableCellEditRequest)
+        )
+
+    @app.post("/v2/ocr/table-cells", response_model=wire.TableCellEditResponse)
+    async def edit_ocr_table_cells(request: Request) -> JsonResult:
+        return await run_document_request(
+            request, partial(run_table_edit, schema=wire.TableRangeEditRequest)
+        )
 
     # ------------------------------------------------------------------
     # PDF session operations (plan §6 — bounded proxy to PDF child)

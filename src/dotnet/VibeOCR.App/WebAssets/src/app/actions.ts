@@ -4,6 +4,7 @@ import type {
   ImageOutputPreset,
 } from "../components/editorPreferences";
 import type { ResultTextMode } from "../components/resultTextModes";
+import type { TableCellEdit } from "../components/tableClipboardPaste";
 import type { AppRoute } from "../bridge/client";
 import type { ThemePreference } from "./types";
 
@@ -174,6 +175,10 @@ type NonDocumentAction =
         columnStart: number;
         columnEnd: number;
       }
+    >
+  | Action<
+      "recognition.updateTableCells",
+      Resource & { blockIndex: number; edits: readonly TableCellEdit[] }
     >
   | Action<
       "recognition.updateTableCell",

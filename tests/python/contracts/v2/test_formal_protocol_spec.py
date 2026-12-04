@@ -47,11 +47,11 @@ def test_error_json_schema_matches_the_formal_openapi_component() -> None:
     }
 
 
-def test_formal_spec_is_openapi_31_with_real_39_operation_surface() -> None:
+def test_formal_spec_is_openapi_31_with_real_40_operation_surface() -> None:
     spec = _spec()
     operations = _operations(spec)
     assert spec["openapi"] == "3.1.0"
-    assert len(operations) == 39
+    assert len(operations) == 40
     assert {(method.upper(), path) for method, path, _ in operations} == {
         ("GET", "/v2/health"),
         ("POST", "/v2/jobs"),
@@ -66,6 +66,7 @@ def test_formal_spec_is_openapi_31_with_real_39_operation_surface() -> None:
         ("PUT", "/v2/settings"),
         ("POST", "/v2/export"),
         ("POST", "/v2/ocr/table-cell"),
+        ("POST", "/v2/ocr/table-cells"),
         ("POST", "/v2/qrcode/decode"),
         ("POST", "/v2/qrcode/generate"),
         ("POST", "/v2/pdf/sessions/open"),
@@ -416,8 +417,8 @@ def test_codegen_covers_wire_dtos_errors_and_operation_signatures() -> None:
     }
     assert all(hasattr(wire_types, name) for name in object_schemas)
     assert typing.get_type_hints(wire_types.Health)["protocol_version"] is not None
-    assert len(OPERATIONS) == 39
-    assert len({operation.operation_id for operation in OPERATIONS}) == 39
+    assert len(OPERATIONS) == 40
+    assert len({operation.operation_id for operation in OPERATIONS}) == 40
     assert any(
         operation.operation_id == "getJobItemAsset"
         and operation.path == "/v2/jobs/{job_id}/items/{item_id}/assets/{asset_id}"

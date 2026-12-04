@@ -433,6 +433,13 @@ public sealed class DeferredInferenceClient(CancellationToken shutdownToken = de
     }
   }
 
+  public async Task<Wire.TableCellEditResponse> EditTableCellsAsync(
+    Wire.TableRangeEditRequest request, CancellationToken cancellationToken)
+  {
+    await _gate.WaitAsync(cancellationToken);
+    return await Current.EditTableCellsAsync(request, cancellationToken);
+  }
+
   public async Task<Wire.TableCellEditResponse> EditTableCellAsync(
     Wire.TableCellEditRequest request, CancellationToken cancellationToken)
   {

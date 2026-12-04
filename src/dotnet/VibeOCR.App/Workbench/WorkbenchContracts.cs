@@ -497,7 +497,7 @@ public sealed record CopyStructuredCellsCommand(
   int ColumnStart,
   int ColumnEnd) : WorkbenchCommand;
 
-public abstract record EditRecognitionResultCommand(string ResourceUri, string ExpectedOldText, string NewText)
+public abstract record EditRecognitionResultCommand(string ResourceUri)
   : WorkbenchCommand;
 
 /// <summary>
@@ -508,7 +508,10 @@ public sealed record UpdateRecognitionLineCommand(
   string ResourceUri,
   int LineIndex,
   string ExpectedOldText,
-  string NewText) : EditRecognitionResultCommand(ResourceUri, ExpectedOldText, NewText);
+  string NewText) : EditRecognitionResultCommand(ResourceUri);
+
+public abstract record EditRecognitionTableCommand(string ResourceUri, int BlockIndex)
+  : EditRecognitionResultCommand(ResourceUri);
 
 public sealed record UpdateRecognitionTableCellCommand(
   string ResourceUri,
@@ -516,7 +519,12 @@ public sealed record UpdateRecognitionTableCellCommand(
   int Row,
   int Column,
   string ExpectedOldText,
-  string NewText) : EditRecognitionResultCommand(ResourceUri, ExpectedOldText, NewText);
+  string NewText) : EditRecognitionTableCommand(ResourceUri, BlockIndex);
+
+public sealed record UpdateRecognitionTableCellsCommand(
+  string ResourceUri,
+  int BlockIndex,
+  IReadOnlyList<VibeOCR.Runtime.Contracts.Generated.Wire.TableCellChange> Edits) : EditRecognitionTableCommand(ResourceUri, BlockIndex);
 
 /// <summary>
 /// Copy one block of a host-published structured result resource through the
@@ -835,7 +843,8 @@ public sealed record RecognitionWorkbenchState(
   string? ImportError = null,
   IReadOnlyList<ScreenshotRecognitionModeEntry>? RecognitionModes = null,
   string? StatusMessage = null,
-  bool CanEditTableCells = false) : WorkbenchState
+  bool CanEditTableCells = false,
+  bool CanEditTableRanges = false) : WorkbenchState
 {
   public override string Scope => "recognition";
 }

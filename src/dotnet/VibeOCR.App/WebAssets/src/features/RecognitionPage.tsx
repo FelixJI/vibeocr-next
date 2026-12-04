@@ -684,6 +684,17 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                       columnEnd,
                     })
                   }
+                  onUpdateTableCells={
+                    !editingResult && state.canEditTableRanges === true
+                      ? (blockIndex, edits) =>
+                          actions.run({
+                            type: "recognition.updateTableCells",
+                            resourceUri: displayedTableResult.url,
+                            blockIndex,
+                            edits,
+                          })
+                      : undefined
+                  }
                   onUpdateTableCell={
                     !editingLine && (editingTable || canEditTableCells)
                       ? updateTableCell

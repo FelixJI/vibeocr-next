@@ -38,6 +38,91 @@ async def test_export_route_rejects_unknown_canonical_table_schema(
     assert not (tmp_path / "invalid.html").exists()
 
 
+async def test_paste_edits_all_anchors_or_refuses_the_snapshot(
+    pdf_app, supervisor_token
+):
+    table = TableModelV1(
+        "T",
+        2,
+        3,
+        (
+            TableCellV1("merged", 0, 0, "旧", rowspan=2),
+            TableCellV1("last", 1, 2, "右", is_header=True),
+        ),
+    )
+    first = {"row": 0, "column": 0, "expected_old_text": "旧", "new_text": "新"}
+    last = {"row": 1, "column": 2, "expected_old_text": "右", "new_text": ""}
+    body = {
+        "pipeline_type": "OCR",
+        "content_list": [
+            {"type": "text", "text": "旧"},
+            {"type": "table", "table": table.to_payload()},
+        ],
+        "text_blocks": [{"label": "table", "text": "旧", "content_index": 1}],
+        "block_index": 1,
+        "edits": [first, last],
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=pdf_app),
+        base_url="http://127.0.0.1",
+        headers={"Authorization": f"Bearer {supervisor_token}"},
+    ) as client:
+        for invalid in (
+            [],
+            [first, first],
+            [first, last | {"expected_old_text": "stale"}],
+            [first, last | {"column": 1}],
+            [first, last | {"column": 0}],
+        ):
+            rejected = await client.post(
+                "/v2/ocr/table-cells", json=body | {"edits": invalid}
+            )
+            assert rejected.status_code == 400
+        wide = "界" * 10_000
+        for old_value, new_value in ((wide, "界" * 1000), ("旧", "😀" * 5001)):
+            long_values = TableModelV1(
+                "T",
+                1,
+                2,
+                (
+                    TableCellV1("a", 0, 0, old_value),
+                    TableCellV1("b", 0, 1, old_value),
+                ),
+            )
+            too_long = body | {
+                "content_list": [{"type": "table", "table": long_values.to_payload()}],
+                "block_index": 0,
+                "edits": [
+                    {
+                        "row": 0,
+                        "column": i,
+                        "expected_old_text": old_value,
+                        "new_text": new_value,
+                    }
+                    for i in range(2)
+                ],
+            }
+            refused = await client.post("/v2/ocr/table-cells", json=too_long)
+            assert refused.status_code == 400
+        response = await client.post("/v2/ocr/table-cells", json=body)
+        assert response.status_code == 200, response.text
+        result = response.json()
+        edited = result["block"]["table"]
+        assert edited == table.to_payload() | {
+            "cells": [
+                table.cells[0].to_payload() | {"text": "新"},
+                table.cells[1].to_payload() | {"text": ""},
+            ]
+        }
+        assert result["text_block_index"] == 0
+        assert result["raw_text"] == "旧\n新\n"
+        assert (
+            "右" not in result["markdown_text"] and "| 新 |" in result["markdown_text"]
+        )
+        assert 'rowspan="2">新' in result["html_text"]
+        assert result["block"]["text"] == "新\n"
+
+
 async def test_table_cell_edit_rebuilds_mixed_snapshot_and_export_files(
     pdf_app, supervisor_token, tmp_path
 ):
