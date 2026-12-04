@@ -1,6 +1,9 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Wire = VibeOCR.Runtime.Contracts.Generated.Wire;
 using VibeOCR.App.Inference;
 using VibeOCR.App.Services;
 using VibeOCR.Contracts.HttpV2;
@@ -300,14 +303,64 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
         return true;
     }
 
-    internal bool TryCommitLineEdit(RecognizeResponse expected, RecognizeResponse updated)
+    internal async Task<RecognizeResponse> PrepareTableEditAsync(
+        RecognizeResponse expected, int blockIndex, IReadOnlyList<Wire.TableCellChange> edits,
+        bool range, CancellationToken cancellationToken)
     {
-        if (!ReferenceEquals(_result, expected)) return false;
-        _result = updated;
+        if (expected.ContentBlocks is not { } blocks || (uint)blockIndex >= blocks.Length ||
+            !StructuredResultClipboard.TryReadCells(blocks[blockIndex], out var cells, out int rows, out int columns) ||
+            (long)rows * columns > StructuredResultClipboard.MaxGridArea || edits.Count is < 1 or > 1024)
+            throw new InvalidOperationException("表格已失效，请刷新后重试。");
+        var expectedAnchors = new Dictionary<(int, int), string>();
+        foreach (var change in edits)
+            if (!expectedAnchors.TryAdd((change.Row, change.Column), change.ExpectedOldText))
+                throw new InvalidOperationException("表格编辑包含重复的单元格。");
+        foreach (var cell in cells)
+            if (expectedAnchors.Remove((cell.Row, cell.Column), out string? oldText) && oldText != cell.Text)
+                throw new InvalidOperationException("表格内容已变化，请刷新后重试。");
+        if (expectedAnchors.Count != 0)
+            throw new InvalidOperationException("表格编辑包含不存在的单元格。");
+
+        var first = edits[0];
+        Wire.TableCellEditResponse edit = range
+            ? await _inference.EditTableCellsAsync(new Wire.TableRangeEditRequest
+            {
+                PipelineType = expected.Pipeline, ContentList = blocks, TextBlocks = expected.RawBlocks ?? [],
+                BlockIndex = blockIndex, Edits = edits,
+            }, cancellationToken)
+            : await _inference.EditTableCellAsync(new Wire.TableCellEditRequest
+            {
+                PipelineType = expected.Pipeline, ContentList = blocks, TextBlocks = expected.RawBlocks ?? [],
+                BlockIndex = blockIndex, Row = first.Row, Column = first.Column,
+                ExpectedOldText = first.ExpectedOldText, NewText = first.NewText,
+            }, cancellationToken);
+        JsonElement[] content = [.. blocks];
+        content[blockIndex] = JsonSerializer.SerializeToElement(edit.Block);
+        JsonElement[]? lines = expected.RawBlocks;
+        if (edit.TextBlockIndex is int index)
+        {
+            if (lines is null || (uint)index >= lines.Length)
+                throw new InvalidDataException("Runtime returned an invalid recognition block index.");
+            lines = [.. lines];
+            var line = JsonNode.Parse(lines[index].GetRawText())!.AsObject();
+            line["text"] = edit.Block["text"].GetString();
+            line["is_manually_edited"] = true;
+            lines[index] = JsonSerializer.SerializeToElement(line);
+        }
+        return expected with
+        {
+            Text = edit.RawText, RawText = edit.RawText, MarkdownText = edit.MarkdownText,
+            HtmlText = edit.HtmlText, ContentBlocks = content, RawBlocks = lines,
+        };
+    }
+
+    internal bool TryCommitResultEdit(RecognizeResponse expected, RecognizeResponse updated)
+    {
+        if (!ReferenceEquals(Interlocked.CompareExchange(ref _result, updated, expected), expected)) return false;
         ResultText = updated.Text;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Result)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasResult)));
-        Status = "已更新行文本";
+        Status = "已更新识别文本";
         return true;
     }
 

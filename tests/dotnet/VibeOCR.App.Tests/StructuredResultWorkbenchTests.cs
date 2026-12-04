@@ -11,6 +11,7 @@ using VibeOCR.Platform.Inference;
 using VibeOCR.Platform.Bootstrap;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
+using Wire = VibeOCR.Runtime.Contracts.Generated.Wire;
 using Xunit;
 
 namespace VibeOCR.App.Tests;
@@ -434,8 +435,8 @@ public sealed class StructuredResultWorkbenchTests
     using JsonDocument projected = JsonDocument.Parse(block.ToJsonString());
     Assert.True(projected.RootElement.GetProperty("lines")[1].GetProperty("is_manually_edited").GetBoolean());
     Assert.False(projected.RootElement.GetProperty("lines")[0].TryGetProperty("bbox", out _));
-    Assert.True(viewModel.TryCommitLineEdit(original, prepared));
-    Assert.False(viewModel.TryCommitLineEdit(original, prepared));
+    Assert.True(viewModel.TryCommitResultEdit(original, prepared));
+    Assert.False(viewModel.TryCommitResultEdit(original, prepared));
   }
 
   [Theory]
@@ -608,6 +609,137 @@ public sealed class StructuredResultWorkbenchTests
   }
 
   [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task TableEditCommitsOnlyCurrentAnchorsAndRebindsCopyAndExport(bool supported)
+  {
+    JsonElement prose = JsonSerializer.SerializeToElement(new { type = "text", text = "旧" });
+    static JsonElement Table(string value) => JsonSerializer.SerializeToElement(new
+    {
+      type = "table", text = value, block_id = "T",
+      table = new { schema_version = 1, row_count = 2, column_count = 1,
+        cells = new[] { new { row = 0, column = 0, rowspan = 2, colspan = 1, is_header = true, text = value } } },
+    });
+    var client = new PlainLinesInferenceClient
+    {
+      ContentBlocks = [prose, Table("旧"), JsonSerializer.SerializeToElement(new {
+        type = "image", image = new { job_id = "job-lines", item_id = "it-0", asset_id = "figure" },
+      })],
+      Blocks = [JsonSerializer.SerializeToElement(new { text = "旧", content_index = 1, score = 0.75 })],
+      TableEditor = supported ? request =>
+      {
+        Assert.Equal(1, request.BlockIndex);
+        Assert.Equal("旧", request.ExpectedOldText);
+        Assert.Equal("新", request.NewText);
+        return new Wire.TableCellEditResponse
+        {
+          Block = Table("新").Deserialize<Dictionary<string, JsonElement>>()!, TextBlockIndex = 0,
+          RawText = "旧\n新", MarkdownText = "旧\n\n| 新 |", HtmlText = "<p>旧</p><table>新</table>",
+        };
+      } : null,
+    };
+    await using ResultHandlerFixture fixture = await ResultHandlerFixture.CreateAsync(client);
+    var ct = TestContext.Current.CancellationToken;
+    string uri = fixture.Completed.StructuredResult!.Url;
+    Assert.Equal(supported, fixture.Completed.CanEditTableCells);
+    Assert.False(fixture.Completed.CanEditTableRanges);
+    string imageUri = await fixture.GetPublishedImageUriAsync(uri, 2, ct);
+    WorkbenchCommandOutcome covered = await fixture.Handler.ExecuteAsync(
+      new UpdateRecognitionTableCellCommand(uri, 1, 1, 0, "旧", "新"), ct);
+    WorkbenchCommandOutcome drift = await fixture.Handler.ExecuteAsync(
+      new UpdateRecognitionTableCellCommand(uri, 1, 0, 0, "错", "新"), ct);
+    Assert.NotNull(covered.Error);
+    Assert.NotNull(drift.Error);
+    var command = new UpdateRecognitionTableCellCommand(uri, 1, 0, 0, "旧", "新");
+    WorkbenchCommandOutcome edited = await fixture.Handler.ExecuteAsync(command, ct);
+    if (!supported)
+    {
+      Assert.NotNull(edited.Error);
+      return;
+    }
+    Assert.Null(edited.Error);
+    var state = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(edited.States));
+    Assert.NotEqual(uri, state.StructuredResult!.Url);
+    Assert.Equal(imageUri, await fixture.GetPublishedImageUriAsync(state.StructuredResult.Url, 2, ct));
+    await using (WorkbenchResourceResponse image = await fixture.OpenAsync(imageUri, ct))
+    {
+      using var bytes = new MemoryStream();
+      await image.Content.CopyToAsync(bytes, ct);
+      Assert.Equal(RecognitionPng, bytes.ToArray());
+    }
+    Assert.Equal(1, client.FigureReads);
+    Assert.NotNull((await fixture.Handler.ExecuteAsync(command, ct)).Error);
+    Assert.Null((await fixture.Handler.ExecuteAsync(
+      new CopyStructuredCellsCommand(state.StructuredResult.Url, 1, 0, 1, 0, 0), ct)).Error);
+    Assert.Equal("新\n\n", fixture.Clipboard.Tsv);
+    Assert.Contains("rowspan=\"2\"", fixture.Clipboard.Html);
+    Assert.Null((await fixture.Handler.ExecuteAsync(new ExportRecognitionResultCommand("xlsx"), ct)).Error);
+    Assert.Equal("旧\n新", client.ExportRequest!.RawText);
+    Assert.Equal("旧\n\n| 新 |", client.ExportRequest.MarkdownText);
+    Assert.Equal("新", client.ExportRequest.ContentBlocks![1].GetProperty("text").GetString());
+    Assert.Equal("旧", client.ExportRequest.ContentBlocks[0].GetProperty("text").GetString());
+    Assert.Equal(0.75, fixture.ViewModel.Result!.RawBlocks![0].GetProperty("score").GetDouble());
+    Assert.Equal("新", fixture.ViewModel.Result.RawBlocks[0].GetProperty("text").GetString());
+    await fixture.Handler.ExecuteAsync(new CancelRecognitionCommand(), ct);
+    await Assert.ThrowsAsync<WorkbenchResourceAccessException>(async () => await fixture.OpenAsync(imageUri, ct));
+  }
+
+  [Fact]
+  public async Task RangePasteChecksEveryAnchorBeforeOneCommitAndInvalidatesPreviousUri()
+  {
+    static JsonElement Table(string a, string b) => JsonSerializer.SerializeToElement(new
+    {
+      type = "table", text = a + "\t" + b,
+      table = new { schema_version = 1, row_count = 1, column_count = 4,
+        cells = new[] {
+          new { row = 0, column = 0, rowspan = 1, colspan = 2, text = a },
+          new { row = 0, column = 3, rowspan = 1, colspan = 1, text = b },
+        } },
+    });
+    int calls = 0;
+    var client = new PlainLinesInferenceClient
+    {
+      ContentBlocks = [Table("甲", "乙")], Blocks = [],
+      TableRangeEditor = request =>
+      {
+        calls++;
+        Assert.Equal(new[] { "甲", "乙" }, request.Edits.Select(edit => edit.ExpectedOldText));
+        Assert.Equal(new[] { "改", "" }, request.Edits.Select(edit => edit.NewText));
+        return new Wire.TableCellEditResponse
+        {
+          Block = Table("改", "").Deserialize<Dictionary<string, JsonElement>>()!, TextBlockIndex = null,
+          RawText = "改\t", MarkdownText = "改", HtmlText = "<table></table>",
+        };
+      },
+    };
+    await using var fixture = await ResultHandlerFixture.CreateAsync(client);
+    var ct = TestContext.Current.CancellationToken;
+    string uri = fixture.Completed.StructuredResult!.Url;
+    Assert.True(fixture.Completed.CanEditTableRanges);
+    Assert.False(fixture.Completed.CanEditTableCells);
+    var a = new Wire.TableCellChange { Row = 0, Column = 0, ExpectedOldText = "甲", NewText = "改" };
+    var b = new Wire.TableCellChange { Row = 0, Column = 3, ExpectedOldText = "乙", NewText = "" };
+    foreach (var invalid in new[] { b with { ExpectedOldText = "错" }, a, b with { Column = 2 }, b with { Column = 1 } })
+    {
+      var rejected = await fixture.Handler.ExecuteAsync(new UpdateRecognitionTableCellsCommand(uri, 0, new[] { a, invalid }), ct);
+      Assert.NotNull(rejected.Error);
+      Assert.Equal("甲\t乙", fixture.ViewModel.Result!.ContentBlocks![0].GetProperty("text").GetString());
+      Assert.Equal(0, calls);
+    }
+    var paste = new UpdateRecognitionTableCellsCommand(uri, 0, new[] { a, b });
+    var outcome = await fixture.Handler.ExecuteAsync(paste, ct);
+    Assert.Null(outcome.Error);
+    var state = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(outcome.States));
+    Assert.NotEqual(uri, state.StructuredResult!.Url);
+    Assert.NotNull((await fixture.Handler.ExecuteAsync(paste, ct)).Error);
+    Assert.Equal(1, calls);
+    Assert.Null((await fixture.Handler.ExecuteAsync(new CopyStructuredCellsCommand(state.StructuredResult.Url, 0, 0, 0, 0, 3), ct)).Error);
+    Assert.Equal("改\t\t\t\n", fixture.Clipboard.Tsv);
+    Assert.Null((await fixture.Handler.ExecuteAsync(new ExportRecognitionResultCommand("xlsx"), ct)).Error);
+    Assert.Equal("改\t", client.ExportRequest!.RawText);
+  }
+
+  [Theory]
   [InlineData("merged", "docx", "第一段行一第二段行二")]
   [InlineData("smart", "xlsx", "第一段行一第二段行二")]
   [InlineData("line", "markdown", "第一段行一\n第二段行二")]
@@ -666,6 +798,16 @@ public sealed class StructuredResultWorkbenchTests
         new DiagnosticsViewModel("test", new PrerequisiteReport([])), broker, root, static () => 0, annotations,
         structuredClipboard: Clipboard, inferenceAttached: () => true,
         resultActionPlatform: new FixtureResultActionPlatform(cancelPicker ? null : Path.Combine(root, "export-output")));
+    }
+
+    internal ValueTask<WorkbenchResourceResponse> OpenAsync(string uri, CancellationToken ct) =>
+      broker.OpenAsync(new Uri(uri), ct);
+
+    internal async Task<string> GetPublishedImageUriAsync(string uri, int blockIndex, CancellationToken ct)
+    {
+      await using WorkbenchResourceResponse resource = await OpenAsync(uri, ct);
+      using JsonDocument data = await JsonDocument.ParseAsync(resource.Content, cancellationToken: ct);
+      return data.RootElement[blockIndex].GetProperty("image").GetProperty("resource").GetProperty("url").GetString()!;
     }
 
     internal static async Task<ResultHandlerFixture> CreateAsync(PlainLinesInferenceClient client, bool cancelPicker = false)
@@ -761,6 +903,19 @@ public sealed class StructuredResultWorkbenchTests
   {
     public JsonElement[]? Blocks { get; init; }
     public JsonElement[]? ContentBlocks { get; init; }
+    public Func<Wire.TableCellEditRequest, Wire.TableCellEditResponse>? TableEditor { get; init; }
+    public Func<Wire.TableRangeEditRequest, Wire.TableCellEditResponse>? TableRangeEditor { get; init; }
+
+    public override Task<Wire.TableCellEditResponse> EditTableCellsAsync(Wire.TableRangeEditRequest request, CancellationToken cancellationToken) =>
+      Task.FromResult(TableRangeEditor!(request));
+    public int FigureReads { get; private set; }
+
+    public override Task<byte[]> FetchResultAssetAsync(string jobId, string itemId, string assetId, CancellationToken ct) =>
+      assetId == "figure" && ++FigureReads == 1 ? Task.FromResult(RecognitionPng)
+        : throw new IOException("The source job is no longer available.");
+
+    public override Task<Wire.TableCellEditResponse> EditTableCellAsync(Wire.TableCellEditRequest request, CancellationToken cancellationToken) =>
+      Task.FromResult(TableEditor!(request));
     public ExportRequest? ExportRequest { get; private set; }
 
     public override Task<ExportResult> ExportAsync(ExportRequest request, CancellationToken cancellationToken)
@@ -773,7 +928,8 @@ public sealed class StructuredResultWorkbenchTests
       CancellationToken cancellationToken) => Task.FromResult(new VibeOCR.Runtime.Contracts.Generated.Wire.Health
       {
         SchemaVersion = 2, InstanceId = "lines-test", ProtocolVersion = 2,
-        Ready = true, Draining = false, Capabilities = [],
+        Ready = true, Draining = false, Capabilities = TableRangeEditor is not null ? new[] { "ocr.table-range-edit.v1" }
+          : TableEditor is null ? Array.Empty<string>() : new[] { "ocr.table-cell-edit.v1" },
       });
 
     public override Task<SettingsSnapshot> GetSettingsAsync(CancellationToken cancellationToken) =>

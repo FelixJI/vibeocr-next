@@ -144,6 +144,7 @@ public sealed class RecognitionResultBridgeTests
   }
 
   [Theory]
+  [InlineData("updateTableCell", "{\"resourceUri\":\"https://app.vibeocr/__resource/0123456789abcdef0123456789abcdef\",\"blockIndex\":1,\"row\":0,\"column\":1.5,\"expectedOldText\":\"old\",\"newText\":\"\"}")]
   [InlineData("copyLines", "{\"resourceUri\":\"https://app.vibeocr/__resource/0123456789abcdef0123456789abcdef\",\"mode\":12}")]
   [InlineData("updateLine", "{\"resourceUri\":\"https://app.vibeocr/__resource/0123456789abcdef0123456789abcdef\",\"lineIndex\":1.5,\"expectedOldText\":\"old\",\"newText\":\"new\"}")]
   [InlineData("updateLine", "{\"resourceUri\":\"https://app.vibeocr/__resource/0123456789abcdef0123456789abcdef\",\"lineIndex\":2147483648,\"expectedOldText\":\"old\",\"newText\":\"new\"}")]

@@ -1,9 +1,18 @@
 import { Button } from "@fluentui/react-components";
 import katex from "katex";
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
+import { flushSync } from "react-dom";
 import "katex/dist/katex.min.css";
 import "./StructuredResult.css";
+import { hasTextSelection, shouldRunDocumentCommand } from "../app/keyboard";
 import { LineEditor } from "./LineEditor";
+import { prepareTablePaste, type TableCellEdit } from "./tableClipboardPaste";
 import { startEditOnEnterOrDoubleActivate } from "./lineEditorTrigger";
 import {
   confidenceLabel,
@@ -24,6 +33,7 @@ interface Block {
     schema_version: number;
     row_count: number;
     column_count: number;
+    coordinate_space?: unknown;
     cells: Cell[];
   };
   lines?: unknown;
@@ -61,6 +71,19 @@ export type CellsCopyHandler = (
  */
 export type LineEditHandler = (
   lineIndex: number,
+  expectedOldText: string,
+  newText: string,
+) => Promise<boolean>;
+
+type RangeEditHandler = (
+  blockIndex: number,
+  edits: readonly TableCellEdit[],
+) => Promise<boolean>;
+
+export type TableCellEditHandler = (
+  blockIndex: number,
+  row: number,
+  column: number,
   expectedOldText: string,
   newText: string,
 ) => Promise<boolean>;
@@ -104,6 +127,7 @@ interface Cell {
   colspan: number;
   text: string;
   is_header?: boolean;
+  bbox?: unknown;
 }
 
 function tableCells(block: Block): Cell[] {
@@ -115,8 +139,6 @@ function tableCells(block: Block): Cell[] {
     !Number.isSafeInteger(table.column_count) ||
     table.row_count < 1 ||
     table.column_count < 1 ||
-    table.row_count > 1000 ||
-    table.column_count > 1000 ||
     !Array.isArray(table.cells)
   )
     return [];
@@ -184,7 +206,7 @@ function Formula({
   );
 }
 
-/** 表格单元格范围选择（网格锚点坐标；合并单元格以其锚点参与）。 */
+/** 网格选区包括起止单元格的完整跨度；中途相交的单元格由宿主裁剪。 */
 interface CellSelection {
   readonly rowStart: number;
   readonly rowEnd: number;
@@ -192,15 +214,15 @@ interface CellSelection {
   readonly columnEnd: number;
 }
 
-function selectionRect(
-  anchor: { row: number; column: number },
-  focus: { row: number; column: number },
-): CellSelection {
+function selectionRect(anchor: Cell, focus: Cell): CellSelection {
   return {
     rowStart: Math.min(anchor.row, focus.row),
-    rowEnd: Math.max(anchor.row, focus.row),
+    rowEnd:
+      Math.max(anchor.row + anchor.rowspan, focus.row + focus.rowspan) - 1,
     columnStart: Math.min(anchor.column, focus.column),
-    columnEnd: Math.max(anchor.column, focus.column),
+    columnEnd:
+      Math.max(anchor.column + anchor.colspan, focus.column + focus.colspan) -
+      1,
   };
 }
 
@@ -219,6 +241,9 @@ function cellIntersectsSelection(
 
 // shortcut: 超过宿主 MaxGridArea 的表格仅导出；有界预览/复制实现后再开放。
 const MAX_TABLE_GRID_AREA = 10_000;
+// 与 WorkbenchBridgeCodec 的结构化命令及单元格编辑参数上限一致。
+const MAX_STRUCTURED_BLOCK_INDEX = 4095;
+const MAX_CELL_EDIT_LENGTH = 10_000;
 
 /** 表格网格放置：锚点单元格 + span 覆盖位 + 稀疏空位，保持列对齐。 */
 function buildTableGrid(
@@ -243,43 +268,102 @@ function buildTableGrid(
   return grid;
 }
 
+// 取同一逻辑边界观测区间的中点。只有每条边界都有依据且相邻区间不重叠时
+// 才应用原图列宽比例；未映射的表格继续使用浏览器自然排版。
+function tableColumnWidths(
+  table: NonNullable<Block["table"]>,
+  cells: readonly Cell[],
+): number[] | undefined {
+  if (
+    !["pixel", "normalized_1", "normalized_1000"].includes(
+      String(table.coordinate_space),
+    )
+  )
+    return;
+  const edges = Array.from({ length: table.column_count + 1 }, () => ({
+    min: Infinity,
+    max: -Infinity,
+  }));
+  const observe = (index: number, x: number) => {
+    const edge = edges[index]!;
+    edge.min = Math.min(edge.min, x);
+    edge.max = Math.max(edge.max, x);
+  };
+  for (const cell of cells) {
+    const box = cell.bbox;
+    if (
+      !Array.isArray(box) ||
+      box.length !== 4 ||
+      !box.every((v: unknown) => typeof v === "number" && Number.isFinite(v)) ||
+      box[0] >= box[2] ||
+      box[1] >= box[3]
+    )
+      continue;
+    observe(cell.column, box[0]);
+    observe(cell.column + cell.colspan, box[2]);
+  }
+  if (
+    edges.some(
+      (edge, i) =>
+        !Number.isFinite(edge.min) || (i > 0 && edge.min <= edges[i - 1]!.max),
+    )
+  )
+    return;
+  const positions = edges.map((edge) => (edge.min + edge.max) / 2);
+  const total = positions[positions.length - 1]! - positions[0]!;
+  if (!Number.isFinite(total) || total <= 0) return;
+  const widths = positions
+    .slice(1)
+    .map((position, i) => ((position - positions[i]!) / total) * 100);
+  return widths.every((width) => width > 0) ? widths : undefined;
+}
+
 function TableBlock({
   block,
   blockIndex,
   ordinal,
   onCopy,
   onCopyCells,
+  onStartEdit,
+  onUpdateTableCells,
+  activeEditor,
 }: {
   readonly block: Block;
   readonly blockIndex: number;
   readonly ordinal: number;
   readonly onCopy: StructuredCopyHandler;
   readonly onCopyCells?: CellsCopyHandler;
+  readonly onStartEdit?: (
+    cell: Cell,
+    trigger: HTMLTableCellElement,
+    initialDraft?: string,
+  ) => void;
+  readonly onUpdateTableCells?: RangeEditHandler;
+  readonly activeEditor?: { cell: Cell; content: ReactNode };
 }) {
-  const [anchor, setAnchor] = useState<
-    { row: number; column: number } | undefined
-  >();
-  const [focus, setFocus] = useState<
-    { row: number; column: number } | undefined
-  >();
+  const [range, setRange] = useState<{ anchor: Cell; focus: Cell }>();
   const [cellsError, setCellsError] = useState(false);
+  const [pasteNotice, setPasteNotice] = useState<{
+    text: string;
+    error: boolean;
+  }>();
   const tableRef = useRef<HTMLTableElement>(null);
   const cells = tableCells(block);
   const table = block.table!;
+  const dimensionsTooLarge =
+    table.row_count > 1000 || table.column_count > 1000;
   const gridTooLarge =
+    dimensionsTooLarge ||
     table.row_count * table.column_count > MAX_TABLE_GRID_AREA;
-  const selection = anchor && focus ? selectionRect(anchor, focus) : undefined;
-  const selectCell = (cell: Cell, shiftKey: boolean) => {
-    if (shiftKey && anchor) setFocus({ row: cell.row, column: cell.column });
-    else {
-      setAnchor({ row: cell.row, column: cell.column });
-      setFocus({ row: cell.row, column: cell.column });
-    }
-  };
+  const supportedBlock = blockIndex <= MAX_STRUCTURED_BLOCK_INDEX;
+  const hostActionsAvailable = supportedBlock && !gridTooLarge;
+  const widths = gridTooLarge ? undefined : tableColumnWidths(table, cells);
+  const selection = range && selectionRect(range.anchor, range.focus);
+  const selectCell = (cell: Cell, shiftKey: boolean) =>
+    setRange({ anchor: (shiftKey && range?.anchor) || cell, focus: cell });
   // 拖选：按住左键划过单元格时以锚点矩形扩展（与 Shift+单击同语义）。
   const dragOver = (cell: Cell, buttons: number) => {
-    if ((buttons & 1) === 0 || !anchor) return;
-    setFocus({ row: cell.row, column: cell.column });
+    if ((buttons & 1) !== 0 && range) setRange({ ...range, focus: cell });
   };
   // 键盘选择：Enter/空格设锚点，方向键移动焦点，Shift+方向扩展选择。
   const moveFocus = (
@@ -310,53 +394,181 @@ function TableBlock({
       column += columnDelta;
     }
     if (!target) return;
-    if (shiftKey && anchor)
-      setFocus({ row: target.row, column: target.column });
-    else {
-      setAnchor({ row: target.row, column: target.column });
-      setFocus({ row: target.row, column: target.column });
-    }
+    setRange({
+      anchor: shiftKey ? (range?.anchor ?? cell) : target,
+      focus: target,
+    });
     tableRef.current
       ?.querySelector<HTMLTableCellElement>(
         `[data-row="${target.row}"][data-column="${target.column}"]`,
       )
       ?.focus();
   };
-  const copyCells = async () => {
-    if (!selection || !onCopyCells) return;
+  const copyCells = async (rect: CellSelection) => {
+    if (!onCopyCells) return;
     setCellsError(false);
     const copied = await onCopyCells(
       blockIndex,
-      selection.rowStart,
-      selection.rowEnd,
-      selection.columnStart,
-      selection.columnEnd,
+      rect.rowStart,
+      rect.rowEnd,
+      rect.columnStart,
+      rect.columnEnd,
     );
     // 失败不静默：与整表复制同一可见错误边界。
     setCellsError(!copied);
+  };
+  const cellHandlers = (cell: Cell) => {
+    const startEdit =
+      cell.text.length <= MAX_CELL_EDIT_LENGTH ? onStartEdit : undefined;
+    return {
+      onDoubleClick: (event: MouseEvent<HTMLTableCellElement>) =>
+        startEdit?.(cell, event.currentTarget),
+      onPaste: (event: React.ClipboardEvent<HTMLTableCellElement>) => {
+        if (!onStartEdit && !onUpdateTableCells) return;
+        const multi =
+          !!range &&
+          (range.anchor.row !== range.focus.row ||
+            range.anchor.column !== range.focus.column);
+        const rect = multi && selection ? selection : selectionRect(cell, cell);
+        const plan = prepareTablePaste(
+          event.clipboardData.getData("text/html"),
+          event.clipboardData.getData("text/plain"),
+          {
+            row_count: table.row_count,
+            column_count: table.column_count,
+            cells,
+          },
+          rect,
+          multi,
+        );
+        setPasteNotice(undefined);
+        if (plan.kind !== "text") {
+          event.preventDefault();
+          if (plan.kind === "error")
+            setPasteNotice({ text: plan.message, error: true });
+          else if (!plan.edits.length)
+            setPasteNotice({ text: "粘贴内容与当前表格相同。", error: false });
+          else if (!onUpdateTableCells && plan.singleCell && startEdit)
+            startEdit(cell, event.currentTarget, plan.edits[0]!.newText);
+          else if (!onUpdateTableCells)
+            setPasteNotice({
+              text: "当前无法粘贴表格区域，请结束编辑并确认宿主支持范围编辑。",
+              error: true,
+            });
+          else {
+            const failed = () =>
+              setPasteNotice({
+                text: "表格粘贴失败，请确认结果仍有效，并按需缩小范围后重试。",
+                error: true,
+              });
+            void onUpdateTableCells(blockIndex, plan.edits).then((applied) => {
+              if (!applied) failed();
+            }, failed);
+          }
+          return;
+        }
+        if (multi && event.clipboardData.types.includes("text/plain")) {
+          setPasteNotice({
+            text: "多格选区需要相同尺寸的表格内容。",
+            error: true,
+          });
+          return;
+        }
+        if (!startEdit || !event.clipboardData.types.includes("text/plain"))
+          return;
+        const trigger = event.currentTarget;
+        // 在浏览器执行默认粘贴前聚焦编辑框，让文本替换和撤销归原生输入控件。
+        flushSync(() => startEdit(cell, trigger));
+      },
+      onClick: (event: MouseEvent) => selectCell(cell, event.shiftKey),
+      onMouseDown: (event: MouseEvent<HTMLTableCellElement>) => {
+        // 阻止拖选时的原生文本选中，保持矩形选择语义。
+        if (event.button !== 0) return;
+        event.preventDefault();
+        event.currentTarget.focus();
+        selectCell(cell, event.shiftKey);
+      },
+      onMouseEnter: (event: MouseEvent) => dragOver(cell, event.buttons),
+      onKeyDown: (event: React.KeyboardEvent<HTMLTableCellElement>) => {
+        if (event.key === "F2" && startEdit) {
+          event.preventDefault();
+          startEdit(cell, event.currentTarget);
+          return;
+        }
+        if (
+          event.key.toLowerCase() === "c" &&
+          (event.ctrlKey || event.metaKey) &&
+          !event.shiftKey &&
+          !event.altKey &&
+          !event.repeat &&
+          onCopyCells &&
+          shouldRunDocumentCommand(event.nativeEvent) &&
+          !hasTextSelection()
+        ) {
+          event.preventDefault();
+          void copyCells(
+            selection && cellIntersectsSelection(cell, selection)
+              ? selection
+              : selectionRect(cell, cell),
+          );
+          return;
+        }
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          selectCell(cell, event.shiftKey);
+          return;
+        }
+        const deltas: Record<string, [number, number]> = {
+          ArrowUp: [-1, 0],
+          ArrowDown: [1, 0],
+          ArrowLeft: [0, -1],
+          ArrowRight: [0, 1],
+        };
+        const delta = deltas[event.key];
+        if (delta && onCopyCells) {
+          event.preventDefault();
+          moveFocus(cell, delta[0], delta[1], event.shiftKey);
+        }
+      },
+    };
   };
   return (
     <section className="structured-block" aria-label={`表格 ${ordinal}`}>
       <header className="structured-block-header">
         <strong>表格 {ordinal}</strong>
-        {!gridTooLarge && (
+        {hostActionsAvailable && (
           <Button size="small" onClick={() => void onCopy(blockIndex, "table")}>
             复制表格 HTML / TSV
           </Button>
         )}
-        {onCopyCells && !gridTooLarge && selection && (
-          <Button size="small" onClick={() => void copyCells()}>
+        {onCopyCells && hostActionsAvailable && selection && (
+          <Button size="small" onClick={() => void copyCells(selection)}>
             复制所选单元格
           </Button>
         )}
       </header>
       {gridTooLarge ? (
         <p className="form-note" role="note">
-          {`表格较大（超过 ${MAX_TABLE_GRID_AREA} 格），暂不支持预览与剪贴板复制，请使用导出获取完整内容。`}
+          {dimensionsTooLarge
+            ? "表格超过 1000 行或 1000 列，请使用导出获取完整内容。"
+            : `表格较大（超过 ${MAX_TABLE_GRID_AREA} 格），暂不支持预览与剪贴板复制，请使用导出获取完整内容。`}
         </p>
       ) : (
         <div className="structured-table-scroll">
-          <table ref={tableRef}>
+          <table
+            ref={tableRef}
+            className={widths ? "table-source-widths" : undefined}
+            style={
+              widths ? { minWidth: `${table.column_count * 3}rem` } : undefined
+            }
+          >
+            {widths && (
+              <colgroup>
+                {widths.map((width, column) => (
+                  <col key={column} style={{ width: `${width}%` }} />
+                ))}
+              </colgroup>
+            )}
             <tbody>
               {buildTableGrid(cells, table.row_count, table.column_count).map(
                 (row, rowNumber) => (
@@ -376,50 +588,27 @@ function TableBlock({
                       const cell = placed;
                       const selected =
                         selection && cellIntersectsSelection(cell, selection);
-                      const props = {
-                        key: columnNumber,
-                        rowSpan: cell.rowspan,
-                        colSpan: cell.colspan,
-                        className: selected ? "cell-selected" : undefined,
-                        "data-row": cell.row,
-                        "data-column": cell.column,
-                        tabIndex: 0,
-                        onClick: (event: MouseEvent) =>
-                          selectCell(cell, event.shiftKey),
-                        onMouseDown: (
-                          event: MouseEvent<HTMLTableCellElement>,
-                        ) => {
-                          // 阻止拖选时的原生文本选中，保持矩形选择语义。
-                          if (event.button !== 0) return;
-                          event.preventDefault();
-                          event.currentTarget.focus();
-                          selectCell(cell, event.shiftKey);
-                        },
-                        onMouseEnter: (event: MouseEvent) =>
-                          dragOver(cell, event.buttons),
-                        onKeyDown: (event: React.KeyboardEvent) => {
-                          if (event.key === "Enter" || event.key === " ") {
-                            event.preventDefault();
-                            selectCell(cell, event.shiftKey);
-                            return;
-                          }
-                          const deltas: Record<string, [number, number]> = {
-                            ArrowUp: [-1, 0],
-                            ArrowDown: [1, 0],
-                            ArrowLeft: [0, -1],
-                            ArrowRight: [0, 1],
-                          };
-                          const delta = deltas[event.key];
-                          if (delta && onCopyCells) {
-                            event.preventDefault();
-                            moveFocus(cell, delta[0], delta[1], event.shiftKey);
-                          }
-                        },
-                      };
-                      return cell.is_header ? (
-                        <th {...props}>{cell.text}</th>
-                      ) : (
-                        <td {...props}>{cell.text}</td>
+                      const editor =
+                        activeEditor?.cell.row === cell.row &&
+                        activeEditor.cell.column === cell.column
+                          ? activeEditor.content
+                          : undefined;
+                      const CellTag = cell.is_header ? "th" : "td";
+                      return (
+                        <CellTag
+                          key={columnNumber}
+                          rowSpan={cell.rowspan}
+                          colSpan={cell.colspan}
+                          className={selected ? "cell-selected" : undefined}
+                          data-row={cell.row}
+                          data-column={cell.column}
+                          tabIndex={supportedBlock ? 0 : undefined}
+                          {...(editor || !supportedBlock
+                            ? {}
+                            : cellHandlers(cell))}
+                        >
+                          {editor ?? cell.text}
+                        </CellTag>
                       );
                     })}
                   </tr>
@@ -429,9 +618,32 @@ function TableBlock({
           </table>
         </div>
       )}
-      {onCopyCells && !gridTooLarge && (
+      {!gridTooLarge && !supportedBlock && (
+        <p className="form-note" role="note">
+          桌面端仅支持编辑和结构化复制前 {MAX_STRUCTURED_BLOCK_INDEX + 1}{" "}
+          个结果区块。可选中文字复制，或导出完整表格。
+        </p>
+      )}
+      {hostActionsAvailable &&
+        onStartEdit &&
+        cells.some((cell) => cell.text.length > MAX_CELL_EDIT_LENGTH) && (
+          <p className="form-note" role="note">
+            原文超过 {MAX_CELL_EDIT_LENGTH} 个 UTF-16
+            代码单元的单元格只读，仍可复制或导出。
+          </p>
+        )}
+      {hostActionsAvailable && (onCopyCells || onStartEdit) && (
         <p className="form-note">
-          单击、拖选或方向键选择范围；Shift 扩展选择。
+          {onCopyCells &&
+            "单击、拖选或方向键选择范围，Shift 扩展选择，Ctrl+C 复制。"}
+          {(onStartEdit || activeEditor) &&
+            "双击或按 F2 编辑，选中单格可直接粘贴文本。"}
+          {onUpdateTableCells && "可从表格软件粘贴到起始单元格或同尺寸选区。"}
+        </p>
+      )}
+      {pasteNotice && (
+        <p className="form-note" role={pasteNotice.error ? "alert" : "status"}>
+          {pasteNotice.text}
         </p>
       )}
       {cellsError && (
@@ -611,6 +823,9 @@ export function StructuredResult({
   onCopy,
   onCopyCells,
   onUpdateLine,
+  onUpdateTableCell,
+  onUpdateTableCells,
+  onTableEditingChange,
   onEditingChange,
   highlightLineIndex,
   onHoverLine,
@@ -621,6 +836,9 @@ export function StructuredResult({
   readonly onCopy: StructuredCopyHandler;
   readonly onCopyCells?: CellsCopyHandler;
   readonly onUpdateLine?: LineEditHandler;
+  readonly onUpdateTableCell?: TableCellEditHandler;
+  readonly onUpdateTableCells?: RangeEditHandler;
+  readonly onTableEditingChange?: (editing: boolean) => void;
   readonly onEditingChange?: (editing: boolean) => void;
   /** 双向高亮：与左侧校对图共享的悬停行下标（仅 lines 块消费）。 */
   readonly highlightLineIndex?: number;
@@ -637,6 +855,29 @@ export function StructuredResult({
   const lines = parseResultLines(linesEntry?.block.lines);
   const lineModes = parseResultModes(linesEntry?.block.modes);
   const [copyFailed, setCopyFailed] = useState(false);
+  const [cellEdit, setCellEdit] = useState<{
+    blockIndex: number;
+    cell: Cell;
+    trigger: HTMLTableCellElement;
+    initialDraft?: string;
+  }>();
+  const [pasting, setPasting] = useState(false);
+  const submitRange: RangeEditHandler | undefined =
+    !onUpdateTableCells || cellEdit || pasting
+      ? undefined
+      : async (block, edits) => {
+          setPasting(true);
+          try {
+            return await onUpdateTableCells(block, edits);
+          } finally {
+            setPasting(false);
+          }
+        };
+  const closeCell = () => {
+    cellEdit?.trigger.focus();
+    setCellEdit(undefined);
+    onTableEditingChange?.(false);
+  };
   const copy = async (
     blockIndex: number,
     format: StructuredCopyFormat,
@@ -666,7 +907,7 @@ export function StructuredResult({
               lines={lines}
               modes={lineModes}
               mode={mode}
-              onUpdateLine={onUpdateLine}
+              onUpdateLine={cellEdit || pasting ? undefined : onUpdateLine}
               onEditingChange={onEditingChange}
               highlightLineIndex={highlightLineIndex}
               onHoverLine={onHoverLine}
@@ -683,6 +924,49 @@ export function StructuredResult({
               ordinal={tableOrdinals.get(index)!}
               onCopy={copy}
               onCopyCells={onCopyCells}
+              onUpdateTableCells={submitRange}
+              onStartEdit={
+                onUpdateTableCell && !cellEdit && !pasting
+                  ? (cell, trigger, initialDraft) => {
+                      setCellEdit({
+                        blockIndex: index,
+                        cell,
+                        trigger,
+                        initialDraft,
+                      });
+                      onTableEditingChange?.(true);
+                    }
+                  : undefined
+              }
+              activeEditor={
+                cellEdit?.blockIndex === index && onUpdateTableCell
+                  ? {
+                      cell: cellEdit.cell,
+                      content: (
+                        <LineEditor
+                          label={`编辑第 ${cellEdit.cell.row + 1} 行第 ${cellEdit.cell.column + 1} 列`}
+                          initialText={cellEdit.cell.text}
+                          initialDraft={cellEdit.initialDraft}
+                          lengthLimit={MAX_CELL_EDIT_LENGTH}
+                          errorMessage="保存失败，请确认识别结果仍有效。草稿已保留。"
+                          onSubmit={async (newText) => {
+                            const { row, column, text } = cellEdit.cell;
+                            const applied = await onUpdateTableCell(
+                              index,
+                              row,
+                              column,
+                              text,
+                              newText,
+                            );
+                            if (applied) closeCell();
+                            return applied;
+                          }}
+                          onCancel={closeCell}
+                        />
+                      ),
+                    }
+                  : undefined
+              }
             />
           );
         }

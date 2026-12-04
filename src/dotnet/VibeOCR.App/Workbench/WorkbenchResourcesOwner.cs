@@ -15,7 +15,13 @@ internal sealed class WorkbenchResourcesOwner(WorkbenchResourceBroker resourceBr
   private readonly object gate = new();
   private readonly List<string> generatedFiles = [];
   private readonly Dictionary<string, string> resourceFiles = new(StringComparer.Ordinal);
-  private readonly Dictionary<string, IReadOnlyList<WorkbenchResourceReference>> structuredResourceChildren = new(StringComparer.Ordinal);
+  private sealed class StructuredAssets(IReadOnlyList<WorkbenchResourceReference> children)
+  {
+    internal IReadOnlyList<WorkbenchResourceReference> Children { get; } = children;
+    internal int Owners = 1;
+  }
+
+  private readonly Dictionary<string, StructuredAssets> structuredResourceChildren = new(StringComparer.Ordinal);
   private readonly Dictionary<string, string> structuredResourceFiles = new(StringComparer.Ordinal);
 
   internal string NewProjectExtractionPath()
@@ -47,7 +53,7 @@ internal sealed class WorkbenchResourcesOwner(WorkbenchResourceBroker resourceBr
         result.RawBlocks, result.RawText ?? result.Text);
       if (linesBlock is not null)
       {
-        return PublishLinesStructuredResultAsync(linesBlock, cancellationToken);
+        return PublishStructuredJsonAsync([linesBlock], cancellationToken);
       }
     }
     return PublishStructuredResultAsync(
@@ -56,19 +62,47 @@ internal sealed class WorkbenchResourcesOwner(WorkbenchResourceBroker resourceBr
       cancellationToken);
   }
 
-  private async Task<WorkbenchResourceReference?> PublishLinesStructuredResultAsync(
-    JsonObject linesBlock,
-    CancellationToken cancellationToken)
+  internal async Task<WorkbenchResourceReference?> PublishEditedTableAsync(
+    string sourceUri, int blockIndex, JsonElement editedBlock, CancellationToken cancellationToken)
   {
-    JsonArray json = [linesBlock];
+    await using WorkbenchResourceResponse original = await resourceBroker.OpenAsync(new Uri(sourceUri), cancellationToken);
+    if (await JsonNode.ParseAsync(original.Content, cancellationToken: cancellationToken) is not JsonArray blocks ||
+      (uint)blockIndex >= blocks.Count || blocks[blockIndex] is not JsonObject previous)
+      throw new InvalidOperationException("表格资源已失效，请刷新后重试。");
+    JsonObject updated = JsonNode.Parse(editedBlock.GetRawText())!.AsObject();
+    // Keep the host's authorized image projection (including an unavailable image)
+    // while replacing only this block. The stored OCR job may already have expired.
+    updated.Remove("image");
+    if (previous.TryGetPropertyValue("image", out JsonNode? publishedImage))
+      updated["image"] = publishedImage?.DeepClone();
+    blocks[blockIndex] = updated;
+    return await PublishStructuredJsonAsync(blocks, cancellationToken, sourceUri);
+  }
+
+  private async Task<WorkbenchResourceReference?> PublishStructuredJsonAsync(
+    JsonArray json, CancellationToken cancellationToken, string? shareChildrenOf = null)
+  {
     (WorkbenchResourceReference structured, string structuredPath) =
       await PublishFileAsync(
         Encoding.UTF8.GetBytes(json.ToJsonString()),
         "application/json; charset=utf-8", ".json", cancellationToken);
     lock (gate)
     {
+      StructuredAssets assets;
+      if (shareChildrenOf is null)
+        assets = new([]);
+      else if (structuredResourceChildren.TryGetValue(shareChildrenOf, out var shared))
+      {
+        assets = shared;
+        assets.Owners++;
+      }
+      else
+      {
+        ReleaseResource(structured);
+        throw new InvalidOperationException("结构化结果已更新，请刷新后重试。");
+      }
       structuredResourceFiles[structured.Url] = structuredPath;
-      structuredResourceChildren[structured.Url] = [];
+      structuredResourceChildren[structured.Url] = assets;
     }
     return structured;
   }
@@ -159,7 +193,7 @@ internal sealed class WorkbenchResourcesOwner(WorkbenchResourceBroker resourceBr
       lock (gate)
       {
         structuredResourceFiles[structured.Url] = structuredPath;
-        structuredResourceChildren[structured.Url] = children; adopted = true;
+        structuredResourceChildren[structured.Url] = new(children); adopted = true;
       }
       return structured;
     }
@@ -185,8 +219,8 @@ internal sealed class WorkbenchResourcesOwner(WorkbenchResourceBroker resourceBr
     lock (gate)
     {
       structuredResourceFiles.Remove(resource.Url);
-      if (structuredResourceChildren.Remove(resource.Url, out var children))
-        foreach (WorkbenchResourceReference child in children) ReleaseResource(child);
+      if (structuredResourceChildren.Remove(resource.Url, out var assets) && --assets.Owners == 0)
+        foreach (WorkbenchResourceReference child in assets.Children) ReleaseResource(child);
       if (!Uri.TryCreate(resource.Url, UriKind.Absolute, out Uri? uri)) return false;
       resourceBroker.Revoke(new WorkbenchResourceLease(uri, DateTimeOffset.MaxValue));
       // Published input files belong to the app and are retained only while leased.

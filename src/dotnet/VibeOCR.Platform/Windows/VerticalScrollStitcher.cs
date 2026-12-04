@@ -1,6 +1,6 @@
 namespace VibeOCR.Platform.Windows;
 
-public enum ScrollCaptureDirection { Down, Up, Right, Left }
+public enum ScrollCaptureDirection { Down, Up, Right, Left, Auto }
 
 /// <summary>Outcome of a single append attempt; rejected frames never change accepted state.</summary>
 public enum ScrollAppendStatus
@@ -8,11 +8,12 @@ public enum ScrollAppendStatus
   Added, Duplicate, Reverse, NoOverlap, Ambiguous, LowTexture, LimitReached, FixedContentChanged,
 }
 
-/// <summary>AddedRows is the number of new pixels along the selected scroll axis.</summary>
+/// <summary>AddedRows measures growth of the output bounds on the scroll axis. A verified return trip can add zero.</summary>
 public readonly record struct ScrollAppendResult(ScrollAppendStatus Status, int AddedRows);
 
 /// <summary>
-/// Exact static BGRA stitcher. Directions are normalized to downward rows internally;
+/// Exact static BGRA stitcher. Auto locates each viewport on a two-dimensional canvas.
+/// Explicit directions are normalized to downward rows internally;
 /// only the first body, previous body and new strips are retained. Explicit fixed edges
 /// are preserved once and must remain byte-identical in every accepted frame.
 /// </summary>
@@ -23,6 +24,7 @@ public sealed class VerticalScrollStitcher
   public const int MaximumFrames = 200;
   private const int MinimumOverlapFloor = 32;
   private const int SampledRowCount = 7;
+  private readonly AutomaticScrollCanvas? _automatic;
   private readonly int _sourceWidth, _sourceHeight;
   private readonly ScrollCaptureDirection _direction;
   private readonly int _frameWidth, _frameHeight, _frameRowBytes;
@@ -34,10 +36,11 @@ public sealed class VerticalScrollStitcher
   private bool Horizontal => _direction is ScrollCaptureDirection.Right or ScrollCaptureDirection.Left;
   private bool Reversed => _direction is ScrollCaptureDirection.Up or ScrollCaptureDirection.Left;
   private int FullHeight => _height + (_leading.Length + _trailing.Length) / _frameRowBytes;
-  public int Width => Horizontal ? FullHeight : _frameWidth;
-  public int Height => Horizontal ? _frameWidth : FullHeight;
-  public int FrameCount => _frameCount;
-  public int MaximumOffset => _frameHeight - GetMinimumOverlap(_frameHeight);
+  public int Width => _automatic?.Width ?? (Horizontal ? FullHeight : _frameWidth);
+  public int Height => _automatic?.Height ?? (Horizontal ? _frameWidth : FullHeight);
+  public int FrameCount => _automatic?.FrameCount ?? _frameCount;
+  public int MaximumOffset => _automatic is null ? _frameHeight - GetMinimumOverlap(_frameHeight) : 0;
+  public ScrollCaptureDirection? LastDirection => _automatic is null ? _direction : _automatic.LastDirection;
 
   /// <param name="fixedLeadingPixels">Explicit physical top (vertical) or left (horizontal) fixed edge.</param>
   /// <param name="fixedTrailingPixels">Explicit physical bottom (vertical) or right (horizontal) fixed edge.</param>
@@ -51,6 +54,14 @@ public sealed class VerticalScrollStitcher
     _direction = direction;
     _sourceWidth = first.Width;
     _sourceHeight = first.Height;
+    if (direction == ScrollCaptureDirection.Auto)
+    {
+      if (fixedLeadingPixels != 0 || fixedTrailingPixels != 0)
+        throw new ArgumentException("Fixed edges require an explicit scroll axis.", nameof(direction));
+      _automatic = new AutomaticScrollCanvas(first);
+      _leading = _trailing = _firstFrame = _previousFrame = [];
+      return;
+    }
     int axis = Horizontal ? first.Width : first.Height;
     if (fixedLeadingPixels < 0 || fixedTrailingPixels < 0 ||
         (long)fixedLeadingPixels + fixedTrailingPixels > axis - 64)
@@ -96,6 +107,7 @@ public sealed class VerticalScrollStitcher
     if (next.Width != _sourceWidth || next.Height != _sourceHeight)
       throw new ArgumentException("Frame size does not match the first frame.", nameof(next));
     cancellationToken.ThrowIfCancellationRequested();
+    if (_automatic is not null) return _automatic.Append(next, cancellationToken, beforeCandidate);
     // Pre-acceptance checks (fixed edges, deduplication, texture and matching) run
     // directly on spans; the full-frame normalized scratch is only needed when the
     // caller's layout differs from the normalized one. The dedup shortcut keeps the
@@ -166,6 +178,7 @@ public sealed class VerticalScrollStitcher
   {
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumDimension);
     cancellationToken.ThrowIfCancellationRequested();
+    if (_automatic is not null) return _automatic.Render(maximumDimension, cancellationToken);
     double scale = Math.Min(1.0, (double)maximumDimension / Math.Max(Width, Height));
     int width = Math.Max(1, (int)Math.Round(Width * scale));
     int height = Math.Max(1, (int)Math.Round(Height * scale));
@@ -204,6 +217,7 @@ public sealed class VerticalScrollStitcher
 
   public CapturedFrame BuildFrame(CancellationToken cancellationToken = default)
   {
+    if (_automatic is not null) return _automatic.Render(MaximumDimension, cancellationToken);
     byte[] normalized = new byte[checked(_frameRowBytes * FullHeight)];
     int offset = 0;
     void Copy(byte[] bytes)

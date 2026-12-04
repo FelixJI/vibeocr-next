@@ -29,7 +29,6 @@ const requireWebAssets = createRequire(path.resolve(scriptDir,
 const { chromium, expect } = requireWebAssets('@playwright/test');
 const fixtureScript = path.join(scriptDir, 'scroll_capture_fixture.ps1');
 const selectionInset = 16;
-const previewPauseMs = 5500; // Preview wait must not consume the dynamic-content window.
 const stableWaitMs = 1350; // >= 1.3 s settle between start/wheel/finish.
 const wheelSteps = 3;
 // Prepared-candidate mode keeps the retained Runtime state, so the app starts
@@ -506,59 +505,30 @@ async function startScrollSession(app, fixture) {
   selection.width = selection.right - selection.left;
   selection.height = selection.bottom - selection.top;
   await dragSelection(app, fixture, selection, overlay.Handle);
-  const direction = await waitForControlBar(app.child.pid, 'scroll-capture-direction-down', 15000);
-  assert(direction.enabled, 'The direction segment is disabled before a direction is chosen.');
+  const manual = await waitForControlBar(app.child.pid, 'scroll-capture-manual', 15000);
+  assert(manual.enabled, 'Manual capture must be available without choosing a direction.');
   // A topmost source can hide the controller's compositor shadow and mask #127.
   // Keep the real source in the normal window band for capture verification.
   await native('lower', { FixturePid: fixture.pid, Handle: fixture.root });
   assert.equal(Number(await native('taskbar-state')), app.evidence.taskbarStateBefore,
     'Opening the scroll controller changed the Windows taskbar preference.');
-  const barBounds = { left: direction.left, top: direction.top, right: direction.right, bottom: direction.bottom };
+  const barBounds = { left: manual.left, top: manual.top, right: manual.right, bottom: manual.bottom };
   assert(!rectsOverlap(barBounds, selection),
     'Scroll control bar overlaps the fixed selection region.');
-  for (const id of ['scroll-capture-finish', 'scroll-capture-cancel', 'scroll-capture-settings'])
+  for (const id of ['scroll-capture-automatic', 'scroll-capture-finish', 'scroll-capture-cancel', 'scroll-capture-settings'])
     assert((await controlBar(app.child.pid, id)).found, `Control bar is missing ${id}.`);
-  await disableAutoScroll(app.child.pid);
-  return { overlayHandle: overlay.Handle, selection, direction };
+  return { overlayHandle: overlay.Handle, selection, manual };
 }
 
-async function waitForCapturePreview(appPid, expectedText) {
-  const until = Date.now() + 15000;
-  while (Date.now() < until) {
-    const confirm = await controlBar(appPid, 'scroll-capture-confirm');
-    if (confirm.found && confirm.enabled && confirm.name === expectedText) return confirm;
-    await delay(200);
-  }
-  throw new Error(`Capture preview confirmation was not ready: ${expectedText}`);
-}
-
-// Selecting one direction segment starts capture immediately: the controller
-// disables every segment (single select) and returns foreground to the source
-// window. Uses the owned UIA toggle pattern, no desktop-wide scanning.
-async function pickDirection(appPid) {
-  const segment = await waitForControlBar(appPid, 'scroll-capture-direction-down', 15000);
-  assert(segment.enabled, 'Direction segment is disabled before a direction is chosen.');
-  await native('uia-toggle', { AppPid: appPid, AutomationId: 'scroll-capture-direction-down' });
+async function startManualCapture(appPid) {
+  await native('uia-invoke', { AppPid: appPid, AutomationId: 'scroll-capture-manual' });
   const until = Date.now() + 10000;
   while (Date.now() < until) {
-    const state = await controlBar(appPid, 'scroll-capture-direction-down');
-    if (state.found && !state.enabled) return segment;
+    const state = await controlBar(appPid, 'scroll-capture-manual');
+    if (state.found && !state.enabled) return;
     await delay(180);
   }
-  throw new Error('Picking a direction did not lock the segmented control.');
-}
-
-// The product scrolls automatically by default; this harness needs
-// deterministic manual wheel steps, so every round opts out through the public
-// settings flyout before picking a direction (manual scrolling path).
-async function disableAutoScroll(appPid) {
-  await native('uia-invoke', { AppPid: appPid, AutomationId: 'scroll-capture-settings' });
-  const box = await waitForControlBar(appPid, 'scroll-capture-automatic', 5000);
-  assert(box.enabled && box.name.includes('自动滚动'), 'The auto-scroll setting must stay adjustable.');
-  const toggled = JSON.parse(
-    await native('uia-toggle', { AppPid: appPid, AutomationId: 'scroll-capture-automatic' }));
-  assert(toggled.toggled === 'Off', `Auto-scroll opt-out failed: ${toggled.toggled}.`);
-  await native('key', { AppPid: appPid, Key: 'escape' }); // light-dismiss the settings flyout
+  throw new Error('Manual capture did not start.');
 }
 
 async function runScrollCapture(app, fixture, { cancel }) {
@@ -583,15 +553,15 @@ async function runScrollCapture(app, fixture, { cancel }) {
     return { cancelled: true, preservedOutput: outputBefore, barTexts, ...opened };
   }
 
-  const controlWindow = (await windows(appPid)).find((item) => item.Handle === opened.direction.windowHandle);
+  const controlWindow = (await windows(appPid)).find((item) => item.Handle === opened.manual.windowHandle);
   assert(controlWindow, 'Owned scroll control window is missing.');
   // Focus through a click on the non-interactive status area only: the toolbar
-  // now starts with the direction segments at the left window edge.
+  // now starts with the start buttons at the left window edge.
   await native('focus', { FixturePid: appPid, Handle: controlWindow.Handle,
     X: Math.floor((controlWindow.Bounds.Left + controlWindow.Bounds.Right) / 2),
     Y: Math.floor(controlWindow.Bounds.Top + (controlWindow.Bounds.Bottom - controlWindow.Bounds.Top) * 0.75) });
-  await pickDirection(appPid);
-  await recordBar('direction-picked');
+  await startManualCapture(appPid);
+  await recordBar('manual-capture-started');
   // The source window must be activated by the controller before scrolling.
   const until = Date.now() + 10000;
   for (;;) {
@@ -1508,9 +1478,8 @@ async function waitForControllerError(appPid, scenario, expectedParts, timeoutMs
       const finish = await controlBar(appPid, 'scroll-capture-finish');
       assert.equal(finish.enabled, false,
         `${scenario} failure left 完成 enabled.`);
-      const segment = await controlBar(appPid, 'scroll-capture-direction-down');
-      assert.equal(segment.enabled, false,
-        `${scenario} failure left a direction segment enabled.`);
+      const manual = await controlBar(appPid, 'scroll-capture-manual');
+      assert.equal(manual.enabled, false, 'Capture remained startable after failure.');
       const confirm = await controlBar(appPid, 'scroll-capture-confirm');
       assert(!confirm.found || !confirm.enabled,
         `${scenario} terminal failure exposed a confirmation/correction action.`);
@@ -1554,7 +1523,7 @@ async function verifyControllerFailureModes(app, fixture) {
     const outputBefore = await screenshotOutput(app.page);
     if (before) await setScenario(before);
     await startScrollSession(app, fixture);
-    await pickDirection(appPid);
+    await startManualCapture(appPid);
     if (trigger) await trigger();
     const bar = await waitForControllerError(appPid, scenario, expectedParts,
       controllerErrorTimeoutMs);
@@ -1615,10 +1584,7 @@ async function verifyControllerFailureModes(app, fixture) {
   return results;
 }
 
-// A reverse frame is a recoverable review, not a terminal failure. Exercise
-// the real discard action, return to the accepted boundary, then append one
-// new strip. Export only after explicit completion and verify every
-// encoded pixel row so retaining only the last viewport cannot pass.
+// Move above the starting viewport, retrace it, then extend below it.
 async function verifyReverseRecovery(app, fixture) {
   const appPid = app.child.pid;
   const sessionsBefore = await sessionEvidence(app.page);
@@ -1626,34 +1592,25 @@ async function verifyReverseRecovery(app, fixture) {
   const opened = await startScrollSession(app, fixture);
   const wheel = (delta) => native('wheel', { FixturePid: fixture.pid, Handle: fixture.root,
     X: fixture.clientRect.left + 100, Y: fixture.clientRect.top + 100, Delta: delta });
-  await pickDirection(appPid);
+  await startManualCapture(appPid);
   await waitForFirstFrameAccepted(appPid);
   await wheel(120);
-  const discard = await waitForCapturePreview(appPid, '丢弃反向帧并继续');
-  const rejected = await barText(appPid, 'scroll-capture-finish');
-  assert(rejected.text.includes('反向滚动') && rejected.text.includes('该帧未加入已收选段'),
-    `Reverse review did not identify the rejected frame: ${rejected.text}`);
-  assert((await controlBar(appPid, 'scroll-capture-finish')).enabled,
-    'Reverse review must allow finishing the already accepted segment.');
-  const offset = await controlBar(appPid, 'scroll-capture-offset');
-  assert(!offset.found || offset.right <= offset.left || offset.bottom <= offset.top,
-    'Reverse review exposed an impossible positive-offset correction.');
-  assert.deepEqual(await sessionEvidence(app.page), sessionsBefore,
-    'Reverse review published a screenshot before explicit completion.');
-  await delay(previewPauseMs);
-  await native('uia-invoke', { AppPid: appPid, AutomationId: 'scroll-capture-confirm' });
-  await wheel(-120); // Back to the first accepted viewport: no new strip.
   await delay(stableWaitMs);
-  const afterDiscard = await controlBar(appPid, 'scroll-capture-confirm');
-  assert(!afterDiscard.found || !afterDiscard.enabled,
-    'Discarding the reverse frame did not resume capture.');
-  await wheel(-120); // Beyond that viewport: exactly one new strip.
+  const firstHeight = opened.selection.height + fixture.wheelStepPixels;
+  const reverse = await barText(appPid, 'scroll-capture-finish');
+  assert(reverse.text.includes(`${opened.selection.width} × ${firstHeight}`),
+    `Upward motion did not extend above the first viewport: ${reverse.text}`);
+  await wheel(-120);
+  await delay(stableWaitMs);
+  const retraced = await barText(appPid, 'scroll-capture-finish');
+  assert(retraced.text.includes(`${opened.selection.width} × ${firstHeight}`),
+    `Retracing the same viewport duplicated a strip: ${retraced.text}`);
+  await wheel(-120);
   await delay(stableWaitMs);
   const resumed = await barText(appPid, 'scroll-capture-finish');
-  const expectedHeight = opened.selection.height + fixture.wheelStepPixels;
-  assert(resumed.text.includes('已收 2 帧') &&
-    resumed.text.includes(`${opened.selection.width} × ${expectedHeight}`),
-    `Forward capture did not resume from the retained first frame: ${resumed.text}`);
+  const expectedHeight = firstHeight + fixture.wheelStepPixels;
+  assert(resumed.text.includes(`${opened.selection.width} × ${expectedHeight}`),
+    `Downward motion did not extend below the first viewport: ${resumed.text}`);
   // Finishing delivers the retained segment directly: the editor is the
   // result preview, so the controller closes with the completed session.
   assert.deepEqual(await sessionEvidence(app.page), sessionsBefore,
@@ -1696,8 +1653,8 @@ async function verifyReverseRecovery(app, fixture) {
   const reverseOriginalRgba = await decodeImageRgba(app.page, reverseOriginal.bytes,
     reverseOriginal.mediaType);
   // The earlier full-capture round left the fixture at wheelSteps * step.
-  // The reverse/return pair cancels out; only the final forward step grows it.
-  const startOffsetPixels = wheelSteps * fixture.wheelStepPixels;
+  // The upward step prepended pixels above that starting viewport.
+  const startOffsetPixels = (wheelSteps - 1) * fixture.wheelStepPixels;
   const analysis = await analyzeStitched(app.page, reverseOriginal.bytes, fixture,
     opened.selection, startOffsetPixels, reverseOriginal.mediaType);
   assert.equal(analysis.width, opened.selection.width, 'Recovered output width changed.');
@@ -1721,17 +1678,19 @@ async function verifyReverseRecovery(app, fixture) {
   const beforeCancel = await sessionEvidence(app.page);
   const outputBeforeCancel = await screenshotOutput(app.page);
   await startScrollSession(app, fixture);
-  await pickDirection(appPid);
+  await startManualCapture(appPid);
   await waitForFirstFrameAccepted(appPid);
   await wheel(120);
-  await waitForCapturePreview(appPid, '丢弃反向帧并继续');
+  await delay(stableWaitMs);
+  assert((await controlBar(appPid, 'scroll-capture-finish')).enabled,
+    'Upward capture did not leave the session finishable.');
   await native('uia-invoke', { AppPid: appPid, AutomationId: 'scroll-capture-cancel' });
   await waitForControlBarGone(appPid, 'scroll-capture-finish', 10000);
   await assertStoppedOutput(app, outputBeforeCancel);
   assert.deepEqual(await sessionEvidence(app.page), beforeCancel,
-    'Cancelling reverse review created or changed a screenshot session.');
+    'Cancelling after upward capture created or changed a screenshot session.');
   return {
-    rejected, discardAction: discard.name, reviewPauseMs: previewPauseMs, resumed: resumed.text,
+    reverse: reverse.text, retraced: retraced.text, resumed: resumed.text,
     sessionId: recoveredId, startOffsetPixels, stitched: analysis,
     output: saved.savedPath,
     nativeSave: { path: saved.savedPath, bytes: saved.savedPng.length,
@@ -1794,14 +1753,13 @@ async function main() {
         'synthetic table: first column "行 NNNN / Row", second column "中文 · line NNNN · VibeOCR"',
     };
     evidence.stableWaitMs = stableWaitMs;
-    evidence.previewPauseMs = previewPauseMs;
     evidence.wheelSteps = wheelSteps;
-    // Direction coverage: this harness drives the physical down/manual path
-    // only; the other three directions are verified by the repository's pure
+    // Direction coverage: this harness drives the physical vertical/manual path
+    // only; horizontal directions are verified by the repository's pure
     // pixel/input suites (VerticalScrollStitcherTests four-direction exact
     // stitching, ScrollCaptureScrollInput boundary self-checks).
     evidence.directionCoverage = {
-      physical: 'down, manual wheel steps (deterministic fixture)',
+      physical: 'up/down with retrace, manual wheel steps (deterministic fixture)',
       fourDirectionPixelAndInput: 'tests/dotnet/VibeOCR.Platform.Tests/VerticalScrollStitcherTests.cs',
     };
 
@@ -2014,7 +1972,6 @@ async function main() {
     }
 
     evidence.reverseRecovery = await verifyReverseRecovery(app, fixture);
-    evidence.reverseRejected = evidence.reverseRecovery.rejected;
     evidence.nativeSave = evidence.reverseRecovery.nativeSave;
     evidence.memoryAfterCancel = JSON.parse(await native('metrics', { AppPid: app.child.pid }));
 

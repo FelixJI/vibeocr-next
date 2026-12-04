@@ -11,8 +11,10 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 from vibeocr.runtime.documents.tables.blocks import table_model_from_block
+from vibeocr.runtime.documents.tables.contracts import MAX_TABLE_GRID_AREA, TableModelV1
 from vibeocr.runtime.documents.tables.html_adapter import table_model_to_html
 from vibeocr.runtime.documents.tables.projections import (
+    markdown_table_warnings,
     table_model_to_markdown,
     table_model_to_plain_text,
 )
@@ -52,12 +54,20 @@ def update_table_cell(
     if not found:
         raise KeyError(f"unknown cell_id {cell_id!r} in table {table_id!r}")
 
-    updated_table = replace(table, cells=tuple(updated_cells))
+    return _project_table(block, replace(table, cells=tuple(updated_cells)))
+
+
+def _project_table(
+    block: dict[str, Any], updated_table: TableModelV1
+) -> dict[str, Any]:
     updated = dict(block)
     updated["type"] = "table"
     updated["table"] = updated_table.to_payload()
     updated["table_body"] = table_model_to_html(updated_table)
+    if "html" in updated:
+        updated["html"] = updated["table_body"]
     updated["text"] = table_model_to_plain_text(updated_table)
+    updated["projection_warnings"] = list(markdown_table_warnings(updated_table))
     return updated
 
 
@@ -74,8 +84,6 @@ def update_result_table_cell(
     if not isinstance(content_list, list):
         raise KeyError(f"unknown table_id {table_id!r}")
 
-    content_index = -1
-    updated_table = None
     for index, block in enumerate(content_list):
         if not isinstance(block, dict) or block.get("type") != "table":
             continue
@@ -87,23 +95,19 @@ def update_result_table_cell(
         )
         if candidate_id != table_id:
             continue
-        updated_block = update_table_cell(
-            block,
-            table_id=table_id,
-            cell_id=cell_id,
-            new_text=new_text,
+        updated = update_table_cell(
+            block, table_id=table_id, cell_id=cell_id, new_text=new_text
         )
-        block.clear()
-        block.update(updated_block)
-        updated_table = table_model_from_block(block)
-        markdown = table_model_to_markdown(updated_table)
-        block["projection_warnings"] = list(markdown.warnings)
-        content_index = index
-        break
-    if updated_table is None:
-        raise KeyError(f"unknown table_id {table_id!r}")
+        _adopt_edited_table(result, index, updated)
+        return index
+    raise KeyError(f"unknown table_id {table_id!r}")
 
-    block_id = content_list[content_index].get("block_id")
+
+def _adopt_edited_table(
+    result: Any, content_index: int, block: dict[str, Any]
+) -> int | None:
+    result.content_list[content_index] = block
+    block_id = block.get("block_id")
     matched_text_index = None
     text_blocks = getattr(result, "text_blocks", None)
     if isinstance(text_blocks, list):
@@ -111,6 +115,7 @@ def update_result_table_cell(
             if (
                 block_id is not None
                 and getattr(text_block, "content_id", None) == block_id
+                and getattr(text_block, "content_index", None) in (None, content_index)
             ):
                 matched_text_index = index
                 break
@@ -119,9 +124,17 @@ def update_result_table_cell(
                 if getattr(text_block, "content_index", None) == content_index:
                     matched_text_index = index
                     break
+        if matched_text_index is None and content_index < len(text_blocks):
+            candidate = text_blocks[content_index]
+            if (
+                getattr(candidate, "content_id", None) in (None, "")
+                and getattr(candidate, "content_index", None) is None
+                and getattr(candidate, "label", "") == "table"
+            ):
+                matched_text_index = content_index
         if matched_text_index is not None:
             text_block = text_blocks[matched_text_index]
-            text_block.text = table_model_to_plain_text(updated_table)
+            text_block.text = block["text"]
             text_block.is_manually_edited = True
             scores = getattr(result, "text_with_scores", None)
             if isinstance(scores, list) and matched_text_index < len(scores):
@@ -129,7 +142,81 @@ def update_result_table_cell(
                 scores[matched_text_index] = (text_block.text, score)
 
     rebuild_result_projections(result)
-    return content_index
+    return matched_text_index
+
+
+def edit_table_cell_snapshot(body: dict[str, Any]) -> dict[str, Any]:
+    """Apply a desktop edit to the supplied snapshot without touching a stored job."""
+    from vibeocr.runtime.recognition.models.ocr_result_serializer import (
+        ocr_result_from_payload,
+    )
+
+    block_index = body["block_index"]
+    content = body["content_list"]
+    if block_index >= len(content) or not isinstance(content[block_index], dict):
+        raise ValueError("unknown table block")
+    block = content[block_index]
+    if block.get("type") != "table" or not isinstance(block.get("table"), dict):
+        raise ValueError("expected a canonical table")
+    # Preserve the source indices shared with the desktop when binding text blocks.
+    if not all(isinstance(line, dict) for line in body["text_blocks"]):
+        raise ValueError("invalid text blocks")
+    # The dense Markdown projection covers every table, including untouched ones.
+    # Admission is per snapshot, before constructing the OCR model or a dense grid.
+    remaining_area = MAX_TABLE_GRID_AREA
+    for item in content:
+        if not isinstance(item, dict) or item.get("type") != "table":
+            continue
+        canonical = item.get("table")
+        if isinstance(canonical, dict):
+            rows, columns = canonical.get("row_count"), canonical.get("column_count")
+            if (
+                type(rows) is not int
+                or type(columns) is not int
+                or min(rows, columns) < 0
+            ):
+                raise ValueError("invalid table dimensions")
+        else:
+            legacy = table_model_from_block(item)
+            rows, columns = legacy.row_count, legacy.column_count
+        remaining_area -= rows * columns
+        if remaining_area < 0:
+            raise ValueError("table edit projection exceeds supported grid area")
+    edits = body.get("edits", [body])
+    requested = {(edit["row"], edit["column"]): edit for edit in edits}
+    if not requested or len(requested) != len(edits):
+        raise ValueError("expected distinct table anchors")
+    if "edits" in body:
+        texts = [
+            edit[key] for edit in edits for key in ("expected_old_text", "new_text")
+        ]
+        if (
+            len(edits) > 1024
+            or any(len(text.encode("utf-16-le")) > 20_000 for text in texts)
+            or sum(len(text.encode("utf-8")) for text in texts) > 64 * 1024
+        ):
+            raise ValueError("table edit exceeds the message limit")
+    result = ocr_result_from_payload(body)
+    table = table_model_from_block(block)
+    cells = []
+    for cell in table.cells:
+        edit = requested.pop((cell.row, cell.column), None)
+        if edit is not None:
+            if cell.text != edit["expected_old_text"]:
+                raise ValueError("table cell changed")
+            cell = replace(cell, text=edit["new_text"])
+        cells.append(cell)
+    if requested:
+        raise ValueError("unknown table anchor")
+    updated = _project_table(block, replace(table, cells=tuple(cells)))
+    text_index = _adopt_edited_table(result, block_index, updated)
+    return {
+        "block": updated,
+        "text_block_index": text_index,
+        "raw_text": result.raw_text,
+        "markdown_text": result.markdown_text,
+        "html_text": result.html_text,
+    }
 
 
 def build_result_projections(

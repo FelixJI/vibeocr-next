@@ -8,6 +8,7 @@ table_model_to_html 往返。
 from __future__ import annotations
 
 import pytest
+from vibeocr.runtime.documents.tables.contracts import TableCellV1, TableModelV1
 from vibeocr.runtime.documents.tables.html_adapter import (
     MAX_HTML_TABLE_SOURCE_CHARS,
     TableCellSourceSpan,
@@ -148,6 +149,12 @@ class TestTableModelToHtml:
         rendered = table_model_to_html(model)
         assert rendered.startswith('<table data-table-id="t1">')
         assert ">A<" in rendered
+
+    def test_sparse_declared_width_needs_no_trailing_cells(self):
+        model = TableModelV1("sparse", 1000, 1000, (TableCellV1("only", 0, 0, "x"),))
+        rendered = table_model_to_html(model)
+        assert rendered.count("<td") == 1
+        assert table_model_from_html(rendered, table_id="sparse") == model
 
     def test_escapes_table_id(self):
         html = "<table><tr><td>x</td></tr></table>"

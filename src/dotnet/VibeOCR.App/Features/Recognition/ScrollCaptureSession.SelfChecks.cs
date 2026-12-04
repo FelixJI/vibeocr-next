@@ -33,6 +33,9 @@ internal static partial class ScrollCaptureSession
         _offsetBox = new NumberBox(),
         _finishButton = new Button(),
         _cancelButton = new Button(),
+        _manualStart = new Button(),
+        _automaticStart = new Button(),
+        _settingsButton = new Button(),
         _confirmButton = new Button { IsEnabled = true },
       };
       session._window.Content = session._previewImage;
@@ -484,12 +487,11 @@ internal static partial class ScrollCaptureSession
           for (int y = 0; y < height; y++)
             for (int x = 0; x < width; x++) pixels[(y * width + x) * 4] = (byte)(x + y);
           _ = new VerticalScrollStitcher(new CapturedFrame(pixels, width, height, width * 4, "BGRA8"), direction);
-          session._directionSegments = session.CreateDirectionSegments();
           session._leadingBox = new NumberBox { Value = 0 };
           session._trailingBox = new NumberBox { Value = 0 };
           session._errorText = new TextBlock();
-          // 分段方向与拼接轴垂直：短轴不足 64px 必须在启动前被拒绝。
-          session.StartWithDirection(direction == ScrollCaptureDirection.Right ? 0 : 2);
+          // 指定方向与拼接轴垂直：短轴不足 64px 必须在启动前被拒绝。
+          session.StartCapture(direction == ScrollCaptureDirection.Right ? ScrollCaptureDirection.Down : ScrollCaptureDirection.Right, automatic: false);
           if (session._loop is not null || !session._errorText.Text.Contains("64", StringComparison.Ordinal))
             throw new InvalidOperationException("The selected scroll axis must still leave at least 64 pixels before capture starts.");
         }

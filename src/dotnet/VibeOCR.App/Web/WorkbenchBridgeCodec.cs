@@ -1,4 +1,5 @@
 using VibeOCR.App.Features.Configuration;
+using Wire = VibeOCR.Runtime.Contracts.Generated.Wire;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -129,6 +130,10 @@ public static class WorkbenchBridgeCodec
     ["resourceUri", "mode"];
   private static readonly HashSet<string> CellsCopyArgumentFields =
     ["resourceUri", "blockIndex", "rowStart", "rowEnd", "columnStart", "columnEnd"];
+  private static readonly HashSet<string> TableRangeEditArgumentFields = ["resourceUri", "blockIndex", "edits"];
+  private static readonly HashSet<string> TableCellChangeFields = ["row", "column", "expectedOldText", "newText"];
+  private static readonly HashSet<string> TableCellEditArgumentFields =
+    ["resourceUri", "blockIndex", "row", "column", "expectedOldText", "newText"];
   private static readonly HashSet<string> LineEditArgumentFields =
     ["resourceUri", "lineIndex", "expectedOldText", "newText"];
   private static readonly HashSet<string> SessionSelectionArgumentFields =
@@ -778,6 +783,36 @@ public static class WorkbenchBridgeCodec
           columnStart,
           columnEnd);
       }
+      case ("recognition", "updateTableCells"):
+      {
+        EnsureObjectWithFields(arguments, TableRangeEditArgumentFields, "command arguments");
+        int blockIndex = arguments.GetProperty("blockIndex").GetInt32();
+        JsonElement changes = arguments.GetProperty("edits");
+        if (blockIndex is < 0 or > 4095 || changes.ValueKind != JsonValueKind.Array ||
+          changes.GetArrayLength() is < 1 or > 1024)
+          throw new WorkbenchBridgeProtocolException("Workbench table range edit is invalid.");
+        var edits = new List<Wire.TableCellChange>(changes.GetArrayLength());
+        var anchors = new HashSet<(int, int)>();
+        foreach (JsonElement change in changes.EnumerateArray())
+        {
+          EnsureObjectWithFields(change, TableCellChangeFields, "table cell change");
+          var edit = ParseTableCellChange(change);
+          if (!anchors.Add((edit.Row, edit.Column)))
+            throw new WorkbenchBridgeProtocolException("Workbench table range contains duplicate anchors.");
+          edits.Add(edit);
+        }
+        return new UpdateRecognitionTableCellsCommand(ParseStructuredResourceUri(arguments), blockIndex, edits);
+      }
+      case ("recognition", "updateTableCell"):
+      {
+        EnsureObjectWithFields(arguments, TableCellEditArgumentFields, "command arguments");
+        int blockIndex = arguments.GetProperty("blockIndex").GetInt32();
+        if (blockIndex is < 0 or > 4095)
+          throw new WorkbenchBridgeProtocolException("Workbench structured block index is invalid.");
+        var edit = ParseTableCellChange(arguments);
+        return new UpdateRecognitionTableCellCommand(
+          ParseStructuredResourceUri(arguments), blockIndex, edit.Row, edit.Column, edit.ExpectedOldText, edit.NewText);
+      }
       case ("recognition", "updateLine"):
       {
         EnsureObjectWithFields(arguments, LineEditArgumentFields, "command arguments");
@@ -1240,6 +1275,18 @@ public static class WorkbenchBridgeCodec
     }
     return new CopyStructuredResultCommand(
       ParseStructuredResourceUri(arguments), blockIndex, format);
+  }
+
+  private static Wire.TableCellChange ParseTableCellChange(JsonElement arguments)
+  {
+    int row = arguments.GetProperty("row").GetInt32();
+    int column = arguments.GetProperty("column").GetInt32();
+    string? oldText = arguments.GetProperty("expectedOldText").GetString();
+    string? newText = arguments.GetProperty("newText").GetString();
+    if (row is < 0 or >= StructuredResultClipboard.MaxRows || column is < 0 or >= StructuredResultClipboard.MaxColumns ||
+      oldText is null or { Length: > 10_000 } || newText is null or { Length: > 10_000 })
+      throw new WorkbenchBridgeProtocolException("Workbench table cell edit is invalid.");
+    return new Wire.TableCellChange { Row = row, Column = column, ExpectedOldText = oldText, NewText = newText };
   }
 
   private static string ParseStructuredResourceUri(JsonElement arguments)
@@ -1790,6 +1837,8 @@ public static class WorkbenchBridgeCodec
       recognition.IsBusy,
       recognition.StatusCode,
       recognition.StatusMessage,
+      recognition.CanEditTableCells,
+      recognition.CanEditTableRanges,
       recognitionModes = recognition.RecognitionModes ?? [],
       recognition.Input,
       recognition.Result,

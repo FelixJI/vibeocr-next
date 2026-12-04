@@ -497,6 +497,9 @@ public sealed record CopyStructuredCellsCommand(
   int ColumnStart,
   int ColumnEnd) : WorkbenchCommand;
 
+public abstract record EditRecognitionResultCommand(string ResourceUri)
+  : WorkbenchCommand;
+
 /// <summary>
 /// 行内联编辑提交：宿主校验资源仍为当前结果且旧行文本一致后改写权威
 /// 行数据并重建 raw/markdown，过期或文本漂移时拒绝（fail closed）。
@@ -505,7 +508,23 @@ public sealed record UpdateRecognitionLineCommand(
   string ResourceUri,
   int LineIndex,
   string ExpectedOldText,
-  string NewText) : WorkbenchCommand;
+  string NewText) : EditRecognitionResultCommand(ResourceUri);
+
+public abstract record EditRecognitionTableCommand(string ResourceUri, int BlockIndex)
+  : EditRecognitionResultCommand(ResourceUri);
+
+public sealed record UpdateRecognitionTableCellCommand(
+  string ResourceUri,
+  int BlockIndex,
+  int Row,
+  int Column,
+  string ExpectedOldText,
+  string NewText) : EditRecognitionTableCommand(ResourceUri, BlockIndex);
+
+public sealed record UpdateRecognitionTableCellsCommand(
+  string ResourceUri,
+  int BlockIndex,
+  IReadOnlyList<VibeOCR.Runtime.Contracts.Generated.Wire.TableCellChange> Edits) : EditRecognitionTableCommand(ResourceUri, BlockIndex);
 
 /// <summary>
 /// Copy one block of a host-published structured result resource through the
@@ -823,7 +842,9 @@ public sealed record RecognitionWorkbenchState(
   ImageEditImportState? Import = null,
   string? ImportError = null,
   IReadOnlyList<ScreenshotRecognitionModeEntry>? RecognitionModes = null,
-  string? StatusMessage = null) : WorkbenchState
+  string? StatusMessage = null,
+  bool CanEditTableCells = false,
+  bool CanEditTableRanges = false) : WorkbenchState
 {
   public override string Scope => "recognition";
 }

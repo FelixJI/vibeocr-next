@@ -9,7 +9,8 @@ internal sealed class ScrollCaptureDriver(
     ScrollCaptureState state, PhysicalRectangle bounds, ScrollCaptureDriver.Source source,
     nint owner, nint controlHandle, nint previewHandle, ScrollCaptureMask? mask)
 {
-  private const int CaptureIntervalMs = 100;
+  private const int CaptureIntervalMs = 50;
+  private const int IdleIntervalMs = 100;
   private const int ForegroundRestoreTimeoutMs = 5_000;
 
   private const uint GaRoot = 2;
@@ -47,7 +48,7 @@ internal sealed class ScrollCaptureDriver(
           ScrollCaptureChange correction = state.ApplyCorrection(afterMatch: ValidateCurrentSource);
           update(correction, correction.Review?.Pending);
           if (correction.Update == ScrollCaptureUpdate.CorrectionAccepted) RestoreForeground(state, source.Handle);
-          await Task.Delay(CaptureIntervalMs, state.Token);
+          await Task.Delay(IdleIntervalMs, state.Token);
           continue;
         }
 
@@ -67,7 +68,7 @@ internal sealed class ScrollCaptureDriver(
             fail(new InvalidOperationException("无法将源窗口恢复前台以完成收尾采样（前台切换被系统拒绝），请重试滚动截图。"));
             return;
           }
-          await Task.Delay(CaptureIntervalMs, state.Token);
+          await Task.Delay(IdleIntervalMs, state.Token);
           continue;
         }
 
@@ -77,7 +78,7 @@ internal sealed class ScrollCaptureDriver(
         if (foreground != source.Handle)
         {
           state.PauseSampling();
-          await Task.Delay(CaptureIntervalMs, state.Token);
+          await Task.Delay(IdleIntervalMs, state.Token);
           continue;
         }
 
@@ -94,7 +95,10 @@ internal sealed class ScrollCaptureDriver(
               state, source.Handle, GetForegroundWindow, CheckSource, SendScroll);
           if (stalled.Review is not null) update(stalled, null);
         }
-        await Task.Delay(CaptureIntervalMs, state.Token);
+        // A stationary manual viewport can keep its original sampling cadence.
+        int interval = !state.Automatic && state.Phase == ScrollCapturePhase.Capturing
+            ? IdleIntervalMs : CaptureIntervalMs;
+        await Task.Delay(interval, state.Token);
       }
     }
     catch (SourceChangedException error) { fail(new InvalidOperationException(error.Message)); }
@@ -297,7 +301,7 @@ internal sealed class ScrollCaptureDriver(
       Y = bounds.Y + bounds.Height / 2,
     };
     bool sent = ScrollCaptureScrollInput.TrySend(
-        _scrollInput, center, source.Handle, state.Direction, () => state.CanScrollAutomatically);
+        _scrollInput, center, source.Handle, state.WheelDirection, () => state.CanScrollAutomatically);
     ScrollInputDiagnostic = sent ? "system wheel accepted" : "system wheel refused";
     return sent;
   }

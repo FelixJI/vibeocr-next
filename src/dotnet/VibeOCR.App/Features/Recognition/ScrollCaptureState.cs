@@ -22,6 +22,7 @@ internal enum ScrollCaptureUpdate
   Accepted,
   OverlapRestored,
   OverlapMissing,
+  AmbiguousOverlap,
   ReverseReview,
   OffsetReview,
   AutomaticReview,
@@ -43,6 +44,7 @@ internal sealed class ScrollCaptureState(CancellationToken external, Func<long>?
   internal const int DynamicContentTimeoutMs = 5_000;
   internal const string DeadlineMessage = "已到 3 分钟总时限（包含预览与纠偏等待），本次未完成，未生成长图。";
   private const int AutomaticNoProgressAttempts = 3;
+  private const int WheelResponseWindowMs = 200; // Allow a slow control to consume the previous detent.
 
   private readonly CancellationTokenSource _lifecycle = new();
   private readonly TaskCompletionSource<CapturedFrame?> _completion =
@@ -53,6 +55,7 @@ internal sealed class ScrollCaptureState(CancellationToken external, Func<long>?
   private Correction? _correction;
   private CapturedFrame? _previous;
   private long _startedAt, _lastStableWitness, _lastProgress;
+  private long _lastWheelSent;
   private bool _acceptedForCurrentStreak, _scrollOutstanding, _reverseReviewIssued;
   private int _noProgressAttempts;
 
@@ -71,6 +74,9 @@ internal sealed class ScrollCaptureState(CancellationToken external, Func<long>?
   internal ScrollCaptureReview? Review => _review;
   internal VerticalScrollStitcher? Stitcher { get; private set; }
   internal ScrollCaptureDirection Direction { get; private set; }
+  internal ScrollCaptureDirection WheelDirection => Direction == ScrollCaptureDirection.Auto
+      ? Stitcher?.LastDirection ?? (Stitcher?.Height < 64 ? ScrollCaptureDirection.Right : ScrollCaptureDirection.Down)
+      : Direction;
   internal int FixedLeading { get; private set; }
   internal int FixedTrailing { get; private set; }
   internal bool Automatic { get; private set; }
@@ -107,6 +113,23 @@ internal sealed class ScrollCaptureState(CancellationToken external, Func<long>?
       FixedTrailing = trailing;
       _startedAt = _lastProgress = _lastStableWitness = Now;
       _phase = ScrollCapturePhase.WaitingForStability;
+      return true;
+    }
+  }
+
+  internal bool CanChangeScrollMode => IsActive && _phase != ScrollCapturePhase.Ready &&
+      !FinishRequested && _review is null && !OverlapMissing;
+
+  internal bool TryChangeScrollMode(bool automatic)
+  {
+    lock (Gate)
+    {
+      if (!CanChangeScrollMode || Automatic == automatic) return false;
+      Automatic = automatic;
+      _scrollOutstanding = false;
+      _noProgressAttempts = 0;
+      _acceptedForCurrentStreak = false;
+      ResetStableWindow();
       return true;
     }
   }
@@ -211,11 +234,13 @@ internal sealed class ScrollCaptureState(CancellationToken external, Func<long>?
               change = OpenReview(ScrollCaptureUpdate.ReverseReview);
             }
             break;
+          case ScrollAppendStatus.Ambiguous when Direction == ScrollCaptureDirection.Auto:
           case ScrollAppendStatus.NoOverlap:
             StopAutomatic();
             OverlapMissing = true;
             _acceptedForCurrentStreak = true;
-            change = new(ScrollCaptureUpdate.OverlapMissing);
+            change = new(status == ScrollAppendStatus.Ambiguous
+                ? ScrollCaptureUpdate.AmbiguousOverlap : ScrollCaptureUpdate.OverlapMissing);
             break;
           case ScrollAppendStatus.Ambiguous:
             StopAutomatic();
@@ -287,7 +312,8 @@ internal sealed class ScrollCaptureState(CancellationToken external, Func<long>?
       FinishSamplingStarted && Stitcher is not null && _acceptedForCurrentStreak && !OverlapMissing;
 
   internal bool CanScrollAutomatically => IsActive && _phase == ScrollCapturePhase.Capturing &&
-      Automatic && !FinishRequested && _acceptedForCurrentStreak;
+      Automatic && !FinishRequested && _acceptedForCurrentStreak &&
+      (!_scrollOutstanding || Now - _lastWheelSent >= WheelResponseWindowMs);
 
   internal ScrollCaptureChange CheckAutomaticProgress()
   {
@@ -306,6 +332,7 @@ internal sealed class ScrollCaptureState(CancellationToken external, Func<long>?
     {
       if (!CanScrollAutomatically) return;
       _scrollOutstanding = true;
+      _lastWheelSent = Now;
       ResetStableWindow();
       _acceptedForCurrentStreak = false;
     }

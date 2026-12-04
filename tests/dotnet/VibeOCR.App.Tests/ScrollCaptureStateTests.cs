@@ -7,6 +7,65 @@ namespace VibeOCR.App.Tests;
 public sealed class ScrollCaptureStateTests
 {
   [Fact]
+  public void AutoWheelFollowsVerifiedMotionAndWaitsForSlowControls()
+  {
+    long now = 0;
+    using var state = new ScrollCaptureState(CancellationToken.None, () => now);
+    state.Start(ScrollCaptureDirection.Auto, true, 0, 0);
+    state.ObserveFrame(Frame(32));
+    state.ObserveFrame(Frame(32));
+    Assert.Equal(ScrollCaptureDirection.Down, state.WheelDirection);
+    state.WheelSent();
+    state.ObserveFrame(Frame(32));
+    state.ObserveFrame(Frame(32));
+    Assert.False(state.CanScrollAutomatically);
+    now = 200;
+    Assert.True(state.CanScrollAutomatically);
+    Assert.Equal(ScrollCaptureUpdate.Accepted, state.ObserveFrame(Frame(16)).Update);
+    state.ObserveFrame(Frame(16));
+    Assert.Equal(ScrollCaptureDirection.Up, state.WheelDirection);
+    Assert.True(state.CanScrollAutomatically);
+  }
+
+  [Fact]
+  public void ManualCaptureCanContinueAutomaticallyInTheObservedDirection()
+  {
+    using var state = new ScrollCaptureState(CancellationToken.None);
+    state.Start(ScrollCaptureDirection.Auto, false, 0, 0);
+    state.ObserveFrame(Frame(32));
+    state.ObserveFrame(Frame(32));
+    Assert.Equal(ScrollCaptureUpdate.Accepted, state.ObserveFrame(Frame(16)).Update);
+    Assert.True(state.TryChangeScrollMode(true));
+    Assert.False(state.CanScrollAutomatically);
+    state.ObserveFrame(Frame(16));
+    state.ObserveFrame(Frame(16));
+    Assert.True(state.CanScrollAutomatically);
+    Assert.Equal(ScrollCaptureDirection.Up, state.WheelDirection);
+    Assert.True(state.TryChangeScrollMode(false));
+    Assert.False(state.CanScrollAutomatically);
+    Assert.Equal(Frame(16, height: 112).Pixels, state.Stitcher!.BuildFrame(TestContext.Current.CancellationToken).Pixels);
+    Assert.True(state.TryRequestFinish());
+    Assert.False(state.TryChangeScrollMode(true));
+  }
+
+  [Fact]
+  public void AutoDirectionWithRepeatedTextureRecoversWithoutGuessingAnOffset()
+  {
+    using var state = new ScrollCaptureState(CancellationToken.None);
+    state.Start(ScrollCaptureDirection.Auto, true, 0, 0);
+    state.ObserveFrame(Frame(0, period: 8));
+    state.ObserveFrame(Frame(0, period: 8));
+    state.ObserveFrame(Frame(2, period: 8));
+    Assert.Equal(ScrollCaptureUpdate.AmbiguousOverlap, state.ObserveFrame(Frame(2, period: 8)).Update);
+    Assert.False(state.Automatic);
+    Assert.False(state.CanFinish);
+    Assert.Null(state.Review);
+    Assert.Equal(ScrollCaptureUpdate.OverlapRestored, state.ObserveFrame(Frame(0, period: 8)).Update);
+    Assert.True(state.CanFinish);
+    Assert.Equal(1, state.Stitcher!.FrameCount);
+  }
+
+  [Fact]
   public async Task OverlappingMotionKeepsExactPixelsAndFinishRequiresStableSample()
   {
     using var state = new ScrollCaptureState(CancellationToken.None);

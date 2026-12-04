@@ -22,6 +22,7 @@ class OcrExportRequest:
     output_path: Path
     format: str
     overwrite: bool = False
+    pipeline_type: str = "OCR"
 
 
 def parse_export_request(body: dict[str, Any]) -> OcrExportRequest:
@@ -35,6 +36,7 @@ def parse_export_request(body: dict[str, Any]) -> OcrExportRequest:
         output_path=Path(str(body.get("output_path", ""))),
         format=str(body.get("format", "")),
         overwrite=bool(body.get("overwrite", False)),
+        pipeline_type=str(body.get("pipeline_type", "OCR")),
     )
 
 
@@ -131,6 +133,7 @@ def write_export(
         markdown_text=request.markdown_text,
         html_text=request.html_text,
         content_list=blocks,
+        pipeline_type=request.pipeline_type,
         images=images or {},
     )
     return ExportService.publish(

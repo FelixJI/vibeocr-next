@@ -20,7 +20,9 @@
     "pdf.block-edit.v1",
     "pdf.copy-export.v1",
     "pdf.demand.v1",
-    "pdf.prefetch-presence.v1"
+    "pdf.prefetch-presence.v1",
+    "ocr.table-cell-edit.v1",
+    "ocr.table-range-edit.v1"
   ],
   "definitions": {
     "ocr.recognition.v2": {
@@ -171,6 +173,22 @@
       "description": "Scoped demand reads: body load with geometry and text-presence detection only (explicit pages use foreground admission by default, omitted pages the single automatic background stream), revocable read admission against per-scope epoch watermarks, bounded direct target rendering, and read-scoped cancel that never touches write cancellation or lowers watermarks.",
       "lifecycle": "active",
       "introduced_in": "2.11.0",
+      "deprecated_in": null,
+      "sunset_at": null,
+      "replacement": null
+    },
+    "ocr.table-range-edit.v1": {
+      "description": "Atomically update text at multiple existing anchors in one supplied OCR result table.",
+      "lifecycle": "active",
+      "introduced_in": "2.12.0",
+      "deprecated_in": null,
+      "sunset_at": null,
+      "replacement": null
+    },
+    "ocr.table-cell-edit.v1": {
+      "description": "Project a supplied OCR result after a single canonical table cell edit without changing the stored job.",
+      "lifecycle": "active",
+      "introduced_in": "2.12.0",
       "deprecated_in": null,
       "sunset_at": null,
       "replacement": null

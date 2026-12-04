@@ -47,6 +47,14 @@ class MarkdownTableProjection:
     warnings: tuple[str, ...] = ()
 
 
+def markdown_table_warnings(table: TableModelV1) -> tuple[str, ...]:
+    return (
+        ("lossy_markdown_source",)
+        if any(cell.rowspan > 1 or cell.colspan > 1 for cell in table.cells)
+        else ()
+    )
+
+
 def table_model_to_markdown(table: TableModelV1) -> MarkdownTableProjection:
     """Create a GFM projection and disclose merge-semantics loss."""
 
@@ -60,12 +68,14 @@ def table_model_to_markdown(table: TableModelV1) -> MarkdownTableProjection:
     rows = ["| " + " | ".join(escape(value) for value in row) + " |" for row in grid]
     separator = "| " + " | ".join("---" for _ in range(table.column_count)) + " |"
     rows.insert(1, separator)
-    warnings = ("lossy_markdown_source",) if table.merged_ranges() else ()
-    return MarkdownTableProjection(text="\n".join(rows), warnings=warnings)
+    return MarkdownTableProjection(
+        text="\n".join(rows), warnings=markdown_table_warnings(table)
+    )
 
 
 __all__ = [
     "MarkdownTableProjection",
+    "markdown_table_warnings",
     "table_model_to_grid",
     "table_model_to_markdown",
     "table_model_to_plain_text",

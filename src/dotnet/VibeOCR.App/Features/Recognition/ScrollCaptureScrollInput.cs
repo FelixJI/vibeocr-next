@@ -16,6 +16,7 @@ internal static class ScrollCaptureScrollInput
   internal static bool TrySend(
       IScrollInput input, Point center, nint source, ScrollCaptureDirection direction, Func<bool>? stillRequired = null)
   {
+    if (direction == ScrollCaptureDirection.Auto) throw new ArgumentOutOfRangeException(nameof(direction));
     bool CanSend() => input.IsSourceAt(center, source) &&
         !new[] { 0x01, 0x02, 0x04, 0x05, 0x06, 0x10, 0x11, 0x12 }.Any(input.IsKeyDown) &&
         stillRequired?.Invoke() != false;
@@ -25,7 +26,8 @@ internal static class ScrollCaptureScrollInput
       if (!input.TrySetCursor(center) || !input.TryGetCursor(out Point positioned) ||
           positioned.X != center.X || positioned.Y != center.Y || !CanSend()) return false;
       bool horizontal = direction is ScrollCaptureDirection.Left or ScrollCaptureDirection.Right;
-      int delta = direction is ScrollCaptureDirection.Down or ScrollCaptureDirection.Left ? -40 : 40;
+      // One standard detent also works with controls that accumulate fractional wheel input.
+      int delta = direction is ScrollCaptureDirection.Down or ScrollCaptureDirection.Left ? -120 : 120;
       return input.SendWheel(horizontal, delta);
     }
     finally
@@ -88,12 +90,12 @@ internal static class ScrollCaptureScrollInput
       if (!condition) throw new InvalidOperationException(message);
     }
     var center = new Point { X = -80, Y = 120 };
-    foreach (ScrollCaptureDirection direction in Enum.GetValues<ScrollCaptureDirection>())
+    foreach (ScrollCaptureDirection direction in new[] { ScrollCaptureDirection.Down, ScrollCaptureDirection.Up, ScrollCaptureDirection.Left, ScrollCaptureDirection.Right })
     {
       var input = new SyntheticScrollInput();
       Check(TrySend(input, center, 1, direction), "Allowed system wheel must be sent.");
       Check(input.Horizontal == (direction is ScrollCaptureDirection.Left or ScrollCaptureDirection.Right) &&
-          input.Delta == (direction is ScrollCaptureDirection.Down or ScrollCaptureDirection.Left ? -40 : 40),
+          input.Delta == (direction is ScrollCaptureDirection.Down or ScrollCaptureDirection.Left ? -120 : 120),
           "Wheel flags and signs must follow the selected direction.");
       Check(input.Position.X == 12 && input.Position.Y == 34, "Cursor must restore after accepted input.");
     }
