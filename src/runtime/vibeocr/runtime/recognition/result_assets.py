@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import io
 import re
+import stat
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -67,15 +68,17 @@ class ResultAssetBudget:
 
     def __post_init__(self) -> None:
         # 既有文件计入预算（目录可能与前序 compute batch 共享）。
-        existing = 0
-        if self.asset_dir.is_dir():
-            for entry in self.asset_dir.iterdir():
-                if entry.is_file():
-                    try:
-                        existing += entry.stat().st_size
-                    except OSError:
-                        continue
-        self._used_bytes = existing
+        try:
+            entries = list(self.asset_dir.iterdir())
+        except FileNotFoundError:
+            return  # 首批配图会按需创建目录。
+        for entry in entries:
+            try:
+                info = entry.stat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                self._used_bytes += info.st_size
 
     def try_reserve(self, size_bytes: int) -> bool:
         if self._used_bytes + size_bytes > self.max_total_bytes:

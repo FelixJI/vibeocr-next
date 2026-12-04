@@ -146,9 +146,7 @@ async function setup(
     const url = new URL(route.request().url());
     // 后注册的代理优先匹配；租约释放交还给 beforeEach 的宿主路由。
     if (url.pathname.startsWith("/__annotation/")) return route.fallback();
-    const response = await page.request.get(
-      `http://127.0.0.1:4174${url.pathname}${url.search}`,
-    );
+    const response = await page.request.get(url.pathname + url.search);
     await route.fulfill({ response });
   });
 

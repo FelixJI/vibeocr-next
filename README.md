@@ -251,6 +251,8 @@ WebAssets 的 Node/npm 版本以 `.node-version` 与 WebAssets `package.json` �
 锁定为准，不在本文重复维护。修改后至少运行其 package scripts 中的 lint、typecheck、test 与
 build。WebView2 bridge 变更必须同步更新桌面 handler/codec、前端 client 与两侧测试。
 
+并行运行多个工作树的浏览器测试时，可为每个工作树设置不同的 `VIBEOCR_WEB_E2E_PORT`。未设置时使用本机端口 4174。
+
 ## 发布资产
 
 发布 PR 只能在 `main` 上手动运行 CD、选择原有 bump 类型来创建或刷新。
