@@ -46,8 +46,13 @@ public sealed class InferenceHttpClient : IInferenceClient
                 char.IsAsciiLetterOrDigit(character) || character is '-' or '_')
                 ? value : throw new ArgumentException("Invalid result asset identifier.");
         string path = $"/v2/jobs/{Segment(jobId)}/items/{Segment(itemId)}/assets/{Segment(assetId)}";
-        using HttpResponseMessage response = await _runtime.GetAsync(path, cancellationToken)
+        return await _runtime.GetAndReadAsync(path, ReadResultAssetAsync, cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    private async Task<byte[]> ReadResultAssetAsync(
+        HttpResponseMessage response, CancellationToken cancellationToken)
+    {
         await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
         if (response.Content.Headers.ContentType?.MediaType != "image/png" ||
             response.Content.Headers.ContentLength is > MaxResultAssetBytes)

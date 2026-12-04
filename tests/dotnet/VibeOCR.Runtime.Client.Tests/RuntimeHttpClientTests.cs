@@ -48,6 +48,18 @@ public sealed class RuntimeHttpClientTests
     }
 
     [Fact]
+    public async Task GetAndReadRejectsMissingReaderBeforeSending()
+    {
+        var handler = new FakeHandler("{}");
+        await using var client = new RuntimeHttpClient(new Uri("http://127.0.0.1:1"), "token", handler);
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() => client.GetAndReadAsync<byte[]>(
+            RuntimeOperationPaths.GetRuntimeHealth, null!, TestContext.Current.CancellationToken));
+
+        Assert.Equal(0, handler.RequestCount);
+    }
+
+    [Fact]
     public async Task ConvertsErrorEnvelopeToTypedExceptionAsync()
     {
         var handler = new FakeHandler(

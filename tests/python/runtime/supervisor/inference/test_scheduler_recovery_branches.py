@@ -1,18 +1,11 @@
-"""Tests for the less-travelled branches of DeviceScheduler + RecoveryPolicy.
-
-Existing test_scheduler_budgets_recovery.py covers the core happy path; this
-file targets the branches left behind: re-enqueue idempotency, cancel of an
-unknown job, try_acquire on an unknown job, the blocking ``acquire`` loop
-(with + without cancellation), queue_depth's cancelled filter, and
-``next_job_for`` skipping cancelled entries, plus the remaining
-RecoveryPolicy.classify branches and the UNKNOWN-attempt decision matrix.
-"""
+"""Tests for scheduler cancellation and recovery policy branches."""
 
 from __future__ import annotations
 
 import threading
 import time
 
+import pytest
 from vibeocr.runtime.jobs.recovery import (
     FailureClass,
     RecoveryAction,
@@ -47,34 +40,17 @@ def test_try_acquire_unknown_job_returns_none() -> None:
     assert sched.try_acquire("unknown", "gpu:0") is None
 
 
-def test_queue_depth_filters_cancelled_entries_for_specific_device() -> None:
-    """queue_depth(device) skips cancelled entries (line 176)."""
-    sched = DeviceScheduler(devices=["gpu:0"])
+def test_cancel_preserves_the_remaining_order_for_each_device() -> None:
+    sched = DeviceScheduler(devices=["gpu:0", "gpu:1"])
     sched.enqueue(job_id="j1", device="gpu:0", priority=JobPriority.INTERACTIVE)
     sched.enqueue(job_id="j2", device="gpu:0", priority=JobPriority.INTERACTIVE)
-    sched.cancel("j1")
-    # Only j2 remains for gpu:0.
-    assert sched.queue_depth("gpu:0") == 1
+    sched.enqueue(job_id="j3", device="gpu:1", priority=JobPriority.INTERACTIVE)
+    assert sched.next_job_for("gpu:0") == "j1"
 
-
-def test_next_job_for_skips_cancelled_entries() -> None:
-    """A cancelled queue entry is skipped when peaking (line 229).
-
-    ``cancel()`` removes the entry from the heap, so to exercise the
-    in-queue cancellation guard we inject a cancelled entry directly.
-    """
-    sched = DeviceScheduler(devices=["gpu:0"])
-    sched.enqueue(job_id="live-job", device="gpu:0", priority=JobPriority.INTERACTIVE)
-    # Manually plant a second queue entry that is also flagged cancelled.
-    # This mirrors the defensive scenario the loop guards against.
-    sched._cancelled.add("ghost-job")  # type: ignore[attr-defined]
-    sched._queue.append(  # type: ignore[attr-defined]
-        sched._new_entry("ghost-job", "gpu:0", JobPriority.INTERACTIVE)
-    )
-    import heapq
-
-    heapq.heapify(sched._queue)  # type: ignore[attr-defined]
-    assert sched.next_job_for("gpu:0") == "live-job"
+    assert sched.cancel("j1")
+    assert sched.queue_depth("gpu:0") == sched.queue_depth("gpu:1") == 1
+    assert sched.next_job_for("gpu:0") == "j2"
+    assert sched.next_job_for("gpu:1") == "j3"
 
 
 # ---------------------------------------------------------------------------
@@ -110,36 +86,79 @@ def test_acquire_blocks_until_device_free_then_grants() -> None:
     assert granted[0].job_id == "j2"
 
 
-def test_acquire_returns_none_when_cancelled_before_grant() -> None:
-    """A cancelled callback forces acquire() to return None (lines 147-149)."""
+@pytest.mark.parametrize(
+    ("cancellation", "requeue"),
+    [
+        ("callback", False),
+        ("cancel", False),
+        ("drain", False),
+        ("cancel", True),
+    ],
+)
+def test_acquire_returns_none_when_cancelled_before_grant(
+    cancellation: str, requeue: bool
+) -> None:
     sched = DeviceScheduler(devices=["gpu:0"])
-    # Hold the device so j2 cannot acquire.
-    sched.enqueue(job_id="j1", device="gpu:0", priority=JobPriority.INTERACTIVE)
-    lease1 = sched.try_acquire("j1", "gpu:0")
-    assert lease1 is not None
+    held = sched.acquire(
+        job_id="holder", device="gpu:0", priority=JobPriority.INTERACTIVE
+    )
+    assert held is not None
 
-    cancel_flag = {"on": False}
+    entered = threading.Event()
+    finished = threading.Event()
+    cancelled = threading.Event()
+    results = []
 
-    def cancelled():  # type: ignore[no-untyped-def]
-        return cancel_flag["on"]
+    def check_cancelled() -> bool:
+        entered.set()
+        return cancelled.is_set()
 
-    granted: list = []
+    def wait_for_lease() -> None:
+        try:
+            results.append(
+                sched.acquire(
+                    job_id="waiting",
+                    device="gpu:0",
+                    priority=JobPriority.INTERACTIVE,
+                    cancelled=check_cancelled,
+                )
+            )
+        finally:
+            finished.set()
 
-    def wait_for_j2():  # type: ignore[no-untyped-def]
-        lease = sched.acquire(
-            job_id="j2",
-            device="gpu:0",
-            priority=JobPriority.INTERACTIVE,
-            cancelled=cancelled,
+    waiter = threading.Thread(target=wait_for_lease, daemon=True)
+    waiter.start()
+    try:
+        assert entered.wait(2)
+        # A replacement can be enqueued before the old waiter resumes.
+        with sched._changed:
+            if cancellation == "callback":
+                cancelled.set()
+            elif cancellation == "cancel":
+                assert sched.cancel("waiting")
+            else:
+                assert sched.drain() == ["waiting"]
+            if requeue:
+                sched.enqueue(
+                    job_id="waiting", device="gpu:0", priority=JobPriority.INTERACTIVE
+                )
+        assert finished.wait(2), (
+            "acquire kept waiting after its queue entry was removed"
         )
-        granted.append(lease)
+        assert results == [None]
+        assert sched.busy_devices == ["gpu:0"]
+        assert sched.queue_depth() == int(requeue)
+    finally:
+        cancelled.set()
+        waiter.join(timeout=2)
+        sched.release(held)
+        assert not waiter.is_alive()
 
-    t = threading.Thread(target=wait_for_j2, daemon=True)
-    t.start()
-    time.sleep(0.1)
-    cancel_flag["on"] = True  # signal cancel
-    t.join(timeout=1.0)
-    assert granted == [None]
+    if requeue:
+        replacement = sched.try_acquire("waiting", "gpu:0")
+        assert replacement is not None
+        sched.release(replacement)
+        assert not sched.busy_devices
 
 
 # ---------------------------------------------------------------------------

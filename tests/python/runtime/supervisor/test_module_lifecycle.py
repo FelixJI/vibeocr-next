@@ -460,6 +460,73 @@ def test_retry_creates_new_job_for_failed_items(tmp_path: Path) -> None:
     assert new_snap.summary.succeeded == 1
 
 
+def test_retry_cancelled_after_clone_releases_resources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FailsSource(FakeExecutor):
+        def execute(self, record: JobRecord, staged: Iterable[StagedInput]) -> None:
+            if record.source_job_id is None:
+                record.fail_execution("synthetic source failure")
+            else:
+                super().execute(record, staged)
+
+    lease_root = tmp_path / "locks"
+    mod = SupervisorModule(
+        options=SupervisorOptions(instance_id="managed-sup"),
+        stager_root=tmp_path / "staging",
+        executor=FailsSource(),
+        product_job_leases=ProductJobLeases(lease_root),
+    )
+    source = mod.submit(
+        kind=JobKind.RECOGNITION,
+        priority=JobPriority.INTERACTIVE,
+        uploads=[("page.png", "image/png", b"image")],
+    )
+    _wait_for_terminal(mod, source.job_id)
+    before = mod.observe(source.job_id)
+    assert before.snapshot.state is JobState.FAILED
+
+    cancelled = threading.Event()
+    clone = mod.stager.clone_for_retry
+    copied: list[StagedInput] = []
+
+    def cancel_after_clone(
+        *,
+        source_job_id: str,
+        retry_job_id: str,
+        source_to_retry_item_ids: list[tuple[str, str]],
+    ) -> list[StagedInput]:
+        staged = clone(
+            source_job_id=source_job_id,
+            retry_job_id=retry_job_id,
+            source_to_retry_item_ids=source_to_retry_item_ids,
+        )
+        assert staged[0].path.read_bytes() == b"image"
+        copied.extend(staged)
+        cancelled.set()
+        return staged
+
+    def unexpected_dispatch(_record: JobRecord, _staged: list[StagedInput]) -> None:
+        pytest.fail("retry dispatched after its request was cancelled")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mod.stager, "clone_for_retry", cancel_after_clone)
+        patch.setattr(mod, "_dispatch", unexpected_dispatch)
+        with pytest.raises(ValueError, match="请求已取消"):
+            mod.retry(source.job_id, cancelled=cancelled.is_set)
+
+    [item] = copied
+    retry_dir = item.path.parent
+    assert not retry_dir.exists()
+    assert mod.stager.job_dir(retry_dir.name) is None
+    with ProductJobLeases(lease_root).device_change():
+        assert mod.observe(source.job_id) == before
+
+    retry = mod.retry(source.job_id)
+    _wait_for_terminal(mod, retry.job_id)
+    assert mod.status(retry.job_id).state is JobState.COMPLETED
+
+
 def test_retry_rejects_non_terminal(tmp_path: Path) -> None:
     class BlockingExecutor(FakeExecutor):
         def __init__(self) -> None:

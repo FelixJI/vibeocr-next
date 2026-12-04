@@ -37,6 +37,32 @@ async def test_existing_target_requires_overwrite(client, tmp_path, options):
     assert response.json()["detail"]["reason"] == "target_exists"
 
 
+async def test_xlsx_overlong_cell_preserves_existing_workbook(client, tmp_path):
+    from contextlib import closing
+
+    from openpyxl import load_workbook
+
+    target = tmp_path / "result.xlsx"
+    text = "字" * 32_767
+    response = await client.post(
+        "/v2/export", json=payload(target, text, format="xlsx")
+    )
+    assert response.status_code == 200
+    with closing(load_workbook(target, read_only=True)) as workbook:
+        assert workbook.active["A1"].value == text
+    original = target.read_bytes()
+
+    response = await client.post(
+        "/v2/export",
+        json=payload(target, text + "尾", format="xlsx", overwrite=True),
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"]["reason"] == "xlsx_cell_text_too_long"
+    assert target.read_bytes() == original
+    assert not list(tmp_path.glob(".vibeocr-export-*"))
+
+
 async def test_late_target_creation_wins(client, tmp_path, monkeypatch):
     target = tmp_path / "result.txt"
     export_txt = ExportService._export_txt
@@ -200,11 +226,65 @@ async def test_markdown_rewrites_only_rendered_image_destinations(
 
 async def test_missing_source_image_commits_incomplete(client, pdf_module, tmp_path):
     data = image_request(tmp_path / "missing.md", ["missing.png"])
+    data["raw_blocks"][0]["img_path"] = "missing.png"
     pdf_module.resolve_result_asset = lambda *_: None
     response = await client.post("/v2/export", json=data)
     assert response.status_code == 200
     assert response.json()["incomplete"] and response.json()["images_missing"] == 1
     assert (tmp_path / "missing.md").read_text() == "![figure](missing.png)"
+
+
+@pytest.mark.parametrize("fmt", ["markdown", "docx"])
+async def test_path_only_figure_marks_export_incomplete(client, tmp_path, fmt):
+    target = tmp_path / ("result.md" if fmt == "markdown" else "result.docx")
+    response = await client.post(
+        "/v2/export",
+        json=payload(
+            target,
+            "Caption",
+            format=fmt,
+            markdown_text="![Caption](images/figure.png)",
+            raw_blocks=[
+                {
+                    "type": "image",
+                    "img_path": "images/figure.png",
+                    "image_caption": ["Caption"],
+                },
+                {"type": "equation", "text": "x=1", "img_path": "preview.png"},
+            ],
+        ),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["incomplete"] is True
+    assert response.json()["images_missing"] == 1
+    if fmt == "docx":
+        from docx import Document
+
+        document = Document(target)
+        assert not document.inline_shapes
+        assert "[图片: Caption]" in [p.text for p in document.paragraphs]
+    else:
+        assert target.read_text(encoding="utf-8") == "![Caption](images/figure.png)"
+
+
+async def test_path_only_figure_can_share_a_resolved_asset(
+    client, pdf_module, tmp_path
+):
+    target = tmp_path / "shared.md"
+    data = image_request(target, ["figure.png"])
+    data["raw_blocks"].insert(0, {"type": "image", "img_path": "figure.png"})
+    pdf_module.resolve_result_asset = lambda *_: (b"shared image", "image/png")
+
+    response = await client.post("/v2/export", json=data)
+
+    assert response.status_code == 200
+    assert response.json()["images_missing"] == 0
+    assert response.json()["incomplete"] is False
+    assert (
+        next(tmp_path.glob("vibeocr-images-*/figure.png")).read_bytes()
+        == b"shared image"
+    )
 
 
 async def test_html_plain_text_fallback_remains_literal(client, tmp_path):
