@@ -219,6 +219,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CI_SHARDED: ${{ needs.plan.outputs.sharded }}
+          NEXT_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          NEXT_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         shell: pwsh
         run: |
           if ($env:CI_SHARDED -eq 'true') {
@@ -227,6 +229,8 @@ jobs:
               --reports-dir 'build/automation/lane-reports' `
               --event '${{ github.event_name }}' `
               --source-sha '${{ github.sha }}'
+          } elseif ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            python -m scripts.next_pr_ci
           } else {
             python scripts/automation.py ci `
               --event '${{ github.event_name }}' `
