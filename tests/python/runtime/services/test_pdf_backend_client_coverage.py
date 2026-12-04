@@ -1,6 +1,6 @@
 """pdf_backend_client 覆盖补充：进程生命周期、错误处理、流式方法。
 
-mock httpx + subprocess，不启动真实后端子进程。
+启动失败后的回收和重试使用真实子进程，其余分支使用替身。
 """
 
 from __future__ import annotations
@@ -13,6 +13,8 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 from vibeocr.runtime.documents.pdf_backend_client import (
+    _HTTP_LONG_TIMEOUT,
+    _HTTP_TIMEOUT,
     PdfBackendClient,
     PdfBackendError,
 )
@@ -150,6 +152,25 @@ class TestStartAndLifecycle:
             client.start()
         stop.assert_not_called()
         exe.assert_not_called()
+
+    def test_start_timeout_reaps_worker_before_retry(self, monkeypatch):
+        import vibeocr.runtime.documents.pdf_backend_client as backend
+
+        client = PdfBackendClient()
+        try:
+            guard = MagicMock(wraps=backend.JobObjectGuard())
+            with monkeypatch.context() as startup:
+                startup.setattr(backend, "_BACKEND_START_TIMEOUT", 0)
+                startup.setattr(backend, "JobObjectGuard", lambda **kwargs: guard)
+                with pytest.raises(PdfBackendError, match="启动超时"):
+                    client.start()
+
+            first_worker = guard.assign_from_popen.call_args.args[0]
+            assert first_worker.poll() is not None
+            guard.close.assert_called_once()
+            assert client.health().status == "ok"
+        finally:
+            client.stop()
 
     def test_wait_ready_process_exited_raises(self):
         client = PdfBackendClient()
@@ -324,6 +345,38 @@ class TestEnsureStarted:
 
 
 # ---- _post / _get 错误处理 --------------------------------------------
+
+
+def test_worker_requests_use_default_and_explicit_timeouts(monkeypatch):
+    timeouts = {}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        timeouts[request.url.path] = request.extensions["timeout"]
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok", "sessions": 0, "pid": 1})
+        return httpx.Response(200, json={"cancelled": True})
+
+    client = PdfBackendClient()
+    default_timeout = httpx.Timeout(2.0, connect=1.0)
+    with httpx.Client(
+        base_url="http://127.0.0.1",
+        timeout=default_timeout,
+        transport=httpx.MockTransport(respond),
+    ) as worker_http:
+        monkeypatch.setattr(client, "_ensure_started", lambda: worker_http)
+        client.health()
+        client.close_session("pdf")
+        client.cancel_reads("pdf", "viewport", 1)
+        client.render_thumbnail("pdf", 0)
+        client.render_preview("pdf", 0)
+
+    assert timeouts == {
+        "/health": default_timeout.as_dict(),
+        "/session/pdf/close": default_timeout.as_dict(),
+        "/session/pdf/cancel": default_timeout.as_dict(),
+        "/session/pdf/render_thumbnail": _HTTP_TIMEOUT.as_dict(),
+        "/session/pdf/render_preview": _HTTP_LONG_TIMEOUT.as_dict(),
+    }
 
 
 class TestPostGetErrors:

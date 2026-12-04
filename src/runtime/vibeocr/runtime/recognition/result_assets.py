@@ -139,11 +139,20 @@ class ResultAssetSink:
         asset_id = uuid.uuid4().hex
         filename = f"{self._item_id}-{asset_id}.png"
         target = self._dir / filename
+        created = False
         try:
             # Only the stager owns the job directory and its lifetime.
             self._dir.mkdir(exist_ok=True)
-            target.write_bytes(encoded)
+            with target.open("xb") as stream:
+                created = True
+                stream.write(encoded)
         except OSError:
+            if created:
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    # Keep the reservation until the next batch measures the residual file.
+                    return unavailable_asset(REASON_ENCODE_FAILED)
             if self._budget is not None:
                 self._budget._used_bytes -= len(encoded)  # noqa: SLF001 — 同模块内部
             return unavailable_asset(REASON_ENCODE_FAILED)

@@ -3,7 +3,6 @@
 支持将 OCR 结果导出为 Markdown、HTML、Word、Excel、纯文本格式。
 """
 
-import base64
 import io
 import logging
 import ntpath
@@ -20,7 +19,11 @@ from pathlib import Path
 from vibeocr.runtime.documents.tables.blocks import table_model_from_block
 from vibeocr.runtime.documents.tables.contracts import TableModelV1
 from vibeocr.runtime.documents.tables.projections import table_model_to_grid
-from vibeocr.runtime.documents.tables.reducer import build_result_projections
+from vibeocr.runtime.documents.tables.reducer import (
+    build_result_projections,
+    figure_body_text,
+)
+from vibeocr.runtime.documents.utils.html_images import embed_html_images
 from vibeocr.runtime.documents.utils.html_tables import tables_from_result
 from vibeocr.runtime.documents.utils.markdown_converter import (
     HTML_STYLE,
@@ -59,26 +62,26 @@ def _add_docx_picture(doc, data: bytes) -> bool:
     return True
 
 
-def _xlsx_text_cell(ws, row: int, column: int, value: str) -> None:
-    """把 OCR 文本写入单元格，阻断公式注入。
+class XlsxCellTextTooLong(ValueError):
+    """单元格文本超过 XLSX 写入器可完整保留的上限。"""
 
-    openpyxl 对以 ``=`` 开头的字符串会按公式存储，Excel 打开后即执行；
-    OCR 结果是不可信文本，必须始终以字符串写入（data_type="s"）。
-    """
-
-    cell = ws.cell(row=row, column=column, value=value)
-    if isinstance(value, str) and value.startswith("="):
-        cell.data_type = "s"
+    MAX_LENGTH = 32_767
 
 
-def _xlsx_append_row(ws, values: list) -> None:
-    """按 ws.append 语义追加一行，但逐格阻断公式注入（见上）。"""
+def _xlsx_append_row(ws, values: list[str]) -> None:
+    """以 OCR 原文追加一行，避免 Excel 将文本解释为公式或错误值。"""
+    from openpyxl.cell import Cell
 
-    ws.append(values)
-    row = ws.max_row
-    for offset, value in enumerate(values, start=1):
-        if isinstance(value, str) and value.startswith("="):
-            ws.cell(row=row, column=offset).data_type = "s"
+    cells = []
+    for value in values:
+        # openpyxl 会静默截断超长文本，必须在构造 Cell 之前检查。
+        if isinstance(value, str) and len(value) > XlsxCellTextTooLong.MAX_LENGTH:
+            raise XlsxCellTextTooLong("XLSX cell text exceeds the character limit")
+        cell = Cell(ws, value=value)
+        if isinstance(value, str):
+            cell.data_type = "s"
+        cells.append(cell)
+    ws.append(cells)
 
 
 @dataclass(slots=True)
@@ -329,19 +332,7 @@ class ExportService:
                 raise RuntimeError("structured HTML projection was cancelled")
             html_body = projections[2]
 
-        # 将 markdown 中的图片引用替换为 base64 内嵌
-        if result.images:
-            for img_name, data in result.images.items():
-                if isinstance(data, bytes):
-                    b64 = base64.b64encode(data).decode("ascii")
-                    ext = Path(img_name).suffix.lstrip(".") or "png"
-                    mime = f"image/{ext}" if ext != "jpg" else "image/jpeg"
-                    data_uri = f"data:{mime};base64,{b64}"
-                    # 替换 markdown 图片语法
-                    html_body = html_body.replace(f"({img_name})", f"({data_uri})")
-                    html_body = html_body.replace(
-                        f'src="{img_name}"', f'src="{data_uri}"'
-                    )
+        html_body = embed_html_images(html_body, result.images)
 
         full_html = (
             "<!DOCTYPE html>\n<html lang='zh-CN'>\n<head>\n"
@@ -370,7 +361,11 @@ class ExportService:
         blocks: list[dict] = []
         for block in getattr(result, "content_list", []) or []:
             kind = block.get("type", "text")
-            if kind == "index":
+            if kind in {"doc_title", "paragraph_title"}:
+                blocks.append({**block, "type": "title"})
+            elif kind == "formula":
+                blocks.append({**block, "type": "equation"})
+            elif kind == "index":
                 blocks.append({**block, "type": "text"})
             elif (
                 kind in {"chart", "seal", "table_unparsed"}
@@ -395,11 +390,12 @@ class ExportService:
                             "text": "表格图片" if prefix == "table" else "图片",
                         }
                     )
-                body = (
-                    block.get("text", "")
-                    if kind == "table_unparsed"
-                    else block.get(f"{kind}_body") or block.get("text", "")
-                )
+                if kind in {"image", "chart"}:
+                    body = figure_body_text(block)
+                elif kind == "table_unparsed":
+                    body = block.get("text", "")
+                else:
+                    body = block.get(f"{kind}_body") or block.get("text", "")
                 if body:
                     blocks.append(
                         {"type": "code", "code_body": body}
@@ -548,14 +544,13 @@ class ExportService:
         )
         table.style = "Table Grid"
 
+        # Table.cell() 每次都会遍历整张表。合并区域互不重叠，可先按原坐标定位。
+        rows = [row.cells for row in table.rows]
         for cell in table_model.cells:
-            anchor = table.cell(cell.row, cell.column)
+            anchor = rows[cell.row][cell.column]
             if cell.rowspan > 1 or cell.colspan > 1:
                 anchor = anchor.merge(
-                    table.cell(
-                        cell.row + cell.rowspan - 1,
-                        cell.column + cell.colspan - 1,
-                    )
+                    rows[cell.row + cell.rowspan - 1][cell.column + cell.colspan - 1]
                 )
             anchor.text = cell.text
         return True
@@ -706,9 +701,8 @@ class ExportService:
             return table_count
         table_count += 1
         ws = wb.create_sheet(title=f"表格 {table_count}")
-        for row_idx, row in enumerate(rows_data):
-            for col_idx, cell_text in enumerate(row):
-                _xlsx_text_cell(ws, row_idx + 1, col_idx + 1, cell_text)
+        for row in rows_data:
+            _xlsx_append_row(ws, row)
         for min_row, min_col, max_row, max_col in table_model.merged_ranges():
             ws.merge_cells(
                 start_row=min_row + 1,

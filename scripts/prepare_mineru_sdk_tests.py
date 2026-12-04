@@ -9,7 +9,7 @@ constraints，创建 Python 3.13 venv 并安装：
 - ``pytest``（宽松版本，测试框架不进 constraints 体系）；
 - 本项目 wheel ``--no-deps``（构建安装 ``vibeocr-next-runtime``）。
 
-幂等：venv 可用、mineru 版本与 lock 一致且关键导入成功时跳过重建；
+幂等：venv 的依赖约束与当前 lock 一致、MinerU 版本正确且关键导入成功时复用；
 ``--force`` 强制重建。只在固定输出目录 ``build/mineru-sdk-contract-venv``
 内写文件。
 """
@@ -125,9 +125,16 @@ def assemble(constraints: dict[str, str], mineru_version: str, *, force: bool) -
             "(install it or run via the repository dev environment)"
         )
 
+    constraints_file = VENV_DIR / "constraints.txt"
+    pinned_versions = "".join(
+        f"{name}=={version}\n" for name, version in sorted(constraints.items())
+    )
     if (
         not force
         and python.is_file()
+        and constraints_file.is_file()
+        and constraints_file.read_text(encoding="utf-8", errors="replace")
+        == pinned_versions
         and installed_version(python, "mineru") == mineru_version
     ):
         # 复用第三方依赖，但本项目 wheel 必须重建为当前源码：ready 探针
@@ -159,13 +166,7 @@ def assemble(constraints: dict[str, str], mineru_version: str, *, force: bool) -
     if VENV_DIR.exists():
         shutil.rmtree(VENV_DIR)
     run([uv, "venv", "--python", "3.13", str(VENV_DIR)])
-    constraints_file = VENV_DIR / "constraints.txt"
-    constraints_file.write_text(
-        "".join(
-            f"{name}=={version}\n" for name, version in sorted(constraints.items())
-        ),
-        encoding="utf-8",
-    )
+    constraints_file.write_text(pinned_versions, encoding="utf-8")
 
     common = [uv, "pip", "install", "--python", str(python)]
     pinned = ["--constraints", str(constraints_file)]

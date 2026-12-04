@@ -817,3 +817,266 @@ async def test_read_cancel_reaches_worker_while_render_adapter_waits(
             release.set()
             result = await pending
         assert result.status_code == 200
+
+
+async def test_health_responds_while_pdf_text_layer_detection_waits(
+    pdf_app, fake_pdf_adapter, supervisor_token, monkeypatch
+):
+    import asyncio
+    import threading
+
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    entered = asyncio.Event()
+    release = threading.Event()
+    adapter_detect = fake_pdf_adapter.detect_text_layers
+
+    def detect(session_id: str, page: int):
+        loop.call_soon_threadsafe(entered.set)
+        assert threading.get_ident() != loop_thread
+        assert release.wait(5)
+        return adapter_detect(session_id, page)
+
+    monkeypatch.setattr(fake_pdf_adapter, "detect_text_layers", detect)
+    async with _http(supervisor_token, pdf_app) as http:
+        pending = asyncio.create_task(
+            http.post("/v2/pdf/sessions/sid-1/detect_text_layers", json={"page": 0})
+        )
+        try:
+            async with asyncio.timeout(5):
+                await entered.wait()
+                health = await http.get("/v2/health")
+            assert health.status_code == 200
+            assert not pending.done()
+        finally:
+            release.set()
+            result = await pending
+        assert result.status_code == 200, result.text
+        assert result.json()["text_layers"] == []
+
+
+async def test_cancel_and_health_complete_while_real_pdf_save_is_paused(
+    pdf_app, pdf_module, supervisor_token, tmp_path, monkeypatch
+):
+    import asyncio
+    import threading
+
+    import pymupdf as fitz
+    from fastapi.testclient import TestClient
+    from vibeocr.runtime.documents import pdf_backend_process as worker
+    from vibeocr.runtime.documents.adapter import PdfProcessAdapter
+    from vibeocr.runtime.documents.pdf_backend_client import PdfBackendClient
+    from vibeocr.runtime.documents.pdf_service import PdfService
+
+    source = tmp_path / "source.pdf"
+    target = tmp_path / "saved.pdf"
+    with fitz.open() as seed:
+        seed.new_page().insert_text((72, 72), "ORIGINAL")
+        seed.save(source)
+    registry = worker.SessionRegistry()
+    monkeypatch.setattr(worker, "_get_registry", lambda: registry)
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    closing_started = asyncio.Event()
+    release = threading.Event()
+    save_with_rewrite = PdfService.save_with_rewrite
+    wake_read_waiters = worker._wake_read_waiters
+
+    def pause_before_save(*args, **kwargs):
+        loop.call_soon_threadsafe(entered.set)
+        if not release.wait(3):
+            raise RuntimeError(
+                "Supervisor could not answer while worker save was active"
+            )
+        return save_with_rewrite(*args, **kwargs)
+
+    def track_closing(session):
+        wake_read_waiters(session)
+        if session.state == "CLOSING":
+            loop.call_soon_threadsafe(closing_started.set)
+
+    monkeypatch.setattr(worker, "_wake_read_waiters", track_closing)
+    monkeypatch.setattr(
+        PdfService, "save_with_rewrite", staticmethod(pause_before_save)
+    )
+    with TestClient(worker.app) as worker_http:
+        child = PdfBackendClient()
+        monkeypatch.setattr(child, "_ensure_started", lambda: worker_http)
+        pdf_module.pdf_adapter = PdfProcessAdapter(lambda: child, _child=child)
+        async with _http(supervisor_token, pdf_app) as http:
+            opened = await http.post(
+                "/v2/pdf/sessions/open", json={"path": str(source)}
+            )
+            assert opened.status_code == 200, opened.text
+            sid = opened.json()["session_id"]
+            path = f"/v2/pdf/sessions/{sid}"
+            saving = asyncio.create_task(
+                http.post(
+                    f"{path}/save",
+                    json={"path": str(target), "rewrite_text_layers": False},
+                )
+            )
+            closing = None
+            try:
+                async with asyncio.timeout(5):
+                    await entered.wait()
+                    health = await http.get("/v2/health")
+                    cancelled = await http.post(f"{path}/cancel")
+                assert health.status_code == 200
+                assert cancelled.status_code == 200 and cancelled.json()["cancelled"]
+                assert registry.get(sid).cancel_event.is_set()
+
+                closing = asyncio.create_task(http.post(f"{path}/close"))
+                async with asyncio.timeout(5):
+                    await closing_started.wait()
+                    conflict = await http.post(f"{path}/model")
+                assert not closing.done()
+                assert conflict.status_code == 500
+                assert conflict.json()["code"] == "INTERNAL_ERROR"
+                assert "session is closing" in conflict.json()["detail"]["reason"]
+            finally:
+                release.set()
+                saved = await saving
+                closed = (
+                    await closing
+                    if closing is not None
+                    else await http.post(f"{path}/close")
+                )
+            assert saved.status_code == 200, saved.text
+            assert closed.status_code == 200 and closed.json()["closed"]
+    with fitz.open(target) as saved_doc:
+        assert saved_doc[0].get_text().strip() == "ORIGINAL"
+
+
+async def test_pdf_write_cancellation_keeps_the_active_turn_and_skips_the_waiter(
+    pdf_app, fake_pdf_adapter, supervisor_token, monkeypatch
+):
+    import asyncio
+    import threading
+
+    from fastapi import Request
+
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    first_committed = threading.Event()
+    parsed = {1: asyncio.Event(), 2: asyncio.Event()}
+    rotate = fake_pdf_adapter.rotate
+    request_json = Request.json
+
+    async def track_submission(request):
+        body = await request_json(request)
+        page = body["pages"][0]
+        if page in parsed:
+            parsed[page].set()
+        return body
+
+    def control_rotate(sid, pages, angle):
+        if (sid, pages) == ("sid-1", [0]):
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(5)
+            response = rotate(sid, pages, angle)
+            first_committed.set()
+            return response
+        if sid == "sid-1":
+            assert first_committed.is_set(), (
+                "same-session write overtook the active write"
+            )
+        return rotate(sid, pages, angle)
+
+    monkeypatch.setattr(Request, "json", track_submission)
+    monkeypatch.setattr(fake_pdf_adapter, "rotate", control_rotate)
+    async with _http(supervisor_token, pdf_app) as http:
+
+        def submit(sid, page):
+            return http.post(
+                f"/v2/pdf/sessions/{sid}/rotate", json={"pages": [page], "angle": 90}
+            )
+
+        tasks = [asyncio.create_task(submit("sid-1", 0))]
+        try:
+            async with asyncio.timeout(5):
+                await started.wait()
+                queued = asyncio.create_task(submit("sid-1", 1))
+                tasks.append(queued)
+                await parsed[1].wait()
+                followup = asyncio.create_task(submit("sid-1", 2))
+                tasks.append(followup)
+                await parsed[2].wait()
+
+                tasks[0].cancel()
+                queued.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await tasks[0]
+                with pytest.raises(asyncio.CancelledError):
+                    await queued
+
+                other = await submit("sid-2", 0)
+                assert other.status_code == 200, other.text
+                assert not first_committed.is_set()
+                assert not followup.done()
+                release.set()
+                result = await followup
+        finally:
+            release.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        assert result.status_code == 200, result.text
+
+    assert [
+        args[:2] for name, args, _ in fake_pdf_adapter.calls if name == "rotate"
+    ] == [
+        ("sid-2", [0]),
+        ("sid-1", [0]),
+        ("sid-1", [2]),
+    ]
+
+
+async def test_pdf_lifespan_drains_a_write_after_its_request_task_is_cancelled(
+    pdf_app, fake_pdf_adapter, supervisor_token, monkeypatch
+):
+    import asyncio
+    import threading
+
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    shutting_down = asyncio.Event()
+    rotate = fake_pdf_adapter.rotate
+
+    def pause_rotate(*args):
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+        return rotate(*args)
+
+    async def serve_until_shutdown():
+        async with pdf_app.router.lifespan_context(pdf_app):
+            ready.set()
+            await shutting_down.wait()
+
+    monkeypatch.setattr(fake_pdf_adapter, "rotate", pause_rotate)
+    ready = asyncio.Event()
+    server = asyncio.create_task(serve_until_shutdown())
+    async with _http(supervisor_token, pdf_app) as http:
+        await ready.wait()
+        writer = asyncio.create_task(
+            http.post("/v2/pdf/sessions/sid-1/rotate", json={"pages": [0], "angle": 90})
+        )
+        try:
+            async with asyncio.timeout(5):
+                await started.wait()
+                writer.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await writer
+
+                shutting_down.set()
+                assert (await http.get("/v2/health")).status_code == 200
+                assert not server.done()
+                assert not fake_pdf_adapter.calls
+                release.set()
+                await server
+        finally:
+            release.set()
+            shutting_down.set()
+            await asyncio.gather(server, writer, return_exceptions=True)
+
+    assert [name for name, _, _ in fake_pdf_adapter.calls] == ["rotate"]

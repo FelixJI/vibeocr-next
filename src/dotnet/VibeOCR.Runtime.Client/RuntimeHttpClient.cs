@@ -16,6 +16,7 @@ public sealed class RuntimeHttpClient : IAsyncDisposable
 {
     private readonly HttpClient _http;
     private readonly Uri _baseUrl;
+    private CancellationTokenSource? _pendingResponseReads = new();
 
     public RuntimeHttpClient(
         Uri baseUrl,
@@ -46,6 +47,40 @@ public sealed class RuntimeHttpClient : IAsyncDisposable
         string path,
         CancellationToken cancellationToken) =>
         _http.GetAsync(RequireRelativePath(path), cancellationToken);
+
+    public async Task<T> GetAndReadAsync<T>(
+        string path,
+        Func<HttpResponseMessage, CancellationToken, Task<T>> readResponse,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(readResponse);
+        Uri uri = RequireRelativePath(path);
+        CancellationTokenSource? pending = Volatile.Read(ref _pendingResponseReads);
+        ObjectDisposedException.ThrowIf(pending is null, this);
+        CancellationToken disposalToken = pending.Token;
+        using var requestCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, disposalToken);
+        // HttpClient stops timing a headers-only GET as soon as it returns the response.
+        requestCancellation.CancelAfter(_http.Timeout);
+        try
+        {
+            using HttpResponseMessage response = await _http.GetAsync(
+                    uri, HttpCompletionOption.ResponseHeadersRead, requestCancellation.Token)
+                .ConfigureAwait(false);
+            return await readResponse(response, requestCancellation.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException error) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new TaskCanceledException(error.Message, error, cancellationToken);
+        }
+        catch (OperationCanceledException error)
+            when (requestCancellation.IsCancellationRequested && !disposalToken.IsCancellationRequested)
+        {
+            throw new TaskCanceledException(
+                "Runtime API response timed out.",
+                new TimeoutException(error.Message, error),
+                requestCancellation.Token);
+        }
+    }
 
     public Task<HttpResponseMessage> PostAsync(
         string path,
@@ -252,7 +287,15 @@ public sealed class RuntimeHttpClient : IAsyncDisposable
 
     public ValueTask DisposeAsync()
     {
-        _http.Dispose();
+        using CancellationTokenSource? pendingReads = Interlocked.Exchange(ref _pendingResponseReads, null);
+        try
+        {
+            pendingReads?.Cancel();
+        }
+        finally
+        {
+            _http.Dispose();
+        }
         return ValueTask.CompletedTask;
     }
 

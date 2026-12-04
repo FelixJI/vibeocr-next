@@ -16,7 +16,8 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from functools import cache
 from importlib.resources import files
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Concatenate
+from weakref import WeakValueDictionary
 
 from fastapi import FastAPI, Request, Response
 from fastapi.openapi.utils import get_openapi
@@ -294,6 +295,8 @@ def create_app(
     # 每个 app 实例复用同一个 resolver：探针缓存按引擎状态显式失效，
     # 而不是每个请求重建。
     engine_resolver = getattr(module, "engine_resolver", None)
+    pdf_write_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+    pdf_writes: set[asyncio.Future[object]] = set()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -324,7 +327,9 @@ def create_app(
                 yield
             finally:
                 stop.set()
-                # Let an in-flight deletion finish before the host closes staging.
+                # The host stops the worker and closes staging after lifespan exits.
+                if pdf_writes:
+                    await asyncio.wait(pdf_writes)
                 await cleanup
 
     app = FastAPI(
@@ -833,6 +838,7 @@ def create_app(
             ExportImageReport,
             ExportService,
             ExportTargetExists,
+            XlsxCellTextTooLong,
         )
 
         try:
@@ -861,6 +867,15 @@ def create_app(
                 ErrorCode.VALIDATION_ERROR,
                 instance_id,
                 detail={"reason": "target_exists", "reason_code": "target_exists"},
+            )
+        except XlsxCellTextTooLong:
+            return _error_response(
+                ErrorCode.VALIDATION_ERROR,
+                instance_id,
+                detail={
+                    "reason": "xlsx_cell_text_too_long",
+                    "max_length": XlsxCellTextTooLong.MAX_LENGTH,
+                },
             )
         except ExportCancelled:
             return _error_response(ErrorCode.CANCELLED, instance_id)
@@ -916,6 +931,30 @@ def create_app(
         if adapter is None:
             raise _PdfUnavailable()
         return adapter
+
+    async def _pdf_write[**P, T](
+        operation: Callable[Concatenate[str, P], T],
+        session_id: str,
+        /,
+        *args: P.args,
+        **kwargs: P.kwargs,
+    ) -> T:
+        lock = pdf_write_locks.setdefault(session_id, asyncio.Lock())
+        await lock.acquire()
+        task = asyncio.create_task(
+            asyncio.to_thread(operation, session_id, *args, **kwargs)
+        )
+        pdf_writes.add(task)
+
+        def finish(completed: asyncio.Future[object]) -> None:
+            lock.release()
+            pdf_writes.discard(completed)
+            if not completed.cancelled():
+                completed.exception()
+
+        task.add_done_callback(finish)
+        # The transaction keeps its turn even when its HTTP task is cancelled.
+        return await asyncio.shield(task)
 
     async def _pdf_body(request: Request, schema: type) -> dict[str, Any]:
         try:
@@ -1116,7 +1155,10 @@ def create_app(
         try:
             body = await _pdf_body(request, wire.DetectTextLayersRequest)
             page = int(body.get("page", 0))
-            return _pdf_response(_pdf_adapter().detect_text_layers(session_id, page))
+            result = await asyncio.to_thread(
+                _pdf_adapter().detect_text_layers, session_id, page
+            )
+            return _pdf_response(result)
         except Exception as exc:
             return _pdf_error(exc)
 
@@ -1129,7 +1171,9 @@ def create_app(
             body = await _pdf_body(request, wire.RotateRequest)
             pages = body.get("pages", [])
             angle = int(body.get("angle", 90))
-            return _pdf_response(_pdf_adapter().rotate(session_id, pages, angle))
+            return _pdf_response(
+                await _pdf_write(_pdf_adapter().rotate, session_id, pages, angle)
+            )
         except Exception as exc:
             return _pdf_error(exc)
 
@@ -1141,7 +1185,9 @@ def create_app(
         try:
             body = await _pdf_body(request, wire.DeletePagesRequest)
             pages = body.get("pages", [])
-            return _pdf_response(_pdf_adapter().delete_pages(session_id, pages))
+            return _pdf_response(
+                await _pdf_write(_pdf_adapter().delete_pages, session_id, pages)
+            )
         except Exception as exc:
             return _pdf_error(exc)
 
@@ -1156,7 +1202,9 @@ def create_app(
             width = float(body.get("width", 612.0))
             height = float(body.get("height", 792.0))
             return _pdf_response(
-                _pdf_adapter().insert_blank(session_id, after_index, width, height)
+                await _pdf_write(
+                    _pdf_adapter().insert_blank, session_id, after_index, width, height
+                )
             )
         except Exception as exc:
             return _pdf_error(exc)
@@ -1173,7 +1221,9 @@ def create_app(
             if not source_path:
                 raise _PdfBadRequest("missing source_path")
             return _pdf_response(
-                _pdf_adapter().insert_from(session_id, source_path, after_index)
+                await _pdf_write(
+                    _pdf_adapter().insert_from, session_id, source_path, after_index
+                )
             )
         except Exception as exc:
             return _pdf_error(exc)
@@ -1188,7 +1238,9 @@ def create_app(
             from_index = int(body.get("from_index", -1))
             to_index = int(body.get("to_index", -1))
             return _pdf_response(
-                _pdf_adapter().move_page(session_id, from_index, to_index)
+                await _pdf_write(
+                    _pdf_adapter().move_page, session_id, from_index, to_index
+                )
             )
         except Exception as exc:
             return _pdf_error(exc)
@@ -1201,7 +1253,9 @@ def create_app(
         try:
             body = await _pdf_body(request, wire.ReorderRequest)
             new_order = body.get("new_order", [])
-            return _pdf_response(_pdf_adapter().reorder(session_id, new_order))
+            return _pdf_response(
+                await _pdf_write(_pdf_adapter().reorder, session_id, new_order)
+            )
         except Exception as exc:
             return _pdf_error(exc)
 
@@ -1217,8 +1271,13 @@ def create_app(
             pdf_settings = body.get("pdf_settings")
             overwrite = bool(body.get("overwrite", False))
             return _pdf_response(
-                _pdf_adapter().add_text_layer(
-                    session_id, page, ocr_result, pdf_settings, overwrite
+                await _pdf_write(
+                    _pdf_adapter().add_text_layer,
+                    session_id,
+                    page,
+                    ocr_result,
+                    pdf_settings,
+                    overwrite,
                 )
             )
         except Exception as exc:
@@ -1236,8 +1295,13 @@ def create_app(
             overwrite = bool(body.get("overwrite", False))
             save = bool(body.get("save", False))
             return _pdf_response(
-                _pdf_adapter().add_text_layer_batch(
-                    session_id, pages_data, pdf_settings, overwrite, save
+                await _pdf_write(
+                    _pdf_adapter().add_text_layer_batch,
+                    session_id,
+                    pages_data,
+                    pdf_settings,
+                    overwrite,
+                    save,
                 )
             )
         except Exception as exc:
@@ -1255,8 +1319,13 @@ def create_app(
             preproc_angle = int(body.get("preproc_angle", 0))
             pdf_settings = body.get("pdf_settings")
             return _pdf_response(
-                _pdf_adapter().rewrite_text_layer(
-                    session_id, page, text_blocks, preproc_angle, pdf_settings
+                await _pdf_write(
+                    _pdf_adapter().rewrite_text_layer,
+                    session_id,
+                    page,
+                    text_blocks,
+                    preproc_angle,
+                    pdf_settings,
                 )
             )
         except Exception as exc:
@@ -1275,7 +1344,8 @@ def create_app(
             expected_old_text = body.get("expected_old_text")
             pdf_settings = body.get("pdf_settings")
             return _pdf_response(
-                _pdf_adapter().update_block_text(
+                await _pdf_write(
+                    _pdf_adapter().update_block_text,
                     session_id,
                     page,
                     block_index,
@@ -1343,7 +1413,8 @@ def create_app(
             pdf_settings = body.get("pdf_settings")
             rewrite_text_layers = bool(body.get("rewrite_text_layers", True))
             return _pdf_response(
-                _pdf_adapter().save(
+                await _pdf_write(
+                    _pdf_adapter().save,
                     session_id,
                     path,
                     pdf_settings,
@@ -1386,7 +1457,9 @@ def create_app(
                     instance_id,
                     detail={"field": "path"},
                 )
-            saved = _pdf_adapter().save_transactional(session_id, path)
+            saved = await _pdf_write(
+                _pdf_adapter().save_transactional, session_id, path
+            )
             return _pdf_response({"path": saved})
         except Exception as exc:
             return _pdf_error(exc)

@@ -7,7 +7,7 @@
 [![CI](https://github.com/FelixJI/vibeocr-next/actions/workflows/ci.yml/badge.svg)](https://github.com/FelixJI/vibeocr-next/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/FelixJI/vibeocr-next?display_name=tag)](https://github.com/FelixJI/vibeocr-next/releases/latest)
 [![.NET](https://img.shields.io/badge/.NET-10-512BD4?logo=dotnet)](global.json)
-[![Node](https://img.shields.io/badge/Node.js-24-5FA04E?logo=nodedotjs&logoColor=white)](src/dotnet/VibeOCR.App/WebAssets/package.json)
+[![Node](https://img.shields.io/badge/Node.js-26-5FA04E?logo=nodedotjs&logoColor=white)](.node-version)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4?logo=windows)](.ci/project.json)
 [![License](https://img.shields.io/github/license/FelixJI/vibeocr-next)](LICENSE)
 
@@ -226,6 +226,7 @@ git clone https://github.com/FelixJI/vibeocr-next.git
 cd vibeocr-next
 uv sync --frozen
 npm ci --prefix src/dotnet/VibeOCR.App/WebAssets
+npm exec --prefix src/dotnet/VibeOCR.App/WebAssets -- playwright install chromium
 $env:RUNNER_TEMP = (New-Item -ItemType Directory -Force build/runner-temp).FullName
 pwsh -File scripts/install_windows_app_runtime.ps1
 dotnet tool restore
@@ -263,10 +264,8 @@ CI 通过 `scripts/automation.py ci` 的声明式 bootstrap 校验计划的 `pre
 （`VibeOCRNext-v{version}-win-x64.zip`）、feed（`releases.win.json`）、`product-identity.json`
 和 SPDX SBOM，不再单独发布独立组件锁文件。`scripts/build-release.ps1` 以显式 MSBuild 发布属性
 （.NET 与 Windows App SDK 双 self-contained）产出随包应用，调用
-`scripts/build_internal_runtime.ps1` 从当前源码构建内部 wheel，按 `config/runtime/` 的 CPython 归档和锁将其装入随包 Runtime 树；同目录的
-`config/runtime/webview2-runtime.lock.json` 由 `scripts/expand_webview2_runtime.ps1` 消费，
-构建期校验官方 WebView2 Fixed Version CAB 的 SHA-256/大小/条目数后完整展开到
-`app/WebView2Runtime`（失配 fail closed，不取 latest）。Runtime manifest 绑定解释器树清单、依赖锁与默认模型包。产品内部沿用 `runtime/backend/` 与
+`scripts/build_internal_runtime.ps1` 从当前源码构建内部 wheel，按 `config/runtime/` 的 CPython 归档和锁将其装入随包 Runtime 树。
+Runtime manifest 绑定解释器树清单、依赖锁与默认模型包。产品内部沿用 `runtime/backend/` 与
 `app/metadata/component-lock.json`、`app/metadata/component-identities.json` 作为兼容稳定路径，
 不是旧仓产品图：`component-identities.json` 与 Release 外部 `product-identity.json` 同为
 `project:{component,repository,version,source_sha}`；`runtime-manifest.json` 的 `product`
