@@ -61,9 +61,7 @@ async function pinEditor(
       });
       return;
     }
-    const response = await page.request.get(
-      `http://127.0.0.1:4174${url.pathname}`,
-    );
+    const response = await page.request.get(url.pathname);
     await route.fulfill({ response });
   });
   await mountHost(

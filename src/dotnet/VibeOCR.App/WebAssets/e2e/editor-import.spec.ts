@@ -71,9 +71,7 @@ for (const scope of ["imageEdit", "recognition"] as const) {
     // 以真实宿主源加载生产资产，资源 URI 与 CSP 的 self 保持同源。
     await page.route("https://app.vibeocr/**", async (route) => {
       const url = new URL(route.request().url());
-      const response = await page.request.get(
-        `http://127.0.0.1:4174${url.pathname}${url.search}`,
-      );
+      const response = await page.request.get(url.pathname + url.search);
       await route.fulfill({ response });
     });
     const original = Buffer.from(pngs.base, "base64");
@@ -365,9 +363,7 @@ test("图片编辑离开设置再返回释放满额资源并可再次导入", as
   });
   await page.route("https://app.vibeocr/**", async (route) => {
     const url = new URL(route.request().url());
-    const response = await page.request.get(
-      `http://127.0.0.1:4174${url.pathname}${url.search}`,
-    );
+    const response = await page.request.get(url.pathname + url.search);
     await route.fulfill({ response });
   });
   await page.route(baseUrl, (route) =>
@@ -376,9 +372,7 @@ test("图片编辑离开设置再返回释放满额资源并可再次导入", as
       body: Buffer.from(png, "base64"),
     }),
   );
-  const importedPng = await page.request.get(
-    "http://127.0.0.1:4174/vibeocr-64.png",
-  );
+  const importedPng = await page.request.get("/vibeocr-64.png");
   const bytes = await importedPng.body();
   const items = Array.from({ length: 16 }, (_, index) => ({
     kind: "image",
@@ -497,9 +491,7 @@ test("merge integration imported pixels survive cached preview, brush sampling a
   });
   await page.route("https://app.vibeocr/**", async (route) => {
     const url = new URL(route.request().url());
-    const response = await page.request.get(
-      "http://127.0.0.1:4174" + url.pathname + url.search,
-    );
+    const response = await page.request.get(url.pathname + url.search);
     await route.fulfill({ response });
   });
   const base = Buffer.from(pngs.base, "base64"),
