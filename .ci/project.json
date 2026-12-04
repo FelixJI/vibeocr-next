@@ -4,6 +4,7 @@
     "component": "next",
     "repository": "FelixJI/vibeocr-next"
   },
+  "defer_low_risk_pr_packaging": true,
   "ci": {
     "bootstrap": [
       [
@@ -235,6 +236,15 @@
         "tests/node/smoke_scroll_capture.test.mjs",
         "tests/node/smoke_windows_interaction.test.mjs",
         "tests/node/pdf_baseline_observer.test.mjs"
+      ]
+    ],
+    "export_wheel": [
+      [
+        "uv",
+        "run",
+        "--frozen",
+        "python",
+        "scripts/check_export_wheel.py"
       ]
     ],
     "release_build": [
