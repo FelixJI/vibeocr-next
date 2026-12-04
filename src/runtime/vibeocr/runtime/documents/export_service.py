@@ -358,7 +358,11 @@ class ExportService:
         blocks: list[dict] = []
         for block in getattr(result, "content_list", []) or []:
             kind = block.get("type", "text")
-            if kind == "index":
+            if kind in {"doc_title", "paragraph_title"}:
+                blocks.append({**block, "type": "title"})
+            elif kind == "formula":
+                blocks.append({**block, "type": "equation"})
+            elif kind == "index":
                 blocks.append({**block, "type": "text"})
             elif (
                 kind in {"chart", "seal", "table_unparsed"}

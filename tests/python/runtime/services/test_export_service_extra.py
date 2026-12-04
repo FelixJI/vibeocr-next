@@ -30,6 +30,42 @@ def _mixed_table_payload() -> dict:
     ).to_payload()
 
 
+@pytest.mark.parametrize("fmt", ["docx", "xlsx"])
+def test_office_preserves_structure_titles_and_formula(tmp_path, fmt):
+    from vibeocr.runtime.documents.export import parse_export_request, write_export
+
+    blocks = [
+        {"type": "doc_title", "text": "实验记录"},
+        {"type": "paragraph_title", "text": "结果"},
+        {"type": "formula", "text": "x² + y² = z²"},
+        {"type": "text", "text": "测量结束"},
+    ]
+    path = tmp_path / f"structure.{fmt}"
+    request = parse_export_request(
+        {"raw_blocks": blocks, "output_path": str(path), "format": fmt}
+    )
+    assert write_export(request) > 0
+    if fmt == "docx":
+        from docx import Document
+
+        paragraphs = Document(path).paragraphs
+        assert [p.text for p in paragraphs] == [b["text"] for b in blocks]
+        assert all(p.style.name.startswith("Heading") for p in paragraphs[:2])
+    else:
+        from openpyxl import load_workbook
+
+        book = load_workbook(path, read_only=True)
+        try:
+            assert list(book["文本汇总"].values) == [
+                ("[标题] 实验记录",),
+                ("[标题] 结果",),
+                ("[公式] x² + y² = z²",),
+                ("测量结束",),
+            ]
+        finally:
+            book.close()
+
+
 class TestExportUnsupportedFormat:
     def test_unknown_format_returns_false(self, tmp_path):
         result = _make_result(raw_text="hello")
