@@ -18,7 +18,6 @@ from pathlib import Path
 
 from vibeocr.runtime.documents.tables.blocks import table_model_from_block
 from vibeocr.runtime.documents.tables.contracts import TableModelV1
-from vibeocr.runtime.documents.tables.projections import table_model_to_grid
 from vibeocr.runtime.documents.tables.reducer import (
     build_result_projections,
     figure_body_text,
@@ -68,18 +67,23 @@ class XlsxCellTextTooLong(ValueError):
     MAX_LENGTH = 32_767
 
 
+def _xlsx_set_text(cell, value: str) -> None:
+    # openpyxl 会截断超长文本，并推断公式及错误值；保留 OCR 字面值。
+    if isinstance(value, str) and len(value) > XlsxCellTextTooLong.MAX_LENGTH:
+        raise XlsxCellTextTooLong("XLSX cell text exceeds the character limit")
+    cell.value = value
+    if isinstance(value, str):
+        cell.data_type = "s"
+
+
 def _xlsx_append_row(ws, values: list[str]) -> None:
-    """以 OCR 原文追加一行，避免 Excel 将文本解释为公式或错误值。"""
+    """以 OCR 原文追加一行。"""
     from openpyxl.cell import Cell
 
     cells = []
     for value in values:
-        # openpyxl 会静默截断超长文本，必须在构造 Cell 之前检查。
-        if isinstance(value, str) and len(value) > XlsxCellTextTooLong.MAX_LENGTH:
-            raise XlsxCellTextTooLong("XLSX cell text exceeds the character limit")
-        cell = Cell(ws, value=value)
-        if isinstance(value, str):
-            cell.data_type = "s"
+        cell = Cell(ws)
+        _xlsx_set_text(cell, value)
         cells.append(cell)
     ws.append(cells)
 
@@ -699,13 +703,43 @@ class ExportService:
 
         无有效行时计数不变（也不创建空工作表）。
         """
-        rows_data = table_model_to_grid(table_model)
-        if not rows_data:
+        from openpyxl.styles import Alignment
+
+        if not table_model.row_count:
             return table_count
         table_count += 1
         ws = wb.create_sheet(title=f"表格 {table_count}")
-        for row in rows_data:
-            _xlsx_append_row(ws, row)
+        wrap = Alignment(wrap_text=True)
+        multiline: dict[tuple[int, int], int] = {}
+        for anchor in table_model.cells:
+            row = anchor.row + 1
+            cell = ws.cell(row=row, column=anchor.column + 1)
+            _xlsx_set_text(cell, anchor.text)
+            if "\n" in anchor.text or "\r" in anchor.text:
+                cell.alignment = wrap
+                lines = (
+                    anchor.text.replace("\r\n", "\n").replace("\r", "\n").count("\n")
+                    + 1
+                )
+                region = (anchor.rowspan, row)
+                multiline[region] = max(lines, multiline.get(region, 0))
+        # 先给普通行足够的高度。纵向合并区域仅补足各行已有高度之和的差额。
+        line_height = ws.sheet_format.defaultRowHeight
+        heights: dict[int, float] = {}
+        for (span, first_row), lines in sorted(multiline.items()):
+            rows = range(first_row, first_row + span)
+            missing = line_height * lines - sum(
+                heights.get(r, line_height) for r in rows
+            )
+            for r in reversed(rows):
+                if missing <= 0:
+                    break
+                height = heights.get(r, line_height)
+                growth = min(missing, 409 - height)  # Excel 单行最高 409 磅。
+                if growth > 0:
+                    heights[r] = height + growth
+                    ws.row_dimensions[r].height = heights[r]
+                    missing -= growth
         for min_row, min_col, max_row, max_col in table_model.merged_ranges():
             ws.merge_cells(
                 start_row=min_row + 1,
