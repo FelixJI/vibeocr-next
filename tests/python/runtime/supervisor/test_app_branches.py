@@ -1271,6 +1271,37 @@ async def test_qrcode_generate_unknown_barcode_format_returns_validation_error(
     assert "NONEXISTENT_FORMAT" in body["detail"]["reason"].upper()
 
 
+async def test_qrcode_generate_uses_requested_barcode_colors(
+    pdf_app, supervisor_token: str
+) -> None:
+    import base64
+    import io
+
+    from PIL import Image
+
+    async with _http(supervisor_token, pdf_app) as http:
+        response = await http.post(
+            "/v2/qrcode/generate",
+            json={
+                "data": "ABC123",
+                "format": "qrcode",
+                "options": {
+                    "format": "code128",
+                    "size": 300,
+                    "fg_color": "#aa0011",
+                    "bg_color": "#bbddff",
+                },
+            },
+        )
+    assert response.status_code == 200
+    with Image.open(io.BytesIO(base64.b64decode(response.json()["image"]))) as image:
+        assert image.format == "PNG"
+        # Sample the quiet zone and a scanline through the bars, above the label.
+        assert image.getpixel((0, 0)) == (187, 221, 255)
+        bars = image.crop((0, image.height // 3, image.width, image.height // 3 + 1))
+        assert set(bars.get_flattened_data()) == {(170, 0, 17), (187, 221, 255)}
+
+
 async def test_qrcode_generate_applies_label_options(
     pdf_app, supervisor_token: str
 ) -> None:

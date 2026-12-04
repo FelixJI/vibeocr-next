@@ -838,6 +838,7 @@ def create_app(
             ExportImageReport,
             ExportService,
             ExportTargetExists,
+            XlsxCellTextTooLong,
         )
 
         try:
@@ -866,6 +867,15 @@ def create_app(
                 ErrorCode.VALIDATION_ERROR,
                 instance_id,
                 detail={"reason": "target_exists", "reason_code": "target_exists"},
+            )
+        except XlsxCellTextTooLong:
+            return _error_response(
+                ErrorCode.VALIDATION_ERROR,
+                instance_id,
+                detail={
+                    "reason": "xlsx_cell_text_too_long",
+                    "max_length": XlsxCellTextTooLong.MAX_LENGTH,
+                },
             )
         except ExportCancelled:
             return _error_response(ErrorCode.CANCELLED, instance_id)
