@@ -229,6 +229,27 @@ def test_real_native_table_and_embedded_image():
     assert "blue product sample" in result.raw_text
 
 
+def test_chart_html_body_preserves_text_and_decodes_entities_once():
+    middle = json.loads(
+        (FIXTURES / "annotations-docx-middle.json").read_text(encoding="utf-8")
+    )
+    structured = json.loads(
+        (FIXTURES / "annotations-docx-structured.json").read_text(encoding="utf-8")
+    )
+    chart = next(b for b in middle["pages"][0]["blocks"] if b["type"] == "chart")
+    body = next(b for b in chart["content"] if b["type"] == "chart_body")
+    body["content"] = (
+        '<p title="width > 0">x<5 and y>3</p><ul><li>&amp;lt;</li><li>&#937;</li></ul>'
+    )
+
+    result = project_document(MineruDocument("", structured, middle))
+
+    expected = "x<5 and y>3\n&lt;\nΩ"
+    block = next(b for b in result.content_list if b["type"] == "chart")
+    assert block["chart_body"] == expected
+    assert expected in result.raw_text
+
+
 def test_catalog_requires_actual_execution_not_just_installed_packages(monkeypatch):
     # SDK 客户端已安装（4.1 起以 mineru.parser.api_client 可导入为准），
     # 但 tier 就绪仍要求真实执行观察。
