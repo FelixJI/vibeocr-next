@@ -584,6 +584,9 @@ public sealed record Error
 
 public sealed record ExportRequest
 {
+    [JsonPropertyName("pipeline_type")]
+    public string? PipelineType { get; init; }
+
     [JsonPropertyName("raw_text")]
     public string? RawText { get; init; }
 
@@ -1837,6 +1840,84 @@ public sealed record SubmitRequest
 
     [JsonPropertyName("parameters")]
     public required IReadOnlyDictionary<string, JsonElement> Parameters { get; init; }
+}
+
+public sealed record TableCellChange
+{
+    [JsonPropertyName("row")]
+    public required int Row { get; init; }
+
+    [JsonPropertyName("column")]
+    public required int Column { get; init; }
+
+    [JsonPropertyName("expected_old_text")]
+    public required string ExpectedOldText { get; init; }
+
+    [JsonPropertyName("new_text")]
+    public required string NewText { get; init; }
+}
+
+public sealed record TableCellEditRequest
+{
+    [JsonPropertyName("pipeline_type")]
+    public required string PipelineType { get; init; }
+
+    [JsonPropertyName("content_list")]
+    public required IReadOnlyList<JsonElement> ContentList { get; init; }
+
+    [JsonPropertyName("text_blocks")]
+    public required IReadOnlyList<JsonElement> TextBlocks { get; init; }
+
+    [JsonPropertyName("block_index")]
+    public required int BlockIndex { get; init; }
+
+    [JsonPropertyName("row")]
+    public required int Row { get; init; }
+
+    [JsonPropertyName("column")]
+    public required int Column { get; init; }
+
+    [JsonPropertyName("expected_old_text")]
+    public required string ExpectedOldText { get; init; }
+
+    [JsonPropertyName("new_text")]
+    public required string NewText { get; init; }
+}
+
+public sealed record TableCellEditResponse
+{
+    [JsonPropertyName("block")]
+    public required IReadOnlyDictionary<string, JsonElement> Block { get; init; }
+
+    [JsonPropertyName("text_block_index")]
+    public required int? TextBlockIndex { get; init; }
+
+    [JsonPropertyName("raw_text")]
+    public required string RawText { get; init; }
+
+    [JsonPropertyName("markdown_text")]
+    public required string MarkdownText { get; init; }
+
+    [JsonPropertyName("html_text")]
+    public required string HtmlText { get; init; }
+}
+
+public sealed record TableRangeEditRequest
+{
+    [JsonPropertyName("pipeline_type")]
+    public required string PipelineType { get; init; }
+
+    [JsonPropertyName("content_list")]
+    public required IReadOnlyList<JsonElement> ContentList { get; init; }
+
+    [JsonPropertyName("text_blocks")]
+    public required IReadOnlyList<JsonElement> TextBlocks { get; init; }
+
+    [JsonPropertyName("block_index")]
+    public required int BlockIndex { get; init; }
+
+    [JsonPropertyName("edits")]
+    public required IReadOnlyList<TableCellChange> Edits { get; init; }
 }
 
 public sealed record TextBlockMirror

@@ -89,7 +89,7 @@ public sealed partial class App
         case "ScrollCaptureNoProgressBoundaryKeepsConfirmedSegment":
           await ScrollCaptureSession.Session.VerifyNoProgressBoundarySelfCheckAsync();
           break;
-        case "ScrollCaptureDirectionPickStartsCaptureAndReturnsConfirmedSegment":
+        case "ScrollCaptureStartsWithoutDirectionAndSwitchesToAutomatic":
         case "ScrollCaptureCancellationDiscardsFramesAndClosesController":
         case "ScrollCaptureVanishedSourceFailsWithoutReturningPartialFrame":
           await VerifyScrollCaptureUiAsync(scenario);
@@ -500,13 +500,7 @@ public sealed partial class App
         var peer = new ButtonAutomationPeer(button);
         ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
       }
-      void SelectDirection(string id)
-      {
-        var peer = new ToggleButtonAutomationPeer(
-            FindScrollSmokeControl<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>(root, id));
-        ((IToggleProvider)peer.GetPattern(PatternInterface.Toggle)).Toggle();
-      }
-      bool success = scenario == "ScrollCaptureDirectionPickStartsCaptureAndReturnsConfirmedSegment";
+      bool success = scenario == "ScrollCaptureStartsWithoutDirectionAndSwitchesToAutomatic";
       var confirm = Button("scroll-capture-confirm");
       var finish = Button("scroll-capture-finish");
       async Task WaitForFirstFrameAsync()
@@ -525,8 +519,8 @@ public sealed partial class App
             $"offset={viewer.VerticalOffset}, wheelEvents={wheelEvents}; {session.DiagnosticState}", error);
         }
       }
-      Check(!finish.IsEnabled, "Finishing must stay closed until a direction has been picked and a frame accepted.");
-      SelectDirection("scroll-capture-direction-down");
+      Check(!finish.IsEnabled, "Finishing must stay closed until the first frame is accepted.");
+      Invoke("scroll-capture-manual");
       if (scenario == "ScrollCaptureCancellationDiscardsFramesAndClosesController")
       {
         await WaitForFirstFrameAsync();
@@ -550,8 +544,10 @@ public sealed partial class App
       }
       else
       {
+        await WaitForFirstFrameAsync();
         Check(viewer.VerticalOffset == 0 && !capture.IsCompleted,
-            "Picking a direction must start capture without any further confirmation step.");
+            "Manual capture must accept the first frame without sending wheel input.");
+        Invoke("scroll-capture-automatic");
         try { await WaitForScrollUiAsync(() => viewer.VerticalOffset >= 32, cancellation.Token); }
         catch (InvalidOperationException error)
         {

@@ -392,7 +392,7 @@ internal static class RecognitionOutcomeMapper
             // 字段存在性即语义：存在但非 Object（null/畸形）不得降为缺省，
             // 宿主据此禁止 angle0 原图回退。
             ReferenceImage = payload.TryGetValue("reference_image", out JsonElement reference) ? reference.Clone() : null,
-            Pipeline = pipeline,
+            Pipeline = StringValue(payload, "pipeline_type") ?? pipeline,
         };
     }
 

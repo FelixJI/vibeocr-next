@@ -5,6 +5,8 @@
     <RootNamespace>VibeOCR.App</RootNamespace>
     <AssemblyName>VibeOCR.WinUI</AssemblyName>
     <UseWinUI>true</UseWinUI>
+    <!-- WebAssets is built by Vite. Only the explicit dist items below ship. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);WebAssets\**\*</DefaultItemExcludes>
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSdkSelfContained>false</WindowsAppSdkSelfContained>
     <WindowsAppSdkDeploymentManagerInitialize>false</WindowsAppSdkDeploymentManagerInitialize>

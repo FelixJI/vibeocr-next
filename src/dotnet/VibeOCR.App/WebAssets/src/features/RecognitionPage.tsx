@@ -34,7 +34,10 @@ import { CapabilityGate } from "../components/CapabilityGate";
 
 import { ImageCanvasEditor } from "../components/ImageCanvasEditor";
 
-import { StructuredResult } from "../components/StructuredResult";
+import {
+  StructuredResult,
+  type TableCellEditHandler,
+} from "../components/StructuredResult";
 import type { IndexedResultLine } from "../components/ResultImageTextOverlay";
 import {
   linesInfoFromSource,
@@ -106,7 +109,14 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   const [proofreadBindingKey, setProofreadBindingKey] = useState<string>();
   // 排版模式为结果单一状态：唯一的一组复制/导出按钮按它提交，避免
   // 结果区再叠一套全局输出按钮。
-  const [editingResult, setEditingResult] = useState(false);
+  const [editingLine, setEditingLine] = useState(false);
+  // 锁住打开单元格时的资源。宿主可能在命令回执之前推送新结果，
+  // 保留旧表及其草稿，直至提交成功或用户取消。
+  const [editingTable, setEditingTable] = useState<{
+    url: string;
+    text: string;
+  }>();
+  const editingResult = editingLine || !!editingTable;
   const [resultTextMode, setResultTextMode] = useState<ResultTextMode>("raw");
   // OCR 双向高亮：左侧图上行框与右侧结果行悬停任一侧，两侧同步加亮。
   const [hoveredLine, setHoveredLine] = useState<number | undefined>(undefined);
@@ -121,6 +131,30 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   const resultText = useResourceText(result);
   const structured = resource(state.structuredResult);
   const structuredText = useResourceText(structured);
+  const displayedTableResult =
+    editingTable ??
+    (structured && { url: structured.url, text: structuredText });
+  const staleTable = !!editingTable && editingTable.url !== structured?.url;
+  const canEditTableCells = state.canEditTableCells === true;
+  const updateTableCell: TableCellEditHandler = (
+    blockIndex,
+    row,
+    column,
+    expectedOldText,
+    newText,
+  ) => {
+    if (!displayedTableResult || staleTable || !canEditTableCells)
+      return Promise.resolve(false);
+    return actions.run({
+      type: "recognition.updateTableCell",
+      resourceUri: displayedTableResult.url,
+      blockIndex,
+      row,
+      column,
+      expectedOldText,
+      newText,
+    });
+  };
   // 结果身份变化即清空悬停行（render 期派生调整，与下方校对绑定键同型）：
   // 新结果不得残留旧结果的高亮下标。
   const [hoverBinding, setHoverBinding] = useState<string | undefined>(
@@ -243,6 +277,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
         void actions.run({ type: "recognition.selectImage" });
       } else if (
         key === "c" &&
+        !staleTable &&
         !event.shiftKey &&
         !isEditableTarget(event.target) &&
         !hasTextSelection() &&
@@ -268,6 +303,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     viewState.capabilities,
     result,
     structured,
+    staleTable,
     linesInfo,
     effectiveMode,
   ]);
@@ -506,9 +542,15 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
           </Panel>
         </div>
         <Panel title="识别结果">
-          {result || structured ? (
+          {result || displayedTableResult ? (
             <>
+              {staleTable && (
+                <p className="form-note" role="status">
+                  识别结果已更新。可复制当前单元格草稿，取消编辑后显示最新结果。
+                </p>
+              )}
               <Toolbar
+                style={staleTable ? { display: "none" } : undefined}
                 aria-label="识别结果操作"
                 size="small"
                 className="recognition-result-toolbar"
@@ -605,11 +647,14 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                   </Menu>
                 </div>
               </Toolbar>
-              {structured && (
+              {displayedTableResult && (
                 <StructuredResult
-                  key={structured.url}
-                  onEditingChange={setEditingResult}
-                  source={structuredText}
+                  key={displayedTableResult.url}
+                  onEditingChange={setEditingLine}
+                  onTableEditingChange={(editing) =>
+                    setEditingTable(editing ? displayedTableResult : undefined)
+                  }
+                  source={displayedTableResult.text}
                   mode={effectiveMode}
                   highlightLineIndex={hoveredLine}
                   onHoverLine={setHoveredLine}
@@ -617,7 +662,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                   onCopy={(blockIndex, format) =>
                     actions.run({
                       type: "recognition.copyStructured",
-                      resourceUri: structured.url,
+                      resourceUri: displayedTableResult.url,
                       blockIndex,
                       format,
                     })
@@ -631,7 +676,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                   ) =>
                     actions.run({
                       type: "recognition.copyStructuredCells",
-                      resourceUri: structured.url,
+                      resourceUri: displayedTableResult.url,
                       blockIndex,
                       rowStart,
                       rowEnd,
@@ -639,10 +684,26 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                       columnEnd,
                     })
                   }
+                  onUpdateTableCells={
+                    !editingResult && state.canEditTableRanges === true
+                      ? (blockIndex, edits) =>
+                          actions.run({
+                            type: "recognition.updateTableCells",
+                            resourceUri: displayedTableResult.url,
+                            blockIndex,
+                            edits,
+                          })
+                      : undefined
+                  }
+                  onUpdateTableCell={
+                    !editingLine && (editingTable || canEditTableCells)
+                      ? updateTableCell
+                      : undefined
+                  }
                   onUpdateLine={(lineIndex, expectedOldText, newText) =>
                     actions.run({
                       type: "recognition.updateLine",
-                      resourceUri: structured.url,
+                      resourceUri: displayedTableResult.url,
                       lineIndex,
                       expectedOldText,
                       newText,
@@ -650,7 +711,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                   }
                 />
               )}
-              {result && (
+              {result && !staleTable && (
                 <details open={!structured}>
                   <summary>原始文本</summary>
                   <pre className="result-document">

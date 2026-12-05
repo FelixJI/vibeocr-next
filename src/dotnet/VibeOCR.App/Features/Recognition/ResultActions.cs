@@ -23,8 +23,13 @@ public sealed class ResultActions(IInferenceClient inference, IResultActionPlatf
 {
     private readonly Func<TimeSpan, CancellationToken, Task> _delay = delay ?? Task.Delay;
     private RecognitionResultContent? _result;
+    private string? _exportPipelineType;
     public bool HasResult => _result is not null;
-    public void SetResult(RecognizeResponse response) => _result = new(response.RawText ?? response.Text, response.MarkdownText ?? response.Text, response.HtmlText ?? response.Text, response.RawBlocks ?? [], response.ContentBlocks ?? []);
+    public void SetResult(RecognizeResponse response, string? exportPipelineType = null)
+    {
+        _result = new(response.RawText ?? response.Text, response.MarkdownText ?? response.Text, response.HtmlText ?? response.Text, response.RawBlocks ?? [], response.ContentBlocks ?? []);
+        _exportPipelineType = exportPipelineType;
+    }
 
     public async Task CopyAsync(ResultCopyFormat format, CancellationToken cancellationToken)
     {
@@ -72,7 +77,7 @@ public sealed class ResultActions(IInferenceClient inference, IResultActionPlatf
             _ => "txt",
         };
         return await inference.ExportAsync(new ExportRequest(
-            result.RawText, result.MarkdownText, result.HtmlText, path, fmt, existed, result.ContentBlocks), cancellationToken);
+            result.RawText, result.MarkdownText, result.HtmlText, path, fmt, existed, result.ContentBlocks, _exportPipelineType), cancellationToken);
     }
 }
 

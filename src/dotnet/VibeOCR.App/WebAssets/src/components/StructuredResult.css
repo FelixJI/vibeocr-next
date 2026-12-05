@@ -96,6 +96,16 @@
 }
 
 /* 表格单元格范围选择：锚点矩形内的单元格高亮。 */
+.structured-table-scroll .table-source-widths {
+  table-layout: fixed;
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.structured-table-scroll .result-line-actions {
+  flex-wrap: wrap;
+}
+
 .structured-table-scroll .cell-selected {
   outline: 2px solid #0078d4;
   outline-offset: -2px;

@@ -110,6 +110,7 @@ class Error(TypedDict, total=False):
 
 
 class ExportRequest(TypedDict, total=False):
+    pipeline_type: NotRequired[str]
     raw_text: NotRequired[str]
     markdown_text: NotRequired[str]
     html_text: NotRequired[str]
@@ -676,6 +677,40 @@ class SubmitRequest(TypedDict, total=False):
     pipeline: Required[PipelineSelection]
     items: Required[list[SubmitItem]]
     parameters: Required[dict[str, Any]]
+
+
+class TableCellChange(TypedDict, total=False):
+    row: Required[int]
+    column: Required[int]
+    expected_old_text: Required[str]
+    new_text: Required[str]
+
+
+class TableCellEditRequest(TypedDict, total=False):
+    pipeline_type: Required[str]
+    content_list: Required[list[Any]]
+    text_blocks: Required[list[Any]]
+    block_index: Required[int]
+    row: Required[int]
+    column: Required[int]
+    expected_old_text: Required[str]
+    new_text: Required[str]
+
+
+class TableCellEditResponse(TypedDict, total=False):
+    block: Required[dict[str, Any]]
+    text_block_index: Required[int | None]
+    raw_text: Required[str]
+    markdown_text: Required[str]
+    html_text: Required[str]
+
+
+class TableRangeEditRequest(TypedDict, total=False):
+    pipeline_type: Required[str]
+    content_list: Required[list[Any]]
+    text_blocks: Required[list[Any]]
+    block_index: Required[int]
+    edits: Required[list[TableCellChange]]
 
 
 class TextBlockMirror(TypedDict, total=False):

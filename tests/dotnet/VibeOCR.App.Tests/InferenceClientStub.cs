@@ -50,6 +50,12 @@ internal abstract class InferenceClientStub : IInferenceClient
         string jobId, string itemId, string assetId, CancellationToken cancellationToken) =>
         throw new NotImplementedException();
 
+    public virtual Task<Wire.TableCellEditResponse> EditTableCellsAsync(
+        Wire.TableRangeEditRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public virtual Task<Wire.TableCellEditResponse> EditTableCellAsync(
+        Wire.TableCellEditRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
+
     public virtual Task<ExportResult> ExportAsync(
         ExportRequest request,
         CancellationToken cancellationToken) =>

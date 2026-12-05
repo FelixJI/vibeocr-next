@@ -21,6 +21,8 @@ PDF_BLOCK_EDIT_V1 = "pdf.block-edit.v1"
 PDF_COPY_EXPORT_V1 = "pdf.copy-export.v1"
 PDF_DEMAND_V1 = "pdf.demand.v1"
 PDF_PREFETCH_PRESENCE_V1 = "pdf.prefetch-presence.v1"
+OCR_TABLE_CELL_EDIT_V1 = "ocr.table-cell-edit.v1"
+OCR_TABLE_RANGE_EDIT_V1 = "ocr.table-range-edit.v1"
 
 ALL_CAPABILITIES: tuple[str, ...] = (
     'ocr.recognition.v2',
@@ -43,6 +45,8 @@ ALL_CAPABILITIES: tuple[str, ...] = (
     'pdf.copy-export.v1',
     'pdf.demand.v1',
     'pdf.prefetch-presence.v1',
+    'ocr.table-cell-edit.v1',
+    'ocr.table-range-edit.v1',
 )
 READY_ENVELOPE_VERSION = 1
 PROTOCOL_VERSION = 2

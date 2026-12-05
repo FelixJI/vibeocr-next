@@ -529,6 +529,63 @@ class TestExportDocxExtra:
 
 
 class TestExportXlsxExtra:
+    @pytest.fixture
+    def sparse_multiline_workbook(self, tmp_path):
+        table = TableModelV1(
+            "notes",
+            3,
+            4,
+            (
+                TableCellV1("title", 0, 0, "表头\n续行", colspan=2, is_header=True),
+                TableCellV1("vertical", 1, 0, "甲\n乙\n丙", rowspan=2),
+                TableCellV1("right", 1, 3, "=文字\n第二行"),
+                TableCellV1("empty", 2, 1, ""),
+            ),
+        )
+        path = tmp_path / "sparse-notes.xlsx"
+        assert ExportService.export(
+            _make_result(content_list=[{"type": "table", "table": table.to_payload()}]),
+            path,
+            "xlsx",
+        )
+        return path
+
+    def test_missing_cells_are_absent_from_workbook_xml(
+        self, sparse_multiline_workbook
+    ):
+        from xml.etree import ElementTree
+        from zipfile import ZipFile
+
+        # openpyxl reads an explicit empty inlineStr and a missing cell as None;
+        # Excel and WPS can distinguish the two. Check what the file actually stores.
+        with ZipFile(sparse_multiline_workbook) as package:
+            sheet = ElementTree.fromstring(package.read("xl/worksheets/sheet1.xml"))
+        cells = {cell.attrib["r"]: cell for cell in sheet.findall(".//{*}c")}
+        assert set(cells) == {"A1", "A2", "D2", "B3"}
+        assert cells["B3"].get("t") == "inlineStr"
+
+    def test_multiline_text_has_wrap_and_enough_visible_height(
+        self, sparse_multiline_workbook
+    ):
+        from openpyxl import load_workbook
+
+        book = load_workbook(sparse_multiline_workbook)
+        try:
+            sheet = book["表格 1"]
+            for address in ("A1", "D2", "A2"):
+                assert sheet[address].alignment.wrap_text is True
+            assert sheet["D2"].value == "=文字\n第二行"
+            assert sheet["D2"].data_type == "s"
+            assert {str(area) for area in sheet.merged_cells.ranges} == {
+                "A1:B1",
+                "A2:A3",
+            }
+            line = sheet.sheet_format.defaultRowHeight
+            height = [sheet.row_dimensions[i].height or line for i in (1, 2, 3)]
+            assert height == [line * 2, line * 2, line]
+        finally:
+            book.close()
+
     def test_legacy_table_preserves_logical_coordinates_and_merges(self, tmp_path):
         from openpyxl import load_workbook
 
@@ -815,23 +872,13 @@ class TestExportCoverageGaps:
         assert any("alpha" in v for v in values)
         assert any("beta" in v for v in values)
 
-    def test_xlsx_write_table_sheet_returns_unchanged_for_empty_grid(
-        self, tmp_path, monkeypatch
-    ):
-        """_write_xlsx_table_sheet 在 grid 为空时返回不变计数（line 458）。"""
-        import vibeocr.runtime.documents.export_service as export_mod
+    def test_xlsx_write_table_sheet_returns_unchanged_for_empty_grid(self):
         from openpyxl import Workbook
 
-        empty_model = TableModelV1(
-            table_id="t",
-            row_count=1,
-            column_count=1,
-            cells=(TableCellV1(cell_id="c", row=0, column=0, text=""),),
-        )
-        # monkey table_model_to_grid 返回空
-        monkeypatch.setattr(export_mod, "table_model_to_grid", lambda model: [])
+        empty_model = TableModelV1(table_id="t", row_count=0, column_count=0, cells=())
         wb = Workbook()
         assert ExportService._write_xlsx_table_sheet(wb, empty_model, 0) == 0
+        assert wb.sheetnames == ["Sheet"]
 
     def test_docx_table_block_with_empty_body_skips_add(self, tmp_path):
         """docx 表格块 table_body/html 均空时应跳过 _add_table（branch 204->213）。"""

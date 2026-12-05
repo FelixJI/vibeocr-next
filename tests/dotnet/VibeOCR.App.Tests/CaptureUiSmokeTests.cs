@@ -115,8 +115,8 @@ public sealed class CaptureUiSmokeTests : IDisposable
       RunUiSmokeAsync(nameof(ScrollCaptureNoProgressBoundaryKeepsConfirmedSegment));
 
   [Fact]
-  public Task ScrollCaptureDirectionPickStartsCaptureAndReturnsConfirmedSegment() =>
-      RunUiSmokeAsync(nameof(ScrollCaptureDirectionPickStartsCaptureAndReturnsConfirmedSegment));
+  public Task ScrollCaptureStartsWithoutDirectionAndSwitchesToAutomatic() =>
+      RunUiSmokeAsync(nameof(ScrollCaptureStartsWithoutDirectionAndSwitchesToAutomatic));
 
   [Theory]
   [InlineData(null, false, false)] // DispatcherQueue 不存在。

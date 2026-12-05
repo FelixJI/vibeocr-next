@@ -61,6 +61,181 @@ it("renders canonical merged cells and preserves raw LaTeX on render failure", (
   ).toBeInTheDocument();
 });
 
+it("uses mapped column proportions from merged and single cells only when every boundary is known", () => {
+  const table = {
+    schema_version: 1,
+    coordinate_space: "pixel",
+    row_count: 2,
+    column_count: 3,
+    cells: [
+      {
+        row: 0,
+        column: 0,
+        rowspan: 1,
+        colspan: 2,
+        text: "合并表头",
+        bbox: [10, 0, 70, 10],
+      },
+      {
+        row: 0,
+        column: 2,
+        rowspan: 2,
+        colspan: 1,
+        text: "末列",
+        bbox: [70, 0, 110, 20],
+      },
+      {
+        row: 1,
+        column: 1,
+        rowspan: 1,
+        colspan: 1,
+        text: "次列",
+        bbox: [30, 10, 70, 20],
+      },
+    ],
+  };
+  const content = (cells: typeof table.cells, space = "pixel") => (
+    <StructuredResult
+      source={JSON.stringify([
+        { type: "table", table: { ...table, cells, coordinate_space: space } },
+      ])}
+      onCopy={vi.fn()}
+    />
+  );
+  const view = render(content(table.cells));
+  expect(
+    Array.from(document.querySelectorAll("col"), (col) => col.style.width),
+  ).toEqual(["20%", "40%", "40%"]);
+  expect(screen.getByRole("cell", { name: "合并表头" })).toHaveAttribute(
+    "colspan",
+    "2",
+  );
+  view.rerender(content(table.cells.slice(0, 2)));
+  expect(document.querySelector("colgroup")).toBeNull();
+  view.rerender(content(table.cells, "unknown"));
+  expect(document.querySelector("colgroup")).toBeNull();
+  view.rerender(
+    content([
+      ...table.cells.slice(0, 2),
+      { ...table.cells[2]!, bbox: [80, 10, 95, 20] },
+    ]),
+  );
+  expect(document.querySelector("colgroup")).toBeNull();
+});
+
+it("enforces the edit length in UTF-16 units while keeping oversized cells copyable", async () => {
+  const onUpdate = vi.fn(async () => true);
+  const onCopyCells = vi.fn(async () => true);
+  const limit = "😀".repeat(5000);
+  const source = {
+    ...singleTable(""),
+    table: {
+      schema_version: 1,
+      row_count: 1,
+      column_count: 2,
+      cells: [
+        { row: 0, column: 0, rowspan: 1, colspan: 1, text: limit },
+        { row: 0, column: 1, rowspan: 1, colspan: 1, text: limit + "X" },
+      ],
+    },
+  };
+  render(
+    <StructuredResult
+      source={JSON.stringify([source])}
+      onCopy={vi.fn()}
+      onCopyCells={onCopyCells}
+      onUpdateTableCell={onUpdate}
+    />,
+  );
+  const [editable, readOnly] = screen.getAllByRole("cell");
+  expect(screen.getByRole("note")).toHaveTextContent("10000");
+  fireEvent.dblClick(readOnly!);
+  fireEvent.keyDown(readOnly!, { key: "F2" });
+  expect(screen.queryByRole("textbox")).toBeNull();
+  fireEvent.click(readOnly!);
+  fireEvent.click(screen.getByRole("button", { name: "复制所选单元格" }));
+  expect(onCopyCells).toHaveBeenCalledWith(0, 0, 0, 1, 1);
+
+  fireEvent.dblClick(editable!);
+  const editor = screen.getByRole("textbox");
+  fireEvent.change(editor, { target: { value: limit + "Y" } });
+  expect(editor).toHaveValue(limit + "Y");
+  expect(screen.getByRole("alert")).toHaveTextContent("10001");
+  expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+  fireEvent.keyDown(editor, { key: "Enter", ctrlKey: true });
+  expect(onUpdate).not.toHaveBeenCalled();
+  fireEvent.change(editor, { target: { value: "" } });
+  fireEvent.keyDown(editor, { key: "Enter", ctrlKey: true });
+  await waitFor(() =>
+    expect(onUpdate).toHaveBeenCalledWith(0, 0, 0, limit, ""),
+  );
+});
+
+it("keeps blocks past the host index limit readable while the last supported block stays editable", () => {
+  render(
+    <StructuredResult
+      source={JSON.stringify([
+        ...Array(4095).fill(null),
+        singleTable("末个可编辑块"),
+        singleTable("超限块"),
+      ])}
+      onCopy={vi.fn()}
+      onUpdateTableCell={vi.fn()}
+    />,
+  );
+  const readOnly = screen.getByRole("cell", { name: "超限块" });
+  fireEvent.dblClick(readOnly);
+  fireEvent.keyDown(readOnly, { key: "F2" });
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.getByRole("note")).toHaveTextContent("4096");
+  expect(
+    screen.getAllByRole("button", { name: "复制表格 HTML / TSV" }),
+  ).toHaveLength(1);
+  fireEvent.dblClick(screen.getByRole("cell", { name: "末个可编辑块" }));
+  expect(screen.getByRole("textbox")).toHaveValue("末个可编辑块");
+});
+
+it("opens a decoded Office cell draft on single-edit hosts and rejects a larger footprint even with one change", async () => {
+  const onUpdate = vi.fn(async () => true);
+  const source = singleTable("原值");
+  source.table.column_count = 2;
+  source.table.cells.push({
+    row: 0,
+    column: 1,
+    rowspan: 1,
+    colspan: 1,
+    text: "末",
+  });
+  render(
+    <StructuredResult
+      source={JSON.stringify([source])}
+      onCopy={vi.fn()}
+      onUpdateTableCell={onUpdate}
+    />,
+  );
+  const first = screen.getByRole("cell", { name: "原值" });
+  const paste = (html: string, plain: string) =>
+    fireEvent.paste(first, {
+      clipboardData: {
+        types: ["text/html", "text/plain"],
+        getData: (type: string) => (type === "text/html" ? html : plain),
+      },
+    });
+  paste("<td>修正<br>次行</td>", '"修正\n次行"\r\n');
+  const editor = screen.getByRole("textbox", { name: "编辑第 1 行第 1 列" });
+  expect(editor).toHaveValue("修正\n次行");
+  expect(onUpdate).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() =>
+    expect(onUpdate).toHaveBeenCalledWith(0, 0, 0, "原值", "修正\n次行"),
+  );
+  await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
+  paste("<tr><td>修正</td><td>末</td></tr>", "修正\t末\r\n");
+  expect(screen.getByRole("alert")).toHaveTextContent("范围编辑");
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(onUpdate).toHaveBeenCalledTimes(1);
+});
+
 it("copies tables and formulas through host block indexes in mixed blocks", async () => {
   // 混排：text(0)、formula(1)、table(2)、image(3)。表格/公式动作必须
   // 提交宿主原始数组下标，不得用显示序号漂移。
@@ -259,6 +434,16 @@ it("bounds sparse oversized tables to a note without clipboard copy", () => {
     screen.queryByRole("button", { name: "复制表格 HTML / TSV" }),
   ).not.toBeInTheDocument();
   expect(onCopy).not.toHaveBeenCalled();
+});
+
+it("keeps export guidance for valid narrow tables beyond the desktop dimension limit", () => {
+  const source = singleTable("首格");
+  source.table.column_count = 1001;
+  render(
+    <StructuredResult source={JSON.stringify([source])} onCopy={vi.fn()} />,
+  );
+  expect(screen.getByRole("note")).toHaveTextContent("超过 1000 行或 1000 列");
+  expect(screen.queryByRole("table")).toBeNull();
 });
 
 it("renders tables within the grid area limit", () => {

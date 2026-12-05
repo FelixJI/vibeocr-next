@@ -33,7 +33,10 @@ const structuredPayload = {
   },
 };
 
-function setup(withResultImage: boolean) {
+function setup(
+  withResultImage: boolean,
+  blocks: readonly unknown[] = [structuredPayload],
+) {
   // jsdom 无真实焦点：文档级命令前置需要 hasFocus() 为真。
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   const run = vi.fn().mockResolvedValue(true);
@@ -89,7 +92,7 @@ function setup(withResultImage: boolean) {
     vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("structured"))
-        return new Response(JSON.stringify([structuredPayload]), {
+        return new Response(JSON.stringify(blocks), {
           status: 200,
         });
       return new Response("第一段行一\n第一段行二", { status: 200 });
@@ -99,6 +102,146 @@ function setup(withResultImage: boolean) {
 }
 
 describe("recognition page result actions", () => {
+  it("keeps the cell draft after a resource expires and only edits when the host offers that capability", async () => {
+    const { actions, viewState, run } = setup(false, [
+      {
+        type: "table",
+        table: {
+          schema_version: 1,
+          row_count: 1,
+          column_count: 2,
+          cells: [
+            { row: 0, column: 0, rowspan: 1, colspan: 2, text: "合并值" },
+          ],
+        },
+      },
+    ]);
+    const initial = feature(viewState, "recognition");
+    const view = render(
+      <RecognitionPage actions={actions} viewState={viewState} />,
+    );
+    const cell = await screen.findByRole("cell", { name: "合并值" });
+    fireEvent.dblClick(cell);
+    expect(
+      screen.queryByRole("textbox", { name: "编辑第 1 行第 1 列" }),
+    ).toBeNull();
+    const update = (recognition: Readonly<Record<string, unknown>>) =>
+      view.rerender(
+        <RecognitionPage
+          actions={actions}
+          viewState={{ ...viewState, features: { recognition } }}
+        />,
+      );
+    update({ ...initial, canEditTableCells: true });
+    fireEvent.keyDown(cell, { key: "F2" });
+    const editor = screen.getByRole("textbox", { name: "编辑第 1 行第 1 列" });
+    fireEvent.change(editor, { target: { value: "留存\n草稿" } });
+    update({
+      ...initial,
+      canEditTableCells: true,
+      structuredResult: {
+        url: "https://resource.vibeocr/structured-next.json",
+        mediaType: "application/json",
+        byteLength: 4,
+      },
+    });
+    expect(screen.getByText(/取消编辑后显示最新结果/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("草稿已保留");
+    expect(editor).toHaveValue("留存\n草稿");
+    expect(run).not.toHaveBeenCalled();
+    fireEvent.keyDown(editor, { key: "Escape" });
+    expect(screen.queryByText(/取消编辑后显示最新结果/)).toBeNull();
+    const current = await screen.findByRole("cell", { name: "合并值" });
+    fireEvent.dblClick(current);
+    expect(
+      screen.getByRole("textbox", { name: "编辑第 1 行第 1 列" }),
+    ).toHaveValue("合并值");
+  });
+
+  it("shows the republished cell after the host acknowledges a save following its resource update", async () => {
+    const sourceCell = {
+      row: 0,
+      column: 0,
+      rowspan: 1,
+      colspan: 1,
+      text: "原值",
+    };
+    const { actions, viewState, run } = setup(false, [
+      {
+        type: "table",
+        table: {
+          schema_version: 1,
+          row_count: 1,
+          column_count: 1,
+          cells: [sourceCell],
+        },
+      },
+    ]);
+    const initial = {
+      ...feature(viewState, "recognition"),
+      canEditTableCells: true,
+    };
+    const page = (recognition: Readonly<Record<string, unknown>>) => (
+      <RecognitionPage
+        actions={actions}
+        viewState={{ ...viewState, features: { recognition } }}
+      />
+    );
+    const view = render(page(initial));
+    fireEvent.dblClick(await screen.findByRole("cell", { name: "原值" }));
+    const editor = screen.getByRole("textbox", { name: "编辑第 1 行第 1 列" });
+    fireEvent.change(editor, { target: { value: "更正" } });
+    let acknowledge!: (value: boolean) => void;
+    run.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        acknowledge = resolve;
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(run).toHaveBeenCalledWith({
+      type: "recognition.updateTableCell",
+      resourceUri: "https://resource.vibeocr/structured.json",
+      blockIndex: 0,
+      row: 0,
+      column: 0,
+      expectedOldText: "原值",
+      newText: "更正",
+    });
+    sourceCell.text = "更正";
+    view.rerender(
+      page({
+        ...initial,
+        structuredResult: {
+          url: "https://resource.vibeocr/structured-saved.json",
+          mediaType: "application/json",
+          byteLength: 4,
+        },
+      }),
+    );
+    expect(editor).toBeDisabled();
+    acknowledge(true);
+    expect(await screen.findByRole("cell", { name: "更正" })).toBeVisible();
+    expect(
+      screen.queryByRole("textbox", { name: "编辑第 1 行第 1 列" }),
+    ).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "复制表格 HTML / TSV" }),
+    );
+    expect(run).toHaveBeenCalledWith({
+      type: "recognition.copyStructured",
+      resourceUri: "https://resource.vibeocr/structured-saved.json",
+      blockIndex: 0,
+      format: "table",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "导出" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Excel" }));
+    expect(run).toHaveBeenCalledWith({
+      type: "recognition.export",
+      format: "xlsx",
+    });
+  });
+
   it("shows the pending cancellation and the request reference when terminal is unknown", () => {
     const { actions, viewState } = setup(false);
     const pending = {

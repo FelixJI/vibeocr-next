@@ -34,6 +34,7 @@ class _TableParser(HTMLParser):
         self._cell_count = 0
         self._coverage = 0
         self._text_chars = 0
+        self.declared_columns = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         lowered = tag.lower()
@@ -50,7 +51,13 @@ class _TableParser(HTMLParser):
             return
         if self._table_depth != 1:
             return
-        if lowered == "tr":
+        if lowered == "col" and self._row is None and not self.rows:
+            self.declared_columns += _span(
+                {name.lower(): value or "" for name, value in attrs}, "span"
+            )
+            if self.declared_columns > MAX_TABLE_DIMENSION:
+                raise ValueError("HTML table column count exceeds supported limit")
+        elif lowered == "tr":
             self._close_cell()
             self._close_row()
             self._row = []
@@ -160,7 +167,7 @@ def table_model_from_html(html_text: str, *, table_id: str) -> TableModelV1:
     occupied: set[tuple[int, int]] = set()
     cells: list[TableCellV1] = []
     row_count = 0
-    column_count = 0
+    column_count = parser.declared_columns
     coverage = 0
 
     for row_index, raw_row in enumerate(parser.rows):
@@ -316,11 +323,31 @@ def table_model_to_html(table: TableModelV1) -> str:
         cells_by_row.setdefault(cell.row, []).append(cell)
 
     rendered_rows: list[str] = []
+    # HTML places each cell in the next free column. Emit a blank cell for a
+    # genuine gap, and skip columns already covered by a preceding rowspan.
+    covered_until = [0] * table.column_count
     for row_index in range(table.row_count):
         rendered_cells: list[str] = []
+        column = 0
         for cell in sorted(
             cells_by_row.get(row_index, ()), key=lambda item: item.column
         ):
+            while column < cell.column:
+                if covered_until[column] > row_index:
+                    column += 1
+                    continue
+                start = column
+                # HTML clamps colspan to 1000; never span across an occupied column.
+                limit = min(cell.column, start + 1000)
+                while column < limit and covered_until[column] <= row_index:
+                    column += 1
+                width = column - start
+                attr = f' colspan="{width}"' if width > 1 else ""
+                rendered_cells.append(f"<td{attr}></td>")
+            column = cell.column + cell.colspan
+            if cell.rowspan > 1:
+                for occupied in range(cell.column, column):
+                    covered_until[occupied] = row_index + cell.rowspan
             tag = "th" if cell.is_header else "td"
             attrs = f' data-cell-id="{html.escape(cell.cell_id, quote=True)}"'
             if cell.rowspan > 1:
@@ -331,7 +358,17 @@ def table_model_to_html(table: TableModelV1) -> str:
             rendered_cells.append(f"<{tag}{attrs}>{text}</{tag}>")
         rendered_rows.append(f"<tr>{''.join(rendered_cells)}</tr>")
     table_id = html.escape(table.table_id, quote=True)
-    return f'<table data-table-id="{table_id}">{"".join(rendered_rows)}</table>'
+    last_column = max((cell.column + cell.colspan for cell in table.cells), default=0)
+    colgroup = ""
+    if last_column < table.column_count:
+        cols = "".join(
+            f'<col span="{min(1000, table.column_count - start)}">'
+            for start in range(0, table.column_count, 1000)
+        )
+        colgroup = f"<colgroup>{cols}</colgroup>"
+    return (
+        f'<table data-table-id="{table_id}">{colgroup}{"".join(rendered_rows)}</table>'
+    )
 
 
 __all__ = [

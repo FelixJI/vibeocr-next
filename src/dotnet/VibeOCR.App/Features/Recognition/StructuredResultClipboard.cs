@@ -122,72 +122,51 @@ public static class StructuredResultClipboard
     // 整表与范围共用此入口，必须在分配网格前拒绝超限面积。
     if ((long)gridRows * gridColumns > MaxGridArea)
       return false;
-    // 交集锚点（选择网格坐标）；-1 表示被同一次交集覆盖，-2 表示未覆盖。
-    int[,] anchorRow = new int[gridRows, gridColumns];
-    int[,] anchorColumn = new int[gridRows, gridColumns];
-    string[,] grid = new string[gridRows, gridColumns];
-    Dictionary<(int Row, int Column), TableCell> anchors = [];
-    for (int row = 0; row < gridRows; row++)
-      for (int column = 0; column < gridColumns; column++)
-      {
-        anchorRow[row, column] = -2;
-        anchorColumn[row, column] = -2;
-      }
+    // 每个位置引用覆盖它的原始单元格；空位和被合并覆盖的位置对 TSV 和 HTML 含义不同。
+    var grid = new TableCell?[gridRows, gridColumns];
     foreach (TableCell cell in cells)
     {
-      int interRowStart = Math.Max(cell.Row, rowStart);
-      int interRowEnd = Math.Min(cell.Row + cell.Rowspan - 1, lastRow);
-      int interColumnStart = Math.Max(cell.Column, columnStart);
-      int interColumnEnd = Math.Min(cell.Column + cell.Colspan - 1, lastColumn);
-      if (interRowStart > interRowEnd || interColumnStart > interColumnEnd)
-        continue;
-      int anchorGridRow = interRowStart - rowStart;
-      int anchorGridColumn = interColumnStart - columnStart;
-      int spanRows = interRowEnd - interRowStart + 1;
-      int spanColumns = interColumnEnd - interColumnStart + 1;
-      anchors[(anchorGridRow, anchorGridColumn)] = cell;
-      grid[anchorGridRow, anchorGridColumn] = SafeSpreadsheetText(cell.Text);
-      for (int row = 0; row < spanRows; row++)
-        for (int column = 0; column < spanColumns; column++)
+      int top = Math.Max(cell.Row, rowStart), bottom = Math.Min(cell.Row + cell.Rowspan - 1, lastRow);
+      int left = Math.Max(cell.Column, columnStart), right = Math.Min(cell.Column + cell.Colspan - 1, lastColumn);
+      for (int row = top; row <= bottom; row++)
+        for (int column = left; column <= right; column++)
         {
-          if (anchorRow[anchorGridRow + row, anchorGridColumn + column] != -2) return false;
-          anchorRow[anchorGridRow + row, anchorGridColumn + column] = anchorGridRow;
-          anchorColumn[anchorGridRow + row, anchorGridColumn + column] = anchorGridColumn;
+          ref TableCell? position = ref grid[row - rowStart, column - columnStart];
+          if (position is not null) return false;
+          position = cell;
         }
     }
     var tsvBuilder = new StringBuilder();
-    for (int row = 0; row < gridRows; row++)
+    var htmlBuilder = new StringBuilder("<table>");
+    for (int row = rowStart; row <= lastRow; row++)
     {
-      for (int column = 0; column < gridColumns; column++)
+      htmlBuilder.Append("<tr>");
+      for (int column = columnStart; column <= lastColumn; column++)
       {
-        if (column > 0) tsvBuilder.Append('\t');
-        string value = grid[row, column] ?? string.Empty;
+        if (column > columnStart) tsvBuilder.Append('\t');
+        TableCell? cell = grid[row - rowStart, column - columnStart];
+        if (cell is null)
+        {
+          htmlBuilder.Append("<td rowspan=\"1\" colspan=\"1\"></td>");
+          continue;
+        }
+        if (row != Math.Max(cell.Row, rowStart) || column != Math.Max(cell.Column, columnStart))
+          continue;
+
+        string value = SafeSpreadsheetText(cell.Text);
         tsvBuilder.Append(value.IndexOfAny(['\t', '\r', '\n', '"']) >= 0
           ? "\"" + value.Replace("\"", "\"\"", StringComparison.Ordinal) + "\""
           : value);
-      }
-      tsvBuilder.Append('\n');
-    }
-    var htmlBuilder = new StringBuilder("<table>");
-    for (int row = 0; row < gridRows; row++)
-    {
-      htmlBuilder.Append("<tr>");
-      for (int column = 0; column < gridColumns; column++)
-      {
-        if (anchorRow[row, column] >= 0 &&
-          (anchorRow[row, column] != row || anchorColumn[row, column] != column))
-          continue; // 被裁剪后的合并单元格覆盖：由其锚点节点表达 span。
-        TableCell cell = anchors.TryGetValue((row, column), out TableCell? anchor)
-          ? anchor
-          : new TableCell(rowStart + row, columnStart + column, 1, 1, string.Empty, false);
-        int spanRows = Math.Min(cell.Row + cell.Rowspan - 1, lastRow) - Math.Max(cell.Row, rowStart) + 1;
-        int spanColumns = Math.Min(cell.Column + cell.Colspan - 1, lastColumn) - Math.Max(cell.Column, columnStart) + 1;
-        htmlBuilder.Append('<').Append(cell.IsHeader ? "th" : "td")
+        string tag = cell.IsHeader ? "th" : "td";
+        int spanRows = Math.Min(cell.Row + cell.Rowspan - 1, lastRow) - row + 1;
+        int spanColumns = Math.Min(cell.Column + cell.Colspan - 1, lastColumn) - column + 1;
+        htmlBuilder.Append('<').Append(tag)
           .Append(" rowspan=\"").Append(spanRows)
           .Append("\" colspan=\"").Append(spanColumns)
-          .Append("\">").Append(EscapeHtml(grid[row, column] ?? string.Empty))
-          .Append("</").Append(cell.IsHeader ? "th" : "td").Append('>');
+          .Append("\">").Append(EscapeHtml(value))
+          .Append("</").Append(tag).Append('>');
       }
+      tsvBuilder.Append('\n');
       htmlBuilder.Append("</tr>");
     }
     htmlBuilder.Append("</table>");
@@ -360,7 +339,7 @@ public static class StructuredResultClipboard
       : text;
   }
 
-  private static bool TryReadCells(
+  internal static bool TryReadCells(
     JsonElement block,
     out IReadOnlyList<TableCell> cells,
     out int rows,
