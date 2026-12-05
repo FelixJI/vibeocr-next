@@ -10,8 +10,8 @@
 # 契约校验；修改任一侧后必须同步另一侧。
 #
 # numpy 上界与 PaddleX 的 numpy<2.4 对齐（统一闭包为共用离线 wheel
-# 精确锁 2.3.5）；Pillow 上限因随包 MinerU 依赖的 Gradio Pillow<13。
-pillow>=12.3.0,<13
+# 精确锁 2.3.5）；Pillow 上限因随包 MinerU 依赖的 Gradio Pillow<14。
+pillow>=13.0.0,<14
 numpy>=2.3.5,<2.4
 httpx>=0.28.1
 jsonschema>=4.25.0

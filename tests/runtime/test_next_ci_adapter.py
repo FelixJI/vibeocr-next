@@ -1472,7 +1472,7 @@ def test_publish_checkout_keeps_job_token_for_git_tag_push() -> None:
         "\n    steps:\n", maxsplit=1
     )[0]
     checkout = publish_job.split("- uses: actions/checkout@", maxsplit=1)[1].split(
-        "- uses: actions/setup-python@", maxsplit=1
+        "\n      - ", maxsplit=1
     )[0]
 
     assert {line.strip() for line in permissions.splitlines() if line.strip()} == {

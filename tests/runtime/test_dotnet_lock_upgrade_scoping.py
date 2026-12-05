@@ -314,3 +314,10 @@ def test_gate_rejects_unknown_selection_in_fixture_repo(tmp_path: Path) -> None:
     assert_gate(completed, central, sentinel, "not pinned centrally")
     # 未知 id 拒绝必须先于任何元数据请求（wrapper 的拒网替身未被触发）。
     assert "network rejected by fixture" not in (completed.stderr + completed.stdout)
+
+
+def test_unknown_removal_preserves_central_pins(tmp_path: Path) -> None:
+    completed, central, sentinel = _run_fixture_script(
+        tmp_path, "-RemovePackage", "xunit.*"
+    )
+    assert_gate(completed, central, sentinel, "expected one central version pin")

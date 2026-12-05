@@ -8,10 +8,11 @@
 -r ../shared/requirements-base.in
 numpy==2.3.5
 
-paddleocr==3.7.0
-paddlex[ocr]==3.7.2
-modelscope-hub==0.4.5
+paddleocr==3.8.0
+# 表格和结构流水线要求完整 ocr extra，其 sentencepiece 上界为 <0.2.3。
+paddlex[ocr]==3.8.0
+modelscope-hub==0.7.3
 onnxruntime-directml==1.24.4
 # MinerU 随统一闭包携带（ONNX 线，无 torch）；win-x64 的 ORT 依赖同向
 # onnxruntime-directml，模型文件仍由共享模型缓存按需下载。
-mineru==4.2.3
+mineru==4.3.0

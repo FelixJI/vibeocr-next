@@ -428,7 +428,10 @@ def test_spdx_sbom_declares_bundled_product_components(tmp_path: Path) -> None:
         packages["Microsoft.WindowsAppSDK"]["versionInfo"]
         == resolved["Microsoft.WindowsAppSDK"]
     )
-    assert packages["CPython"]["versionInfo"] == "3.13.16"
+    python_lock = json.loads(
+        (_REPO / "config/runtime/python-runtime.lock.json").read_bytes()
+    )
+    assert packages["CPython"]["versionInfo"] == python_lock["version"]
     assert packages["vibeocr-next-runtime"]["versionInfo"] == "0.9.0"
     assert packages["example-upstream"]["versionInfo"] == "1.2.3"
     # 实际 NuGet 资产与 Loader（从 deps.json 目标图与产品文件对应）。
