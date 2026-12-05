@@ -78,20 +78,20 @@ def _verify_velopack_feed(artifacts: Path, version: str) -> tuple[Path, Path | N
     return full, delta if delta.is_file() else None
 
 
-def _verify_runtime_code(product_root: Path, version: str) -> None:
+def _verify_runtime_code(product_root: Path, version: str, python_version: str) -> None:
     tree_python = product_root / "runtime" / "env" / "runtime-env" / "python.exe"
     if not tree_python.is_file():
         raise ValueError("product runtime is missing its bound python.exe")
     tree_script = (
-        "import importlib.metadata,sys\n"
+        "import importlib.metadata, platform, sys\n"
         "assert importlib.metadata.version('vibeocr-next-runtime')=="
         "sys.argv[1]\n"
         "import vibeocr.runtime.host.main\n"
         "import vibeocr.runtime_contracts\n"
-        "assert sys.version_info[:3]==(3,13,16)\n"
+        "assert platform.python_version() == sys.argv[2], platform.python_version()\n"
     )
     subprocess.run(
-        [str(tree_python), "-I", "-B", "-c", tree_script, version],
+        [str(tree_python), "-I", "-B", "-c", tree_script, version, python_version],
         check=True,
         timeout=120,
         cwd=product_root,
@@ -235,7 +235,10 @@ def verify(artifacts: Path, version: str) -> None:
         )
         if embedded_identity != identity:
             raise ValueError("Portable product identity differs from release asset")
-        _verify_runtime_code(product_root, version)
+        python_lock = json.loads(
+            (root / "config/runtime/python-runtime.lock.json").read_bytes()
+        )
+        _verify_runtime_code(product_root, version, python_lock["version"])
         _verify_bootstrapper(product_root)
         # pwsh 的有效 TEMP 必须与本进程实际解包目录一致（TMPDIR/TEMP
         # 可能指向不同根）；smoke 据此逐层校验复用树的精确归属。

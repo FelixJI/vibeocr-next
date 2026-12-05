@@ -19,15 +19,22 @@ def test_cached_sdk_uses_current_dependency_pins(
     )
 
     installed_with = []
+    test_tools = {"pytest==9.2.0", "pytest-asyncio==1.5.0"}
+    test_tools_installed = []
 
     def run(command):
         if command[1] == "venv":
             env.mkdir()
         if "--constraints" in command and "docvortex" in command:
             installed_with.append((env / "constraints.txt").read_text(encoding="utf-8"))
+        if test_tools <= set(command):
+            test_tools_installed.append(command)
 
     monkeypatch.setattr(prepare.shutil, "which", lambda _: "uv")
     monkeypatch.setattr(prepare, "installed_version", lambda *_: "4.2.3")
+    monkeypatch.setattr(
+        prepare, "version", {"pytest": "9.2.0", "pytest-asyncio": "1.5.0"}.__getitem__
+    )
     monkeypatch.setattr(prepare, "probe_imports", lambda _: True)
     monkeypatch.setattr(prepare, "run", run)
 
@@ -35,3 +42,4 @@ def test_cached_sdk_uses_current_dependency_pins(
 
     expected_install = ["docvortex==0.6.26\nmineru==4.2.3\n"]
     assert installed_with == ([] if cached_docvortex == "0.6.26" else expected_install)
+    assert len(test_tools_installed) == 1

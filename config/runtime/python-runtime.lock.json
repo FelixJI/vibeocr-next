@@ -1,7 +1,7 @@
 {
   "platform": "win_amd64",
   "schema_version": 1,
-  "sha256": "0a0665c40b14a9ae079cfa9924439c92714079ac408ffbe0cfa520992444a610",
-  "source_url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261001/cpython-3.13.16+20261001-x86_64-pc-windows-msvc-install_only.tar.gz",
-  "version": "3.13.16"
+  "sha256": "f8d22ea1ca7274e0f48910911c0082b5b0562b1dd254d1aafa56887a2b4eee10",
+  "source_url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.13.18+20261201-x86_64-pc-windows-msvc-install_only.tar.gz",
+  "version": "3.13.18"
 }

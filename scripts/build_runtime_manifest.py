@@ -236,16 +236,11 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="Deterministic per-file manifest of the prebuilt runtime env tree.",
     )
-    parser.add_argument("--python-version", default="3.13.16")
-    parser.add_argument(
-        "--python-source-url",
-        default=(
-            "https://github.com/astral-sh/python-build-standalone/releases/"
-            "download/20261001/"
-            "cpython-3.13.16+20261001-x86_64-pc-windows-msvc"
-            "-install_only.tar.gz"
-        ),
+    python_lock = json.loads(
+        (REPO_ROOT / "config/runtime/python-runtime.lock.json").read_bytes()
     )
+    parser.add_argument("--python-version", default=python_lock["version"])
+    parser.add_argument("--python-source-url", default=python_lock["source_url"])
     parser.add_argument("--version", required=True)
     parser.add_argument("--source-commit", default=None)
     parser.add_argument("--build-workflow", required=True)

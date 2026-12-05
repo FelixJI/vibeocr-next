@@ -2,12 +2,12 @@
 name = "vibeocr-next-runtime"
 dynamic = ["version"]
 requires-python = ">=3.13,<3.14"
-# 随包 MinerU 4.2.3 依赖 Gradio，其 Pillow 约束为 <13；统一推理环境
+# 随包 MinerU 依赖 Gradio，其 Pillow 约束为 <14；统一推理环境
 # 与本包共享 Pillow，上限保持一致。
 # numpy 上界与 PaddleX 的 numpy<2.4 对齐：统一推理闭包为共用离线
 # wheel 精确锁 2.3.5，开发环境约束同向，避免测试环境越过产品兼容线。
 dependencies = [
-    "pillow>=12.3.0,<13", "numpy>=2.3.5,<2.4", "httpx>=0.28.1",
+    "pillow>=13.0.0,<14", "numpy>=2.3.5,<2.4", "httpx>=0.28.1",
     "jsonschema>=4.25.0", "pymupdf-lite>=2.0", "pydantic>=2.14.1",
     "fastapi>=0.139.0", "uvicorn>=0.51.0", "fonttools>=4.67.0",
     "markdown>=3.11.2", "python-docx>=1.2.0", "openpyxl>=3.1.5",
@@ -19,7 +19,7 @@ dependencies = [
 vibeocr-supervisor = "vibeocr.runtime.host.main:main"
 
 [build-system]
-requires = ["hatchling==1.32.4"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.version]
@@ -34,18 +34,19 @@ dev-mode-dirs = ["src/runtime", "contracts/runtime/python"]
 [dependency-groups]
 dev = [
     "pytest==9.2.0",
-    "pytest-asyncio==1.4.1.post1",
-    "ruff==0.17.3",
+    "pytest-asyncio==1.5.0",
+    "ruff==0.17.6",
 ]
 build = [
     "setuptools==84.2.1",
-    "pip==26.2.2",
+    "pip==26.3",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/runtime", "tests/python"]
 addopts = "-m 'not slow'"
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 markers = ["slow: long-running integration or performance test"]
 
 [tool.ruff]

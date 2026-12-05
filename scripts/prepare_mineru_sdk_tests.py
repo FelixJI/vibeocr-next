@@ -6,7 +6,7 @@ constraints，创建 Python 3.13 venv 并安装：
 - ``mineru==<lock 版本> --no-deps``（版本只由 lock 决定）；
 - facade 与真实 ``mineru.parser.api_server`` 的直接依赖（版本由
   constraints 钉死，传递依赖在 constraints 内解析）；
-- ``pytest``（宽松版本，测试框架不进 constraints 体系）；
+- 当前仓库环境中的 ``pytest`` 与 ``pytest-asyncio`` 精确版本；
 - 本项目 wheel ``--no-deps``（构建安装 ``vibeocr-next-runtime``）。
 
 幂等：venv 的依赖约束与当前 lock 一致、MinerU 版本正确且关键导入成功时复用；
@@ -21,6 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -98,12 +99,13 @@ def run(command: list[str]) -> subprocess.CompletedProcess:
 
 def probe_imports(python: Path) -> bool:
     probe = (
+        f"import sys\nif sys.version_info[:3] != {sys.version_info[:3]!r}: sys.exit(1)\n"
         "import mineru.parser.api_client, "
         "mineru.model.download, "
         "onnxruntime, "
         "vibeocr.runtime.recognition.mineru_api, "
         "vibeocr.runtime.recognition.mineru_api_entry, "
-        "vibeocr.runtime.environments.model_cache, pytest"
+        "vibeocr.runtime.environments.model_cache, pytest, pytest_asyncio"
     )
     return (
         subprocess.run([str(python), "-c", probe], capture_output=True).returncode == 0
@@ -125,6 +127,12 @@ def assemble(constraints: dict[str, str], mineru_version: str, *, force: bool) -
             "(install it or run via the repository dev environment)"
         )
 
+    common = [uv, "pip", "install", "--python", str(python)]
+    install_test_tools = [
+        *common,
+        f"pytest=={version('pytest')}",
+        f"pytest-asyncio=={version('pytest-asyncio')}",
+    ]
     constraints_file = VENV_DIR / "constraints.txt"
     pinned_versions = "".join(
         f"{name}=={version}\n" for name, version in sorted(constraints.items())
@@ -142,17 +150,14 @@ def assemble(constraints: dict[str, str], mineru_version: str, *, force: bool) -
         # 不升级任何第三方依赖。
         run(
             [
-                uv,
-                "pip",
-                "install",
-                "--python",
-                str(python),
+                *common,
                 "--no-deps",
                 "--reinstall-package",
                 "vibeocr-next-runtime",
                 str(ROOT),
             ]
         )
+        run(install_test_tools)
         if probe_imports(python):
             print(
                 f"[prepare_mineru_sdk_tests] venv already ready "
@@ -165,14 +170,13 @@ def assemble(constraints: dict[str, str], mineru_version: str, *, force: bool) -
     # 再创建干净 venv，保证脚本可重复执行。
     if VENV_DIR.exists():
         shutil.rmtree(VENV_DIR)
-    run([uv, "venv", "--python", "3.13", str(VENV_DIR)])
+    run([uv, "venv", "--python", sys.executable, str(VENV_DIR)])
     constraints_file.write_text(pinned_versions, encoding="utf-8")
 
-    common = [uv, "pip", "install", "--python", str(python)]
     pinned = ["--constraints", str(constraints_file)]
     run([*common, *pinned, f"mineru=={mineru_version}", "--no-deps"])
     run([*common, *pinned, *DIRECT_DEPENDENCIES])
-    run([*common, "pytest"])
+    run(install_test_tools)
     run([*common, "--no-deps", str(ROOT)])
 
     actual = installed_version(python, "mineru")
