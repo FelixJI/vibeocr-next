@@ -377,6 +377,10 @@ def _configure_release_smoke_fixture(
     artifacts = tmp_path / "artifacts"
     artifacts.mkdir()
     full = artifacts / "VibeOCRNext-1.2.3-full.nupkg"
+    monkeypatch.setenv("AUTOMATION_PROJECT_ROOT", str(tmp_path))
+    lock = tmp_path / "config/runtime/python-runtime.lock.json"
+    lock.parent.mkdir(parents=True)
+    lock.write_text('{"version": "3.13.42"}', encoding="utf-8")
     full.write_bytes(b"velopack-package")
     if include_delta:
         (artifacts / "VibeOCRNext-1.2.3-delta.nupkg").write_bytes(b"delta")
@@ -452,7 +456,7 @@ def _configure_release_smoke_fixture(
                 Path(command[0])
                 == Path(str(kwargs["cwd"])) / "runtime/env/runtime-env/python.exe"
             )
-            assert command[-1] == "1.2.3"
+            assert command[-2:] == ["1.2.3", "3.13.42"]
             assert kwargs["timeout"] == 120
             unpack_roots.append(Path(str(kwargs["cwd"])))
             if fail_runtime_code:
