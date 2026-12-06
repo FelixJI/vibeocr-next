@@ -1,6 +1,6 @@
 """MinerU 服务端版本范围与 ``GET /v1/health`` 契约（本地子进程与远程自部署共用）。
 
-范围 ``4.1.3 <= version < 5``：随包 SDK 锁定 ``mineru==4.2.3``，其
+范围 ``4.1.3 <= version < 5``：随包 SDK 由统一推理闭包锁定，其
 ``MineruApiClient`` 只讲 Tasks 协议（``/v1/tasks``、upload、default 输出），
 该协议与 ``HealthResponse`` 自 4.1.3 起提供；4.0.x 只有旧 uploads/jobs 协议，
 5.x 未经本产品验证。版本按 PEP 440 真实语义比较：下界前的预发行
