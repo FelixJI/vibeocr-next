@@ -1,4 +1,4 @@
-"""锁定 mineru 4.2.3 配置面合同：真实包行为与本仓直接入口一致。"""
+"""随包 MinerU SDK 配置面合同：真实包行为与本仓直接入口一致。"""
 
 from __future__ import annotations
 
@@ -91,3 +91,24 @@ def test_local_environment_config_validates_under_locked_schema(
     config = Config(**data)
     assert config.model.small_backend == "onnx"
     assert config.model.vlm.engine == "llama-cpp"
+
+
+def test_local_flash_disables_pdf_layout_model_for_existing_config(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from mineru.config import load_config
+
+    config_path = tmp_path / "custom.yaml"
+    original = "flash:\n  layout_confidence_threshold: 0.9\n"
+    config_path.write_text(original, encoding="utf-8")
+    monkeypatch.setenv("MINERU_HOME", str(tmp_path))
+    monkeypatch.setenv("MINERU_CONFIG", str(config_path))
+
+    env = MinerUService._local_environment()
+    key = "MINERU_FLASH_LAYOUT_CONFIDENCE_THRESHOLD"
+    monkeypatch.setenv(key, env[key])
+    loaded = load_config()
+
+    assert loaded.config.flash.layout_confidence_threshold == 0
+    assert loaded.sources[("flash", "layout_confidence_threshold")] == "env"
+    assert config_path.read_text(encoding="utf-8") == original

@@ -574,16 +574,12 @@ def load_runtime_manifest(
     if python_data.get("platform") != "win_amd64":
         raise ManifestError("python.platform must be win_amd64")
     python_source_url = python_data.get("source_url")
-    expected_python_suffix = (
-        f"cpython-{python_version}+20261001-x86_64-pc-windows-msvc-install_only.tar.gz"
-    )
-    if (
-        not isinstance(python_source_url, str)
-        or not python_source_url.startswith(
-            "https://github.com/astral-sh/python-build-standalone/releases/"
-            "download/20261001/"
-        )
-        or not python_source_url.endswith(expected_python_suffix)
+    if not isinstance(python_source_url, str) or not re.fullmatch(
+        r"https://github\.com/astral-sh/python-build-standalone/releases/"
+        r"download/(?P<release>[0-9]{8})/"
+        rf"cpython-{re.escape(python_version)}\+(?P=release)"
+        r"-x86_64-pc-windows-msvc-install_only\.tar\.gz",
+        python_source_url,
     ):
         raise ManifestError("python.source_url must bind the approved CPython asset")
     python_archive = (

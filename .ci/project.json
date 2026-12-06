@@ -313,8 +313,7 @@
         "name": "gitee",
         "url_env": "GITEE_URL",
         "user_env": "GITEE_USER",
-        "token_env": "GITEE_TOKEN",
-        "user": "git"
+        "token_env": "GITEE_TOKEN"
       },
       {
         "name": "cnb",

@@ -393,4 +393,4 @@ def test_release_smoke_rejects_missing_product_python_before_any_subprocess(
 
     monkeypatch.setattr("scripts.release_smoke.subprocess.run", unexpected)
     with pytest.raises(ValueError, match="python.exe"):
-        _verify_runtime_code(tmp_path, "0.7.0")
+        _verify_runtime_code(tmp_path, "0.7.0", "3.13.42")

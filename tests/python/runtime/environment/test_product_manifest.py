@@ -45,7 +45,16 @@ def _legacy_release(root):
     wheel.write_bytes(b"historical-wheel-fixture")
     archive.write_bytes(b"historical-python-fixture")
     value.update(runtime_wheel=wheel.name, runtime_sha256=_sha(wheel.read_bytes()))
-    value["python"].update(archive=archive.name, sha256=_sha(archive.read_bytes()))
+    value["python"].update(
+        archive=archive.name,
+        sha256=_sha(archive.read_bytes()),
+        version="3.13.16",
+        source_url=(
+            "https://github.com/astral-sh/python-build-standalone/releases/"
+            "download/20261001/"
+            "cpython-3.13.16+20261001-x86_64-pc-windows-msvc-install_only.tar.gz"
+        ),
+    )
     manifest.write_text(json.dumps(value), encoding="utf-8")
     return manifest, lock
 
@@ -173,6 +182,19 @@ def test_manifest_rejects_old_schema(tmp_path: Path) -> None:
     payload["schema_version"] = 1
     manifest_path.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ManifestError, match="schema_version must be 2"):
+        load_runtime_manifest(manifest_path)
+
+
+def test_manifest_rejects_mismatched_python_release_tag(tmp_path: Path) -> None:
+    manifest_path, _ = _release(tmp_path / "product")
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    source_url = payload["python"]["source_url"]
+    release_tag = Path(source_url).parent.name
+    payload["python"]["source_url"] = source_url.replace(
+        f"/{release_tag}/", "/19000101/"
+    )
+    manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ManifestError, match="python.source_url"):
         load_runtime_manifest(manifest_path)
 
 

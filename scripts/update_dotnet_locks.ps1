@@ -15,16 +15,23 @@ versions and package locks stay updated through this single entrypoint.
 move to the listed centrally pinned package ids; every listed id must already
 be pinned, and unlisted packages are left untouched (including their nuget.org
 metadata lookup).
+Use -RemovePackage <id> after removing the last consumer of a central pin.
 #>
 [CmdletBinding()]
 param(
     [switch]$InternalOnly,
     [switch]$Upgrade,
     [string[]]$Add,
-    [string[]]$UpgradePackages
+    [string[]]$UpgradePackages,
+    [string]$RemovePackage
 )
 
 $ErrorActionPreference = 'Stop'
+if ($PSBoundParameters.ContainsKey('RemovePackage') -and
+    ($InternalOnly -or $Upgrade -or $Add -or $UpgradePackages -or
+     [string]::IsNullOrWhiteSpace($RemovePackage))) {
+    throw '-RemovePackage requires one package id and a full lock regeneration'
+}
 # Validate scoped upgrade arguments before any central write or restore.
 if ($null -ne $UpgradePackages) {
     if ($InternalOnly) {
@@ -146,6 +153,17 @@ function Add-CentralPackageVersions {
         Write-Host "$id : added at $version"
     }
     Set-Content -LiteralPath $centralProps -Value $content -NoNewline
+}
+
+if ($RemovePackage) {
+    $centralProps = Join-Path $repo 'Directory.Packages.props'
+    $content = Get-Content -LiteralPath $centralProps -Raw
+    $id = [regex]::Escape($RemovePackage)
+    $pattern = '(?im)^ +<PackageVersion Include="' + $id + '" Version="[^"]+" />\r?\n'
+    if ([regex]::Matches($content, $pattern).Count -ne 1) {
+        throw "expected one central version pin for $RemovePackage"
+    }
+    Set-Content -LiteralPath $centralProps -Value ([regex]::Replace($content, $pattern, '')) -NoNewline
 }
 
 if ($Add) {

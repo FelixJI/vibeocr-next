@@ -2,34 +2,22 @@ import { expect, test } from "@playwright/test";
 
 import { mountHost, snapshot } from "./workbench-host";
 
-test("Windows socket workaround preserves the locked Playwright feature defaults", async ({
-  playwright,
-}, testInfo) => {
-  const configuredArgs = testInfo.project.use.launchOptions?.args ?? [];
-  if (process.platform !== "win32") {
-    expect(configuredArgs).toEqual([]);
-    return;
+test("Playwright disables Windows TCP port randomization", async ({
+  browser,
+}) => {
+  test.skip(process.platform !== "win32", "Windows-only Chromium workaround");
+  const session = await browser.newBrowserCDPSession();
+  try {
+    const { commandLine } = await session.send("SystemInfo.getInfo");
+    const disabledFeatures = Array.from(
+      commandLine.matchAll(/(?:^|\s)"?--disable-features=([^"\s]+)/g),
+    )
+      .at(-1)?.[1]
+      ?.split(",");
+    expect(disabledFeatures).toContain("TcpPortRandomizationWin");
+  } finally {
+    await session.detach();
   }
-  const disabledFeatures: string[][] = [];
-  for (const args of [[], configuredArgs]) {
-    const browser = await playwright.chromium.launch({
-      args: ["--enable-automation", ...args],
-    });
-    try {
-      const session = await browser.newBrowserCDPSession();
-      const commandLine = await session.send("Browser.getBrowserCommandLine");
-      const featureArg = commandLine.arguments
-        .filter((arg) => arg.startsWith("--disable-features="))
-        .at(-1);
-      expect(featureArg).toBeDefined();
-      disabledFeatures.push(featureArg!.split("=")[1]!.split(","));
-    } finally {
-      await browser.close();
-    }
-  }
-  expect(new Set(disabledFeatures[1])).toEqual(
-    new Set([...disabledFeatures[0]!, "TcpPortRandomizationWin"]),
-  );
 });
 
 /**

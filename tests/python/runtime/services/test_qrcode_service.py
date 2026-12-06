@@ -249,7 +249,7 @@ class TestGenerateAppliesExtras:
         # 反色后四角（quiet zone）应为背景色白→黑或含黑色通道。
         assert isinstance(img, Image.Image)
         plain = service.generate("invert me", {**options, "invert": False})
-        assert list(img.getdata()) != list(plain.getdata())
+        assert img.get_flattened_data() != plain.get_flattened_data()
 
     def test_generate_applies_label(self, service):
         options = service.default_options()
@@ -274,4 +274,4 @@ class TestGenerateAppliesExtras:
         img = service.generate("logo me", options)
         plain = service.generate("logo me", {**options, "logo_path": None})
         assert isinstance(img, Image.Image)
-        assert list(img.getdata()) != list(plain.getdata())
+        assert img.get_flattened_data() != plain.get_flattened_data()
