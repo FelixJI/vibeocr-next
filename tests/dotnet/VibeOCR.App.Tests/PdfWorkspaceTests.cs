@@ -869,6 +869,51 @@ public sealed class PdfWorkspaceTests
   }
 
   [Fact]
+  public async Task FirstPickerDefersSettingsReadAndDocumentRegistrationUntilConfirmed()
+  {
+    using var fixture = new Fixture();
+    PortableLayout layout = PortableLayout.Resolve(Path.Combine(fixture.Root, "VibeOCR.Next.exe"), "production");
+    Directory.CreateDirectory(Path.GetDirectoryName(layout.ConfigFile)!);
+    await using var handler = fixture.Handler(optionsLayout: layout);
+    // 设置文件损坏：若在 picker 之前同步读设置并注册文档，OpenPdfCommand 会在
+    // 选择器确认前就失败并留下空条目。
+    File.WriteAllText(layout.ConfigFile, "[]");
+    var pick = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    fixture.Source.PendingPick = pick;
+    Task<WorkbenchCommandOutcome> picking = handler.ExecuteAsync(new OpenPdfCommand(), CancellationToken.None).AsTask();
+    try
+    {
+      // 等待期间：只有承载选择器的不注册临时模型，没有工作区条目、没有远端 open。
+      Assert.False(picking.IsCompleted);
+      Assert.Equal(1, fixture.ModelCreates);
+      Assert.Empty(handler.PdfDocuments); Assert.Equal(0, fixture.Client.Opens);
+      // 取消：不读设置、不注册文档，回到空工作台状态。
+      pick.SetResult(null);
+      PdfWorkbenchState cancelled = Assert.IsType<PdfWorkbenchState>(Assert.Single((await picking).States));
+      Assert.Equal("pdf.empty", cancelled.StatusCode);
+      Assert.Equal(handler.Pdf.EmptyPdfState().DocumentId, cancelled.DocumentId);
+      Assert.Empty(cancelled.Documents!);
+      Assert.Empty(handler.PdfDocuments); Assert.Equal(1, fixture.ModelCreates); Assert.Equal(0, fixture.Client.Opens);
+    }
+    finally
+    {
+      // 红断言提前抛出时也排空挂起的 picker，避免悬挂。
+      pick.TrySetResult(null);
+      await picking;
+    }
+    // 确认后才读设置并注册文档，且读取的是确认当时的最新的设置。
+    File.WriteAllText(layout.ConfigFile, "{\"pdf_processing\":{\"render_dpi\":144}}");
+    fixture.Source.PendingPick = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    fixture.Source.PendingPick.SetResult(Path.Combine(fixture.Root, "first.pdf"));
+    WorkbenchCommandOutcome opened = await handler.ExecuteAsync(new OpenPdfCommand(), CancellationToken.None);
+    Assert.Null(opened.Error);
+    PdfDocumentEntry entry = Assert.Single(handler.PdfDocuments);
+    Assert.True(entry.Model.HasSession); Assert.Equal(144, entry.Model.ProcessingSettings.RenderDpi);
+    // 每次选择只创建一个模型，确认后复用它注册文档。
+    Assert.Equal(2, fixture.ModelCreates); Assert.Equal(1, fixture.Client.Opens);
+  }
+
+  [Fact]
   public async Task ActiveDocumentDriftDuringNativeFlushRejectsAddWithoutOpeningOrSwitching()
   {
     using var fixture = new Fixture(); await using var handler = fixture.Handler();
@@ -1062,6 +1107,7 @@ public sealed class PdfWorkspaceTests
   private sealed class Fixture : IDisposable
   {
     public string Root { get; } = Path.Combine(Path.GetTempPath(), $"vibeocr-t4-{Guid.NewGuid():N}");
+    public int ModelCreates { get; private set; }
     public string SaveTarget => Path.Combine(Root, "saved.pdf");
     public Client Client { get; }
     public WorkbenchResourceBroker Broker { get; }
@@ -1074,12 +1120,12 @@ public sealed class PdfWorkspaceTests
     public Func<Task<string?>>? SavePicker { get; set; }
     public Fixture(int pages = 2)
     { Directory.CreateDirectory(Root); Client = new(pages); Broker = new(Root); Annotations = new(Root); }
-    public DesktopWorkbenchCommandHandler Handler(Func<Task<string?>>? pickPdfFolder = null) => new(
+    public DesktopWorkbenchCommandHandler Handler(Func<Task<string?>>? pickPdfFolder = null, PortableLayout? optionsLayout = null) => new(
       () => throw new NotSupportedException(), () => throw new NotSupportedException(), () => throw new NotSupportedException(),
-      () => Model(Client, Source), () => throw new NotSupportedException(), () => throw new NotSupportedException(), () => throw new NotSupportedException(),
+      () => { ModelCreates++; return Model(Client, Source); }, () => throw new NotSupportedException(), () => throw new NotSupportedException(), () => throw new NotSupportedException(),
       new DiagnosticsViewModel("test", new PrerequisiteReport([])), Broker, Root, static () => 0, Annotations,
       confirmPdfClose: entry => Confirm?.Invoke(entry) ?? DecisionPending?.Task ?? Task.FromResult(Decision), pickPdfSavePath: () => SavePicker?.Invoke() ?? Task.FromResult<string?>(SaveTarget), pickPdfFolder: pickPdfFolder,
-      flushPdfPreview: id => PreviewFlush?.Invoke(id) ?? Task.FromResult(true));
+      flushPdfPreview: id => PreviewFlush?.Invoke(id) ?? Task.FromResult(true), optionsLayout: optionsLayout);
     public void Dispose() { Annotations.Dispose(); Broker.Dispose(); }
   }
 }

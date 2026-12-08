@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using VibeOCR.App.Features.Pdf;
+using VibeOCR.App.Features.Settings;
 using VibeOCR.App.ViewModels;
 using VibeOCR.App.Web;
 using VibeOCR.App.Workbench;
@@ -130,7 +131,13 @@ public sealed class PdfDemandCoordinatorTests
       Task write = model.StartOcrAsync([1], false, Ct, addTextLayer: true);
       await reachedWrite.Task.WaitAsync(Timeout, Ct);
       Assert.Equal(new[] { 1 }, Assert.Single(client.ExplicitPresence));
-      Assert.Contains(1, progress);
+      // 显式 presence 已被消费并应用到页 1（检测已知、几何可靠）；OCR 进度帧内
+      // presence 子流只切换阶段标签，不改写帧的 current/total 刻度（不回跳/不换总数）。
+      Assert.True(model.Pages[1].HasReliableGeometry);
+      Assert.Equal(PdfDetectionState.Known, model.Pages[1].DetectionState);
+      Assert.NotEmpty(progress);
+      Assert.All(progress, current => Assert.InRange(current, 0, 1));
+      Assert.Equal(1, model.ProgressTotal);
       Assert.Equal(PdfDetectionState.Unknown, model.Pages[2].DetectionState);
       Assert.Equal(0, model.Pages[1].ContentGeneration);
 
@@ -1127,6 +1134,29 @@ public sealed class PdfDemandCoordinatorTests
     Assert.Equal("doc-1", Assert.Single(client.Closed));
   });
 
+  [Fact]
+  public Task OpenWithoutLoadedCatalogTakesDemandPathWhenRuntimeSupportsIt() => OnDispatcherAsync(async () =>
+  {
+    // 启动后直接打开 PDF：目录快照尚未加载（无提交、无设置刷新），工厂不预置能力。
+    // owner 必须在建会话前读取能力目录，否则 CanDemandPages 恒为 false，误走 legacy
+    // 全量路径（全页文字层检测 + 窗口缩略图串行渲染完才出首屏）。
+    Wire.Health health = DefaultRecognitionModeWorkbenchTests.DefaultModeHealth() with
+    {
+      Capabilities = (string[])[.. DefaultRecognitionModeWorkbenchTests.DefaultModeHealth().Capabilities,
+        "pdf.demand.v1", "pdf.page-inspect.v1", "pdf.block-edit.v1"],
+    };
+    var client = new Client { Health = health };
+    await using var fixture = new Fixture(client, preloadCapabilities: false);
+    PdfWorkbenchState opened = await fixture.OpenAsync("first.pdf");
+    Assert.True(opened.CanDemandPages);
+    Assert.True(client.HealthReads >= 1);
+    Assert.Equal(0, client.LegacyLoads);
+    Assert.Equal(0, client.LegacyInspects + client.LegacyPreviews);
+    // 按需路径：open 后立即发出首页预览读，而不是等待全量加载。
+    Assert.Equal(("doc-1", "preview", 0), await client.Images.Reader.ReadAsync(Ct).AsTask().WaitAsync(Timeout, Ct));
+    Assert.Equal(0, client.LegacyLoads);
+  });
+
   // Production enters this owner from WinUI's dispatcher. A single reader
   // gives async test continuations the same serialization without a UI window.
   private static async Task OnDispatcherAsync(Func<Task> test)
@@ -1192,21 +1222,26 @@ public sealed class PdfDemandCoordinatorTests
     internal DesktopWorkbenchCommandHandler Handler { get; }
 
     internal Fixture(IInferenceClient client, Func<PdfDocumentEntry, Task<PdfCloseDecision>>? confirm = null,
-      bool prefetchPresence = false)
+      bool prefetchPresence = false, bool preloadCapabilities = true)
     {
       Directory.CreateDirectory(root);
       Broker = new(root);
       annotations = new(root);
+      // 与生产一致：能力目录由 owner 在打开前经设置模型读取；工厂仅在显式要求时预置能力。
       Handler = new(
         static () => throw new InvalidOperationException(), static () => throw new InvalidOperationException(), static () => throw new InvalidOperationException(),
         () =>
         {
           var model = new PdfViewModel(client, new Source());
-          string[] capabilities = ["pdf.demand.v1", "pdf.page-inspect.v1", "pdf.block-edit.v1"];
-          model.SetInspectionCapabilities(prefetchPresence ? [.. capabilities, "pdf.prefetch-presence.v1"] : capabilities);
+          if (preloadCapabilities)
+          {
+            string[] capabilities = ["pdf.demand.v1", "pdf.page-inspect.v1", "pdf.block-edit.v1"];
+            model.SetInspectionCapabilities(prefetchPresence ? [.. capabilities, "pdf.prefetch-presence.v1"] : capabilities);
+          }
           return model;
         },
-        static () => throw new InvalidOperationException(), static () => throw new InvalidOperationException(), static () => throw new InvalidOperationException(),
+        static () => throw new InvalidOperationException(),
+        static () => throw new InvalidOperationException(), static () => throw new InvalidOperationException(),
         new DiagnosticsViewModel("test", new PrerequisiteReport([])), Broker, root, static () => 0, annotations,
         confirmPdfClose: confirm ?? (_ => Task.FromResult(PdfCloseDecision.Discard)));
     }
@@ -1253,6 +1288,14 @@ public sealed class PdfDemandCoordinatorTests
     private int remaining = -1;
     internal int MaximumImageReads => Volatile.Read(ref maxReads);
     internal int LegacyLoads;
+    // 生产目录来源：owner 在打开前经设置模型读取能力目录；未设置 Health 时与基类一致不支持。
+    internal Wire.Health? Health { get; init; }
+    internal int HealthReads { get; private set; }
+    public override Task<Wire.Health> GetHealthAsync(CancellationToken ct)
+    {
+      HealthReads++;
+      return Health is { } health ? Task.FromResult(health) : base.GetHealthAsync(ct);
+    }
     internal Func<string, string, int, Task<byte[]>>? OnImage;
     internal Func<string, Task>? OnAuto, OnWrite, OnClose;
     internal Func<int, int, Task<byte[]>>? OnPreview;
