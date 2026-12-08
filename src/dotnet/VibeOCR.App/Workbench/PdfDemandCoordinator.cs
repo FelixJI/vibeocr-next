@@ -25,14 +25,14 @@ internal sealed class PdfDemandCoordinator(
   Action<PdfViewModel> publish)
 {
   private const int FirstPreviewEdge = 768;
-  private const int DefaultPreviewEdge = 1600;
   private const int DefaultThumbnailEdge = 160;
   private const int PendingLimit = 16;
   private const int MaxPreviewPixels = 16_000_000;
   private const long WarmBytes = 32L * 1024 * 1024;
   private const long WarmPixels = 32L * 1024 * 1024;
 
-  internal sealed record ViewportDemand(int Page, int[] VisiblePages, int ThumbnailSize, int PreviewMaxEdge);
+  /// <summary>视口需求。<see cref="PreviewMaxEdge"/> 为空表示只要缩略图：不请求高清预览，也不因选中页隐式请求检查。</summary>
+  internal sealed record ViewportDemand(int Page, int[] VisiblePages, int ThumbnailSize, int? PreviewMaxEdge);
   internal sealed record Projection(WorkbenchResourceReference? Preview, WorkbenchResourceReference? Inspect, string InspectStatus);
   private enum Kind { Preview, Inspect, Thumbnail }
   private readonly record struct Key(string Session, long Page, long Generation, Kind Kind, int Tier, int PixelLimit);
@@ -146,23 +146,34 @@ internal sealed class PdfDemandCoordinator(
 
   internal ViewportDemand? GetDemand(PdfViewModel model) => ModelSession(model)?.Demand;
 
-  internal bool SetDemand(PdfViewModel model, int page, int[] visible, int? thumb = null, int? edge = null)
+  /// <summary>宿主内部同步：保留既有尺寸；文档尚未收到前端需求时只要缩略图。</summary>
+  internal bool SetDemand(PdfViewModel model, int page, int[] visible) =>
+    SetDemandCore(model, page, visible, null, null, preserve: true);
+
+  /// <summary>前端视口快照：尺寸具有权威性，省略 previewMaxEdge 表示只要缩略图。</summary>
+  internal bool SetDemand(PdfViewModel model, int page, int[] visible, int? thumb, int? edge) =>
+    SetDemandCore(model, page, visible, thumb, edge, preserve: false);
+
+  private bool SetDemandCore(PdfViewModel model, int page, int[] visible, int? thumb, int? edge, bool preserve)
   {
     if (stopped || ModelSession(model) is not { } session || session != active) return false;
     RecoverUnconfirmedSessions();
     ViewportDemand? old = session.Demand;
-    var next = new ViewportDemand(page, visible, thumb ?? old?.ThumbnailSize ?? DefaultThumbnailEdge,
-      edge ?? old?.PreviewMaxEdge ?? DefaultPreviewEdge);
+    // 宿主内部同步沿用旧值；前端快照省略尺寸 = 只要缩略图，不得回落到旧档位或默认高清。
+    int? previewEdge = preserve ? edge ?? old?.PreviewMaxEdge : edge;
+    var next = new ViewportDemand(page, visible, thumb ?? old?.ThumbnailSize ?? DefaultThumbnailEdge, previewEdge);
     if (old is not null && old.Page == next.Page && old.ThumbnailSize == next.ThumbnailSize &&
       old.PreviewMaxEdge == next.PreviewMaxEdge && old.VisiblePages.SequenceEqual(visible))
     {
       if (session.Blocked) Recover(session);
       return false;
     }
+    // 回到只要缩略图（档位为空）时，同页在途的检查读取也随视口作废，不再白白读完。
     if (old is not null && issued.Any(key => key.Session == session.Id &&
         (key.Kind == Kind.Thumbnail
           ? old.ThumbnailSize != next.ThumbnailSize || !visible.Any(index => Matches(session, index, key))
-          : old.Page != page || key.Kind == Kind.Preview && old.PreviewMaxEdge != next.PreviewMaxEdge)))
+          : old.Page != page || old.PreviewMaxEdge != next.PreviewMaxEdge &&
+              (key.Kind == Kind.Preview || next.PreviewMaxEdge is null))))
       AdvanceViewport(session);
     session.Demand = next;
     pending = 0;
@@ -213,6 +224,9 @@ internal sealed class PdfDemandCoordinator(
   {
     if (ModelSession(model) is not { } session || session != active)
       return new(null, null, "pdf.inspect.none");
+    // 只要缩略图的视口不投影预览/检查：既不读取，也不谎称 loading。
+    if (session.Demand is { PreviewMaxEdge: null })
+      return new(null, null, "pdf.inspect.none");
 
     Job? inspectJob = MakeJob(session, model.SelectedPage, Kind.Inspect, 0);
     Entry? inspect = inspectJob is null ? null : Find(inspectJob.Key);
@@ -231,9 +245,9 @@ internal sealed class PdfDemandCoordinator(
 
   private static (Job? First, Job? Target) PreviewJobs(Session session, int page)
   {
-    if (session.Demand is not { } demand || demand.Page != page) return default;
-    return (MakeJob(session, page, Kind.Preview, Math.Min(FirstPreviewEdge, demand.PreviewMaxEdge)),
-      MakeJob(session, page, Kind.Preview, demand.PreviewMaxEdge));
+    if (session.Demand is not { } demand || demand.Page != page || demand.PreviewMaxEdge is not { } edge) return default;
+    return (MakeJob(session, page, Kind.Preview, Math.Min(FirstPreviewEdge, edge)),
+      MakeJob(session, page, Kind.Preview, edge));
   }
 
   internal WorkbenchResourceReference? Thumbnail(PdfViewModel model, int index)
@@ -755,7 +769,9 @@ internal sealed class PdfDemandCoordinator(
       return;
     }
     Entry? Lookup(int tier) => MakeJob(session, demand.Page, Kind.Preview, tier) is { } job ? Find(job.Key) : null;
-    Entry? cached = Lookup(demand.PreviewMaxEdge) ?? Lookup(Math.Min(demand.PreviewMaxEdge, FirstPreviewEdge));
+    // 只要缩略图：释放预览槽，不再持有高清图。
+    Entry? cached = demand.PreviewMaxEdge is { } edge
+      ? Lookup(edge) ?? Lookup(Math.Min(edge, FirstPreviewEdge)) : null;
     Touch(cached);
     ChangePreview(cached);
   }

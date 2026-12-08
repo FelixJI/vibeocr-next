@@ -9,7 +9,7 @@ import {
   Switch,
 } from "@fluentui/react-components";
 
-import { Eye, EyeOff, RefreshCw, RotateCcw, Save, X } from "lucide-react";
+import { Eye, EyeOff, RefreshCw, Save } from "lucide-react";
 
 import { useRef, useState } from "react";
 
@@ -399,200 +399,204 @@ export function SettingsPage({ viewState, actions }: FeatureProps) {
   return (
     <Workspace title="设置" className="reading-limited">
       <div className="settings-grid">
-        <Panel title="应用" className="settings-app-panel">
-          <div className="setting-row">
-            <Switch
-              className="application-switch"
-              labelPosition="before"
-              label="开机自启动"
-              checked={booleanValue(state.startupEnabled)}
-              disabled={!viewState.capabilities.includes("settings.shell")}
-              onChange={(_, data) =>
-                actions.run({
-                  type: "settings.setStartup",
-                  enabled: data.checked === true,
-                })
-              }
-            />
-          </div>
-          <div className="setting-row">
-            <Switch
-              className="application-switch"
-              labelPosition="before"
-              label="关闭时最小化到托盘"
-              checked={booleanValue(state.minimizeToTray)}
-              disabled={!viewState.capabilities.includes("settings.tray")}
-              onChange={(_, data) =>
-                actions.run({
-                  type: "settings.setMinimizeToTray",
-                  enabled: data.checked,
-                })
-              }
-            />
-          </div>
-          {stringValue(state.shellSettingsError) ? (
-            <p role="alert" className="form-note">
-              {stringValue(state.shellSettingsError)}
-            </p>
-          ) : null}
-        </Panel>
-        <Panel title="空闲后释放资源" className="settings-worker-panel">
-          {stringValue(state.workerSettingsWarning) ? (
-            <p role="alert">{stringValue(state.workerSettingsWarning)}</p>
-          ) : null}
-          <WorkerIdleEditor
-            key={`${state.paddleIdleSeconds}|${state.mineruIdleSeconds}|${mineru?.mode}`}
-            paddleSeconds={
-              typeof state.paddleIdleSeconds === "number"
-                ? state.paddleIdleSeconds
-                : null
-            }
-            mineruSeconds={
-              typeof state.mineruIdleSeconds === "number"
-                ? state.mineruIdleSeconds
-                : null
-            }
-            remote={mineru?.mode === "remote"}
-            busy={booleanValue(state.isBusy)}
-            workers={state.workers}
-            actions={actions}
-          />
-        </Panel>
-        <Panel title="快捷操作" className="settings-shortcuts-panel">
-          <p className="form-note">快捷键需包含 Ctrl、Alt 或 Win。</p>
-          <HotkeyActions
-            actions={hotkeyActions(state.hotkeyActions)}
-            enabled={viewState.capabilities.includes("settings.hotkeys")}
-            dispatch={actions}
-          />
-        </Panel>
-        <Panel title="悬浮工具栏" className="settings-toolbar-panel">
-          <FloatingToolbarPanel
-            toolbar={toolbarState(state.floatingToolbar)}
-            enabled={viewState.capabilities.includes(
-              "settings.floatingToolbar",
-            )}
-            dispatch={actions}
-          />
-        </Panel>
-        <Panel title="识别服务" className="settings-runtime-panel">
-          <p>当前服务：{serviceText}</p>
-          <CapabilityGate
-            capability="runtime.refresh"
-            capabilities={viewState.capabilities}
-            action={{ type: "settings.refreshRuntime" }}
-            actions={actions}
-            icon={<RefreshCw aria-hidden="true" size={16} />}
-          >
-            检查识别服务
-          </CapabilityGate>
-          <div className="setting-row">
-            <label htmlFor="recognition-device">计算设备</label>
-            <Select
-              id="recognition-device"
-              value={stringValue(state.recognitionDevice) ?? ""}
-              disabled={
-                !viewState.capabilities.includes(
-                  "settings.recognition-device",
-                ) || booleanValue(state.isBusy)
-              }
-              onChange={(_, { value }) => {
-                if (
-                  value === "auto" ||
-                  value === "cpu" ||
-                  value === "directml"
-                ) {
-                  void actions.run({
-                    type: "settings.setRecognitionDevice",
-                    device: value,
-                  });
+        <div className="preferences-column">
+          <Panel title="应用" className="settings-app-panel">
+            <div className="setting-row">
+              <Switch
+                className="application-switch"
+                labelPosition="before"
+                label="开机自启动"
+                checked={booleanValue(state.startupEnabled)}
+                disabled={!viewState.capabilities.includes("settings.shell")}
+                onChange={(_, data) =>
+                  actions.run({
+                    type: "settings.setStartup",
+                    enabled: data.checked === true,
+                  })
                 }
-              }}
+              />
+            </div>
+            <div className="setting-row">
+              <Switch
+                className="application-switch"
+                labelPosition="before"
+                label="关闭时最小化到托盘"
+                checked={booleanValue(state.minimizeToTray)}
+                disabled={!viewState.capabilities.includes("settings.tray")}
+                onChange={(_, data) =>
+                  actions.run({
+                    type: "settings.setMinimizeToTray",
+                    enabled: data.checked,
+                  })
+                }
+              />
+            </div>
+            {stringValue(state.shellSettingsError) ? (
+              <p role="alert" className="form-note">
+                {stringValue(state.shellSettingsError)}
+              </p>
+            ) : null}
+          </Panel>
+          <Panel title="快捷操作" className="settings-shortcuts-panel">
+            <p className="form-note">快捷键需包含 Ctrl、Alt 或 Win。</p>
+            <HotkeyActions
+              actions={hotkeyActions(state.hotkeyActions)}
+              enabled={viewState.capabilities.includes("settings.hotkeys")}
+              dispatch={actions}
+            />
+          </Panel>
+          <Panel title="悬浮工具栏" className="settings-toolbar-panel">
+            <FloatingToolbarPanel
+              toolbar={toolbarState(state.floatingToolbar)}
+              enabled={viewState.capabilities.includes(
+                "settings.floatingToolbar",
+              )}
+              dispatch={actions}
+            />
+          </Panel>
+          <EditorPreferencesPanel
+            key={JSON.stringify(state.editorPreferences)}
+            value={editorPreferences(state.editorPreferences)}
+            actions={actions}
+            directory={
+              typeof state.imageOutputDirectory === "string"
+                ? state.imageOutputDirectory
+                : undefined
+            }
+            error={
+              typeof state.editorPreferencesError === "string"
+                ? state.editorPreferencesError
+                : undefined
+            }
+          />
+          <SelectionToolbarPanel
+            key={JSON.stringify(state.selectionToolbar)}
+            value={state.selectionToolbar}
+            actions={actions}
+            error={
+              typeof state.selectionToolbarError === "string"
+                ? state.selectionToolbarError
+                : undefined
+            }
+          />
+        </div>
+        <div className="preferences-column">
+          <Panel title="识别服务" className="settings-runtime-panel">
+            <p>当前服务：{serviceText}</p>
+            <CapabilityGate
+              capability="runtime.refresh"
+              capabilities={viewState.capabilities}
+              action={{ type: "settings.refreshRuntime" }}
+              actions={actions}
+              icon={<RefreshCw aria-hidden="true" size={16} />}
             >
-              <option value="" disabled>
-                尚未读取
-              </option>
-              <option value="auto">自动</option>
-              <option value="cpu">CPU</option>
-              <option value="directml">DirectML</option>
-            </Select>
-          </div>
-          <p className="form-note">
-            {stringValue(state.statusMessage) ??
-              statusLabel(state.statusCode, "运行环境状态已同步。")}
-          </p>
-        </Panel>
-        <Panel title="MinerU 连接" className="settings-mineru-panel">
-          {mineru?.mode === "unavailable" ? (
-            <p role="alert">
-              连接配置无法安全恢复，MinerU
-              识别已禁用。请修复保留的设置文件后重启。
+              检查识别服务
+            </CapabilityGate>
+            <div className="setting-row">
+              <label htmlFor="recognition-device">计算设备</label>
+              <Select
+                id="recognition-device"
+                value={stringValue(state.recognitionDevice) ?? ""}
+                disabled={
+                  !viewState.capabilities.includes(
+                    "settings.recognition-device",
+                  ) || booleanValue(state.isBusy)
+                }
+                onChange={(_, { value }) => {
+                  if (
+                    value === "auto" ||
+                    value === "cpu" ||
+                    value === "directml"
+                  ) {
+                    void actions.run({
+                      type: "settings.setRecognitionDevice",
+                      device: value,
+                    });
+                  }
+                }}
+              >
+                <option value="" disabled>
+                  尚未读取
+                </option>
+                <option value="auto">自动</option>
+                <option value="cpu">CPU</option>
+                <option value="directml">DirectML</option>
+              </Select>
+            </div>
+            <p className="form-note">
+              {stringValue(state.statusMessage) ??
+                statusLabel(state.statusCode, "运行环境状态已同步。")}
             </p>
-          ) : null}
-          <MineruConnectionEditor
-            key={`${mineru?.mode ?? ""}|${mineru?.apiUrl ?? ""}`}
-            connection={mineru}
-            locked={booleanValue(state.isBusy)}
-            hostBusy={booleanValue(state.isBusy)}
-            serviceHostReady={mineru !== undefined}
-            actions={actions}
-          />
-        </Panel>
-        <Panel
-          title="MinerU 识别参数"
-          className="settings-mineru-recognition-panel"
-        >
-          <MineruRecognitionEditor
-            key={[
-              recognition?.stored ? 1 : 0,
-              recognition?.tier ?? "",
-              recognition?.ocrMode ?? "",
-              recognition?.pageRange ?? "",
-              recognition?.language ?? "",
-              recognition?.tiers.map((tier) => tier.id).join(","),
-              recognition?.languages.join(","),
-            ].join("|")}
-            recognition={recognition}
-            connection={mineru}
-            locked={booleanValue(state.isBusy)}
-            actions={actions}
-          />
-        </Panel>
-        <Panel title="模型来源" className="settings-download-panel">
-          <SourceSelector
-            sources={sources}
-            loaded={sourcesLoaded}
-            enabled={viewState.capabilities.includes("settings.selection")}
-            locked={booleanValue(state.isBusy)}
-            actions={actions}
-          />
-        </Panel>
+          </Panel>
+          <Panel title="MinerU 连接" className="settings-mineru-panel">
+            {mineru?.mode === "unavailable" ? (
+              <p role="alert">
+                连接配置无法安全恢复，MinerU
+                识别已禁用。请修复保留的设置文件后重启。
+              </p>
+            ) : null}
+            <MineruConnectionEditor
+              key={`${mineru?.mode ?? ""}|${mineru?.apiUrl ?? ""}`}
+              connection={mineru}
+              locked={booleanValue(state.isBusy)}
+              hostBusy={booleanValue(state.isBusy)}
+              serviceHostReady={mineru !== undefined}
+              actions={actions}
+            />
+          </Panel>
+          <Panel
+            title="MinerU 识别参数"
+            className="settings-mineru-recognition-panel"
+          >
+            <MineruRecognitionEditor
+              key={[
+                recognition?.stored ? 1 : 0,
+                recognition?.tier ?? "",
+                recognition?.ocrMode ?? "",
+                recognition?.pageRange ?? "",
+                recognition?.language ?? "",
+                recognition?.tiers.map((tier) => tier.id).join(","),
+                recognition?.languages.join(","),
+              ].join("|")}
+              recognition={recognition}
+              connection={mineru}
+              locked={booleanValue(state.isBusy)}
+              actions={actions}
+            />
+          </Panel>
+          <Panel title="模型来源" className="settings-download-panel">
+            <SourceSelector
+              sources={sources}
+              loaded={sourcesLoaded}
+              enabled={viewState.capabilities.includes("settings.selection")}
+              locked={booleanValue(state.isBusy)}
+              actions={actions}
+            />
+          </Panel>
+          <Panel title="空闲后释放资源" className="settings-worker-panel">
+            {stringValue(state.workerSettingsWarning) ? (
+              <p role="alert">{stringValue(state.workerSettingsWarning)}</p>
+            ) : null}
+            <WorkerIdleEditor
+              key={`${state.paddleIdleSeconds}|${state.mineruIdleSeconds}|${mineru?.mode}`}
+              paddleSeconds={
+                typeof state.paddleIdleSeconds === "number"
+                  ? state.paddleIdleSeconds
+                  : null
+              }
+              mineruSeconds={
+                typeof state.mineruIdleSeconds === "number"
+                  ? state.mineruIdleSeconds
+                  : null
+              }
+              remote={mineru?.mode === "remote"}
+              busy={booleanValue(state.isBusy)}
+              workers={state.workers}
+              actions={actions}
+            />
+          </Panel>
+        </div>
       </div>
-      <EditorPreferencesPanel
-        key={JSON.stringify(state.editorPreferences)}
-        value={editorPreferences(state.editorPreferences)}
-        actions={actions}
-        directory={
-          typeof state.imageOutputDirectory === "string"
-            ? state.imageOutputDirectory
-            : undefined
-        }
-        error={
-          typeof state.editorPreferencesError === "string"
-            ? state.editorPreferencesError
-            : undefined
-        }
-      />
-      <SelectionToolbarPanel
-        key={JSON.stringify(state.selectionToolbar)}
-        value={state.selectionToolbar}
-        actions={actions}
-        error={
-          typeof state.selectionToolbarError === "string"
-            ? state.selectionToolbarError
-            : undefined
-        }
-      />
     </Workspace>
   );
 }
@@ -1141,11 +1145,12 @@ function HotkeyActionRow({
       : "未绑定";
   return (
     <div className="hotkey-action-row">
-      <div className="hotkey-action-head">
-        <strong>{option.displayName}</strong>
-        <span>{status}</span>
-      </div>
-      <div className="setting-row hotkey-edit-row">
+      <div className="hotkey-edit-row">
+        <div className="hotkey-action-head">
+          <strong>{option.displayName}</strong>
+          <span>{status}</span>
+        </div>
+
         <HotkeyRecorder
           label={option.displayName + "新快捷键"}
           value={hotkey}
@@ -1174,6 +1179,7 @@ function HotkeyActionRow({
            或错误换行漂移。应用在仅修饰键草稿时禁用。 */}
         <span className="setting-actions">
           <Button
+            size="small"
             disabled={
               !enabled ||
               hotkey.trim() === "" ||
@@ -1189,11 +1195,11 @@ function HotkeyActionRow({
                 hotkey: hotkey.trim(),
               })
             }
-            icon={<Save aria-hidden="true" size={16} />}
           >
             应用
           </Button>
           <Button
+            size="small"
             appearance="secondary"
             disabled={!enabled || hotkey === ""}
             aria-label={"清空 " + option.displayName}
@@ -1202,6 +1208,7 @@ function HotkeyActionRow({
             清空
           </Button>
           <Button
+            size="small"
             appearance="secondary"
             disabled={!enabled || !option.configuredHotkey}
             aria-label={`禁用 ${option.displayName}`}
@@ -1211,12 +1218,12 @@ function HotkeyActionRow({
                 actionId: option.actionId,
               })
             }
-            icon={<X aria-hidden="true" size={16} />}
           >
             禁用
           </Button>
           {option.defaultHotkey ? (
             <Button
+              size="small"
               appearance="secondary"
               disabled={!enabled}
               aria-label={`恢复默认 ${option.displayName}`}
@@ -1226,7 +1233,6 @@ function HotkeyActionRow({
                   actionId: option.actionId,
                 })
               }
-              icon={<RotateCcw aria-hidden="true" size={16} />}
             >
               恢复默认
             </Button>
@@ -1304,6 +1310,7 @@ function FloatingToolbarPanel({
       <div className="setting-row">
         <span className="setting-actions">
           <Button
+            size="small"
             disabled={!enabled || !toolbar.enabled}
             onClick={() =>
               dispatch.run({ type: "settings.showFloatingToolbar" })
@@ -1313,6 +1320,7 @@ function FloatingToolbarPanel({
             显示
           </Button>
           <Button
+            size="small"
             appearance="secondary"
             disabled={!enabled || !toolbar.enabled}
             onClick={() =>
@@ -1380,6 +1388,7 @@ function FloatingToolbarPanel({
           }
         />
         <Button
+          size="small"
           disabled={!enabled || !toolbar.autoHide || !delayValid}
           onClick={() =>
             dispatch.run({

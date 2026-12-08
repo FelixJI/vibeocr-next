@@ -36,9 +36,9 @@ test("narrow PDF page operations remain keyboard reachable and keep explicit sco
       },
     },
   });
-  // “高级与导出”是页脚入口弹出的面板（不占常驻高度）；点工具栏等面板外区域会
+  // “页面工具与导出”是页脚入口弹出的面板（不占常驻高度）；点工具栏等面板外区域会
   // 收起，面板内操作前需重新点入口。
-  await page.getByText("高级与导出").click();
+  await page.getByText("页面工具与导出").click();
   await page.getByLabel("方向操作范围").selectOption("all");
   const reverse = page.getByRole("button", { name: "逆时针 90°" });
   await reverse.focus();
@@ -69,7 +69,7 @@ test("narrow PDF page operations remain keyboard reachable and keep explicit sco
     arguments: { documentId, documentRevision: 9, selected: true },
   });
   // 插入输入在弹出面板内：上面的工具栏点击已把它收起，先重新展开。
-  await page.getByText("高级与导出").click();
+  await page.getByText("页面工具与导出").click();
   await expect(page.getByLabel("插入到第几页后（0 为开头）")).toBeVisible();
   await page.getByLabel("插入到第几页后（0 为开头）").fill("129");
   await page.getByLabel("空白页宽度 pt").fill("640");

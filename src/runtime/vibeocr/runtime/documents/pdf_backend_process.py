@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING
 import pymupdf as fitz
 import uvicorn
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from vibeocr.runtime.documents.models.pdf_document import (
     PdfDocument,
     PdfPageInfo,
@@ -265,13 +265,13 @@ def _png_response(
     session: BackendSession,
     read: PdfReadContext | None,
     pixels: tuple[bytes, int, int],
-) -> StreamingResponse:
+) -> Response:
     if read is not None:
         _reject_obsolete_read(session, read)
     encoded = _encode_png(*pixels)
     if read is not None:
         _reject_obsolete_read(session, read)
-    return StreamingResponse(io.BytesIO(encoded), media_type="image/png")
+    return Response(encoded, media_type="image/png")
 
 
 def _encode_png(samples: bytes, width: int, height: int) -> bytes:
@@ -745,7 +745,7 @@ def session_load(
 
 
 @app.post("/session/{sid}/render_thumbnail")
-def render_thumbnail(sid: str, req: RenderThumbnailRequest) -> StreamingResponse:
+def render_thumbnail(sid: str, req: RenderThumbnailRequest) -> Response:
     """渲染缩略图,返回 PNG 字节流。
 
     携带 read（pdf.demand.v1）：可撤销前台准入 + 直接按目标 size 有界
@@ -771,7 +771,7 @@ def render_thumbnail(sid: str, req: RenderThumbnailRequest) -> StreamingResponse
         img.thumbnail((req.size, req.size), Image.LANCZOS)
         buf = io.BytesIO()
         img.save(buf, "PNG")
-        return StreamingResponse(io.BytesIO(buf.getvalue()), media_type="image/png")
+        return Response(buf.getvalue(), media_type="image/png")
     except HTTPException:
         raise
     except Exception as e:
@@ -779,7 +779,7 @@ def render_thumbnail(sid: str, req: RenderThumbnailRequest) -> StreamingResponse
 
 
 @app.post("/session/{sid}/render_preview")
-def render_preview(sid: str, req: RenderPreviewRequest) -> StreamingResponse:
+def render_preview(sid: str, req: RenderPreviewRequest) -> Response:
     """渲染预览页,返回 PNG 字节流(直接 fitz Pixmap → PNG)。
 
     指定 max_edge 时按目标像素长边栅格化，缺省按 DPI。携带 read 时按域

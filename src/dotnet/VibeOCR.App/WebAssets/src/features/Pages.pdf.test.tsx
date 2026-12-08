@@ -78,14 +78,25 @@ function setup(
     },
   };
   const view = render(<PdfPage viewState={state} actions={actions} />);
-  // 低频页操作/插入/参数收在页脚“高级与导出”弹出的面板里：用例默认展开一次；
+  // 低频页操作/插入/参数收在页脚“页面工具与导出”弹出的面板里：用例默认展开一次；
   // 面板外的点击会把它收起，需要时用 openTools() 重新展开；空状态没有入口。
   const openTools = () =>
-    fireEvent.click(screen.getByRole("button", { name: "高级与导出" }));
-  if (screen.queryByRole("button", { name: "高级与导出" })) openTools();
+    fireEvent.click(screen.getByRole("button", { name: "页面工具与导出" }));
+  if (screen.queryByRole("button", { name: "页面工具与导出" })) openTools();
   return Object.assign(actions, {
     unmount: () => view.unmount(),
     openTools,
+    // 页详情默认不挂载：双击缩略图进入（总会发送 setCurrentPage）；已在
+    // 详情里（文档未切换）时不重复进入，切换文档后需要重新调用。
+    openDetail: async (index = 69) => {
+      if (!screen.queryByRole("button", { name: "返回总览" }))
+        fireEvent.doubleClick(
+          screen.getByRole("button", { name: `检查第 ${index + 1} 页` }),
+        );
+      await act(async () => {
+        await Promise.resolve();
+      });
+    },
     openFromNative: () =>
       ((nativeFlush ?? retiredNativeFlush)?.() ?? Promise.resolve()).then(
         () => actions.run({ type: "pdf.open" }),
@@ -202,7 +213,7 @@ describe("PDF text layer actions", () => {
   });
   it("separates extraction from whole-book add and defaults to skip", () => {
     const actions = setup();
-    fireEvent.click(screen.getByRole("button", { name: "提取/解析选中页" }));
+    fireEvent.click(screen.getByRole("button", { name: "识别选中页内容" }));
     expect(actions.run).toHaveBeenLastCalledWith({
       ...pdfBinding,
       type: "pdf.ocrPages",
@@ -228,9 +239,9 @@ describe("PDF text layer actions", () => {
   });
   it("deletes the selected text layers directly without a confirmation dialog", () => {
     const actions = setup();
-    // 高级与导出收在页脚入口的面板里，不再弹确认框；安全提示就地一行可见。
+    // 页面工具与导出收在页脚入口的面板里，不再弹确认框；安全提示就地一行可见。
     expect(screen.queryByRole("button", { name: "确认删除文字层" })).toBeNull();
-    const advanced = screen.getByRole("dialog", { name: "高级与导出" });
+    const advanced = screen.getByRole("dialog", { name: "页面工具与导出" });
     expect(advanced).toHaveTextContent("不是安全脱敏工具");
     fireEvent.click(screen.getByRole("button", { name: "删除选中文字层" }));
     expect(actions.run).toHaveBeenLastCalledWith({
@@ -248,7 +259,7 @@ describe("PDF text layer actions", () => {
       screen.getByRole("button", { name: "添加整本文字层" }),
     ).toBeDisabled();
     expect(
-      screen.getByRole("button", { name: "提取/解析选中页" }),
+      screen.getByRole("button", { name: "识别选中页内容" }),
     ).toBeEnabled();
     expect(screen.getByText("已有文字层 / 来源未知")).toBeInTheDocument();
   });
@@ -273,8 +284,8 @@ describe("PDF text layer actions", () => {
   });
 });
 
-it("falls back to the old thumbnail without the page inspection capability", () => {
-  setup({
+it("falls back to the old thumbnail without the page inspection capability", async () => {
+  const actions = setup({
     canInspectPage: false,
     canCorrectText: false,
     pages: [
@@ -285,6 +296,7 @@ it("falls back to the old thumbnail without the page inspection capability", () 
       },
     ],
   });
+  await actions.openDetail();
   expect(screen.getByAltText("第 70 页预览")).toHaveAttribute(
     "src",
     "/old-thumbnail.png",
@@ -294,8 +306,8 @@ it("falls back to the old thumbnail without the page inspection capability", () 
   ).not.toBeInTheDocument();
 });
 
-it("labels retained structured results and copy as the original recognition revision", () => {
-  setup({
+it("labels retained structured results and copy as the original recognition revision", async () => {
+  const actions = setup({
     pages: [
       {
         index: 69,
@@ -310,6 +322,7 @@ it("labels retained structured results and copy as the original recognition revi
       },
     ],
   });
+  await actions.openDetail();
   expect(
     screen.getByText(
       /原始识别结果（修订 7） · 校正前，复制内容保留原始识别文本/,
@@ -338,10 +351,18 @@ it.each([
   "shows the page-selection placeholder after $label",
   async ({ label, command, patch }) => {
     const actions = setup();
-    expect(
-      screen.getByRole("button", { name: "适应页面" }),
-    ).toBeInTheDocument();
-    expect(screen.getByText("正在读取当前页高清预览…")).toBeInTheDocument();
+    // 高清检查只在页详情里挂载；关闭入口在标题区（详情内可用），选择命令
+    // 只在总览命令栏：先在总览取消选择，再进入详情等宿主同步选择状态。
+    const expectInspection = () => {
+      expect(
+        screen.getByRole("button", { name: "适应页面" }),
+      ).toBeInTheDocument();
+      expect(screen.getByText("正在读取当前页高清预览…")).toBeInTheDocument();
+    };
+    if (command.type === "pdf.close") {
+      await actions.openDetail();
+      expectInspection();
+    }
     fireEvent.click(screen.getByRole("button", { name: label }));
     // 关闭前先等待预览状态排空完成，命令异步发出。
     await waitFor(() =>
@@ -350,6 +371,11 @@ it.each([
         ...pdfBinding,
       }),
     );
+    if (command.type !== "pdf.close") {
+      // 宿主尚未应用取消选择：进入详情时检查仍挂载，随宿主状态才卸载。
+      await actions.openDetail();
+      expectInspection();
+    }
     actions.updatePdf(patch);
     // 关闭文档后主区回到空状态；仅取消选择时保留预览占位。
     if ((patch as { pageCount?: number }).pageCount === 0) {
@@ -371,9 +397,14 @@ it.each([
 
 it.each([{ sessionId: undefined }, { selectedPage: 70 }])(
   "does not mount inspection without a valid session and current page: %j",
-  (patch) => {
-    setup(patch);
+  async (patch) => {
+    const actions = setup(patch);
+    // 没有有效会话或当前页时，详情里只有占位与返回入口，不挂载高清检查。
+    await actions.openDetail();
     expect(screen.getByText("选择页面后查看预览。")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "返回总览" }),
+    ).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "适应页面" }),
     ).not.toBeInTheDocument();
@@ -475,6 +506,8 @@ describe("PDF document switching", () => {
           { documentId: b, name: "b.pdf", isModified: false },
         ],
       });
+      // 高清检查只在页详情里挂载：先进入 A 的当前页。
+      await actions.openDetail();
       // 宿主未确认任何位置提交：切换命令不得发出。
       actions.run.mockResolvedValue(false);
       fireEvent.click(await screen.findByRole("button", { name: /原文 211/ }));
@@ -545,6 +578,8 @@ describe("PDF document switching", () => {
           { documentId: b, name: "b.pdf", isModified: false },
         ],
       });
+      // 进入详情后再挂起下一条命令，保证被挂起的是草稿位置更新。
+      await actions.openDetail();
       // 首条草稿相关位置更新在途中：切换命令必须等待排空完成才发出。
       let resolveSlow!: (ok: boolean) => void;
       actions.run.mockImplementationOnce(
@@ -634,6 +669,8 @@ describe("PDF document switching", () => {
           zoom: 1.5,
         },
       });
+      // 文档切换会回到总览：重新进入 A 的详情。
+      await actions.openDetail();
       expect(await screen.findByLabelText("校正文字")).toHaveValue(
         "最终草稿211",
       );
@@ -816,6 +853,8 @@ it("preserves A confirmed draft through a second switch before restored resource
       byteLength: 100,
     },
   });
+  // 草稿排空来自详情里的检查组件。
+  await actions.openDetail();
   let stored: unknown = confirmed;
   actions.run.mockImplementation(async (action) => {
     if (action.type === "pdf.setPreviewPosition" && action.documentId === a)
@@ -859,6 +898,8 @@ it("preserves A confirmed draft through a second switch before restored resource
       byteLength: 100,
     },
   });
+  // 切换文档会回到总览：重新进入 A 的详情，草稿在资源加载完成前恢复。
+  await actions.openDetail();
   expect(await screen.findByLabelText("校正文字")).toHaveValue(confirmed.draft);
   await act(async () => {
     finish({ ok: true, json: async () => ({ page: 69, ocr_blocks: [] }) });
@@ -1150,15 +1191,16 @@ describe("PDF on-demand page demand (canDemandPages)", () => {
           page: 69,
           visiblePages: [64, 69],
           thumbnailSize: 120,
-          previewMaxEdge: 456,
           documentId: "doc-1",
           documentRevision: 8,
         }),
       ),
     );
+    // 预览尺寸只来自页详情：总览不带 previewMaxEdge。
+    expect(demandCalls(actions).at(-1)).not.toHaveProperty("previewMaxEdge");
   });
 
-  it("keeps thumbnail demand when the preview becomes unavailable", async () => {
+  it("reports the preview size only in the page detail and keeps thumbnails in the overview", async () => {
     const observer = installIntersectionObserver();
     const actions = setup(demandState());
     observer
@@ -1168,18 +1210,49 @@ describe("PDF on-demand page demand (canDemandPages)", () => {
       expect(demandCalls(actions).at(-1)).toMatchObject({
         page: 69,
         visiblePages: [69],
+      }),
+    );
+    expect(demandCalls(actions).at(-1)).not.toHaveProperty("previewMaxEdge");
+    // 详情：不再上报可见缩略图，改为上报预览尺寸。
+    await actions.openDetail();
+    await waitFor(() =>
+      expect(demandCalls(actions).at(-1)).toMatchObject({
+        page: 69,
+        visiblePages: [],
         previewMaxEdge: 456,
       }),
     );
     actions.updatePdf(demandState({ canInspectPage: false }));
     await waitFor(() => {
       const latest = demandCalls(actions).at(-1);
-      expect(latest).toMatchObject({ page: 69, visiblePages: [69] });
+      expect(latest).toMatchObject({ page: 69, visiblePages: [] });
       expect(latest).not.toHaveProperty("previewMaxEdge");
     });
   });
 
-  it("updates both demand sizes after consecutive DPR changes", async () => {
+  it("requests a first detail preview using the viewport while page geometry is unknown", async () => {
+    installIntersectionObserver();
+    const width = vi
+      .spyOn(Element.prototype, "clientWidth", "get")
+      .mockReturnValue(720);
+    try {
+      const actions = setup(
+        demandState({ pages: [{ index: 69, statusCode: "pdf.page.none" }] }),
+      );
+      await actions.openDetail();
+      await waitFor(() =>
+        expect(demandCalls(actions).at(-1)).toMatchObject({
+          page: 69,
+          visiblePages: [],
+          previewMaxEdge: 720,
+        }),
+      );
+    } finally {
+      width.mockRestore();
+    }
+  });
+
+  it("updates thumbnail demand size after consecutive DPR changes", async () => {
     const observer = installIntersectionObserver();
     const queries = new Map<string, EventTarget>();
     vi.stubGlobal("devicePixelRatio", 1);
@@ -1196,7 +1269,6 @@ describe("PDF on-demand page demand (canDemandPages)", () => {
     await waitFor(() =>
       expect(demandCalls(actions).at(-1)).toMatchObject({
         thumbnailSize: 120,
-        previewMaxEdge: 456,
       }),
     );
     for (const [previous, next] of [
@@ -1212,10 +1284,10 @@ describe("PDF on-demand page demand (canDemandPages)", () => {
       await waitFor(() =>
         expect(demandCalls(actions).at(-1)).toMatchObject({
           thumbnailSize: 120 * next!,
-          previewMaxEdge: 456 * next!,
         }),
       );
     }
+    expect(demandCalls(actions).at(-1)).not.toHaveProperty("previewMaxEdge");
   });
 
   it("sends unchanged geometry for a new revision and discards the previous page's edge", async () => {
@@ -1226,9 +1298,11 @@ describe("PDF on-demand page demand (canDemandPages)", () => {
     await waitFor(() => expect(demandCalls(actions)).toHaveLength(2));
     expect(demandCalls(actions)[1]).toMatchObject({
       page: 69,
-      previewMaxEdge: 456,
       documentRevision: 9,
     });
+    expect(demandCalls(actions)[1]).not.toHaveProperty("previewMaxEdge");
+    // 100% 与逐页预览尺寸属于页详情。
+    await actions.openDetail();
     fireEvent.click(screen.getByRole("button", { name: "100%" }));
     await waitFor(() =>
       expect(demandCalls(actions).at(-1)).toMatchObject({
@@ -1514,6 +1588,7 @@ describe("PDF on-demand page demand (canDemandPages)", () => {
         },
       }),
     );
+    await actions.openDetail(0);
     await act(async () => {
       fireEvent.load(image);
     });
@@ -1522,18 +1597,42 @@ describe("PDF on-demand page demand (canDemandPages)", () => {
       target: { value: "首页草稿" },
     });
     fireEvent.click(screen.getByRole("button", { name: "100%" }));
-    observer.latest()!.trigger([{ target: pageItem(0), isIntersecting: true }]);
+    // 详情：只上报预览尺寸，不再上报可见缩略图，总览的 observer 已断开。
     await waitFor(() =>
       expect(demandCalls(actions).at(-1)).toMatchObject({
         page: 0,
-        visiblePages: [0],
+        visiblePages: [],
         previewMaxEdge: 1056,
       }),
     );
-
+    // 切换传输窗口：详情不重建缩略图 observer，检查组件与草稿原样保留。
     actions.updatePdf({ windowStart: 64, pages: secondWindow, currentPage });
     expect(pageItem(0)).toBeNull();
-    expect(observer.latest()!.observed).toHaveLength(64);
+    expect(observer.latest()!.disconnected).toBe(true);
+    expect(observer.latest()!.observed).toHaveLength(0);
+    expect(screen.getByAltText("当前第 1 页高清预览")).toBe(image);
+    expect(screen.getByLabelText("校正文字")).toHaveValue("首页草稿");
+    expect(document.querySelector(".pdf-inspection-sheet")).toHaveStyle({
+      width: "816px",
+      height: "1056px",
+    });
+
+    // 返回总览：只为可见缩略图上报需求，不再带预览尺寸。
+    fireEvent.click(screen.getByRole("button", { name: "返回总览" }));
+    // 请求宿主切回当前页所在窗口；新快照到达前仍显示上一传输窗口。
+    await screen.findByRole("region", { name: "文档总览" });
+    expect(actions.run).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "pdf.setWindow", start: 0 }),
+    );
+    expect(
+      screen.queryByRole("button", { name: "返回总览" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByAltText("当前第 1 页高清预览"),
+    ).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(observer.latest()!.observed.length).toBeGreaterThan(0),
+    );
     observer.latest()!.trigger([
       { target: pageItem(66), isIntersecting: true },
       { target: pageItem(127), isIntersecting: true },
@@ -1542,27 +1641,21 @@ describe("PDF on-demand page demand (canDemandPages)", () => {
       expect(demandCalls(actions).at(-1)).toMatchObject({
         page: 0,
         visiblePages: [66, 127],
-        previewMaxEdge: 1056,
       }),
     );
-    expect(screen.getByAltText("当前第 1 页高清预览")).toBe(image);
-    expect(screen.getByLabelText("校正文字")).toHaveValue("首页草稿");
-    expect(document.querySelector(".pdf-inspection-sheet")).toHaveStyle({
-      width: "816px",
-      height: "1056px",
-    });
+    expect(demandCalls(actions).at(-1)).not.toHaveProperty("previewMaxEdge");
 
     actions.updatePdf({ windowStart: 0, pages: firstWindow, currentPage });
+    await waitFor(() =>
+      expect(observer.latest()!.observed.length).toBeGreaterThan(0),
+    );
     observer.latest()!.trigger([{ target: pageItem(3), isIntersecting: true }]);
     await waitFor(() =>
       expect(demandCalls(actions).at(-1)).toMatchObject({
         page: 0,
         visiblePages: [3],
-        previewMaxEdge: 1056,
       }),
     );
-    expect(screen.getByAltText("当前第 1 页高清预览")).toBe(image);
-    expect(screen.getByLabelText("校正文字")).toHaveValue("首页草稿");
     expect(createImage).toHaveBeenCalledTimes(1);
   });
 
@@ -1604,6 +1697,7 @@ describe("PDF on-demand page demand (canDemandPages)", () => {
         },
       }),
     );
+    await actions.openDetail();
     expect(image.getAttribute("src")).toBe("/low-69.png");
     await act(async () => {
       fireEvent.load(image);

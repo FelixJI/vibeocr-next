@@ -1730,12 +1730,61 @@ public sealed class ScreenshotSessionWorkbenchTests
   private sealed class RecordingAnnotatedImagePlatform : IAnnotatedImagePlatform
   {
     public byte[]? CopiedBytes { get; private set; }
-    public byte[]? SavedBytes { get; private set; }
+    private byte[]? savedBytes;
+    private string? pickedSavePath;
+    /// <summary>保存产物；直接截图保存从已选目标读取一次后即清理测试文件。</summary>
+    public byte[]? SavedBytes
+    {
+      get
+      {
+        if (savedBytes is null && pickedSavePath is { } path && File.Exists(path))
+        {
+          savedBytes = File.ReadAllBytes(path);
+          DeletePickedSaveFile(path);
+        }
+        return savedBytes;
+      }
+      private set => savedBytes = value;
+    }
+    /// <summary>直接截图保存的已选目标：宿主在用户选定后才编码并原子写入。</summary>
+    public string? PickedSavePath => pickedSavePath;
+    public int PickSavePathCalls { get; private set; }
     public bool SaveAccepted { get; set; } = true;
     public bool FailSave { get; set; }
     public string? SaveSourcePath { get; private set; }
     public TaskCompletionSource? OutputStarted;
     public TaskCompletionSource? OutputGate;
+
+    public async Task<string?> PickSaveImagePathAsync(CancellationToken cancellationToken, nint? pickerOwner = null)
+    {
+      PickSavePathCalls++;
+      OutputStarted?.TrySetResult();
+      if (OutputGate is { } gate) await gate.Task.WaitAsync(cancellationToken);
+      if (!SaveAccepted) return null;
+      // 失败用例：目标目录不存在，宿主的原子写入必然失败且不留半成品。
+      pickedSavePath = FailSave
+        ? Path.Combine(Path.GetTempPath(), $"vibeocr-missing-{Guid.NewGuid():N}", "save.png")
+        : Path.Combine(CreateSaveDirectory(), "save.png");
+      return pickedSavePath;
+    }
+
+    private static string CreateSaveDirectory()
+    {
+      string directory = Path.Combine(Path.GetTempPath(), $"vibeocr-save-{Guid.NewGuid():N}");
+      Directory.CreateDirectory(directory);
+      return directory;
+    }
+
+    private static void DeletePickedSaveFile(string path)
+    {
+      try
+      {
+        File.Delete(path);
+        Directory.Delete(Path.GetDirectoryName(path)!, recursive: false);
+      }
+      catch (IOException) { }
+      catch (UnauthorizedAccessException) { }
+    }
 
     public async Task CopyImageAsync(string sourcePath, CancellationToken cancellationToken)
     {
@@ -4526,6 +4575,93 @@ public sealed class ScreenshotSessionWorkbenchTests
     }
   }
 
+  [Fact]
+  public async Task DirectScreenshotSavePicksTargetBeforeWritingAndNeverStagesTempResource()
+  {
+    string root = TemporaryRoot();
+    try
+    {
+      CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+      byte[] captureData = InputService.EncodeTopDownBmp([0, 0, 255, 255], 1, 1, 4);
+      byte[] expectedPng = await QrCodeSavePlatform.EncodeImageAsync(
+        captureData, BitmapEncoder.PngEncoderId, cancellationToken);
+      var inference = new ThrowingSubmitClient();
+      var inputs = new SelectionActionCaptureInput(ScreenshotSelectionAction.Save, data: captureData);
+      var recognition = new RecognitionViewModel(inference, inputs);
+      var platform = new RecordingAnnotatedImagePlatform
+      {
+        OutputStarted = new(TaskCreationOptions.RunContinuationsAsynchronously),
+        OutputGate = new(TaskCreationOptions.RunContinuationsAsynchronously),
+      };
+      using var broker = new WorkbenchResourceBroker(root);
+      using var annotations = new WorkbenchAnnotationStore(root);
+      await using var handler = CreateHandler(
+        recognition, root, broker, annotations, settings: new SettingsViewModel(inference), platform);
+
+      using var terminal = new RecognitionStateAwaiter(handler,
+        state => state.IsTerminal && state.StatusCode is "recognition.ready" or "recognition.cancelled" or "recognition.failed");
+      await handler.ExecuteAsync(new CaptureScreenshotSessionCommand(), cancellationToken);
+      await platform.OutputStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+
+      // 选择器已打开、用户尚未选目标：零临时资源上传，磁盘上也没有任何产物。
+      Assert.Equal(1, platform.PickSavePathCalls);
+      Assert.Equal((0, 0, 0), annotations.ActiveCounts);
+      Assert.Null(platform.PickedSavePath);
+      Assert.Empty(Directory.GetFiles(root, "*.png"));
+
+      platform.OutputGate.TrySetResult();
+      RecognitionWorkbenchState result = await terminal.Task;
+
+      Assert.Equal("recognition.ready", result.StatusCode);
+      Assert.NotNull(platform.PickedSavePath);
+      Assert.Equal(expectedPng, platform.SavedBytes);
+      // 原子写入：目标目录只多出最终文件，不残留 .vibeocr-*.tmp。
+      Assert.Empty(Directory.GetFiles(root, ".vibeocr-*.tmp"));
+      Assert.Empty(Directory.GetFiles(root, "*.png"));
+      Assert.Equal((0, 0, 0), annotations.ActiveCounts);
+      Assert.Null(platform.SaveSourcePath);
+      Assert.Null(platform.CopiedBytes);
+    }
+    finally
+    {
+      Directory.Delete(root, recursive: true);
+    }
+  }
+
+  [Fact]
+  public async Task WriteImageBytesReplacesDestinationAtomicallyAndLeavesNoTemporaryFile()
+  {
+    string root = TemporaryRoot();
+    try
+    {
+      CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+      string destination = Path.Combine(root, "existing.png");
+      await File.WriteAllBytesAsync(destination, [1, 2, 3], cancellationToken);
+
+      await AnnotatedImagePlatform.WriteImageBytesAsync([9, 8, 7], destination, cancellationToken);
+
+      Assert.Equal(new byte[] { 9, 8, 7 }, await File.ReadAllBytesAsync(destination, cancellationToken));
+      Assert.Equal(new[] { destination }, Directory.GetFiles(root));
+
+      // 预先取消：不触碰目标，也不留下临时文件。
+      using var cancelled = new CancellationTokenSource();
+      cancelled.Cancel();
+      await Assert.ThrowsAnyAsync<OperationCanceledException>(
+        () => AnnotatedImagePlatform.WriteImageBytesAsync([4, 4], destination, cancelled.Token));
+      Assert.Equal(new byte[] { 9, 8, 7 }, await File.ReadAllBytesAsync(destination, cancellationToken));
+      Assert.Equal(new[] { destination }, Directory.GetFiles(root));
+
+      // 目标目录不存在：失败且不产生半成品。
+      await Assert.ThrowsAnyAsync<IOException>(
+        () => AnnotatedImagePlatform.WriteImageBytesAsync([5], Path.Combine(root, "missing", "x.png"), cancellationToken));
+      Assert.Equal(new[] { destination }, Directory.GetFiles(root));
+    }
+    finally
+    {
+      Directory.Delete(root, recursive: true);
+    }
+  }
+
   [Theory]
   [InlineData(ScreenshotSelectionAction.Copy)]
   [InlineData(ScreenshotSelectionAction.Save)]
@@ -4705,8 +4841,10 @@ public sealed class ScreenshotSessionWorkbenchTests
       platform.OutputGate.TrySetResult();
       await finished.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
 
-      Assert.NotNull(platform.SaveSourcePath);
-      Assert.False(File.Exists(platform.SaveSourcePath));
+      Assert.Equal(1, platform.PickSavePathCalls);
+      // 直接截图保存不再经过临时资源文件，也不向 annotation store 上传。
+      Assert.Null(platform.SaveSourcePath);
+      Assert.Equal(outcome == "saved", platform.PickedSavePath is not null && File.Exists(platform.PickedSavePath));
       Assert.Equal((0, 0, 0), annotations.ActiveCounts);
       if (outcome is "saved" or "stale")
       {
@@ -4718,6 +4856,10 @@ public sealed class ScreenshotSessionWorkbenchTests
           Assert.Null(recognition.CurrentInput);
           Assert.Null(recognition.Result);
           Assert.Single(history.Projection(null).Entries);
+          Assert.Equal(
+            await QrCodeSavePlatform.EncodeImageAsync(InputService.EncodeTopDownBmp(HistoryPixels, 2, 2, 8),
+              BitmapEncoder.PngEncoderId, cancellationToken),
+            platform.SavedBytes);
         }
         else
         {

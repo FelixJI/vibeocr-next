@@ -296,6 +296,38 @@ export async function expectCommand(
     .toContainEqual(expected);
 }
 
+/** 进入页详情：总览默认不挂载高清检查，双击缩略图（或状态格）才进入；
+ * 进入时总会发送 setCurrentPage（当前页再入也不例外）。 */
+export async function openPdfDetail(page: Page, pageIndex = 0): Promise<void> {
+  await page
+    .getByRole("button", { name: `检查第 ${pageIndex + 1} 页`, exact: true })
+    .dblclick();
+  await expect(page.getByRole("button", { name: "返回总览" })).toBeVisible();
+}
+
+/** 已在详情里则不动（文档切换会回到总览），否则重新进入。 */
+export async function ensurePdfDetail(
+  page: Page,
+  pageIndex = 0,
+): Promise<void> {
+  const back = page.getByRole("button", { name: "返回总览" });
+  await expect(
+    back.or(
+      page.getByRole("button", {
+        name: `检查第 ${pageIndex + 1} 页`,
+        exact: true,
+      }),
+    ),
+  ).toBeVisible();
+  if ((await back.count()) === 0) await openPdfDetail(page, pageIndex);
+}
+
+/** 返回总览：详情独有的高清区域卸载，总览重新可见。 */
+export async function closePdfDetail(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "返回总览" }).click();
+  await expect(page.getByRole("button", { name: "返回总览" })).toHaveCount(0);
+}
+
 // 模拟原生边界已加载的权威文字/表格目录；无目录用例应显式省略。
 export const readyImageRecognitionModes = [
   { modeId: "paddle_text", displayName: "文字识别", availability: "ready" },

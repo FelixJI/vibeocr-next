@@ -346,8 +346,8 @@ test("1280x800 light PDF review workspace", async ({ page }) => {
       },
     },
   });
-  // 展开高级与导出后截图：未确认导出状态与重试入口对用户可见。
-  await page.getByText("高级与导出").click();
+  // 展开页面工具与导出后截图：未确认导出状态与重试入口对用户可见。
+  await page.getByText("页面工具与导出").click();
   await expect(page.getByText(/扫描合同-审阅\.pdf · 结果未确认/)).toBeVisible();
   await expect(page).toHaveScreenshot("pdf-light-1280x800.png", {
     fullPage: true,

@@ -13,9 +13,13 @@ import {
 
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
+  Check,
   ChevronUp,
   FolderOpen,
+  Images,
+  LayoutGrid,
   RotateCcw,
   RotateCw,
   Save,
@@ -30,12 +34,13 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 
 import type { PdfActionIntent, PdfRange } from "../app/actions";
 import type { AppAction, PdfPageActions } from "../app/types";
 
-import { shouldRunDocumentCommand } from "../app/keyboard";
+import { isEditableTarget, shouldRunDocumentCommand } from "../app/keyboard";
 
 import { CapabilityGate } from "../components/CapabilityGate";
 
@@ -135,6 +140,73 @@ function pageDetectionLabel(
         : "已有文字层 / 来源未知"
       : "无文字层"
     : "检测中";
+}
+
+type OverviewMode = "thumbnails" | "grid";
+
+/** 文字层状态色格的着色种类：与 pageDetectionLabel 同一判定，只取可着色
+ * 的状态族；页处理失败优先于文字层状态。 */
+function pageTone(
+  page: PdfPageState,
+  canDemandPages: boolean,
+): "native" | "ocr" | "none" | "pending" | "failed" {
+  if (page.statusCode === "pdf.page.failed") return "failed";
+  if (canDemandPages && page.detectionState !== undefined)
+    switch (page.detectionState) {
+      case "failed":
+        return "failed";
+      case "known":
+        return page.hasTextLayer
+          ? page.addedThisSession
+            ? "ocr"
+            : "native"
+          : "none";
+      default:
+        return "pending";
+    }
+  if (!page.detected) return "pending";
+  return page.hasTextLayer
+    ? page.addedThisSession
+      ? "ocr"
+      : "native"
+    : "none";
+}
+
+const toneLabels: Readonly<Record<ReturnType<typeof pageTone>, string>> = {
+  native: "已有文字层 / 来源未知",
+  ocr: "本次 OCR 文字层",
+  none: "无文字层",
+  pending: "待检测",
+  failed: "失败",
+};
+
+/** 按页面 points 与旋转给出显示宽高比：横向页（含旋转 90°/270°）因此
+ * 占用更少的竖向空间；缺几何时回退样式表默认的竖向比例。 */
+function pageAspect(
+  page: PdfPageState,
+): { width: number; height: number } | undefined {
+  const width = page.width;
+  const height = page.height;
+  if (
+    typeof width !== "number" ||
+    typeof height !== "number" ||
+    !(width > 0) ||
+    !(height > 0)
+  )
+    return undefined;
+  // 宿主传入的 PDF page.rect 已包含页面旋转。
+  return { width, height };
+}
+
+function pageStatusText(page: PdfPageState): string {
+  return statusLabel(page.statusCode, "待处理");
+}
+
+function pageTitle(page: PdfPageState, canDemandPages: boolean): string {
+  const size = pageAspect(page)
+    ? ` · ${Math.round(page.width ?? 0)} × ${Math.round(page.height ?? 0)} pt · ${page.rotation ?? 0}°`
+    : "";
+  return `第 ${page.index + 1} 页 · ${pageDetectionLabel(page, canDemandPages)} · ${pageStatusText(page)}${size}`;
 }
 
 function PdfParameters({
@@ -239,6 +311,11 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
   const [pageHeight, setPageHeight] = useState(792);
   const draggingPage = useRef<number | null>(null);
   const [replaceLayers, setReplaceLayers] = useState(false);
+  // 文档总览两种模式：紧凑缩略图 / 每页文字层状态色格；双击任一模式的页
+  // 进入页详情（总览收起，检查区占满宽度并获得键盘焦点）。
+  const [overviewMode, setOverviewMode] = useState<OverviewMode>("thumbnails");
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [layerInfoOpen, setLayerInfoOpen] = useState(false);
   const state = feature(viewState, "pdf");
   const documentId =
     typeof state.documentId === "string" ? state.documentId : undefined;
@@ -338,11 +415,13 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
   // 删除选中页文字层同样不要求全书检测完成：宿主删除前会对选中页按需
   // presence 检测并跳过无文字层页，检测失败页不再永久卡住按钮。
   const canDeleteLayers = canDemandPages || detected === pageCount;
-  // “高级与导出”是页脚入口弹出的面板：常驻只占页脚一行，展开时覆盖在预览
+  // “页面工具与导出”是页脚入口弹出的面板：常驻只占页脚一行，展开时覆盖在预览
   // 上方而不挤压页面检查高度；点面板外、Esc 或再次点击入口即收起。
   const [toolsOpen, setToolsOpen] = useState(false);
   const [sheetWidth, setSheetWidth] = useState<number>();
   const footerRef = useRef<HTMLDivElement>(null);
+  const showDetail = detailOpen && pageCount > 0;
+  const overviewRef = useRef<HTMLDivElement>(null);
   const selectedPage = numberValue(state.selectedPage);
   const hasCurrentPage =
     stringValue(state.sessionId) !== undefined &&
@@ -406,13 +485,17 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
     activeDocument?.closeFailed,
   ]);
   useEffect(() => {
-    if (!documentId || (hasCurrentPage && state.canInspectPage === true))
+    if (
+      !documentId ||
+      (showDetail && hasCurrentPage && state.canInspectPage === true)
+    )
       return;
     return registerNativePreviewFlush?.(documentId, () => Promise.resolve());
   }, [
     documentId,
     hasCurrentPage,
     state.canInspectPage,
+    showDetail,
     registerNativePreviewFlush,
   ]);
   const pages = pdfPages(state.pages);
@@ -451,7 +534,9 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
           (page) => page.index === selectedPage,
         )
       : undefined);
-  const activeStructured = resource(activePage?.structuredResult);
+  const activeStructured = showDetail
+    ? resource(activePage?.structuredResult)
+    : undefined;
   const activeStructuredText = useResourceText(activeStructured);
   const activeWidth = activePage?.width;
   const activeHeight = activePage?.height;
@@ -609,8 +694,14 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
   const windowSignature = pages.map((page) => page.index).join(",");
   useEffect(() => {
     if (!canDemandPages) return;
+    // 状态格模式不显示缩略图：可见集清空，不为整窗色格请求缩略图。
+    if (windowSignature === "" || overviewMode !== "thumbnails" || showDetail) {
+      demandVisibleRef.current = new Set();
+      demandThumbnailEdgeRef.current = 0;
+      scheduleDemand();
+      return;
+    }
     scheduleDemand();
-    if (windowSignature === "") return;
     if (typeof IntersectionObserver === "undefined") return;
     const visible = new Set<number>();
     const observer = new IntersectionObserver((entries) => {
@@ -651,7 +742,14 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
       observer.disconnect();
       resize?.disconnect();
     };
-  }, [canDemandPages, windowSignature, scheduleDemand, measureThumbnailEdge]);
+  }, [
+    canDemandPages,
+    windowSignature,
+    overviewMode,
+    showDetail,
+    scheduleDemand,
+    measureThumbnailEdge,
+  ]);
   // DPR 变化重新计算 thumbnailSize（CSS 目标边×DPR）；每次变化后重绑当前
   // resolution 查询，1→1.5 触发后再 1.5→2 也能触发。
   const [thumbnailDpr, setThumbnailDpr] = useState(
@@ -668,7 +766,8 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
     query.addEventListener("change", onChange);
     return () => query.removeEventListener("change", onChange);
   }, [canDemandPages, scheduleDemand, thumbnailDpr]);
-  const inspectionMounted = hasCurrentPage && state.canInspectPage === true;
+  const inspectionMounted =
+    showDetail && hasCurrentPage && state.canInspectPage === true;
   const revisionValue = numberValue(state.revision);
   useLayoutEffect(() => {
     demandPageRef.current = hasCurrentPage ? selectedPage : -1;
@@ -703,6 +802,161 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
   const inspectionKey = canDemandPages
     ? `demand:${demandIdentity}`
     : `${documentId}:${stringValue(state.sessionId)}:${numberValue(state.revision)}:${selectedPage}:${resource(state.pagePreview)?.url ?? ""}:${resource(state.pageInspect)?.url ?? ""}`;
+  // 文档关闭（页数为 0）时页详情自然失效，总览不会被永久收起。
+
+  // 进入页详情时让检查视口获得焦点：方向键/翻页键立即可用；每进入一次
+  // 递增信号，重复进入同一页也会重新聚焦。
+  const [detailFocusSignal, setDetailFocusSignal] = useState(0);
+  const returnFocusPage = useRef<number | null>(null);
+  const flipPage = (target: number) => {
+    if (target >= 0 && target < pageCount)
+      void actions.run({ type: "pdf.setCurrentPage", page: target });
+  };
+  const enterDetail = (index: number) => {
+    returnFocusPage.current = index;
+    flipPage(index);
+    setDetailFocusSignal((value) => value + 1);
+    setDetailOpen(true);
+  };
+  const returnToOverview = useCallback(async () => {
+    try {
+      await positionFlush.current?.();
+      if (
+        selectedPage >= 0 &&
+        (selectedPage < windowStart || selectedPage >= windowStart + 64)
+      ) {
+        await wrappedActionsRef.current.run({
+          type: "pdf.setWindow",
+          start: Math.floor(selectedPage / 64) * 64,
+        });
+      }
+    } catch {
+      // 宿主没有确认草稿，保留详情供用户重试。
+      return;
+    }
+    setDetailOpen(false);
+    requestAnimationFrame(() => {
+      const index = selectedPage >= 0 ? selectedPage : returnFocusPage.current;
+      overviewRef.current
+        ?.querySelector<HTMLButtonElement>(
+          `[data-page-index="${index}"] > button`,
+        )
+        ?.focus();
+    });
+  }, [selectedPage, windowStart]);
+  const toggleSelect = (index: number, checked: boolean) =>
+    actions.run({ type: "pdf.selectPage", page: index, selected: checked });
+  // 总览键盘：方向键按网格列数移动焦点，Enter 进入详情。
+  // 状态格支持空格或 Ctrl+单击勾选。
+  const moveOverviewFocus = (container: HTMLElement, key: string) => {
+    const columns =
+      getComputedStyle(container).gridTemplateColumns.split(" ").filter(Boolean)
+        .length || 1;
+    const items = Array.from(
+      container.querySelectorAll<HTMLElement>("li[data-page-index] > button"),
+    );
+    const current = items.indexOf(document.activeElement as HTMLElement);
+    const step =
+      key === "ArrowRight"
+        ? 1
+        : key === "ArrowLeft"
+          ? -1
+          : key === "ArrowDown"
+            ? columns
+            : key === "ArrowUp"
+              ? -columns
+              : 0;
+    if (!step || current < 0) return;
+    items[current + step]?.focus();
+  };
+  const onOverviewKeyDown = (event: ReactKeyboardEvent<HTMLOListElement>) => {
+    if (
+      !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)
+    )
+      return;
+    if (event.target !== event.currentTarget) {
+      event.preventDefault();
+      moveOverviewFocus(event.currentTarget, event.key);
+    }
+  };
+  const onPageKeyDown = (
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      enterDetail(index);
+    }
+  };
+  const onCellKeyDown = (
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    page: PdfPageState,
+  ) => {
+    if (event.key === " ") {
+      event.preventDefault();
+      toggleSelect(page.index, !selected.has(page.index));
+    } else onPageKeyDown(event, page.index);
+  };
+  // 页详情键盘：焦点不在文本控件/检查视口时 PageUp/PageDown 翻页，Esc
+  // 返回总览；检查视口自己消费的翻页键已 preventDefault，不重复处理。
+  useEffect(() => {
+    if (!showDetail) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!shouldRunDocumentCommand(event)) return;
+      if (event.key === "PageUp" || event.key === "PageDown") {
+        if (isEditableTarget(event.target)) return;
+        event.preventDefault();
+        const target = selectedPage + (event.key === "PageDown" ? 1 : -1);
+        if (target >= 0 && target < pageCount)
+          void wrappedActionsRef.current.run({
+            type: "pdf.setCurrentPage",
+            page: target,
+          });
+      } else if (
+        event.key === "Escape" &&
+        !event.repeat &&
+        (!isEditableTarget(event.target) ||
+          (event.target instanceof HTMLElement &&
+            event.target.hasAttribute("data-pdf-escape-through")))
+      ) {
+        event.preventDefault();
+        void returnToOverview();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showDetail, pageCount, selectedPage, returnToOverview]);
+  // 进度只呈现宿主真实值：仅当宿主给出分母（progressTotal>0）时才显示
+  // 比值与定长进度条；total=0 表示宿主未计数，不能伪装成 0/0，save 等
+  // 阶段若宿主上报了真实计数也照常呈现，不再强制为不确定进度。
+  const progressCurrent = numberValue(state.progressCurrent);
+  const progressTotal = numberValue(state.progressTotal);
+  const hasProgress = progressTotal > 0;
+  const progressRatio = hasProgress
+    ? Math.min(1, Math.max(0, progressCurrent / progressTotal))
+    : undefined;
+  const progressLabel =
+    (
+      {
+        open: "打开 PDF",
+        close: "关闭 PDF",
+        load: "检测文字层",
+        render: "渲染",
+        ocr: "识别",
+        rotate: "旋转",
+        write: "写入文字层",
+        delete: "删除文字层",
+        save: "保存",
+        idle: "等待后台收尾",
+      } as Record<string, string>
+    )[stringValue(state.phase) ?? "idle"] ?? "处理中";
+  const progressText = hasProgress
+    ? `${progressLabel} · ${progressCurrent}/${progressTotal}（${Math.round(
+        (progressRatio ?? 0) * 100,
+      )}%）`
+    : progressLabel;
+  // 宿主 Summary（如朝向纠正的逐项统计）与进度同区呈现。
+  const progressSummary = stringValue(state.summary);
   return (
     <Workspace
       className="pdf-page"
@@ -784,180 +1038,11 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
           scope="pdf"
         />
       )}
-      <div className={`pdf-workspace${pageCount === 0 ? " is-empty" : ""}`}>
-        {pageCount > 0 && (
-          <Panel title="页面">
-            {pages.length === 0 ? (
-              <EmptyStage
-                title="尚未打开文档"
-                detail="打开 PDF 后显示页面状态与多选项。"
-              />
-            ) : (
-              <>
-                <div className="pdf-selection-actions">
-                  <Button
-                    disabled={busy}
-                    onClick={() =>
-                      actions.run({
-                        type: "pdf.selectAll",
-                        selected: true,
-                      })
-                    }
-                  >
-                    全选页面
-                  </Button>
-                  <Button
-                    disabled={busy || selectedPages.length === 0}
-                    onClick={() =>
-                      actions.run({ type: "pdf.selectAll", selected: false })
-                    }
-                  >
-                    取消选择
-                  </Button>
-                  <span>
-                    已选 {selectedPages.length} / {pageCount} 页
-                  </span>
-                </div>
-                <ol
-                  ref={pageListRef}
-                  className="pdf-page-list"
-                  aria-label="PDF 页面缩略图"
-                >
-                  {pages.map((page) => {
-                    const thumbnail = resource(page.thumbnail);
-                    return (
-                      <li
-                        className={
-                          selected.has(page.index) ? "is-selected" : ""
-                        }
-                        key={page.index}
-                        data-page-index={page.index}
-                        draggable={!busy}
-                        onDragStart={() => {
-                          draggingPage.current = page.index;
-                        }}
-                        onDragEnd={() => {
-                          draggingPage.current = null;
-                        }}
-                        onDragOver={(event) => {
-                          if (!busy) event.preventDefault();
-                        }}
-                        onDrop={(event) => {
-                          event.preventDefault();
-                          if (
-                            !busy &&
-                            draggingPage.current !== null &&
-                            draggingPage.current !== page.index
-                          )
-                            void movePage(draggingPage.current, page.index);
-                          draggingPage.current = null;
-                        }}
-                      >
-                        <Checkbox
-                          aria-label={`选择第 ${page.index + 1} 页`}
-                          checked={selected.has(page.index)}
-                          onChange={(_, data) => {
-                            actions.run({
-                              type: "pdf.selectPage",
-                              page: page.index,
-                              selected: data.checked === true,
-                            });
-                          }}
-                        />
-                        {/* 检查页按钮始终存在：缩略图缺失时用占位内容作
-                         * 按钮，不等缩略图即可选页。 */}
-                        <button
-                          type="button"
-                          className="pdf-thumbnail-button"
-                          aria-label={`检查第 ${page.index + 1} 页`}
-                          onClick={() =>
-                            actions.run({
-                              type: "pdf.setCurrentPage",
-                              page: page.index,
-                            })
-                          }
-                        >
-                          {thumbnail ? (
-                            <img
-                              alt={`第 ${page.index + 1} 页缩略图`}
-                              src={thumbnail.url}
-                            />
-                          ) : (
-                            <span
-                              className="pdf-thumbnail-placeholder"
-                              aria-hidden="true"
-                            >
-                              PDF
-                            </span>
-                          )}
-                        </button>
-                        <span>第 {page.index + 1} 页</span>
-                        <div className="pdf-page-move">
-                          <Button
-                            size="small"
-                            aria-label={`第 ${page.index + 1} 页向前移动`}
-                            disabled={busy || page.index === 0}
-                            onClick={() => movePage(page.index, page.index - 1)}
-                            icon={<ArrowUp size={14} />}
-                          />
-                          <Button
-                            size="small"
-                            aria-label={`第 ${page.index + 1} 页向后移动`}
-                            disabled={busy || page.index === pageCount - 1}
-                            onClick={() => movePage(page.index, page.index + 1)}
-                            icon={<ArrowDown size={14} />}
-                          />
-                        </div>
-                        <span>{pageDetectionLabel(page, canDemandPages)}</span>
-                        <span>{statusLabel(page.statusCode, "待处理")}</span>
-                        {(page.width ?? 0) > 0 && (
-                          <span>
-                            {Math.round(page.width ?? 0)} ×{" "}
-                            {Math.round(page.height ?? 0)} pt · {page.rotation}°
-                          </span>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ol>
-                {pageCount > pages.length && (
-                  <div
-                    className="collection-pagination"
-                    aria-label="PDF 页面分页"
-                  >
-                    <Button
-                      disabled={windowStart === 0}
-                      onClick={() =>
-                        actions.run({
-                          type: "pdf.setWindow",
-                          start: Math.max(0, windowStart - 64),
-                        })
-                      }
-                    >
-                      上一组
-                    </Button>
-                    <span>
-                      {windowStart + 1}–
-                      {Math.min(pageCount, windowStart + pages.length)} /{" "}
-                      {pageCount}
-                    </span>
-                    <Button
-                      disabled={windowStart + pages.length >= pageCount}
-                      onClick={() =>
-                        actions.run({
-                          type: "pdf.setWindow",
-                          start: windowStart + 64,
-                        })
-                      }
-                    >
-                      下一组
-                    </Button>
-                  </div>
-                )}
-              </>
-            )}
-          </Panel>
-        )}
+      <div
+        className={`pdf-workspace${pageCount === 0 ? " is-empty" : ""}${
+          showDetail ? " is-detail" : ""
+        }`}
+      >
         <div className="pdf-main">
           {pageCount === 0 ? (
             <EmptyStage
@@ -1030,7 +1115,7 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
                   disabled={selectedPages.length === 0 || busy}
                   icon={<ScanText aria-hidden="true" size={16} />}
                 >
-                  提取/解析选中页
+                  识别选中页内容
                 </CapabilityGate>
                 <ToolbarDivider />
                 <CapabilityGate
@@ -1108,99 +1193,482 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
                   )}
                 </div>
               )}
-              <Panel title="页面检查" className="pdf-inspection-panel">
-                {hasCurrentPage && state.canInspectPage === true ? (
-                  <PdfInspection
-                    key={inspectionKey}
-                    position={
-                      state.previewPosition &&
-                      typeof state.previewPosition === "object"
-                        ? (state.previewPosition as Record<string, unknown>)
-                        : undefined
-                    }
-                    page={selectedPage}
-                    count={pageCount}
-                    revision={numberValue(state.revision)}
-                    sessionId={stringValue(state.sessionId) ?? ""}
-                    preview={resource(state.pagePreview)}
-                    inspect={resource(state.pageInspect)}
-                    status={stringValue(state.pageInspectStatusCode) ?? ""}
-                    busy={busy}
-                    canEdit={state.canCorrectText === true}
-                    actions={actions}
-                    registerPositionFlush={registerPositionFlush}
-                    documentId={documentId}
-                    registerNativePositionFlush={registerNativePreviewFlush}
-                    canDemandPages={canDemandPages || undefined}
-                    logicalSize={activeLogicalSize}
-                    demandIdentity={demandIdentity || undefined}
-                    reportPreviewDemand={
-                      canDemandPages ? handlePreviewDemand : undefined
-                    }
-                  />
-                ) : hasCurrentPage && activePage?.thumbnail ? (
-                  <img
-                    className="pdf-resource-preview"
-                    src={activePage.thumbnail.url}
-                    alt={`第 ${selectedPage + 1} 页预览`}
-                  />
-                ) : (
-                  <p>选择页面后查看预览。</p>
-                )}
-                {activeStructured && (
-                  <>
-                    <p>
-                      原始识别结果
-                      {typeof activePage?.recognitionRevision === "number"
-                        ? `（修订 ${activePage.recognitionRevision}）`
-                        : ""}
-                      {activePage?.correctedAfterRecognition === true
-                        ? " · 校正前，复制内容保留原始识别文本"
-                        : " · 复制内容保留原始识别文本"}
-                    </p>
-                    <StructuredResult
-                      key={activeStructured.url}
-                      source={activeStructuredText}
-                      onCopy={(blockIndex, format) =>
-                        actions.run({
-                          type: "recognition.copyStructured",
-                          resourceUri: activeStructured.url,
-                          blockIndex,
-                          format,
-                        })
+              {showDetail && (
+                <Panel
+                  title={`第 ${selectedPage + 1} 页 · 页面详情`}
+                  className="pdf-inspection-panel"
+                  actions={
+                    <Button
+                      size="small"
+                      icon={<ArrowLeft size={14} aria-hidden="true" />}
+                      onClick={() => void returnToOverview()}
+                    >
+                      返回总览
+                    </Button>
+                  }
+                >
+                  {hasCurrentPage && state.canInspectPage === true ? (
+                    <PdfInspection
+                      key={inspectionKey}
+                      position={
+                        state.previewPosition &&
+                        typeof state.previewPosition === "object"
+                          ? (state.previewPosition as Record<string, unknown>)
+                          : undefined
+                      }
+                      page={selectedPage}
+                      count={pageCount}
+                      revision={numberValue(state.revision)}
+                      sessionId={stringValue(state.sessionId) ?? ""}
+                      preview={resource(state.pagePreview)}
+                      inspect={resource(state.pageInspect)}
+                      status={stringValue(state.pageInspectStatusCode) ?? ""}
+                      busy={busy}
+                      canEdit={state.canCorrectText === true}
+                      actions={actions}
+                      registerPositionFlush={registerPositionFlush}
+                      documentId={documentId}
+                      registerNativePositionFlush={registerNativePreviewFlush}
+                      canDemandPages={canDemandPages || undefined}
+                      logicalSize={activeLogicalSize}
+                      demandIdentity={demandIdentity || undefined}
+                      reportPreviewDemand={
+                        canDemandPages ? handlePreviewDemand : undefined
+                      }
+                      focusSignal={detailFocusSignal}
+                      layerInfoOpen={layerInfoOpen}
+                      onLayerInfoToggle={() =>
+                        setLayerInfoOpen((value) => !value)
                       }
                     />
+                  ) : hasCurrentPage && activePage?.thumbnail ? (
+                    <img
+                      className="pdf-resource-preview"
+                      src={activePage.thumbnail.url}
+                      alt={`第 ${selectedPage + 1} 页预览`}
+                    />
+                  ) : (
+                    <p>选择页面后查看预览。</p>
+                  )}
+                  {!inspectionMounted && (
+                    <form
+                      className="pdf-fallback-navigation"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        const target =
+                          Number(
+                            new FormData(event.currentTarget).get("page"),
+                          ) - 1;
+                        if (Number.isInteger(target)) flipPage(target);
+                      }}
+                    >
+                      <Button
+                        type="button"
+                        disabled={selectedPage <= 0}
+                        onClick={() => flipPage(selectedPage - 1)}
+                      >
+                        上一页
+                      </Button>
+                      <input
+                        key={selectedPage}
+                        name="page"
+                        aria-label="跳转到第几页"
+                        type="number"
+                        min={1}
+                        max={pageCount}
+                        defaultValue={selectedPage + 1}
+                        required
+                      />
+                      <Button type="submit">跳转</Button>
+                      <Button
+                        type="button"
+                        disabled={selectedPage >= pageCount - 1}
+                        onClick={() => flipPage(selectedPage + 1)}
+                      >
+                        下一页
+                      </Button>
+                      {activePage && (
+                        <span>
+                          {pageDetectionLabel(activePage, canDemandPages)}
+                        </span>
+                      )}
+                    </form>
+                  )}
+                  {activeStructured && (
+                    <>
+                      <p>
+                        原始识别结果
+                        {typeof activePage?.recognitionRevision === "number"
+                          ? `（修订 ${activePage.recognitionRevision}）`
+                          : ""}
+                        {activePage?.correctedAfterRecognition === true
+                          ? " · 校正前，复制内容保留原始识别文本"
+                          : " · 复制内容保留原始识别文本"}
+                      </p>
+                      <StructuredResult
+                        key={activeStructured.url}
+                        source={activeStructuredText}
+                        onCopy={(blockIndex, format) =>
+                          actions.run({
+                            type: "recognition.copyStructured",
+                            resourceUri: activeStructured.url,
+                            blockIndex,
+                            format,
+                          })
+                        }
+                      />
+                    </>
+                  )}
+                </Panel>
+              )}
+            </>
+          )}
+          {pageCount > 0 && (
+            <div
+              className="pdf-overview-shell"
+              ref={overviewRef}
+              hidden={showDetail}
+            >
+              <Panel
+                title="文档总览"
+                className="pdf-overview"
+                actions={
+                  pages.length > 0 ? (
+                    <div
+                      className="pdf-overview-modes"
+                      role="group"
+                      aria-label="总览模式"
+                    >
+                      <Button
+                        size="small"
+                        appearance="subtle"
+                        aria-pressed={overviewMode === "thumbnails"}
+                        onClick={() => setOverviewMode("thumbnails")}
+                        icon={<Images aria-hidden="true" size={14} />}
+                      >
+                        缩略图
+                      </Button>
+                      <Button
+                        size="small"
+                        appearance="subtle"
+                        aria-pressed={overviewMode === "grid"}
+                        onClick={() => setOverviewMode("grid")}
+                        icon={<LayoutGrid aria-hidden="true" size={14} />}
+                      >
+                        状态格
+                      </Button>
+                    </div>
+                  ) : undefined
+                }
+              >
+                {pages.length === 0 ? (
+                  <EmptyStage
+                    title="尚未打开文档"
+                    detail="打开 PDF 后显示页面状态与多选项。"
+                  />
+                ) : (
+                  <>
+                    <div className="pdf-selection-actions">
+                      <Button
+                        size="small"
+                        disabled={busy}
+                        onClick={() =>
+                          actions.run({
+                            type: "pdf.selectAll",
+                            selected: true,
+                          })
+                        }
+                      >
+                        全选页面
+                      </Button>
+                      <Button
+                        size="small"
+                        disabled={busy || selectedPages.length === 0}
+                        onClick={() =>
+                          actions.run({
+                            type: "pdf.selectAll",
+                            selected: false,
+                          })
+                        }
+                      >
+                        取消选择
+                      </Button>
+                      <span>
+                        已选 {selectedPages.length} / {pageCount} 页
+                      </span>
+                    </div>
+                    {overviewMode === "thumbnails" ? (
+                      <ol
+                        ref={pageListRef}
+                        className="pdf-page-list"
+                        aria-label="PDF 页面缩略图"
+                        onKeyDown={onOverviewKeyDown}
+                      >
+                        {pages.map((page) => {
+                          const thumbnail = resource(page.thumbnail);
+                          const aspect = pageAspect(page);
+                          return (
+                            <li
+                              className={[
+                                "pdf-page-card",
+                                selected.has(page.index) ? "is-selected" : "",
+                                page.index === selectedPage ? "is-current" : "",
+                                page.statusCode === "pdf.page.processing"
+                                  ? "is-processing"
+                                  : "",
+                                page.statusCode === "pdf.page.failed"
+                                  ? "is-failed"
+                                  : "",
+                              ]
+                                .filter(Boolean)
+                                .join(" ")}
+                              key={page.index}
+                              data-page-index={page.index}
+                              draggable={!busy}
+                              onDragStart={() => {
+                                draggingPage.current = page.index;
+                              }}
+                              onDragEnd={() => {
+                                draggingPage.current = null;
+                              }}
+                              onDragOver={(event) => {
+                                if (!busy) event.preventDefault();
+                              }}
+                              onDrop={(event) => {
+                                event.preventDefault();
+                                if (
+                                  !busy &&
+                                  draggingPage.current !== null &&
+                                  draggingPage.current !== page.index
+                                )
+                                  void movePage(
+                                    draggingPage.current,
+                                    page.index,
+                                  );
+                                draggingPage.current = null;
+                              }}
+                            >
+                              <Checkbox
+                                aria-label={`选择第 ${page.index + 1} 页`}
+                                checked={selected.has(page.index)}
+                                onChange={(_, data) => {
+                                  toggleSelect(
+                                    page.index,
+                                    data.checked === true,
+                                  );
+                                }}
+                              />
+                              {/* 检查页按钮始终存在：缩略图缺失时用占位内容作
+                               * 按钮，不等缩略图即可选页；宽高比取自页面几何，
+                               * 横向页因此只占更少的竖向空间。 */}
+                              <button
+                                type="button"
+                                className="pdf-thumbnail-button"
+                                aria-label={`检查第 ${page.index + 1} 页`}
+                                title={pageTitle(page, canDemandPages)}
+                                style={
+                                  aspect
+                                    ? {
+                                        aspectRatio: `${aspect.width} / ${aspect.height}`,
+                                      }
+                                    : undefined
+                                }
+                                onClick={() => flipPage(page.index)}
+                                onDoubleClick={() => enterDetail(page.index)}
+                                onKeyDown={(event) =>
+                                  onPageKeyDown(event, page.index)
+                                }
+                              >
+                                {thumbnail ? (
+                                  <img
+                                    alt={`第 ${page.index + 1} 页缩略图`}
+                                    src={thumbnail.url}
+                                    draggable={false}
+                                  />
+                                ) : (
+                                  <span
+                                    className="pdf-thumbnail-placeholder"
+                                    aria-hidden="true"
+                                  >
+                                    PDF
+                                  </span>
+                                )}
+                              </button>
+                              <span
+                                className="pdf-page-caption"
+                                aria-hidden="true"
+                              >
+                                {page.index + 1}
+                              </span>
+                              <span
+                                className={`pdf-page-tone tone-${pageTone(page, canDemandPages)}`}
+                              >
+                                <i aria-hidden="true" />
+                                <span className="pdf-page-tone-text">
+                                  {pageDetectionLabel(page, canDemandPages)}
+                                </span>
+                                {page.statusCode === "pdf.page.failed" && (
+                                  <b className="pdf-page-flag">失败</b>
+                                )}
+                              </span>
+                              <div className="pdf-page-move">
+                                <Button
+                                  size="small"
+                                  aria-label={`第 ${page.index + 1} 页向前移动`}
+                                  disabled={busy || page.index === 0}
+                                  onClick={() =>
+                                    movePage(page.index, page.index - 1)
+                                  }
+                                  icon={<ArrowUp size={14} />}
+                                />
+                                <Button
+                                  size="small"
+                                  aria-label={`第 ${page.index + 1} 页向后移动`}
+                                  disabled={
+                                    busy || page.index === pageCount - 1
+                                  }
+                                  onClick={() =>
+                                    movePage(page.index, page.index + 1)
+                                  }
+                                  icon={<ArrowDown size={14} />}
+                                />
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    ) : (
+                      <ol
+                        className="pdf-status-grid"
+                        aria-label="PDF 页面文字层状态"
+                        onKeyDown={onOverviewKeyDown}
+                      >
+                        {pages.map((page) => {
+                          const tone = pageTone(page, canDemandPages);
+                          const isSelected = selected.has(page.index);
+                          const label = `第 ${page.index + 1} 页，${
+                            isSelected ? "已勾选，" : ""
+                          }${pageDetectionLabel(page, canDemandPages)}，${pageStatusText(
+                            page,
+                          )}`;
+                          return (
+                            <li key={page.index} data-page-index={page.index}>
+                              <button
+                                type="button"
+                                className={`pdf-status-cell tone-${tone}${
+                                  isSelected ? " is-selected" : ""
+                                }${page.index === selectedPage ? " is-current" : ""}${
+                                  page.statusCode === "pdf.page.processing"
+                                    ? " is-processing"
+                                    : ""
+                                }`}
+                                aria-label={label}
+                                aria-current={
+                                  page.index === selectedPage
+                                    ? "true"
+                                    : undefined
+                                }
+                                title={label}
+                                onClick={(event) => {
+                                  if (event.ctrlKey || event.metaKey) {
+                                    toggleSelect(page.index, !isSelected);
+                                    return;
+                                  }
+                                  flipPage(page.index);
+                                }}
+                                onDoubleClick={() => enterDetail(page.index)}
+                                onKeyDown={(event) =>
+                                  onCellKeyDown(event, page)
+                                }
+                                onKeyUp={(event) => {
+                                  if (event.key === " ") event.preventDefault();
+                                }}
+                              >
+                                {page.index + 1}
+                                {isSelected && (
+                                  <Check
+                                    className="pdf-status-check"
+                                    aria-hidden="true"
+                                    size={12}
+                                  />
+                                )}
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    )}
+                    {overviewMode === "grid" && (
+                      <div className="pdf-tone-legend" aria-label="状态格图例">
+                        {(
+                          [
+                            "native",
+                            "ocr",
+                            "none",
+                            "pending",
+                            "failed",
+                          ] as const
+                        ).map((tone) => (
+                          <span key={tone} className={`pdf-tone tone-${tone}`}>
+                            <i aria-hidden="true" />
+                            {toneLabels[tone]}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <p className="pdf-overview-hint">
+                      {overviewMode === "grid"
+                        ? "双击或按 Enter 查看页面，空格勾选。"
+                        : "双击或按 Enter 查看页面。"}
+                    </p>
+                    {pageCount > pages.length && (
+                      <div
+                        className="collection-pagination"
+                        aria-label="PDF 页面分页"
+                      >
+                        <Button
+                          disabled={windowStart === 0}
+                          onClick={() =>
+                            actions.run({
+                              type: "pdf.setWindow",
+                              start: Math.max(0, windowStart - 64),
+                            })
+                          }
+                        >
+                          上一组
+                        </Button>
+                        <span>
+                          {windowStart + 1}–
+                          {Math.min(pageCount, windowStart + pages.length)} /{" "}
+                          {pageCount}
+                        </span>
+                        <Button
+                          disabled={windowStart + pages.length >= pageCount}
+                          onClick={() =>
+                            actions.run({
+                              type: "pdf.setWindow",
+                              start: windowStart + 64,
+                            })
+                          }
+                        >
+                          下一组
+                        </Button>
+                      </div>
+                    )}
                   </>
                 )}
               </Panel>
-            </>
+            </div>
           )}
           {busy && (
             <div className="pdf-busy" aria-live="polite">
               <p>
-                {(
-                  {
-                    load: "检测文字层",
-                    render: "渲染",
-                    ocr: "识别",
-                    rotate: "旋转",
-                    write: "写入文字层",
-                    delete: "删除文字层",
-                    save: "保存",
-                    idle: "等待后台收尾",
-                  } as Record<string, string>
-                )[stringValue(state.phase) ?? "idle"] ?? "处理中"}{" "}
-                · {numberValue(state.progressCurrent)}/
-                {numberValue(state.progressTotal)}
+                <span>{progressText}</span>
               </p>
-              <ProgressBar
-                value={
-                  numberValue(state.progressTotal) > 0 && state.phase !== "save"
-                    ? numberValue(state.progressCurrent) /
-                      numberValue(state.progressTotal)
-                    : undefined
-                }
-              />
+              <ProgressBar value={progressRatio} aria-label={progressText} />
+              {progressSummary !== "" && (
+                <p className="pdf-progress-summary">{progressSummary}</p>
+              )}
               <Button onClick={() => actions.run({ type: "pdf.cancel" })}>
                 取消 PDF 操作
               </Button>
@@ -1238,12 +1706,12 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
                     icon={<ChevronUp aria-hidden="true" size={14} />}
                     iconPosition="after"
                   >
-                    高级与导出
+                    页面工具与导出
                   </Button>
                 </PopoverTrigger>
                 <PopoverSurface
                   role="dialog"
-                  aria-label="高级与导出"
+                  aria-label="页面工具与导出"
                   className="pdf-tools-sheet"
                   style={{ width: sheetWidth }}
                 >

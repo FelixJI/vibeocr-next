@@ -1,8 +1,7 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
+using Microsoft.Windows.Storage.Pickers;
 using Windows.ApplicationModel.DataTransfer;
-using Windows.Storage;
-using Windows.Storage.Pickers;
 using Windows.Storage.Streams;
 
 namespace VibeOCR.App.Features.Recognition;
@@ -12,6 +11,9 @@ public interface IAnnotatedImagePlatform
   Task CopyImageAsync(string sourcePath, CancellationToken cancellationToken);
 
   Task<bool> SaveImageAsync(string sourcePath, CancellationToken cancellationToken, nint? pickerOwner = null);
+
+  /// <summary>只选保存目标并返回路径（不创建占位文件）；用户取消返回 null。</summary>
+  Task<string?> PickSaveImagePathAsync(CancellationToken cancellationToken, nint? pickerOwner = null);
 
   Task CopyTextAsync(string text, CancellationToken cancellationToken);
 }
@@ -107,47 +109,68 @@ public sealed class AnnotatedImagePlatform(Func<nint> windowHandle) : IAnnotated
     }
   }
 
+  /// <summary>
+  /// 先选目标、后编码的保存入口：选择器弹出前不做任何 PNG 编码或临时资源上传，
+  /// 取消时零编码/零上传。App SDK 选择器只返回路径且不创建占位文件，由调用方在
+  /// 用户选定目标后用 <see cref="WriteImageBytesAsync"/> 原子写入。
+  /// </summary>
+  public Task<string?> PickSaveImagePathAsync(CancellationToken cancellationToken, nint? pickerOwner = null) =>
+    PickImagePathAsync(false, pickerOwner, cancellationToken);
+
+  private async Task<string?> PickImagePathAsync(bool jpeg, nint? pickerOwner, CancellationToken cancellationToken)
+  {
+    cancellationToken.ThrowIfCancellationRequested();
+    nint owner = pickerOwner ?? windowHandle();
+    if (owner == nint.Zero) throw new InvalidOperationException("无法获取截图保存窗口。");
+    FileSavePicker picker = new(Microsoft.UI.Win32Interop.GetWindowIdFromWindow(owner))
+    {
+      SuggestedStartLocation = PickerLocationId.PicturesLibrary,
+      SuggestedFileName = NextSnapshotFileName(),
+    };
+    string extension = jpeg ? ".jpg" : ".png";
+    picker.FileTypeChoices.Add(jpeg ? "JPEG 图片" : "PNG 图片", [extension]);
+    string? path = (await picker.PickSaveFileAsync().AsTask(cancellationToken))?.Path;
+    cancellationToken.ThrowIfCancellationRequested();
+    if (path is not null && !string.Equals(Path.GetExtension(path), extension, StringComparison.OrdinalIgnoreCase))
+      throw new InvalidDataException("保存文件扩展名必须与当前图片格式一致。");
+    return path;
+  }
+
   public async Task<bool> SaveImageAsync(
     string sourcePath,
     CancellationToken cancellationToken,
     nint? pickerOwner = null)
   {
     ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
-    if (pickerOwner is not null) cancellationToken.ThrowIfCancellationRequested();
-    var picker = new FileSavePicker
-    {
-      SuggestedStartLocation = PickerLocationId.PicturesLibrary,
-      SuggestedFileName = NextSnapshotFileName(),
-    };
     bool jpeg = string.Equals(Path.GetExtension(sourcePath), ".jpg", StringComparison.OrdinalIgnoreCase);
-    picker.FileTypeChoices.Add(jpeg ? "JPEG 图片" : "PNG 图片", [jpeg ? ".jpg" : ".png"]);
-    if (pickerOwner == nint.Zero) throw new InvalidOperationException("无法获取截图保存窗口。");
-    WinRT.Interop.InitializeWithWindow.Initialize(picker, pickerOwner ?? windowHandle());
-    StorageFile? destinationFile = pickerOwner is null
-      ? await picker.PickSaveFileAsync()
-      : await picker.PickSaveFileAsync().AsTask(cancellationToken);
-    if (pickerOwner is not null) cancellationToken.ThrowIfCancellationRequested();
-    if (destinationFile is null)
-    {
-      return false;
-    }
-
-    string expectedExtension = jpeg ? ".jpg" : ".png";
-    if (!string.Equals(Path.GetExtension(destinationFile.Path), expectedExtension, StringComparison.OrdinalIgnoreCase))
-      throw new InvalidDataException("保存文件扩展名必须与当前图片格式一致。");
-
-    await WriteImageCopyAsync(sourcePath, destinationFile.Path, cancellationToken);
+    string? destinationPath = await PickImagePathAsync(jpeg, pickerOwner, cancellationToken);
+    if (destinationPath is null) return false;
+    await WriteImageCopyAsync(sourcePath, destinationPath, cancellationToken);
     return true;
   }
 
   internal static async Task WriteImageCopyAsync(
     string sourcePath, string destinationPath, CancellationToken cancellationToken)
   {
+    await using FileStream source = File.Open(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+    await WriteImageStreamAsync(source, destinationPath, cancellationToken);
+  }
+
+  internal static async Task WriteImageBytesAsync(
+    byte[] image, string destinationPath, CancellationToken cancellationToken)
+  {
+    if (image is not { Length: > 0 }) throw new ArgumentException("The image is empty.", nameof(image));
+    using var source = new MemoryStream(image, writable: false);
+    await WriteImageStreamAsync(source, destinationPath, cancellationToken);
+  }
+
+  private static async Task WriteImageStreamAsync(
+    Stream source, string destinationPath, CancellationToken cancellationToken)
+  {
     string temporaryPath = Path.Combine(Path.GetDirectoryName(destinationPath)!,
       $".vibeocr-{Guid.NewGuid():N}.tmp");
     try
     {
-      await using (FileStream source = File.OpenRead(sourcePath))
       await using (FileStream destination = new(temporaryPath, FileMode.CreateNew, FileAccess.Write,
         FileShare.None, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
       {
