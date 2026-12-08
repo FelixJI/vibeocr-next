@@ -39,14 +39,20 @@ public sealed class PdfDemandCoordinatorTests
       Assert.True(opened.CanDemandPages);
       Assert.Equal(0, opened.SelectedPage);
       Assert.Equal(0, opened.DetectedCount);
+      // open 不隐式请求高清：没有前端视口快照就没有任何读取。
+      Assert.Equal("pdf.inspect.none", opened.PageInspectStatusCode);
+      Assert.False(client.Images.Reader.TryRead(out _));
+      // 前端首帧详情快照（实测正 previewMaxEdge）：预览读先于缩略图读发出。
+      await fixture.CommandAsync(new SetPdfDemandCommand(0, (int[])[0], 160, 1600));
       Assert.Equal(("doc-1", "preview", 0), await client.Images.Reader.ReadAsync(Ct).AsTask().WaitAsync(Timeout, Ct));
-      await fixture.CommandAsync(new SetPdfDemandCommand(0, (int[])[0, 1], 160, null));
       Assert.Equal(("doc-1", "thumbnail", 0), await client.Images.Reader.ReadAsync(Ct).AsTask().WaitAsync(Timeout, Ct));
       Assert.Equal("doc-1", await client.Autos.Reader.ReadAsync(Ct).AsTask().WaitAsync(Timeout, Ct));
 
       using var observed = new StateObserver(fixture.Handler, state => state.SessionId == "doc-2" && state.PagePreview is not null);
       PdfWorkbenchState second = await fixture.OpenAsync("second.pdf");
       Assert.Equal("doc-2", second.SessionId);
+      // 文档切换后前端重新给出详情视口快照；旧会话读取未确认截断前仍不追加读取。
+      await fixture.CommandAsync(new SetPdfDemandCommand(0, (int[])[0], 160, 1600));
       await client.Acknowledged.Task.WaitAsync(Timeout, Ct);
       Assert.False(client.Images.Reader.TryRead(out _));
       Assert.False(observed.Next.IsCompleted);
@@ -151,6 +157,8 @@ public sealed class PdfDemandCoordinatorTests
         return Task.FromResult(Client.Png);
       };
       await fixture.CommandAsync(new SetCurrentPdfPageCommand(1));
+      // 详情页由前端给出实测高清尺寸；写栅栏期间只排队，提交应用后读才恢复。
+      await fixture.CommandAsync(new SetPdfDemandCommand(1, (int[])[1], 160, 1600));
       releaseWrite.TrySetResult();
       await write.WaitAsync(Timeout, Ct);
       await next.Next.WaitAsync(Timeout, Ct);
@@ -535,11 +543,12 @@ public sealed class PdfDemandCoordinatorTests
     await using var fixture = new Fixture(client);
     PdfWorkbenchState opened = await fixture.OpenAsync("warm.pdf");
     await fixture.CommandAsync(new SetPdfDemandCommand(0, [], null, 768));
-    PdfWorkbenchState initial = await fixture.SelectReadyAsync(0);
-    PdfWorkbenchState other = await fixture.SelectReadyAsync(1);
+    // 既有需求为 768 档：详情快照沿用该档位，换页只复用缓存（换档会触发新的预览读）。
+    PdfWorkbenchState initial = await fixture.SelectReadyAsync(0, edge: 768);
+    PdfWorkbenchState other = await fixture.SelectReadyAsync(1, edge: 768);
     int previewZero = client.ImageLog.Count(image => image is ("doc-1", "preview", 0));
     int inspectZero = client.Inspections.Count(page => page == 0);
-    PdfWorkbenchState warm = await fixture.SelectReadyAsync(0);
+    PdfWorkbenchState warm = await fixture.SelectReadyAsync(0, edge: 768);
     Assert.Equal(initial.PagePreview!.Url, warm.PagePreview!.Url);
     Assert.Equal(initial.PageInspect!.Url, warm.PageInspect!.Url);
     Assert.Equal(previewZero, client.ImageLog.Count(image => image is ("doc-1", "preview", 0)));
@@ -558,7 +567,7 @@ public sealed class PdfDemandCoordinatorTests
     await model.ReorderAsync(new[] { 1, 0 }.Concat(Enumerable.Range(2, 68)).ToArray(), Ct);
     int pageOneReads = client.ImageLog.Count(image => image is ("doc-1", "preview", 1));
     int pageOneInspects = client.Inspections.Count(page => page == 1);
-    PdfWorkbenchState moved = await fixture.SelectReadyAsync(1);
+    PdfWorkbenchState moved = await fixture.SelectReadyAsync(1, edge: 768);
     Assert.Equal(key, moved.Pages![1].PageKey);
     Assert.Equal(0, moved.Pages[1].ContentGeneration);
     Assert.Equal(warm.PagePreview.Url, moved.PagePreview!.Url);
@@ -632,6 +641,8 @@ public sealed class PdfDemandCoordinatorTests
     try
     {
       await fixture.OpenAsync("preview.pdf");
+      // 前端详情快照（正 previewMaxEdge）才发出预览/检查读；open 不隐式请求。
+      await fixture.CommandAsync(new SetPdfDemandCommand(0, [], null, 1600));
       await inspected.Next.WaitAsync(Timeout, Ct);
     }
     finally { failHigh.TrySetResult(); }
@@ -679,8 +690,8 @@ public sealed class PdfDemandCoordinatorTests
     try
     {
       await fixture.OpenAsync("lost.pdf");
-      await client.Images.Reader.ReadAsync(Ct).AsTask().WaitAsync(Timeout, Ct);
       await fixture.CommandAsync(new SetPdfDemandCommand(0, (int[])[0], 160, 1600));
+      await client.Images.Reader.ReadAsync(Ct).AsTask().WaitAsync(Timeout, Ct);
       await client.Images.Reader.ReadAsync(Ct).AsTask().WaitAsync(Timeout, Ct);
       await client.Autos.Reader.ReadAsync(Ct).AsTask().WaitAsync(Timeout, Ct);
       // The fake transport returned without a body. Its remote work should be treated
@@ -692,6 +703,8 @@ public sealed class PdfDemandCoordinatorTests
       Assert.Equal(1, Volatile.Read(ref attempts));
       using var ready = new StateObserver(fixture.Handler, state => state.SessionId == "doc-2" && state.PagePreview is not null);
       await fixture.OpenAsync("other.pdf");
+      // 文档切换后前端重新给出详情快照；旧会话截断确认前不发 doc-2 读取。
+      await fixture.CommandAsync(new SetPdfDemandCommand(0, (int[])[0], 160, 1600));
       if (failFirstAck) await retryAckEntered.Task.WaitAsync(Timeout, Ct);
       PdfDemandDiagnostics before = fixture.Handler.Pdf.DemandDiagnostics;
       Assert.Equal(2, before.OrdinaryIssued.Current);
@@ -742,6 +755,8 @@ public sealed class PdfDemandCoordinatorTests
         using var incomplete = new StateObserver(fixture.Handler, state => state.SessionId == "doc-2" &&
           state.Pages?.FirstOrDefault()?.DetectionState == "failed");
         await fixture.OpenAsync("http-other.pdf");
+        // 文档切换后前端重新给出详情快照（无页几何时按实测视口给正数）；截断确认前不发读取。
+        await fixture.CommandAsync(new SetPdfDemandCommand(0, (int[])[0], 160, 1600));
         if (rejectFirstAck) await http.RetryAckEntered.Task.WaitAsync(Timeout, Ct);
 
         PdfDemandDiagnostics held = fixture.Handler.Pdf.DemandDiagnostics;
@@ -865,14 +880,29 @@ public sealed class PdfDemandCoordinatorTests
   public Task OverviewDemandStaysThumbnailsOnlyWhileDetailEnablesInspectionAndPreview() => OnDispatcherAsync(async () =>
   {
     // 前端契约：总览 setDemand 省略 previewMaxEdge；详情给实测正数。
-    var client = new Client(3);
+    var client = new Client(8);
     await using var fixture = new Fixture(client);
-    await fixture.OpenAsync("overview.pdf");
-    // 初始化：宿主内部同步只建缩略图需求，不请求高清预览/检查。
-    await WaitUntilAsync(() => client.ImageLog.Any(image => image is ("doc-1", "thumbnail", 0)));
-    Assert.DoesNotContain(client.ImageLog, image => image.Item2 == "preview");
-    PdfWorkbenchState overview = await fixture.SelectAsync(1);
+    // 初始化：宿主内部同步不发出任何读；selectedPage 存在也不隐式请求高清预览/检查。
+    PdfWorkbenchState opened = await fixture.OpenAsync("overview.pdf");
+    Assert.Equal("pdf.inspect.none", opened.PageInspectStatusCode);
+    Assert.Null(opened.PagePreview);
+    Assert.Empty(client.ImageLog);
+
+    // 总览首帧：带可见页、省略 previewMaxEdge，仅发出缩略图读。
+    PdfWorkbenchState overview = await fixture.StateAsync(new SetPdfDemandCommand(0, (int[])[0, 1, 2], 160, null));
     Assert.Equal("pdf.inspect.none", overview.PageInspectStatusCode);
+    await WaitUntilAsync(() => Enumerable.Range(0, 3).All(page => client.ImageLog.Contains(("doc-1", "thumbnail", page))));
+    Assert.DoesNotContain(client.ImageLog, image => image.Item2 == "preview");
+    Assert.Empty(client.Inspections);
+
+    // 总览内换页：selectedPage 变化 + 前端仍省略尺寸。页 3 缩略图被发出即证明协调器
+    // 已处理本帧需求，此时仍不得出现任何高清/检查读。
+    Assert.Equal("pdf.inspect.none", (await fixture.SelectAsync(1)).PageInspectStatusCode);
+    PdfWorkbenchState recentered = await fixture.StateAsync(new SetPdfDemandCommand(1, (int[])[0, 1, 2, 3], 160, null));
+    Assert.Equal("pdf.inspect.none", recentered.PageInspectStatusCode);
+    await WaitUntilAsync(() => client.ImageLog.Contains(("doc-1", "thumbnail", 3)));
+    Assert.DoesNotContain(client.ImageLog, image => image.Item2 == "preview");
+    Assert.Empty(client.Inspections);
 
     // 详情：实测正数启用高清预览与检查。
     using var detail = new StateObserver(fixture.Handler,
@@ -881,15 +911,16 @@ public sealed class PdfDemandCoordinatorTests
     PdfWorkbenchState ready = await detail.Next.WaitAsync(Timeout, Ct);
     Assert.NotNull(ready.PagePreview);
     Assert.Contains(client.PreviewRequests, request => request.Page == 1 && request.MaxEdge == 2000);
+    Assert.Equal(1, Assert.Single(client.Inspections));
     int previewReads = client.PreviewRequests.Count;
 
     // 返回总览：省略尺寸不回落旧档位，预览槽释放且不再读取高清/检查；缩略图不受影响。
-    PdfWorkbenchState returned = await fixture.StateAsync(new SetPdfDemandCommand(1, (int[])[0, 1, 2], 160, null));
+    PdfWorkbenchState returned = await fixture.StateAsync(new SetPdfDemandCommand(1, (int[])[0, 1, 2, 3, 4], 160, null));
     Assert.Equal("pdf.inspect.none", returned.PageInspectStatusCode);
-    await WaitUntilAsync(() => client.ImageLog.Any(image => image is ("doc-1", "thumbnail", 2)));
-    PdfWorkbenchState settled = await fixture.StateAsync(new SetPdfDemandCommand(1, (int[])[0, 1, 2], 160, null));
-    Assert.Null(settled.PagePreview);
+    Assert.Null(returned.PagePreview);
+    await WaitUntilAsync(() => client.ImageLog.Contains(("doc-1", "thumbnail", 4)));
     Assert.Equal(previewReads, client.PreviewRequests.Count);
+    Assert.Equal(1, Assert.Single(client.Inspections));
   });
 
   [Fact]
@@ -951,6 +982,8 @@ public sealed class PdfDemandCoordinatorTests
       await fixture.OpenAsync("stale.pdf");
       PdfViewModel model = fixture.Handler.PdfDocuments[0].Model;
       await fixture.CommandAsync(new SetCurrentPdfPageCommand(55));
+      // 详情快照（实测正 previewMaxEdge）才发出检查读；仅选中不隐式请求。
+      await fixture.CommandAsync(new SetPdfDemandCommand(55, (int[])[55], 160, 2400));
       await WaitUntilAsync(() => client.Inspections.Any(page => page == 55));
       // 检查在读途中执行写：写栅栏推进读 epoch，写后几何以 diff 镜像为准。
       long revisionBeforeRotate = model.Revision;
@@ -1037,7 +1070,9 @@ public sealed class PdfDemandCoordinatorTests
     {
       await fixture.OpenAsync("settings.pdf");
       PdfViewModel model = fixture.Handler.PdfDocuments[0].Model;
-      await fixture.CommandAsync(new SetPdfDemandCommand(0, (int[])[0, 1], 160, null));
+      // 详情快照带正 previewMaxEdge：预览读先于缩略图读（读取优先级不变），占满两个普通槽位。
+      // 总览（省略尺寸）仅缩略图见 OverviewDemandStaysThumbnailsOnlyWhileDetailEnablesInspectionAndPreview。
+      await fixture.CommandAsync(new SetPdfDemandCommand(0, (int[])[0, 1], 160, 1600));
       Assert.Equal(("doc-1", "preview", 0), await client.Images.Reader.ReadAsync(Ct).AsTask().WaitAsync(Timeout, Ct));
       Assert.Equal(("doc-1", "thumbnail", 0), await client.Images.Reader.ReadAsync(Ct).AsTask().WaitAsync(Timeout, Ct));
       Assert.Equal(2, fixture.Handler.Pdf.DemandDiagnostics.OrdinaryIssued.Current);
@@ -1184,7 +1219,9 @@ public sealed class PdfDemandCoordinatorTests
     Assert.True(client.HealthReads >= 1);
     Assert.Equal(0, client.LegacyLoads);
     Assert.Equal(0, client.LegacyInspects + client.LegacyPreviews);
-    // 按需路径：open 后立即发出首页预览读，而不是等待全量加载。
+    // 按需路径：open 本身不隐式请求高清；前端首帧详情快照（正 previewMaxEdge）即发出
+    // 首页预览读，而不是等待全量加载。
+    await fixture.CommandAsync(new SetPdfDemandCommand(0, [], null, 1600));
     Assert.Equal(("doc-1", "preview", 0), await client.Images.Reader.ReadAsync(Ct).AsTask().WaitAsync(Timeout, Ct));
     Assert.Equal(0, client.LegacyLoads);
   });
@@ -1288,14 +1325,15 @@ public sealed class PdfDemandCoordinatorTests
     internal async Task<PdfWorkbenchState> StateAsync(WorkbenchCommand command) =>
       Assert.IsType<PdfWorkbenchState>(Assert.Single((await CommandAsync(command)).States));
     internal Task<PdfWorkbenchState> SelectAsync(int index) => StateAsync(new SetCurrentPdfPageCommand(index));
-    internal async Task<PdfWorkbenchState> SelectReadyAsync(int index)
+    // 与真实前端一致：详情页在选中后给出实测高清尺寸；仅选中（总览）不会隐式请求高清。
+    // <paramref name="edge"/> 沿用既有档位（换档会触发新的预览读），无既有需求时为默认详情档。
+    internal async Task<PdfWorkbenchState> SelectReadyAsync(int index, int edge = 1600)
     {
-      // 与真实前端一致：详情页在选中后给出实测高清尺寸；仅选中（总览）不会隐式请求高清。
       bool Ready(PdfWorkbenchState state) => state.SelectedPage == index && state.PageInspectStatusCode == "pdf.inspect.ready" && state.PagePreview is not null;
       using var observer = new StateObserver(Handler, Ready);
       PdfWorkbenchState state = await SelectAsync(index);
       if (!Ready(state))
-        state = (await CommandAsync(new SetPdfDemandCommand(index, (int[])[index], 160, 1600))).States?.OfType<PdfWorkbenchState>().SingleOrDefault() ?? state;
+        state = (await CommandAsync(new SetPdfDemandCommand(index, (int[])[index], 160, edge))).States?.OfType<PdfWorkbenchState>().SingleOrDefault() ?? state;
       return Ready(state) ? state : await observer.Next.WaitAsync(Timeout, Ct);
     }
 
