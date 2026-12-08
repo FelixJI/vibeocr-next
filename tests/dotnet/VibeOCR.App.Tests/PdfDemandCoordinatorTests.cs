@@ -862,6 +862,37 @@ public sealed class PdfDemandCoordinatorTests
   }
 
   [Fact]
+  public Task OverviewDemandStaysThumbnailsOnlyWhileDetailEnablesInspectionAndPreview() => OnDispatcherAsync(async () =>
+  {
+    // 前端契约：总览 setDemand 省略 previewMaxEdge；详情给实测正数。
+    var client = new Client(3);
+    await using var fixture = new Fixture(client);
+    await fixture.OpenAsync("overview.pdf");
+    // 初始化：宿主内部同步只建缩略图需求，不请求高清预览/检查。
+    await WaitUntilAsync(() => client.ImageLog.Any(image => image is ("doc-1", "thumbnail", 0)));
+    Assert.DoesNotContain(client.ImageLog, image => image.Item2 == "preview");
+    PdfWorkbenchState overview = await fixture.SelectAsync(1);
+    Assert.Equal("pdf.inspect.none", overview.PageInspectStatusCode);
+
+    // 详情：实测正数启用高清预览与检查。
+    using var detail = new StateObserver(fixture.Handler,
+      state => state.SelectedPage == 1 && state.PageInspectStatusCode == "pdf.inspect.ready");
+    await fixture.CommandAsync(new SetPdfDemandCommand(1, (int[])[1], 160, 2000));
+    PdfWorkbenchState ready = await detail.Next.WaitAsync(Timeout, Ct);
+    Assert.NotNull(ready.PagePreview);
+    Assert.Contains(client.PreviewRequests, request => request.Page == 1 && request.MaxEdge == 2000);
+    int previewReads = client.PreviewRequests.Count;
+
+    // 返回总览：省略尺寸不回落旧档位，预览槽释放且不再读取高清/检查；缩略图不受影响。
+    PdfWorkbenchState returned = await fixture.StateAsync(new SetPdfDemandCommand(1, (int[])[0, 1, 2], 160, null));
+    Assert.Equal("pdf.inspect.none", returned.PageInspectStatusCode);
+    await WaitUntilAsync(() => client.ImageLog.Any(image => image is ("doc-1", "thumbnail", 2)));
+    PdfWorkbenchState settled = await fixture.StateAsync(new SetPdfDemandCommand(1, (int[])[0, 1, 2], 160, null));
+    Assert.Null(settled.PagePreview);
+    Assert.Equal(previewReads, client.PreviewRequests.Count);
+  });
+
+  [Fact]
   public Task UndetectedLandscapePageReceivesInspectionGeometryBeforeBackgroundDetectionArrives() => OnDispatcherAsync(async () =>
   {
     // 长文档后部横向页：open_doc 镜像 Rect 为零（IncludeOpenMirrorRects=false 模拟），
@@ -875,13 +906,12 @@ public sealed class PdfDemandCoordinatorTests
     try
     {
       await fixture.OpenAsync("long.pdf");
-      PdfWorkbenchState selected = await fixture.SelectReadyAsync(55);
-      PdfWorkbenchPage geometry = Assert.Single(selected.Pages!, page => page.Index == 55);
-      Assert.Equal(842, geometry.Width);
-      Assert.Equal(595, geometry.Height);
-      Assert.False(geometry.Detected);
-      Assert.Equal("unknown", geometry.DetectionState);
-      Assert.True(selected.DetectedCount < 55);
+      // 仅选中（总览，前端未给高清尺寸）：不隐式请求检查/高清，几何回填留待详情需求。
+      PdfWorkbenchState overview = await fixture.SelectAsync(55);
+      Assert.Equal("pdf.inspect.none", overview.PageInspectStatusCode);
+      Assert.DoesNotContain(client.ImageLog, image => image.Item2 == "preview");
+      PdfWorkbenchPage pending = Assert.Single(overview.Pages!, page => page.Index == 55);
+      Assert.NotEqual((842, 595), (pending.Width, pending.Height));
 
       // 几何投递后，高清（更长边）档位的按需预览请求即可被调度（合成 PNG 仅
       // 证明档位/资源链路，真实清晰度由 runtime 渲染侧负责）。
@@ -890,8 +920,10 @@ public sealed class PdfDemandCoordinatorTests
         client.PreviewRequests.Any(request => request.Page == 55 && request.MaxEdge == 2400));
       await fixture.CommandAsync(new SetPdfDemandCommand(55, (int[])[55], 160, 2400));
       PdfWorkbenchState highResolution = await cleared.Next.WaitAsync(Timeout, Ct);
-      Assert.NotNull(highResolution.PagePreview);
-      Assert.Contains(highResolution.Pages!, page => page.Index == 55 && page.Width == 842 && page.Height == 595);
+      Assert.Equal("pdf.inspect.ready", highResolution.PageInspectStatusCode);
+      PdfWorkbenchPage geometry = Assert.Single(highResolution.Pages!, page => page.Index == 55);
+      Assert.Equal(842, geometry.Width);
+      Assert.Equal(595, geometry.Height);
       // 同步完成的 stub 不保证达到并发 2；约束是普通槽位上限从未被突破。
       Assert.InRange(client.MaximumImageReads, 1, 2);
       Assert.Equal(0, client.LegacyLoads);
@@ -1255,11 +1287,15 @@ public sealed class PdfDemandCoordinatorTests
     }
     internal async Task<PdfWorkbenchState> StateAsync(WorkbenchCommand command) =>
       Assert.IsType<PdfWorkbenchState>(Assert.Single((await CommandAsync(command)).States));
+    internal Task<PdfWorkbenchState> SelectAsync(int index) => StateAsync(new SetCurrentPdfPageCommand(index));
     internal async Task<PdfWorkbenchState> SelectReadyAsync(int index)
     {
+      // 与真实前端一致：详情页在选中后给出实测高清尺寸；仅选中（总览）不会隐式请求高清。
       bool Ready(PdfWorkbenchState state) => state.SelectedPage == index && state.PageInspectStatusCode == "pdf.inspect.ready" && state.PagePreview is not null;
       using var observer = new StateObserver(Handler, Ready);
-      PdfWorkbenchState state = await StateAsync(new SetCurrentPdfPageCommand(index));
+      PdfWorkbenchState state = await SelectAsync(index);
+      if (!Ready(state))
+        state = (await CommandAsync(new SetPdfDemandCommand(index, (int[])[index], 160, 1600))).States?.OfType<PdfWorkbenchState>().SingleOrDefault() ?? state;
       return Ready(state) ? state : await observer.Next.WaitAsync(Timeout, Ct);
     }
 
