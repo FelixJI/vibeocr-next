@@ -40,6 +40,7 @@ const settingsSnapshot = {
 };
 
 interface RowGeometry {
+  height: number;
   buttonLefts: number[];
   buttonTops: number[];
   clusterRightOverhang: number;
@@ -59,6 +60,7 @@ async function measureRows(page: Page): Promise<RowGeometry[]> {
       const cluster = row.querySelector<HTMLElement>(".setting-actions")!;
       const clusterBox = cluster.getBoundingClientRect();
       return {
+        height: rowBox.height,
         buttonLefts: buttons.map(
           (button) => button.getBoundingClientRect().x - rowBox.x,
         ),
@@ -91,6 +93,8 @@ test("hotkey rows keep apply, clear and disable columns aligned across rows", as
   const rows = await measureRows(page);
   expect(rows).toHaveLength(2);
   const [withDefault, withoutDefault] = rows;
+  // 桌面宽度下，静止的快捷键行只占动作名与生效状态两行的高度。
+  for (const row of rows) expect(row.height).toBeLessThanOrEqual(46);
   expect(withDefault.buttonLefts).toHaveLength(4);
   expect(withoutDefault.buttonLefts).toHaveLength(3);
   // 两行的应用/清空/禁用按钮列起点一致（亚像素容差 1px）。
