@@ -1661,7 +1661,10 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     }
   }
 
-  /// <summary>本地输出持有本次 PNG，确认成功后才结束旧会话。</summary>
+  /// <summary>
+  /// 本地输出持有本次 PNG，确认成功后才结束旧会话。直接截图保存先选目标，再做
+  /// PNG 编码与原子写入：选择器弹出不等待编码/上传，取消时零编码/零上传。
+  /// </summary>
   private async Task CompleteScreenshotLocalOutputAsync(
     long generation,
     RecognitionInput input,
@@ -1676,28 +1679,40 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     string? frozenHistoryKey = pinHistory?.IsEnabled == true ? outputSession.ToString("N") : null;
     try
     {
+      string? destination = null;
+      if (action == ScreenshotSelectionAction.Save)
+      {
+        destination = await annotatedImagePlatform.PickSaveImagePathAsync(cancellationToken, input.CaptureScene?.Handle);
+        if (destination is null) throw new AnnotatedImageOperationCancelledException();
+        if (generation != Volatile.Read(ref recognitionChannel.Generation)) return;
+      }
+      cancellationToken.ThrowIfCancellationRequested();
       byte[] png = await QrCodeSavePlatform.EncodeImageAsync(
         input.Data, BitmapEncoder.PngEncoderId, cancellationToken);
-      using var content = new MemoryStream(png);
-      lease = await annotationStore.UploadPngAsync(content, cancellationToken);
-      if (generation != Volatile.Read(ref recognitionChannel.Generation)) return;
-      cancellationToken.ThrowIfCancellationRequested();
-      annotation = annotationStore.Take(lease.ResourceUri);
-      switch (action)
+      if (destination is not null)
       {
-        case ScreenshotSelectionAction.Copy:
-          await annotatedImagePlatform.CopyImageAsync(annotation.Path, cancellationToken);
-          break;
-        case ScreenshotSelectionAction.Save:
-          if (!await annotatedImagePlatform.SaveImageAsync(annotation.Path, cancellationToken, input.CaptureScene?.Handle))
-            throw new AnnotatedImageOperationCancelledException();
-          break;
-        case ScreenshotSelectionAction.Pin:
-          if (pinScreenshot is null)
-            throw new InvalidOperationException("Desktop pinning is unavailable.");
-          pinScreenshot(annotation, outputSession, 0, null, []);
-          annotation = null; // 钉图窗口接管文件。
-          break;
+        if (generation != Volatile.Read(ref recognitionChannel.Generation)) return;
+        await AnnotatedImagePlatform.WriteImageBytesAsync(png, destination, cancellationToken);
+      }
+      else
+      {
+        using var content = new MemoryStream(png);
+        lease = await annotationStore.UploadPngAsync(content, cancellationToken);
+        if (generation != Volatile.Read(ref recognitionChannel.Generation)) return;
+        cancellationToken.ThrowIfCancellationRequested();
+        annotation = annotationStore.Take(lease.ResourceUri);
+        switch (action)
+        {
+          case ScreenshotSelectionAction.Copy:
+            await annotatedImagePlatform.CopyImageAsync(annotation.Path, cancellationToken);
+            break;
+          case ScreenshotSelectionAction.Pin:
+            if (pinScreenshot is null)
+              throw new InvalidOperationException("Desktop pinning is unavailable.");
+            pinScreenshot(annotation, outputSession, 0, null, []);
+            annotation = null; // 钉图窗口接管文件。
+            break;
+        }
       }
       cancellationToken.ThrowIfCancellationRequested();
       if (frozenHistoryKey is not null && generation == Volatile.Read(ref recognitionChannel.Generation))

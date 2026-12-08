@@ -171,6 +171,8 @@ public sealed class PinEditChannelWorkbenchTests
     public bool CancelSave;
     public Task CopyImageAsync(string path, CancellationToken token) => Task.CompletedTask;
     public Task<bool> SaveImageAsync(string path, CancellationToken token, nint? pickerOwner = null) => Task.FromResult(!CancelSave);
+    public Task<string?> PickSaveImagePathAsync(CancellationToken token, nint? pickerOwner = null) =>
+      Task.FromResult<string?>(CancelSave ? null : Path.Combine(Path.GetTempPath(), $"vibeocr-save-{Guid.NewGuid():N}.png"));
     public Task CopyTextAsync(string text, CancellationToken token) => Task.CompletedTask;
   }
 

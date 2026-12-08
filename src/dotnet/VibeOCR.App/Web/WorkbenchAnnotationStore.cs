@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using Windows.Graphics.Imaging;
 
@@ -58,6 +59,13 @@ public sealed class WorkbenchAnnotationStore : IDisposable
   public const int MaximumUnconsumedEntries = 8;
   public const long MaximumSessionPngBytes = 128L * 1024 * 1024;
   public static readonly TimeSpan DefaultLifetime = TimeSpan.FromMinutes(5);
+
+  /// <summary>
+  /// 请求体来自 WebView2 的跨进程流：每一次 <see cref="Stream.ReadAsync"/> 都是一次
+  /// 进程间往返，且宿主续体回到 UI 线程。截图保存要先上传再发保存命令，分块越小
+  /// 对话框越晚弹出；按 1 MiB 读取把往返与 UI 续体次数降到 64 KiB 分块的 1/16。
+  /// </summary>
+  internal const int UploadChunkBytes = 1024 * 1024;
 
   private const string AnnotationHost = "app.vibeocr";
   private const string AnnotationRoute = "/__annotation/";
@@ -171,35 +179,35 @@ public sealed class WorkbenchAnnotationStore : IDisposable
         bufferSize: 64 * 1024,
         FileOptions.Asynchronous | FileOptions.SequentialScan))
       {
-        byte[] buffer = new byte[64 * 1024];
-        int read;
-        while ((read = await content.ReadAsync(buffer, cancellationToken)) > 0)
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(
+          (int)Math.Min(UploadChunkBytes, maximumPngBytes));
+        try
         {
-          if (read > maximumPngBytes - written)
+          int read;
+          while ((read = await content.ReadAsync(buffer, cancellationToken)) > 0)
           {
-            throw new WorkbenchAnnotationAccessException(
-              "Annotated PNG exceeds the upload size limit.");
+            if (read > maximumPngBytes - written)
+            {
+              throw new WorkbenchAnnotationAccessException(
+                "Annotated PNG exceeds the upload size limit.");
+            }
+            ReservePendingBytes(uploadId, read);
+            written += read;
+            await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+            ConfirmPendingBytes(uploadId, written);
           }
-          ReservePendingBytes(uploadId, read);
-          written += read;
-          await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-          ConfirmPendingBytes(uploadId, written);
+        }
+        finally
+        {
+          ArrayPool<byte>.Shared.Return(buffer);
         }
       }
 
-      int width;
-      int height;
-      if (mediaType == "image/png")
-      {
-        await ValidatePngStructureAsync(temporaryPath, cancellationToken);
-        byte[] header = new byte[24];
-        await using FileStream stream = File.OpenRead(temporaryPath);
-        await stream.ReadExactlyAsync(header, cancellationToken);
-        width = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(16, 4));
-        height = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(20, 4));
-      }
-      else
-        (width, height) = await ValidateJpegAsync(temporaryPath, cancellationToken);
+      // 结构/CRC 校验与 WIC 解码整段在线程池完成：文件读取续体不再逐次回到 UI 线程，
+      // 大图 CRC 也不占用 UI 线程（与 PinSnapshotStore “Decode on MTA” 同一约定）。
+      (int width, int height) = await Task.Run(
+        () => MeasureUploadedImageAsync(temporaryPath, mediaType, cancellationToken),
+        cancellationToken);
       File.Move(temporaryPath, destinationPath);
       DateTimeOffset expiresAt = timeProvider.GetUtcNow() + DefaultLifetime;
       lock (gate)
@@ -343,7 +351,16 @@ public sealed class WorkbenchAnnotationStore : IDisposable
     }
   }
 
-  private static async Task ValidatePngStructureAsync(
+  // 上传文件的格式校验与尺寸解析同在线程池执行，PNG 只打开一次：先取 24 字节
+  // 头部再回到起点做结构校验，取代“校验一遍、再开一次读头部”的两次读取。
+  private static Task<(int Width, int Height)> MeasureUploadedImageAsync(
+    string path,
+    string mediaType,
+    CancellationToken cancellationToken) => mediaType == "image/png"
+    ? ValidatePngAsync(path, cancellationToken)
+    : ValidateJpegAsync(path, cancellationToken);
+
+  private static async Task<(int Width, int Height)> ValidatePngAsync(
     string path,
     CancellationToken cancellationToken)
   {
@@ -352,11 +369,17 @@ public sealed class WorkbenchAnnotationStore : IDisposable
       FileMode.Open,
       FileAccess.Read,
       FileShare.Read,
-      bufferSize: 4096,
+      bufferSize: 64 * 1024,
       FileOptions.Asynchronous | FileOptions.SequentialScan);
     try
     {
+      byte[] header = new byte[24];
+      await ReadExactlyAsync(source, header, cancellationToken);
+      source.Position = 0;
       await ValidatePngStructureCoreAsync(source, cancellationToken);
+      return (
+        BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(16, 4)),
+        BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(20, 4)));
     }
     catch (InvalidDataException error)
     {
