@@ -1230,6 +1230,28 @@ describe("PDF on-demand page demand (canDemandPages)", () => {
     });
   });
 
+  it("requests a first detail preview using the viewport while page geometry is unknown", async () => {
+    installIntersectionObserver();
+    const width = vi
+      .spyOn(Element.prototype, "clientWidth", "get")
+      .mockReturnValue(720);
+    try {
+      const actions = setup(
+        demandState({ pages: [{ index: 69, statusCode: "pdf.page.none" }] }),
+      );
+      await actions.openDetail();
+      await waitFor(() =>
+        expect(demandCalls(actions).at(-1)).toMatchObject({
+          page: 69,
+          visiblePages: [],
+          previewMaxEdge: 720,
+        }),
+      );
+    } finally {
+      width.mockRestore();
+    }
+  });
+
   it("updates thumbnail demand size after consecutive DPR changes", async () => {
     const observer = installIntersectionObserver();
     const queries = new Map<string, EventTarget>();
