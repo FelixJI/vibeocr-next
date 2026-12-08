@@ -423,7 +423,7 @@ input {
 .pdf-workspace {
   display: grid;
   min-height: 440px;
-  grid-template-columns: minmax(210px, 0.4fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
 }
 .pdf-workspace.is-empty {
@@ -1042,7 +1042,8 @@ select {
   .pdf-workspace > .pdf-main {
     order: 1;
   }
-  .pdf-workspace > .work-panel {
+  .pdf-workspace > .work-panel,
+  .pdf-workspace > .pdf-overview-shell {
     order: 2;
   }
   .pdf-page-list {
@@ -1076,7 +1077,7 @@ select {
   .pdf-page .pdf-workspace {
     flex: 1;
     min-height: 0;
-    grid-template-columns: clamp(150px, 16vw, 210px) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
   }
   .pdf-page .pdf-workspace.is-empty {
     grid-template-columns: minmax(0, 1fr);

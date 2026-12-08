@@ -580,7 +580,7 @@ public sealed partial class MainWindow
     bool textLayer = PaddleSmokeEnv("VIBEOCR_PADDLE_SMOKE_PDF_TEXT_LAYER") == "1";
     if (textLayer && pipeline != "OCR") throw new InvalidOperationException("PDF text layer smoke requires the coordinate-preserving OCR pipeline.");
     RecordPaddleSmokeStage($"pdf recognize selected pages {mode}");
-    await ClickWorkbenchSmokeButtonAsync(textLayer ? "添加选中页文字层" : "提取/解析选中页");
+    await ClickWorkbenchSmokeButtonAsync(textLayer ? "添加选中页文字层" : "识别选中页内容");
     RecordPaddleSmokeStage("PDF operation click returned");
     PdfWorkbenchState terminal = await WaitForPaddlePdfAsync(
       state => !state.IsBusy &&
@@ -612,9 +612,7 @@ public sealed partial class MainWindow
         var item = observed.Snapshot.Items.Single(item => item.ClientItemKey == $"page-{index}");
         var outcome = observed.Outcomes.Single(outcome => outcome.ItemId == item.ItemId);
         RecognizeResponse result = RecognitionOutcomeMapper.ToResponse(outcome, pipeline);
-        string selector = JsonSerializer.Serialize($"button[aria-label=\"检查第 {index + 1} 页\"]");
-        await WaitForSmokeDomAsync($"!!document.querySelector({selector})", TimeSpan.FromSeconds(30));
-        await WorkbenchWebView.CoreWebView2.ExecuteScriptAsync($"document.querySelector({selector}).click()");
+        await OpenPdfDetailSmokeAsync(index);
         PdfWorkbenchState inspectedPage = await WaitForPaddlePdfAsync(
           state => state.SelectedPage == index && state.Pages?.Single(page => page.Index == index).StructuredResult is not null,
           TimeSpan.FromSeconds(30));
@@ -633,6 +631,7 @@ public sealed partial class MainWindow
     }
     if (textLayer && (!terminal.IsModified || terminal.Pages?.FirstOrDefault(page => page.Index == 0)?.AddedThisSession != true))
       throw new InvalidOperationException("PDF text layer was not committed as an unsaved current-session layer.");
+    if (!textLayer && !structurePages) await OpenPdfDetailSmokeAsync(0);
     bool inspected = !textLayer && await InspectPaddlePdfStructureAsync(mode);
     var copies = await ClickPaddleCopyButtonsAsync([]);
     paddleSmokePartialEvidence = new
@@ -696,6 +695,7 @@ public sealed partial class MainWindow
   private async Task<object> RunPaddlePdfEditingAsync(PdfWorkbenchState layered, bool workspace = false)
   {
     RecordPaddleSmokeStage("PDF HD editing: cancel and page switch");
+    await OpenPdfDetailSmokeAsync(0);
     double scale = WindowGeometryPolicy.GetWindowScale(WinRT.Interop.WindowNative.GetWindowHandle(this));
     AppWindow.Resize(new SizeInt32(WindowGeometryPolicy.ScaleToPhysical(640, scale), WindowGeometryPolicy.ScaleToPhysical(768, scale)));
     await WaitForSmokeDomAsync("document.querySelectorAll('.pdf-text-box.ocr').length >= 2 && !!document.querySelector('.pdf-inspection-sheet img')?.naturalWidth", TimeSpan.FromSeconds(30));
@@ -804,6 +804,7 @@ public sealed partial class MainWindow
     await ClickWorkbenchSmokeButtonAsync("关闭文档");
     await WaitForPaddlePdfAsync(state => state.PageCount == 0, TimeSpan.FromSeconds(30));
     await ClickWorkbenchSmokeButtonAsync("打开 PDF"); await CompletePaddleOpenPickerAsync(outputPath);
+    await OpenPdfDetailSmokeAsync(0);
     PdfWorkbenchState reopened = await WaitForPaddlePdfAsync(state => !state.IsBusy && state.PageCount == 2 && state.DetectedCount == 2 && state.PageInspectStatusCode == "pdf.inspect.ready", TimeSpan.FromSeconds(30));
     await WaitForSmokeDomAsync("document.querySelectorAll('.pdf-text-box.native').length > 0", TimeSpan.FromSeconds(30));
     string reopenedJson = await WorkbenchWebView.CoreWebView2.ExecuteScriptAsync("[...document.querySelectorAll('.pdf-text-box')].map(e=>e.getAttribute('aria-label'))");
@@ -815,13 +816,29 @@ public sealed partial class MainWindow
       reopened.PageCount, reopened_resources = new { reopened.PagePreview, reopened.PageInspect }, reopened_labels = reopenedLabels, editing_screenshot = editingScreenshot, full_text_verification = "external-extraction-required",
       window_scale = scale, window_dpi = PaddleSmokeNative.GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)), viewport = viewportEvidence };
   }
+  private async Task ReturnToPdfOverviewSmokeAsync()
+  {
+    if (await WorkbenchWebView.CoreWebView2.ExecuteScriptAsync("!!document.querySelector('.pdf-workspace.is-detail')") == "true")
+      await ClickWorkbenchSmokeButtonAsync("返回总览");
+  }
+
+  private async Task OpenPdfDetailSmokeAsync(int page)
+  {
+    await ReturnToPdfOverviewSmokeAsync();
+    string selector = JsonSerializer.Serialize($"[data-page-index='{page}'] .pdf-thumbnail-button");
+    await WaitForSmokeDomAsync($"!!document.querySelector({selector})?.getClientRects().length", TimeSpan.FromSeconds(30));
+    await WorkbenchWebView.CoreWebView2.ExecuteScriptAsync(
+      $"document.querySelector({selector}).dispatchEvent(new MouseEvent('dblclick', {{ bubbles: true }}))");
+    await WaitForSmokeDomAsync("!!document.querySelector('.pdf-workspace.is-detail')", TimeSpan.FromSeconds(30));
+  }
+
   private async Task OpenPdfToolsSmokeAsync()
   {
-    // “高级与导出”是页脚入口弹出的面板：点面板外会收起，冒烟在每个面板内
+    // “页面工具与导出”是页脚入口弹出的面板：点面板外会收起，冒烟在每个面板内
     // 操作前先确认已展开（已展开则不再点入口，避免把它切换收起）。
     string open = await WorkbenchWebView.CoreWebView2.ExecuteScriptAsync("!!document.querySelector('.pdf-tools-sheet')");
     if (open != "true")
-      await ClickWorkbenchSmokeButtonAsync("高级与导出");
+      await ClickWorkbenchSmokeButtonAsync("页面工具与导出");
     await WaitForSmokeDomAsync("!!document.querySelector('.pdf-tools-sheet')", TimeSpan.FromSeconds(30));
   }
 
@@ -847,6 +864,7 @@ public sealed partial class MainWindow
     }
     async Task SelectPageAsync(int page)
     {
+      await ReturnToPdfOverviewSmokeAsync();
       await ClickWorkbenchSmokeButtonAsync("取消选择");
       string selector = $"input[aria-label='选择第 {page + 1} 页']";
       await WaitForSmokeDomAsync($"!!document.querySelector({JsonSerializer.Serialize(selector)})", TimeSpan.FromSeconds(30));
@@ -943,6 +961,7 @@ public sealed partial class MainWindow
     RecordPaddleSmokeStage("PDF add text layer click returned");
     await WaitForPaddlePdfAsync(state => !state.IsBusy && state.Revision > revision && state.AddedCount == 1, TimeSpan.FromMinutes(timeoutMinutes));
     await SelectPageAsync(1);
+    await OpenPdfDetailSmokeAsync(1);
     PdfWorkbenchState beforeDelete = await WaitForPaddlePdfAsync(state =>
       state.SelectedPage == 1 && state.PagePreview is not null && state.PageInspect is not null,
       TimeSpan.FromSeconds(30));
@@ -979,11 +998,13 @@ public sealed partial class MainWindow
     object editing = await RunPaddlePdfEditingAsync(ready, workspace: true);
     JsonElement editEvidence = JsonSerializer.SerializeToElement(editing);
     string saveTarget = editEvidence.GetProperty("saved").GetProperty("file").GetString()!;
+    await ReturnToPdfOverviewSmokeAsync();
     await ClickWorkbenchSmokeButtonAsync("下一组");
     await WaitForPaddlePdfAsync(state => state.WindowStart == 64 && state.Pages?.Count == 13, TimeSpan.FromSeconds(30));
     await SampleResourcesAsync("tail-window-77");
     await ClickWorkbenchSmokeButtonAsync("上一组");
     await WaitForPaddlePdfAsync(state => state.WindowStart == 0 && state.Pages?.Count == 64, TimeSpan.FromSeconds(30));
+    await OpenPdfDetailSmokeAsync(0);
     await WorkbenchWebView.CoreWebView2.ExecuteScriptAsync("document.querySelector('button[aria-label=\"放大页面\"]').click()");
     await ClickWorkbenchSmokeButtonAsync("添加 PDF"); await CompletePaddleOpenPickerAsync(second);
     PdfWorkbenchState b = await WaitForPaddlePdfAsync(state => !state.IsBusy && state.PageCount == 3 && state.Documents?.Count == 2 && state.DocumentId != layered.DocumentId && state.PageInspectStatusCode == "pdf.inspect.ready", TimeSpan.FromSeconds(30));
@@ -1165,7 +1186,7 @@ public sealed partial class MainWindow
     PdfWorkbenchState reordered = await WaitForPaddlePdfAsync(state => !state.IsBusy && state.Pages?[2].AddedThisSession == true, TimeSpan.FromMinutes(2));
     if (reordered.SelectedPages is null || !reordered.SelectedPages.SequenceEqual((int[])[2])) throw new InvalidOperationException("Page selection did not follow OCR page identity.");
     RecordPaddleSmokeStage("continue OCR on current rotated revision");
-    await ClickWorkbenchSmokeButtonAsync("提取/解析选中页");
+    await ClickWorkbenchSmokeButtonAsync("识别选中页内容");
     PdfWorkbenchState continued = await WaitForPaddlePdfAsync(state => !state.IsBusy && state.Pages?[2].StatusCode == "pdf.page.done" && state.Summary.StartsWith("已提取/解析", StringComparison.Ordinal), TimeSpan.FromMinutes(timeoutMinutes));
     object combinedSaved = await RunPaddlePdfSaveAsync("operations");
     paddleSmokeOutcome = "passed";

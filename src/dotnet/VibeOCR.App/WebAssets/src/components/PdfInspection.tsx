@@ -2,6 +2,7 @@ import type { PdfPreviewPosition } from "../app/actions";
 import {
   Button,
   Checkbox,
+  Input,
   Textarea,
   Tooltip,
 } from "@fluentui/react-components";
@@ -18,6 +19,7 @@ import type { AppActions, PdfPageActions } from "../app/types";
 import { progressivePreviewDecoder } from "./progressivePreviewDecoder";
 
 import { isImeCompositionEvent } from "../app/keyboard";
+import { Layers } from "lucide-react";
 
 interface Resource {
   readonly url: string;
@@ -120,6 +122,9 @@ export function PdfInspection({
   logicalSize,
   demandIdentity,
   reportPreviewDemand,
+  focusSignal,
+  layerInfoOpen: layerInfoOpenProp,
+  onLayerInfoToggle,
 }: {
   readonly position?: Readonly<Record<string, unknown>>;
   readonly page: number;
@@ -150,6 +155,11 @@ export function PdfInspection({
   /** 当前页按 CSS 显示几何×DPR 需要的最长像素边（正整数），携带 identity
    * 供父级配对，避免迟到旧页尺寸绑定到新选中页。 */
   readonly reportPreviewDemand?: (identity: string, maxEdge: number) => void;
+  /** 每次递增都把焦点移到检查视口：页详情进入后翻页/平移键立即可用。 */
+  readonly focusSignal?: number;
+  /** 受控的「文字层信息」面板开关（父级持有以跨翻页保持）；缺省用内部状态。 */
+  readonly layerInfoOpen?: boolean;
+  readonly onLayerInfoToggle?: () => void;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const drag = useRef<{
@@ -463,20 +473,19 @@ export function PdfInspection({
   );
   const scale = zoom ?? Math.max(0.01, fit);
   // 缩放/fit/viewport resize/DPR 变化重新报告当前页需要的最长像素边；携带
-  // 检查身份供父级配对；拿不到有效逻辑 geometry 时不报告虚构值。
+  // 检查身份供父级配对；缺页尺寸时先按实测视口请求基础预览。
   const logicalWidth = logicalDimensions?.width ?? 0;
   const logicalHeight = logicalDimensions?.height ?? 0;
   useEffect(() => {
-    if (
-      !demandMode ||
-      !reportPreviewDemand ||
-      logicalWidth <= 0 ||
-      logicalHeight <= 0
-    )
-      return;
-    const maxEdge = Math.ceil(
-      Math.max(logicalWidth, logicalHeight) * scale * devicePixelRatio,
-    );
+    if (!demandMode || !reportPreviewDemand) return;
+    const cssEdge =
+      logicalWidth > 0 && logicalHeight > 0
+        ? Math.max(logicalWidth, logicalHeight) * scale
+        : Math.max(
+            viewport.current?.clientWidth ?? 0,
+            viewport.current?.clientHeight ?? 0,
+          );
+    const maxEdge = Math.ceil(cssEdge * devicePixelRatio);
     if (maxEdge > 0) reportPreviewDemand(demandIdentity ?? "", maxEdge);
   }, [
     demandMode,
@@ -484,6 +493,7 @@ export function PdfInspection({
     demandIdentity,
     logicalWidth,
     logicalHeight,
+    space,
     scale,
     devicePixelRatio,
   ]);
@@ -493,11 +503,16 @@ export function PdfInspection({
     if (target >= 0 && target < count)
       void actions.run({ type: "pdf.setCurrentPage", page: target });
   };
-  const cancel = () => {
+  // 返回是否真的取消了内容：有待取消的选择/草稿/提交时 Esc 被这里消费，
+  // 否则交给页详情层（Esc 返回总览）。
+  const cancel = (): boolean => {
+    const consumed =
+      selection !== null || draft !== "" || error !== "" || submitting;
     setSelection(null);
     setDraft("");
     setError("");
     if (submitting) void actions.run({ type: "pdf.cancel" });
+    return consumed;
   };
   const submit = async () => {
     if (
@@ -543,28 +558,141 @@ export function PdfInspection({
     progressivePreviewDecoder.retry(previewOwner);
     void actions.run({ type: "pdf.retryPageInspect" });
   };
+  // 进入页详情（focusSignal 递增）时聚焦视口，键盘翻页/平移无需再点一次。
+  useEffect(() => {
+    if (!focusSignal) return;
+    viewport.current?.focus();
+  }, [focusSignal]);
+  // 跳页：输入 1..count 的整数后回车或「跳转」；越界/非整数不发出命令。
+  const [jump, setJump] = useState("");
+  const jumpTarget = Number(jump);
+  const jumpValid =
+    jump.trim() !== "" &&
+    Number.isInteger(jumpTarget) &&
+    jumpTarget >= 1 &&
+    jumpTarget <= count;
+  const jumpTo = () => {
+    if (!jumpValid) return;
+    flip(jumpTarget - 1);
+    setJump("");
+  };
+  const [internalLayerInfo, setInternalLayerInfo] = useState(false);
+  const layerInfoOpen = layerInfoOpenProp ?? internalLayerInfo;
+  const toggleLayerInfo = () => {
+    if (onLayerInfoToggle) onLayerInfoToggle();
+    else setInternalLayerInfo((value) => !value);
+  };
+  const layerInfoId = `pdf-layer-info-${page}`;
+  const ocrCount = blocks.filter((block) => block.source === "ocr").length;
+  const nativeCount = blocks.length - ocrCount;
+  const editedCount = blocks.filter((block) => block.edited).length;
+  const confidences = blocks.flatMap((block) =>
+    block.confidence === undefined ? [] : [block.confidence],
+  );
+  const averageConfidence =
+    confidences.length === 0
+      ? null
+      : Math.round(
+          (confidences.reduce((sum, value) => sum + value, 0) /
+            confidences.length) *
+            100,
+        );
+  const selectFromList = (block: Block) => {
+    if (submitting) return;
+    setSelection({ source: block.source, index: block.index });
+    if (selection?.source !== block.source || selection.index !== block.index)
+      setDraft(block.text);
+    setError("");
+    requestAnimationFrame(() => {
+      viewport.current
+        ?.querySelector(
+          `.pdf-text-box.${block.source}[data-block-index="${block.index}"]`,
+        )
+        ?.scrollIntoView?.({ block: "nearest" });
+    });
+  };
   return (
-    <div className="pdf-inspection" aria-busy={busy || submitting}>
+    <div
+      className="pdf-inspection"
+      aria-busy={busy || submitting}
+      onKeyDown={(event) => {
+        // 组件内任意位置的 Esc 先取消校正选择/草稿/在途提交；只有真的取消
+        // 了内容才消费按键，否则继续冒泡到页详情（返回总览）。输入法组合中
+        // 的 Esc 只关候选。
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        if (isImeCompositionEvent(event.nativeEvent)) return;
+        if (!cancel()) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+    >
       <div className="pdf-inspection-tools" aria-label="高清页面操作">
-        <Button disabled={page <= 0} onClick={() => flip(page - 1)}>
-          上一页
+        <Button
+          size="small"
+          disabled={page <= 0}
+          onClick={() => flip(page - 1)}
+          aria-label="上一页"
+        >
+          ‹
         </Button>
-        <span>
+        <span className="pdf-page-position">
           第 {page + 1} / {count} 页
         </span>
-        <Button disabled={page + 1 >= count} onClick={() => flip(page + 1)}>
-          下一页
+        <Button
+          size="small"
+          disabled={page + 1 >= count}
+          onClick={() => flip(page + 1)}
+          aria-label="下一页"
+        >
+          ›
         </Button>
-        <Button onClick={() => changeZoom(1 / 1.25)} aria-label="缩小页面">
+        {/* 跳页框里是临时数字：Esc 直接返回总览（其余文本控件里的 Esc 不离开详情）。 */}
+        <span className="pdf-jump" data-pdf-escape-through="">
+          <span aria-hidden="true">跳至</span>
+          <Input
+            className="pdf-jump-input"
+            size="small"
+            type="number"
+            min={1}
+            max={count}
+            inputMode="numeric"
+            aria-label="跳转到第几页"
+            value={jump}
+            onChange={(_, data) => setJump(data.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                jumpTo();
+              }
+            }}
+          />
+          <Button size="small" disabled={!jumpValid} onClick={jumpTo}>
+            跳转
+          </Button>
+        </span>
+        <Button
+          size="small"
+          onClick={() => changeZoom(1 / 1.25)}
+          aria-label="缩小页面"
+        >
           −
         </Button>
-        <span>{Math.round(scale * 100)}%</span>
-        <Button onClick={() => changeZoom(1.25)} aria-label="放大页面">
+        <span className="pdf-zoom-value">{Math.round(scale * 100)}%</span>
+        <Button
+          size="small"
+          onClick={() => changeZoom(1.25)}
+          aria-label="放大页面"
+        >
           +
         </Button>
-        <Button onClick={() => setZoom(null)}>适应页面</Button>
-        <Button onClick={() => setZoom(1)}>100%</Button>
+        <Button size="small" onClick={() => setZoom(null)}>
+          适应页面
+        </Button>
+        <Button size="small" onClick={() => setZoom(1)}>
+          100%
+        </Button>
         <Button
+          size="small"
           appearance="subtle"
           disabled={busy || submitting}
           onClick={refresh}
@@ -576,11 +704,21 @@ export function PdfInspection({
           checked={showBoxes}
           onChange={(_, data) => setShowBoxes(data.checked === true)}
         />
+        <Button
+          size="small"
+          appearance="subtle"
+          aria-expanded={layerInfoOpen}
+          aria-controls={layerInfoOpen ? layerInfoId : undefined}
+          onClick={toggleLayerInfo}
+          icon={<Layers aria-hidden="true" size={14} />}
+        >
+          文字层信息
+        </Button>
         <Tooltip
-          content="拖动空白区域平移；方向键平移，PageUp / PageDown 翻页，+ / − 缩放，0 适页，Esc 取消草稿。"
+          content="拖动空白区域平移；方向键平移，PageUp / PageDown 翻页，+ / − 缩放，0 适页。Esc 先取消校正选择与草稿，没有待取消内容时返回总览。"
           relationship="description"
         >
-          <Button appearance="subtle" aria-label="页面操作帮助">
+          <Button appearance="subtle" size="small" aria-label="页面操作帮助">
             ?
           </Button>
         </Tooltip>
@@ -620,7 +758,6 @@ export function PdfInspection({
           else if (event.key === "+" || event.key === "=") changeZoom(1.25);
           else if (event.key === "-") changeZoom(1 / 1.25);
           else if (event.key === "0") setZoom(null);
-          else if (event.key === "Escape") cancel();
           else if (
             node &&
             ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(
@@ -747,6 +884,55 @@ export function PdfInspection({
           内容完整保留；截断的文字块仅供检查。
         </p>
       )}
+      {layerInfoOpen && (
+        <section
+          className="pdf-layer-info"
+          id={layerInfoId}
+          aria-label="文字层信息"
+        >
+          <p className="pdf-layer-info-summary">
+            {blocks.length === 0
+              ? "当前页没有可检查的文字块。"
+              : `共 ${blocks.length} 块 · OCR ${ocrCount} · 已有文字层 ${nativeCount}${
+                  editedCount ? ` · 人工修改 ${editedCount}` : ""
+                }${
+                  averageConfidence === null
+                    ? ""
+                    : ` · 平均置信度 ${averageConfidence}%`
+                }`}
+          </p>
+          {blocks.length > 0 && (
+            <ol className="pdf-layer-list">
+              {blocks.map((block) => (
+                <li key={`${block.source}:${block.index}`}>
+                  <button
+                    type="button"
+                    className={`pdf-layer-item ${block.source}${
+                      selected === block ? " is-active" : ""
+                    }`}
+                    aria-current={selected === block ? "true" : undefined}
+                    title={blockLabel(block)}
+                    onClick={() => selectFromList(block)}
+                  >
+                    <span className="pdf-layer-item-source">
+                      {block.source === "ocr" ? "OCR" : "已有文字层"}
+                    </span>
+                    {block.confidence !== undefined && (
+                      <span className="pdf-layer-item-confidence">
+                        {Math.round(block.confidence * 100)}%
+                      </span>
+                    )}
+                    {block.edited && (
+                      <span className="pdf-layer-item-edited">人工修改</span>
+                    )}
+                    <span className="pdf-layer-item-text">{block.text}</span>
+                  </button>
+                </li>
+              ))}
+            </ol>
+          )}
+        </section>
+      )}
       {selected && (
         <div className="pdf-block-editor" aria-label="文字块检查">
           <p>{blockLabel(selected)}</p>
@@ -758,15 +944,8 @@ export function PdfInspection({
                 resize="vertical"
                 disabled={busy || submitting}
                 onChange={(_, data) => setDraft(data.value)}
-                onKeyDown={(event) => {
-                  // 组合中的 Esc 只取消输入法候选：校正框与草稿保持，
-                  // 不与输入法一次按键关闭两层。
-                  if (
-                    event.key === "Escape" &&
-                    !isImeCompositionEvent(event.nativeEvent)
-                  )
-                    cancel();
-                }}
+                // Esc 由组件根统一处理：先取消草稿，输入法组合中的 Esc
+                // 只关候选，不与输入法一次按键关闭两层。
               />
               <div className="pdf-inspection-tools">
                 <Button
