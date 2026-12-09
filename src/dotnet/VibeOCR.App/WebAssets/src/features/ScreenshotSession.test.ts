@@ -42,6 +42,8 @@ describe("imageRecognitionModes", () => {
     [readyModes[0], { ...readyModes[1], modeId: 42 }],
     [readyModes[0], { ...readyModes[1], displayName: null }],
     [readyModes[0], { ...readyModes[1], availability: undefined }],
+    [readyModes[0], { ...readyModes[1], hint: {} }],
+    [readyModes[0], { ...readyModes[1], reasonCode: 42 }],
   ])("rejects incomplete or malformed host projection %j", (value) => {
     expect(imageRecognitionModes(value)).toEqual([]);
   });

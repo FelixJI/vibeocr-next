@@ -242,6 +242,13 @@ function mapMarkPoints(mark: Mark, move: (at: Point) => Point): Mark {
   };
 }
 
+export function moveMark(mark: Mark, delta: Point): Mark {
+  return mapMarkPoints(mark, (at) => ({
+    x: at.x + delta.x,
+    y: at.y + delta.y,
+  }));
+}
+
 /** 平移：保持 id/样式/层级不变。 */
 export function moveMarkIds(
   marks: readonly Mark[],
@@ -249,11 +256,7 @@ export function moveMarkIds(
   delta: Point,
 ): readonly Mark[] {
   if (!delta.x && !delta.y) return marks;
-  return marks.map((mark) =>
-    ids.has(mark.id)
-      ? mapMarkPoints(mark, (at) => ({ x: at.x + delta.x, y: at.y + delta.y }))
-      : mark,
-  );
+  return marks.map((mark) => (ids.has(mark.id) ? moveMark(mark, delta) : mark));
 }
 
 /** 标量随等比缩放同步更新且只更新一次：线宽/圆角/字号/布局宽/描边宽度。 */
