@@ -6,6 +6,7 @@ using VibeOCR.App.Features.Settings;
 using VibeOCR.App.Services;
 using VibeOCR.Contracts.HttpV2;
 using VibeOCR.Platform.Bootstrap;
+using VibeOCR.Platform.Inference;
 using Windows.Storage.Pickers;
 
 namespace VibeOCR.App.Workbench;
@@ -370,6 +371,7 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
   {
     if (pdfWorkspace.Documents.Any(item => item.Closing) || pdfWorkspace.Exporting) return false;
     entry.Closing = true;
+    ReconcilePdfResultDemand(entry.Model);
     PdfPreviewPosition? discardedDraft = null;
     bool closed = false;
     try
@@ -400,10 +402,13 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
       await entry.Model.CloseSessionAsync(ct);
       entry.Model.PropertyChanged -= OnPdfPropertyChanged;
       entry.Model.PagesRemapped -= OnPdfPagesRemapped;
-      if (pdfWorkspace.Active == entry) ReleasePdfWindowResources();
+      if (ReferenceEquals(pdfWorkspace.Active, entry))
+      {
+        ReleasePdfWindowResources();
+        Interlocked.Increment(ref pdfGeneration);
+      }
       pdfWorkspace.Remove(entry); entry.CloseError = null; closed = true;
       pdfContext.Value = pdfWorkspace.Active;
-      Interlocked.Increment(ref pdfGeneration);
       return true;
     }
     catch (Exception error)
@@ -424,6 +429,7 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
   {
     if (pdfExitReview) return false;
     pdfExitReview = true;
+    if (ActivePdf is { } current) ReconcilePdfResultDemand(current);
     try
     {
       pdfWorkspace.CancelExport();
@@ -438,7 +444,11 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
         if (!await ClosePdfEntryAsync(entry, CancellationToken.None)) return false;
       return true;
     }
-    finally { pdfExitReview = false; }
+    finally
+    {
+      pdfExitReview = false;
+      if (ActivePdf is { } active) operations.Publish(PdfState(active));
+    }
   }
 
   private int[] PdfRange(PdfViewModel model, string range) => range == "all"
@@ -735,6 +745,8 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
       ReleasePdfPageResources();
     SynchronizePdfMode();
     pdfWindowStart = DesktopWorkbenchCommandHandler.ClampWindowStart(pdfWindowStart, viewModel.PageCount, 64);
+    // Commands and lifecycle notifications can change eligibility without changing Web viewport demand.
+    ReconcilePdfResultDemand(viewModel);
     PdfDemandCoordinator.Projection? demand = viewModel.CanDemandPages ? PdfDemand.GetProjection(viewModel) : null;
     return new PdfWorkbenchState(
       viewModel.IsBusy || viewModel.IsSettling,
@@ -775,8 +787,11 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
     WorkbenchResourceReference? thumb = includeResources
       ? model.CanDemandPages ? PdfDemand.Thumbnail(model, index) : pdfThumbnails.GetValueOrDefault(index)
       : null;
-    WorkbenchResourceReference? structured = includeResources && page.State == PdfPageState.Done && page.Result is not null
-      ? pdfStructured.GetValueOrDefault(index).Reference : null;
+    bool currentDonePage = ReferenceEquals(ActivePdf, model) && index == model.SelectedPage && page.State == PdfPageState.Done;
+    WorkbenchResourceReference? structured = currentDonePage && pdfStructured.TryGetValue(index, out var cached) &&
+      ReferenceEquals(cached.Result, page.Result) && resources.IsResourceActive(cached.Reference) ? cached.Reference : null;
+    bool resultUnavailable = currentDonePage && pdfUnavailableResult is { } unavailable &&
+      ReferenceEquals(unavailable.Page, page) && IsCurrentPdfResultDemand(unavailable);
     return new(index, PdfPageStatus(model, index), thumb, structured, page.Detected,
       page.HasTextLayer, page.AddedThisSession, page.Rotation, page.Width, page.Height,
       page.RecognitionRevision, page.CorrectedAfterRecognition, page.PageKey, page.ContentGeneration,
@@ -786,7 +801,7 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
         PdfDetectionState.Detecting => "detecting",
         PdfDetectionState.Failed => "failed",
         _ => "unknown",
-      });
+      }, StructuredResultUnavailable: resultUnavailable);
   }
 
   /// <summary>
@@ -837,7 +852,7 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
     Interlocked.Increment(ref pdfWindowGeneration);
     foreach (WorkbenchResourceReference reference in pdfThumbnails.Values) resources.ReleaseResource(reference);
     foreach (var value in pdfStructured.Values) resources.ReleaseResource(value.Reference);
-    pdfThumbnails.Clear(); pdfStructured.Clear(); pdfDemandResults = null; ReleasePdfPageResources(force);
+    pdfThumbnails.Clear(); pdfStructured.Clear(); CancelPdfDemandResults(); ReleasePdfPageResources(force);
   }
   private void ReleasePdfPageResources(bool force = false)
   {
@@ -939,6 +954,7 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
     if (command.Page < 0 || command.Page >= pdf.PageCount)
       throw new InvalidOperationException("The PDF page selection is stale.");
     pdf.SelectedPage = command.Page;
+    ReconcilePdfResultDemand(pdf, retryFailedCurrent: true);
     return await PdfStateAsync(pdf, cancellationToken);
   }
 
@@ -951,8 +967,9 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
       .Distinct().Order().ToArray();
     PdfDemand.Activate(model);
     bool changed = PdfDemand.SetDemand(model, command.Page, visible, command.ThumbnailSize, command.PreviewMaxEdge);
-    QueuePdfDemandResults(model);
-    return changed ? PdfState(model) : null;
+    if (changed) return PdfState(model);
+    ReconcilePdfResultDemand(model);
+    return null;
   }
 
   private void SynchronizeDemand(PdfViewModel model)
@@ -965,7 +982,6 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
     int[] visible = demand?.VisiblePages.Where(page => page >= start && page < end).ToArray() ?? [];
     if (demand is null || demand.Page != model.SelectedPage || !demand.VisiblePages.SequenceEqual(visible))
       PdfDemand.SetDemand(model, model.SelectedPage, visible);
-    QueuePdfDemandResults(model);
   }
 
   private void PublishPdfDemand(PdfViewModel model)
@@ -1029,7 +1045,7 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
     int visiblePageEnd = Math.Min(viewModel.PageCount, windowStart + 64);
     // 冻结窗口在 await 前回收旧范围；翻窗只使资源请求过期，不影响 OCR 任务。
     foreach (int cachedIndex in pdfThumbnails.Keys.Where(index => index < windowStart || index >= visiblePageEnd).ToArray()) { resources.ReleaseResource(pdfThumbnails[cachedIndex]); pdfThumbnails.Remove(cachedIndex); }
-    foreach (int cachedIndex in pdfStructured.Keys.Where(index => index < windowStart || index >= visiblePageEnd).ToArray()) RemovePdfStructured(cachedIndex);
+    ReconcilePdfResultDemand(viewModel);
     for (int index = windowStart; index < visiblePageEnd; index++)
     {
       if (pdfThumbnails.ContainsKey(index)) continue;
@@ -1046,87 +1062,182 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
         if (!pdfThumbnails.TryAdd(index, reference)) resources.ReleaseResource(reference);
       }
     }
-    await PublishPdfStructuredAsync(viewModel, windowStart, visiblePageEnd, Current, cancellationToken);
     await EnsurePdfPageResourcesAsync(viewModel, cancellationToken);
     if (!Current()) return PdfState(viewModel);
     return PdfState(viewModel);
   }
 
-  private Task? pdfDemandResultsTask;
-  private (PdfViewModel Model, long Revision, int Start)? pdfDemandResults;
-  private void QueuePdfDemandResults(PdfViewModel model)
+  private sealed record PdfResultWindow(PdfViewModel Model, string Session, long Revision, long Generation,
+    int Start, int End, int PageOutsideWindow)
   {
-    // Deferred results are separate from preview/thumbnail reads and only exist after an OCR run.
-    if (model.IsSettling || !ReferenceEquals(ActivePdf, model)) return;
-    int start = DesktopWorkbenchCommandHandler.ClampWindowStart(pdfWindowStart, model.PageCount, 64);
-    if (!model.Pages.Skip(start).Take(64).Any(page => page.Result is not null || page.ResultReference is not null)) return;
-    var demand = (model, model.Revision, start);
-    if (pdfDemandResults == demand) return;
-    pdfDemandResults = demand;
-    if (pdfDemandResultsTask is { IsCompleted: false }) return;
-    pdfDemandResultsTask = CompletePdfDemandResultsAsync();
-    operations.Track(pdfDemandResultsTask);
+    internal bool Retains(int index) => index == PageOutsideWindow || (index >= Start && index < End);
   }
 
-  private async Task CompletePdfDemandResultsAsync()
+  private sealed record PdfResultDemand(PdfResultWindow Window, PdfPageViewModel? Page, long PageKey,
+    long ContentGeneration, PdfResultReference? Reference);
+  // Reserve one slot for a newer selection while a cancelled read is still returning.
+  private readonly SemaphoreSlim pdfCurrentResultReads = new(2);
+  private readonly SemaphoreSlim pdfRemainingResultReads = new(1);
+  private PdfResultDemand? pdfDemandResults;
+  private PdfResultDemand? pdfUnavailableResult;
+  private CancellationTokenSource? pdfDemandResultCancellation;
+  private bool pdfCurrentResultFailed;
+
+  private void CancelPdfDemandResults()
+  {
+    pdfDemandResults = null;
+    pdfUnavailableResult = null;
+    pdfCurrentResultFailed = false;
+    pdfDemandResultCancellation?.Cancel();
+  }
+
+  private bool CanServePdfResults(PdfDocumentEntry entry) =>
+    !operations.IsDisposed && !pdfExitReview && !entry.Closing && !entry.Model.IsSettling;
+
+  private void ReconcilePdfResultDemand(PdfViewModel model, bool retryFailedCurrent = false)
+  {
+    if (pdfWorkspace.Active is not { } active || !ReferenceEquals(active.Model, model)) return;
+    if (!CanServePdfResults(active) || model.SessionId is not { } session)
+    {
+      // Retain a completed identity for deduplication. A canceled read can never satisfy a later projection.
+      if (pdfDemandResults is not null && pdfDemandResultCancellation is not null) CancelPdfDemandResults();
+      return;
+    }
+    int start = DesktopWorkbenchCommandHandler.ClampWindowStart(active.WindowStart, model.PageCount, 64);
+    int end = Math.Min(model.PageCount, start + 64);
+    int selected = model.SelectedPage;
+    PdfPageViewModel? page = (uint)selected < (uint)model.Pages.Count ? model.Pages[selected] : null;
+    int outside = page is not null && (selected < start || selected >= end) ? selected : -1;
+    if (pdfDemandResults is null && pdfStructured.Count == 0 &&
+        page?.Result is null && page?.ResultReference is null &&
+        !HasPdfResultInWindow(model, start, end))
+      return;
+    var window = new PdfResultWindow(model, session, model.Revision, Volatile.Read(ref pdfGeneration), start, end, outside);
+    var demand = new PdfResultDemand(window, page, page?.PageKey ?? 0, page?.ContentGeneration ?? 0, page?.ResultReference);
+    bool expired = pdfStructured.TryGetValue(selected, out var cached) && !resources.IsResourceActive(cached.Reference);
+    if (pdfDemandResults == demand && !(retryFailedCurrent && pdfCurrentResultFailed) && !expired) return;
+    // Drop the expired lease before scheduling so further projections share this renewal.
+    if (expired) RemovePdfStructured(selected);
+    if (pdfDemandResults?.Window != window)
+    {
+      model.TrimResultCache(start, end - start, outside);
+      foreach (int index in pdfStructured.Keys.Where(index => !window.Retains(index)).ToArray())
+        RemovePdfStructured(index);
+    }
+    CancelPdfDemandResults();
+    pdfDemandResults = demand;
+    var cancellation = CancellationTokenSource.CreateLinkedTokenSource(operations.Token);
+    pdfDemandResultCancellation = cancellation;
+    operations.Track(CompletePdfDemandResultsAsync(demand, cancellation));
+  }
+
+  private static bool HasPdfResultInWindow(PdfViewModel model, int start, int end)
+  {
+    int pageEnd = Math.Min(end, model.Pages.Count);
+    for (int index = start; index < pageEnd; index++)
+    {
+      PdfPageViewModel candidate = model.Pages[index];
+      if (candidate.Result is not null || candidate.ResultReference is not null) return true;
+    }
+    return false;
+  }
+
+  private bool IsCurrentPdfResultDemand(PdfResultDemand demand)
+  {
+    PdfResultWindow window = demand.Window;
+    PdfViewModel model = window.Model;
+    PdfPageViewModel? page = demand.Page;
+    return ReferenceEquals(pdfDemandResults, demand) &&
+      pdfWorkspace.Active is { } active && ReferenceEquals(active.Model, model) && CanServePdfResults(active) &&
+      model.SessionId == window.Session && model.Revision == window.Revision &&
+      window.Generation == Volatile.Read(ref pdfGeneration) && model.SelectedPage == (page?.Index ?? -1) &&
+      (page is null || ((uint)page.Index < (uint)model.Pages.Count && ReferenceEquals(model.Pages[page.Index], page) &&
+        page.PageKey == demand.PageKey && page.ContentGeneration == demand.ContentGeneration &&
+        page.ResultReference == demand.Reference));
+  }
+
+  private async Task CompletePdfDemandResultsAsync(PdfResultDemand demand, CancellationTokenSource cancellation)
   {
     await Task.Yield();
-    while (pdfDemandResults is { } target && !operations.IsDisposed)
+    PdfResultWindow window = demand.Window;
+    PdfViewModel model = window.Model;
+    PdfPageViewModel? page = demand.Page;
+    CancellationToken token = cancellation.Token;
+    bool Current() => !token.IsCancellationRequested && IsCurrentPdfResultDemand(demand);
+    string? unavailableJob = null;
+
+    try
     {
-      bool Current() => pdfDemandResults == target && ReferenceEquals(ActivePdf, target.Model) &&
-        target.Model.Revision == target.Revision && !target.Model.IsSettling;
+      if (!Current()) return;
+      if (page is not null)
+      {
+        await pdfCurrentResultReads.WaitAsync(token);
+        try
+        {
+          if (!Current()) return;
+          await model.PrepareRetainedResultsAsync(new[] { page }, token);
+          if (!Current()) return;
+          pdfCurrentResultFailed = page.Result is null && demand.Reference is not null;
+          if (await PublishCurrentPdfResultAsync(model, page, Current, token) && Current())
+            PublishPdfDemand(model);
+        }
+        catch (InferenceClientException error) when (error.Code == HttpV2ErrorCode.JobNotFound && demand.Reference is not null)
+        {
+          if (!Current()) return;
+          unavailableJob = demand.Reference.JobId;
+          pdfUnavailableResult = demand;
+          PublishPdfDemand(model);
+        }
+        catch
+        {
+          if (Current()) pdfCurrentResultFailed = true;
+          throw;
+        }
+        finally { pdfCurrentResultReads.Release(); }
+      }
+
+      await pdfRemainingResultReads.WaitAsync(token);
       try
       {
         if (Current())
-        {
-          int end = Math.Min(target.Model.PageCount, target.Start + 64);
-          foreach (int index in pdfStructured.Keys.Where(index => index < target.Start || index >= end).ToArray())
-            RemovePdfStructured(index);
-          await PublishPdfStructuredAsync(target.Model, target.Start, end, Current, CancellationToken.None);
-          if (Current()) PublishPdfDemand(target.Model);
-        }
+          await model.PrepareRetainedResultsAsync(
+            model.Pages.Skip(window.Start).Take(window.End - window.Start)
+              .Where(candidate => candidate != page && (unavailableJob is null || candidate.ResultReference?.JobId != unavailableJob)), token);
       }
-      catch (Exception error) { AppLog.Error("PDF structured results could not be published", error); }
-      if (pdfDemandResults == target) return;
+      finally { pdfRemainingResultReads.Release(); }
+    }
+    catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    catch (Exception error) { AppLog.Error("PDF structured results could not be published", error); }
+    finally
+    {
+      if (ReferenceEquals(pdfDemandResultCancellation, cancellation)) pdfDemandResultCancellation = null;
+      cancellation.Dispose();
     }
   }
 
-  private async Task PublishPdfStructuredAsync(PdfViewModel viewModel, int windowStart,
-    int visiblePageEnd, Func<bool> Current, CancellationToken cancellationToken)
+  private async Task<bool> PublishCurrentPdfResultAsync(PdfViewModel model, PdfPageViewModel page,
+    Func<bool> current, CancellationToken cancellationToken)
   {
-    await viewModel.PrepareResultsAsync(windowStart, 64, cancellationToken);
-    if (!Current()) return;
-    // 已完成页的结构化结果与缩略图同窗口发布：以 Result 对象身份缓存，
-    // 旋转/删除/重开文档时整体失效，与单次/批量共用同一发布路径。
-    for (int index = windowStart; index < visiblePageEnd; index++)
+    int index = page.Index;
+    RecognizeResponse? result = page.Result;
+    if (result?.ContentBlocks is not { Length: > 0 })
     {
-      if (index >= viewModel.Pages.Count) break;
-      RecognizeResponse? result = viewModel.Pages[index].Result;
-      if (result?.ContentBlocks is not { Length: > 0 })
-      {
-        RemovePdfStructured(index);
-        continue;
-      }
-      if (pdfStructured.TryGetValue(index, out var cached) &&
-        ReferenceEquals(cached.Result, result))
-      {
-        continue;
-      }
-      WorkbenchResourceReference? reference = await resources.PublishStructuredResultAsync(
-        result.ContentBlocks,
-        viewModel.FetchResultAssetAsync,
-        cancellationToken);
-      if (!Current()) { if (reference is not null) resources.ReleaseResource(reference); return; }
-      if (reference is null)
-      {
-        RemovePdfStructured(index);
-      }
-      else
-      {
-        RemovePdfStructured(index);
-        pdfStructured[index] = (result, reference);
-      }
+      RemovePdfStructured(index);
+      return false;
     }
+    if (pdfStructured.TryGetValue(index, out var cached) &&
+        ReferenceEquals(cached.Result, result) && resources.IsResourceActive(cached.Reference)) return false;
+    WorkbenchResourceReference? reference = await resources.PublishStructuredResultAsync(
+      result.ContentBlocks, model.FetchResultAssetAsync, cancellationToken, deferImages: true);
+    if (!current() || !ReferenceEquals(page.Result, result))
+    {
+      if (reference is not null) resources.ReleaseResource(reference);
+      return false;
+    }
+    RemovePdfStructured(index);
+    if (reference is null) return false;
+    pdfStructured[index] = (result, reference);
+    return true;
   }
 
   private int[] SelectedPdfPages(PdfViewModel viewModel) => selectedPdfPages

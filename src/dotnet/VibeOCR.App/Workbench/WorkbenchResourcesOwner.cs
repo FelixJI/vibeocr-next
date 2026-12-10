@@ -316,6 +316,9 @@ internal sealed class WorkbenchResourcesOwner(
     image.Cancellation.Dispose();
   }
 
+  internal bool IsResourceActive(WorkbenchResourceReference resource) =>
+    resourceBroker.IsActive(new Uri(resource.Url));
+
   internal bool TryGetStructuredFile(string resourceUri, [NotNullWhen(true)] out string? path)
   {
     lock (gate) return structuredResourceFiles.TryGetValue(resourceUri, out path);

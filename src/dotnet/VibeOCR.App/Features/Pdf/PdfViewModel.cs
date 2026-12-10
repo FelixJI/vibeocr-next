@@ -22,7 +22,7 @@ public sealed class PdfViewModel(
   private readonly Dictionary<string, Dictionary<string, (string? Instance, bool Terminal, bool CancelRequested)>> _documentJobs = new(StringComparer.Ordinal);
   private Task? _resultCleanup;
   private TaskCompletionSource? _ocrIdle;
-  private int _ocrUses, _retiringResults;
+  private int _ocrUses, _retiringResults, _recognitionRuns;
   private PdfDemandCoordinator? _demand;
   private long _nextPageKey;
   private int _detectedCount, _textLayerCount, _addedCount;
@@ -72,7 +72,7 @@ public sealed class PdfViewModel(
   private string? _closedSessionForCleanup;
   internal bool HasPendingResultCleanup => _closedSessionForCleanup is not null;
   public bool IsSettling => _inflight > 0 || _requiresReopen || HasPendingResultCleanup;
-  internal bool HasRecognitionRun => _ocrUses > 0;
+  internal bool HasRecognitionRun => _recognitionRuns > 0;
   internal bool IsCancellingRecognition => HasRecognitionRun &&
     _activeRun?.IsCancellationRequested == true && TerminalIssue is null;
   public long Revision { get; private set; }
@@ -583,7 +583,7 @@ public sealed class PdfViewModel(
     string session = SessionId; long revision = Revision;
     CancelActiveRun(); long generation = Volatile.Read(ref _generation);
     var run = CancellationTokenSource.CreateLinkedTokenSource(ct); _activeRun = run; BeginRun();
-    BeginOcrUse();
+    BeginOcrUse(recognitionRun: true);
     IsBusy = true; TerminalIssue = null;
     _progressFrameTotal = pages.Length;
     int corrected = 0, unchanged = 0, failed = 0, completed = 0;
@@ -694,7 +694,7 @@ public sealed class PdfViewModel(
         Progress();
       }
       try { await FinishRunAsync(generation, run); }
-      finally { EndOcrUse(); }
+      finally { EndOcrUse(recognitionRun: true); }
     }
   }
 
@@ -742,7 +742,7 @@ public sealed class PdfViewModel(
     long generation = Volatile.Read(ref _generation);
     var run = CancellationTokenSource.CreateLinkedTokenSource(ct);
     _activeRun = run;
-    BeginOcrUse();
+    BeginOcrUse(recognitionRun: true);
     BeginRun(); Changed();
     TerminalIssue = null; IsBusy = true; Status = "正在识别";
     bool cancelled = false;
@@ -948,7 +948,7 @@ public sealed class PdfViewModel(
         catch (Exception) { if (SessionId == sessionId) { _requiresReopen = true; Summary = "后台结果回读失败，请关闭并重新打开文档复检"; } }
       }
       try { await FinishRunAsync(generation, run); }
-      finally { EndOcrUse(); }
+      finally { EndOcrUse(recognitionRun: true); }
     }
   }
 
@@ -1407,55 +1407,66 @@ public sealed class PdfViewModel(
   public async Task PrepareResultsAsync(int start, int count, CancellationToken ct)
   {
     if (_retiringResults != 0 || HasPendingResultCleanup) return;
+    TrimResultCache(start, count);
+    await PrepareRetainedResultsAsync(Pages.Skip(start).Take(count), ct);
+  }
+
+  // A priority read uses the existing retained window without trimming to a single page.
+  internal async Task PrepareRetainedResultsAsync(IEnumerable<PdfPageViewModel> pages, CancellationToken ct)
+  {
+    if (_retiringResults != 0 || HasPendingResultCleanup || SessionId is not { } session) return;
+    long revision = Revision, generation = Volatile.Read(ref _generation);
+    long cacheGeneration = Volatile.Read(ref _resultCacheGeneration);
+    var needed = pages.Where(page => page.Result is null && page.ResultReference is not null)
+      .Select(page => (Page: page, Reference: page.ResultReference!, ContentGeneration: page.ContentGeneration))
+      .GroupBy(item => item.Reference.JobId).ToArray();
+    if (needed.Length == 0) return;
     BeginOcrUse();
-    try { await PrepareResultsCoreAsync(start, count, ct); }
+    try
+    {
+      foreach (var group in needed)
+      {
+        int sequence = 0;
+        while (true)
+        {
+          ct.ThrowIfCancellationRequested();
+          JobUpdate update = await inference.ObserveAsync(group.Key, sequence, ct);
+          if (ct.IsCancellationRequested || _retiringResults != 0 || SessionId != session || Revision != revision ||
+              generation != Volatile.Read(ref _generation) || cacheGeneration != Volatile.Read(ref _resultCacheGeneration)) return;
+          bool waiting = false;
+          foreach (var (page, reference, contentGeneration) in group)
+          {
+            // 同修订的新 OCR、清层或另一轮回读可能已完成，不采用旧引用或覆盖当前结果。
+            if (page.Result is not null || page.ResultReference != reference || page.ContentGeneration != contentGeneration ||
+                (uint)page.Index >= (uint)Pages.Count || !ReferenceEquals(Pages[page.Index], page)) continue;
+            ItemOutcome? outcome = update.Outcomes.FirstOrDefault(item => item.ItemId == reference.ItemId);
+            if (outcome?.State == ItemState.Succeeded)
+            {
+              RecognizeResponse result = RecognitionOutcomeMapper.ToResponse(outcome, reference.Pipeline);
+              page.Result = result.PreprocAngle is { } angle
+                ? result with { PreprocAngle = (angle + reference.RotationOffset) % 360 } : result;
+              page.OcrText = page.Result.Text;
+            }
+            else waiting = true;
+          }
+          if (!waiting || !update.More) break;
+          if (update.ThroughSequence <= sequence) throw new InvalidOperationException("PDF result stream did not advance.");
+          sequence = update.ThroughSequence;
+        }
+      }
+    }
     finally { EndOcrUse(); }
   }
 
-  private async Task PrepareResultsCoreAsync(int start, int count, CancellationToken ct)
+  private void BeginOcrUse(bool recognitionRun = false)
   {
-    string? session = SessionId;
-    long revision = Revision;
-    TrimResultCache(start, count);
-    long cacheGeneration = Volatile.Read(ref _resultCacheGeneration);
-    var needed = Pages.Skip(start).Take(count).Where(page => page.Result is null && page.ResultReference is not null)
-        .Select(page => (Page: page, Reference: page.ResultReference!))
-        .GroupBy(item => item.Reference.JobId).ToArray();
-    foreach (var group in needed)
-    {
-      int sequence = 0;
-      while (true)
-      {
-        JobUpdate update = await inference.ObserveAsync(group.Key, sequence, ct);
-        if (_retiringResults != 0 || SessionId != session || Revision != revision ||
-            cacheGeneration != Volatile.Read(ref _resultCacheGeneration)) return;
-        foreach (var (page, reference) in group)
-        {
-          // 同修订下的新 OCR job/清层也可能更换引用；旧回读不能借新归属回填。
-          if (page.ResultReference != reference) continue;
-          ItemOutcome? outcome = update.Outcomes.FirstOrDefault(item => item.ItemId == reference.ItemId);
-          if (outcome?.State == ItemState.Succeeded)
-          {
-            page.Result = RecognitionOutcomeMapper.ToResponse(outcome, reference.Pipeline);
-            if (page.Result.PreprocAngle is { } angle)
-              page.Result = page.Result with { PreprocAngle = (angle + reference.RotationOffset) % 360 };
-            page.OcrText = page.Result.Text;
-          }
-        }
-        if (!update.More) break;
-        if (update.ThroughSequence <= sequence) throw new InvalidOperationException("PDF result stream did not advance.");
-        sequence = update.ThroughSequence;
-      }
-    }
-  }
-
-  private void BeginOcrUse()
-  {
+    if (recognitionRun) _recognitionRuns++;
     if (_ocrUses++ == 0) _ocrIdle = new(TaskCreationOptions.RunContinuationsAsynchronously);
   }
 
-  private void EndOcrUse()
+  private void EndOcrUse(bool recognitionRun = false)
   {
+    if (recognitionRun) _recognitionRuns--;
     if (--_ocrUses == 0) _ocrIdle?.SetResult();
   }
 
@@ -1549,12 +1560,12 @@ public sealed class PdfViewModel(
       CommandId = Guid.NewGuid().ToString("N"), JobId = jobId, Kind = kind,
     }, CancellationToken.None);
 
-  public void TrimResultCache(int start, int count)
+  public void TrimResultCache(int start, int count, int additionalPage = -1)
   {
     // 淘汰窗口或切走文档时，使等待 supervisor 回读的旧窗口先于回填失效。
     Interlocked.Increment(ref _resultCacheGeneration);
     foreach (PdfPageViewModel page in Pages)
-      if (page.Index < start || page.Index >= start + count) { page.Result = null; page.OcrText = ""; }
+      if (page.Index != additionalPage && (page.Index < start || page.Index >= start + count)) { page.Result = null; page.OcrText = ""; }
   }
 
   private async Task SignalCancelAsync(string session, long generation)

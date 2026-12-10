@@ -94,6 +94,7 @@ interface PdfPageState {
   readonly statusCode: string;
   readonly thumbnail?: ResourceReference | null;
   readonly structuredResult?: ResourceReference | null;
+  readonly structuredResultUnavailable?: boolean;
 }
 
 function pdfPages(value: unknown): readonly PdfPageState[] {
@@ -1294,6 +1295,12 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
                       )}
                     </form>
                   )}
+                  {!activeStructured &&
+                    activePage?.structuredResultUnavailable === true && (
+                      <p className="form-note" role="status">
+                        原始识别结果不可用，运行时记录可能已过期。
+                      </p>
+                    )}
                   {activeStructured && (
                     <>
                       <p>
