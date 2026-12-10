@@ -910,6 +910,8 @@ public sealed partial class MainWindow
       await MarkPdfBaselineBrowserAsync("file_pick_confirm");
       pickConfirmAt = PdfBaselineNow();
     });
+    if (PaddleSmokeEnv("VIBEOCR_PDF_ROTATION_BASELINE") == "1")
+      return await MeasurePdfRotationAsync(mode, timeoutMinutes);
     long fileSelectedAt = PdfBaselineNow();
     await MarkPdfBaselineBrowserAsync("file_selected");
     await RequestPdfBaselineFrameAsync("cold", 0);
