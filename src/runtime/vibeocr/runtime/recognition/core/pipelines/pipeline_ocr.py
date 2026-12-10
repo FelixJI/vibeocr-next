@@ -7,13 +7,16 @@
 
 from __future__ import annotations
 
-import gc
 import io
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from vibeocr.runtime.recognition.core.pipelines.base_options import BasePipelineOptions
+from vibeocr.runtime.recognition.core.pipelines.paddle_output import (
+    build_ocr_result,
+    consume_generator_safely,
+)
 from vibeocr.runtime.recognition.core.pipelines.registry import PipelineSpec
 
 if TYPE_CHECKING:
@@ -55,17 +58,6 @@ def _create_ocr_pipeline(device: str, **kwargs: Any) -> Any:
     request = kwargs.pop("_onnx_request")
     kwargs.pop("enable_mkldnn", None)
     return create_pipeline(request, **kwargs)
-
-
-def _consume_generator_safely(output) -> list:
-    """Consume model output while restoring the caller's GC state."""
-    gc_was_enabled = gc.isenabled()
-    gc.disable()
-    try:
-        return list(output)
-    finally:
-        if gc_was_enabled:
-            gc.enable()
 
 
 def _extract_bbox(rec_boxes, index: int) -> tuple[float, float, float, float] | None:
@@ -126,51 +118,6 @@ def _extract_polygon(rec_polys, index: int) -> tuple[float, ...] | None:
     except (IndexError, TypeError, ValueError):
         pass
     return None
-
-
-def _build_ocr_result(
-    raw_text: str,
-    markdown_text: str = "",
-    html_text: str = "",
-    text_with_scores: list[tuple[str, float]] | None = None,
-    pipeline_type: str = "OCR",
-    images: dict[str, Any] | None = None,
-    text_blocks: list | None = None,
-    content_list: list[dict[str, Any]] | None = None,
-) -> Any:
-    """构建 OCRResult 对象"""
-    from vibeocr.runtime.recognition.models.ocr_result import OCRResult
-
-    if text_with_scores is None:
-        text_with_scores = []
-
-    # 计算平均置信度（仅统计已知置信度；None=unknown 不参与，不伪造）
-    known_scores = [s for _, s in text_with_scores if s is not None]
-    avg_score = 0.0
-    if known_scores:
-        avg_score = sum(known_scores) / len(known_scores)
-
-    # 收集低置信度项（低于 80%；unknown 不参与）
-    low_confidence_items = [
-        (text, score)
-        for text, score in text_with_scores
-        if score is not None and score < 0.80
-    ]
-
-    final_html = html_text or raw_text
-
-    return OCRResult(
-        raw_text=raw_text,
-        markdown_text=markdown_text or raw_text,
-        html_text=final_html,
-        text_with_scores=text_with_scores,
-        avg_score=avg_score,
-        low_confidence_items=low_confidence_items,
-        pipeline_type=pipeline_type,
-        images=images or {},
-        text_blocks=text_blocks or [],
-        content_list=content_list or [],
-    )
 
 
 def _parse_single_result(res: Any) -> tuple[list[tuple[str, float]], list]:
@@ -326,7 +273,6 @@ def _recognize_ocr(
 ) -> Any:
     """通用 OCR 识别
 
-    从 OCRService._recognize_ocr 和 _process_ocr_output_safe 迁移而来。
     使用 service.get_or_create_pipeline("OCR", options) 获取管道实例。文本 OCR 无
     块级图像，asset_sink 仅保持分发签名一致（不消费）。
     """
@@ -355,7 +301,7 @@ def _recognize_ocr(
     text_with_scores: list[tuple[str, float]] = []
     text_blocks: list[TextBlock] = []
 
-    output_list = _consume_generator_safely(output)
+    output_list = consume_generator_safely(output)
     _logger.info(
         "[Paddle consumed] predict OCR use_textline_orientation=%s",
         options.use_textline_orientation,
@@ -387,7 +333,7 @@ def _recognize_ocr(
         len(text_with_scores),
     )
 
-    result = _build_ocr_result(
+    result = build_ocr_result(
         raw_text=raw_text,
         text_with_scores=text_with_scores,
         pipeline_type="OCR",
@@ -436,7 +382,7 @@ def _recognize_ocr_batch(
 
     _predict_start = _time.perf_counter()
     try:
-        output_list = _consume_generator_safely(
+        output_list = consume_generator_safely(
             pipeline.predict(
                 input=images,
                 use_doc_orientation_classify=options.use_doc_orientation_classify,
@@ -483,7 +429,7 @@ def _recognize_ocr_batch(
                 )
             )
         raw_text = "\n".join(t for t, _ in tws)
-        result = _build_ocr_result(
+        result = build_ocr_result(
             raw_text=raw_text,
             text_with_scores=tws,
             pipeline_type="OCR",
@@ -503,7 +449,7 @@ def _recognize_ocr_batch(
     # 容错：输出项少于输入图（极端异常）时补空结果，保持索引对齐
     while len(results) < len(images):
         _logger.warning("[_recognize_ocr_batch] 输出项少于输入图，补空结果")
-        results.append(_build_ocr_result(raw_text="", pipeline_type="OCR"))
+        results.append(build_ocr_result("", pipeline_type="OCR"))
     return results
 
 
