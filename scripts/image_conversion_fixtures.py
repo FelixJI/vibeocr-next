@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image
 
 
-def create(root: Path) -> None:
+def create(root: Path, *, opaque_downscale: bool = False) -> None:
     root.mkdir()
     width, height = 4096, 3072
     y, x = np.ogrid[:height, :width]
@@ -35,6 +35,9 @@ def create(root: Path) -> None:
     pixels[-250:, :350, :3] = (22, 52, 220)
     pixels[-250:, -350:, :3] = (235, 211, 22)
     jpeg = Image.fromarray(pixels[:, :, :3])
+    if opaque_downscale:
+        jpeg.save(root / "opaque-png.png")
+        jpeg.save(root / "opaque-bmp.bmp")
     exif = jpeg.getexif()
     exif[274] = 6
     jpeg.save(root / "large-rotated.jpg", exif=exif, quality=89)
@@ -45,7 +48,7 @@ def create(root: Path) -> None:
     (root / "corrupt.png").write_bytes(b"\x89PNG\r\n\x1a\ncorrupt")
 
 
-def inspect(root: Path) -> None:
+def inspect(root: Path, *, opaque_downscale: bool = False) -> None:
     expected = {
         "large-alpha_1.png": ("PNG", (4096, 3072)),
         "large-rotated.png": ("PNG", (3072, 4096)),
@@ -54,6 +57,10 @@ def inspect(root: Path) -> None:
         "first-frame.jpg": ("JPEG", (1857, 1203)),
         "first-page.jpg": ("JPEG", (1857, 1203)),
     }
+    if opaque_downscale:
+        expected.update(
+            {f"opaque-{codec}.jpg": ("JPEG", (1857, 1203)) for codec in ("png", "bmp")}
+        )
     assert {file.name for file in root.iterdir()} == {"large-alpha.png", *expected}, (
         "Unexpected output files"
     )
@@ -93,6 +100,13 @@ def inspect(root: Path) -> None:
                     max(abs(a - b) for a, b in zip(sample, color, strict=False)) <= 12
                     for sample, color in zip(samples[:4], corners, strict=True)
                 ), "EXIF orientation applied incorrectly"
+            if name.startswith("opaque-"):
+                corners = ((240, 20, 28), (22, 190, 38), (22, 52, 220), (235, 211, 22))
+                for sample, color in zip(samples[:4], corners, strict=True):
+                    assert (
+                        max(abs(a - b) for a, b in zip(sample[:3], color, strict=True))
+                        <= 12
+                    )
             if name.startswith(("first-frame", "first-page")):
                 assert all(
                     max(abs(a - b) for a, b in zip(color, (180, 60, 40), strict=False))
@@ -118,6 +132,10 @@ def compare(old: Path, new: Path) -> None:
             assert before.format == after.format and before.size == after.size
             left = np.asarray(before.convert("RGBA"))
             right = np.asarray(after.convert("RGBA"))
+            if source.name.startswith("opaque-"):
+                assert np.array_equal(left, right), (
+                    f"Opaque downscale changed pixels: {source.name}"
+                )
             # Fully transparent RGB is unobservable. Compare alpha independently.
             visible = np.logical_or(left[:, :, 3] != 0, right[:, :, 3] != 0)
             alpha = np.abs(left[:, :, 3].astype(np.int16) - right[:, :, 3])
@@ -176,7 +194,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     for command in ("create", "inspect"):
-        commands.add_parser(command).add_argument("directory", type=Path)
+        sub = commands.add_parser(command)
+        sub.add_argument("directory", type=Path)
+        sub.add_argument("--opaque-downscale", action="store_true")
     compare_args = commands.add_parser("compare")
     compare_args.add_argument("before", type=Path)
     compare_args.add_argument("after", type=Path)
@@ -188,9 +208,9 @@ def main() -> None:
     args = parser.parse_args()
     match args.command:
         case "create":
-            create(args.directory)
+            create(args.directory, opaque_downscale=args.opaque_downscale)
         case "inspect":
-            inspect(args.directory)
+            inspect(args.directory, opaque_downscale=args.opaque_downscale)
         case "compare":
             compare(args.before, args.after)
         case "heartbeat":
