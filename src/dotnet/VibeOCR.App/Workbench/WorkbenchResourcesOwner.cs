@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using VibeOCR.App.Features.Recognition;
 using VibeOCR.App.Inference;
+using VibeOCR.App.Services;
 using VibeOCR.App.Web;
 using VibeOCR.Contracts.HttpV2;
 using VibeOCR.Platform.Inference;
@@ -12,7 +13,7 @@ namespace VibeOCR.App.Workbench;
 
 internal sealed class WorkbenchResourcesOwner(
   WorkbenchResourceBroker resourceBroker, string resourceRoot, WorkbenchOperations operations,
-  Action<CancellationTokenSource>? startPreviewTimeout = null)
+  Action<string, CancellationTokenSource>? startPreviewTimeout = null)
 {
   private readonly object gate = new();
   private readonly List<string> generatedFiles = [];
@@ -28,7 +29,9 @@ internal sealed class WorkbenchResourcesOwner(
   {
     internal string Path { get; } = path;
     internal CancellationTokenSource Cancellation { get; } = new();
-    internal long ResidentBytes;
+    internal string Url { get; set; } = "";
+    internal long OwnedBytes;
+    internal bool Writing;
   }
 
   private sealed class StructuredAssets(IReadOnlyList<WorkbenchResourceReference> children)
@@ -237,7 +240,8 @@ internal sealed class WorkbenchResourcesOwner(
         WorkbenchResourceLease lease = resourceBroker.LeaseDeferred(relative, mediaType, PreviewLifetime,
           () => PreparePreviewImageAsync(
             image, fetch, fromRuntime ? MaxPreviewImageBytes : MaxPreviewBytes, owner));
-        deferredImages.Add(lease.Uri.AbsoluteUri, image);
+        image.Url = lease.Uri.AbsoluteUri;
+        deferredImages.Add(image.Url, image);
         // The file length is known only when the GET prepares the preview.
         return new WorkbenchResourceReference(lease.Uri.AbsoluteUri, mediaType, 0);
       }
@@ -264,38 +268,52 @@ internal sealed class WorkbenchResourcesOwner(
       {
         // Counting queue time would let unrelated slow images time out this fetch.
         if (startPreviewTimeout is null) deadline.CancelAfter(TimeSpan.FromSeconds(30));
-        else startPreviewTimeout(deadline);
+        else startPreviewTimeout(image.Path, deadline);
         byte[] bytes = await fetch(token);
         lock (gate)
         {
           token.ThrowIfCancellationRequested();
           if (bytes.Length < 1 || bytes.Length > maxImageBytes || previewBytes + bytes.Length > MaxPreviewBytes)
             throw new IOException("结果图片超过预览字节上限。");
-          previewBytes += bytes.Length;
+          image.OwnedBytes = bytes.Length;
+          image.Writing = true;
+          previewBytes += image.OwnedBytes;
         }
         bool adopted = false;
         try
         {
           await File.WriteAllBytesAsync(image.Path, bytes, token);
-          lock (gate)
-          {
-            token.ThrowIfCancellationRequested();
-            image.ResidentBytes = bytes.Length;
-            adopted = true;
-          }
+          token.ThrowIfCancellationRequested();
+          adopted = true;
         }
         finally
         {
-          if (!adopted)
+          lock (gate)
           {
-            File.Delete(image.Path);
-            lock (gate) previewBytes -= bytes.Length;
+            image.Writing = false;
+            bool revoked = image.Cancellation.IsCancellationRequested;
+            if (!adopted || revoked) DeletePreviewFile(image);
+            if (revoked) ForgetPreview(image);
           }
         }
       }
       finally { previewSlots.Release(); }
     }
     finally { settled.SetResult(); }
+  }
+
+  private void DeletePreviewFile(DeferredImage image)
+  {
+    if (image.OwnedBytes == 0) return;
+    File.Delete(image.Path);
+    previewBytes -= image.OwnedBytes;
+    image.OwnedBytes = 0;
+  }
+
+  private void ForgetPreview(DeferredImage image)
+  {
+    deferredImages.Remove(image.Url);
+    image.Cancellation.Dispose();
   }
 
   internal bool TryGetStructuredFile(string resourceUri, [NotNullWhen(true)] out string? path)
@@ -324,16 +342,18 @@ internal sealed class WorkbenchResourcesOwner(
       if (deferredImages.TryGetValue(resource.Url, out var image))
       {
         image.Cancellation.Cancel();
+        if (image.Writing) return false;
         try
         {
-          if (image.ResidentBytes > 0) File.Delete(image.Path);
-          previewBytes -= image.ResidentBytes;
-          deferredImages.Remove(resource.Url);
-          image.Cancellation.Dispose();
+          DeletePreviewFile(image);
+          ForgetPreview(image);
           return true;
         }
-        catch (IOException) { return false; }
-        catch (UnauthorizedAccessException) { return false; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+          AppLog.Warn($"结果预览文件回收失败：{error.Message}");
+          return false;
+        }
       }
       // Published input files belong to the app and are retained only while leased.
       if (resourceFiles.TryGetValue(resource.Url, out string? path))

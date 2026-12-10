@@ -14,7 +14,7 @@ public sealed class WorkbenchResourcesOwnerTests
     using var broker = new WorkbenchResourceBroker(root);
     var operations = new WorkbenchOperations();
     var deadlines = new List<CancellationTokenSource>();
-    var owner = new WorkbenchResourcesOwner(broker, root, operations, deadlines.Add);
+    var owner = new WorkbenchResourcesOwner(broker, root, operations, (_, timeout) => deadlines.Add(timeout));
     CancellationToken token = TestContext.Current.CancellationToken;
     try
     {
@@ -47,6 +47,44 @@ public sealed class WorkbenchResourcesOwnerTests
     }
     finally
     {
+      operations.BeginDispose();
+      await operations.DrainAsync();
+      owner.Release();
+      operations.Release();
+      Directory.Delete(root, recursive: true);
+    }
+  }
+
+  [Fact]
+  public async Task UnadoptedPreviewWithLockedFileIsReclaimedOnLaterRelease()
+  {
+    string root = Path.Combine(Path.GetTempPath(), $"vibeocr-locked-preview-{Guid.NewGuid():N}");
+    Directory.CreateDirectory(root);
+    using var broker = new WorkbenchResourceBroker(root);
+    var operations = new WorkbenchOperations();
+    FileStream? locked = null;
+    var owner = new WorkbenchResourcesOwner(broker, root, operations, (path, _) =>
+      locked = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None));
+    try
+    {
+      WorkbenchResourceReference preview = owner.LeasePreviewImage(
+        _ => Task.FromResult(InferenceClientStub.TestPng), "image/png");
+      CancellationToken token = TestContext.Current.CancellationToken;
+      await Assert.ThrowsAsync<WorkbenchResourceAccessException>(async () =>
+        await broker.OpenAsync(new Uri(preview.Url), token));
+      Assert.NotNull(locked);
+      Assert.False(owner.TryReleaseResource(preview));
+      string path = locked.Name;
+      Assert.True(File.Exists(path));
+      await locked.DisposeAsync();
+      locked = null;
+      Assert.True(owner.TryReleaseResource(preview));
+      Assert.False(File.Exists(path));
+      Assert.Equal(0, broker.ActiveResourceCount);
+    }
+    finally
+    {
+      if (locked is not null) await locked.DisposeAsync();
       operations.BeginDispose();
       await operations.DrainAsync();
       owner.Release();
