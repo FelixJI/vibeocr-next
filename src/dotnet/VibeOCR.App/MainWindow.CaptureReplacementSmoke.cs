@@ -76,7 +76,8 @@ public sealed partial class MainWindow
       Require(imageEditor is null && !imageEditorCreation.IsCompleted &&
         held.EditorWebViews == 1 && held.TotalWebViews == 2 &&
         held.Subscriptions == baseline!.Subscriptions &&
-        !retired.Host.HasSubscription && !retired.Host.HasBridgeBinding && !retired.Host.HasWebViewBindings,
+        !retired.Host.HasSubscription && !retired.Host.HasBridgeBinding && !retired.Host.HasWebViewBindings &&
+        retired.Host.ActiveResourceRequests == 0 && !retired.Host.HasCaptureBackground,
         "Replacement created a control before the held native disposal drained.");
     }
     async Task CloseCurrentAsync(ImageEditWindow editor)
@@ -120,9 +121,40 @@ public sealed partial class MainWindow
       Require(current.SessionId == latest && old.SessionId != latest && ImageEditWindow.ActiveWebViewCount == 1,
         "Old closure removed or overlapped the latest session.");
       await VerifyCaptureFrameAsync(current, current.CaptureScene!);
-      await ReloadCaptureHostAsync(current.Host, "capture-pixel-ready");
+      WebWorkbenchHost.ResourceTransfers firstTransfers = current.Host.CaptureTransfers;
+      var backgroundHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      var releaseBackground = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      current.Host.SmokeBeforeResourceResponse = (uri, body) =>
+      {
+        if (uri.AbsolutePath != "/__capture_background") return Task.CompletedTask;
+        Require(body.CanRead && body.Size == (ulong)firstTransfers.BufferedBytes,
+          "Reload's frozen background stream is unavailable.");
+        backgroundHeld.TrySetResult();
+        return releaseBackground.Task;
+      };
+      try
+      {
+        Task reloaded = ReloadCaptureHostAsync(current.Host, "capture-pixel-ready");
+        await backgroundHeld.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Require(!reloaded.IsCompleted, "Pixel-ready preceded the delayed background response.");
+        releaseBackground.TrySetResult();
+        await reloaded;
+      }
+      finally
+      {
+        releaseBackground.TrySetResult();
+        current.Host.SmokeBeforeResourceResponse = null;
+      }
       await VerifyCaptureFrameAsync(current, current.CaptureScene!);
-      rows.Add(new { phase = "latest-editor-and-reload", latest, counts = CaptureCounts() });
+      WebWorkbenchHost.ResourceTransfers reloadTransfers = current.Host.CaptureTransfers;
+      int addedResponses = reloadTransfers.Responses - firstTransfers.Responses;
+      Require(firstTransfers.Responses > 0 && addedResponses > 0 &&
+        reloadTransfers.Bytes - firstTransfers.Bytes == addedResponses * firstTransfers.BufferedBytes &&
+        firstTransfers.FullBuffers == 1 && reloadTransfers.FullBuffers == 1 &&
+        reloadTransfers.BufferedBytes == firstTransfers.BufferedBytes,
+        "Reload did not reuse the frozen background buffer.");
+      rows.Add(new { phase = "latest-editor-and-reload", latest, counts = CaptureCounts(),
+        capture_before_reload = firstTransfers, capture_after_reload = reloadTransfers });
       await CloseCurrentAsync(current);
       Require(restorations == 1, "Transferred owner was not restored exactly once.");
 

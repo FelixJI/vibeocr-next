@@ -451,6 +451,43 @@ public sealed class WebWorkbenchHostPolicyTests
   }
 
   [Fact]
+  public async Task BufferResourceCancellationStopsBlockedReadAndReleasesSource()
+  {
+    using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+    var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var source = new TrackingStream([1], readStarted: started);
+    var response = new WorkbenchResourceResponse("application/octet-stream", 1, source);
+    Task<IRandomAccessStream> copy = WebWorkbenchHost.BufferResourceAsync(response, cancellation.Token);
+    await started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+    Assert.False(source.IsDisposed);
+    cancellation.Cancel();
+    await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+    {
+      using IRandomAccessStream _ = await copy.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+    });
+    Assert.True(source.IsDisposed);
+  }
+
+  [Fact]
+  public async Task FrozenBackgroundCanBeReadLateAndEachRequestHasAnIndependentCursor()
+  {
+    byte[] source = [1, 2, 3];
+    var response = new WorkbenchResourceResponse("image/bmp", source.LongLength, new MemoryStream(source, writable: false));
+    IRandomAccessStream backing = await WebWorkbenchHost.BufferResourceAsync(response, TestContext.Current.CancellationToken);
+    using IRandomAccessStream first = backing.CloneStream();
+    using IRandomAccessStream second = backing.CloneStream();
+    backing.Dispose();
+    first.Seek(2);
+    Assert.Equal(0UL, second.Position);
+    await Task.Yield();
+    using var reader = new DataReader(first.GetInputStreamAt(0));
+    Assert.Equal(3U, await reader.LoadAsync(3));
+    byte[] consumed = new byte[3];
+    reader.ReadBytes(consumed);
+    Assert.Equal(source, consumed);
+  }
+
+  [Fact]
   public async Task BufferBytesRewindsJsonResponse()
   {
     byte[] expected = Encoding.UTF8.GetBytes("{\"resourceUri\":\"opaque\"}");
@@ -467,7 +504,8 @@ public sealed class WebWorkbenchHostPolicyTests
 
   private sealed class TrackingStream(
     byte[] content,
-    bool failReads = false) : MemoryStream(content)
+    bool failReads = false,
+    TaskCompletionSource? readStarted = null) : MemoryStream(content)
   {
     public bool IsDisposed { get; private set; }
 
@@ -503,6 +541,12 @@ public sealed class WebWorkbenchHostPolicyTests
       if (failReads)
       {
         return ValueTask.FromException<int>(new IOException("read failed"));
+      }
+      if (readStarted is not null)
+      {
+        readStarted.TrySetResult();
+        return new ValueTask<int>(new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously)
+          .Task.WaitAsync(cancellationToken));
       }
       return base.ReadAsync(buffer, cancellationToken);
     }

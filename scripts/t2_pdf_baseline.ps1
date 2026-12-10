@@ -33,10 +33,12 @@ param(
     # 非零仅用于 AC1 行为验证，不纳入前后性能对比。
     [ValidateRange(0, 500)][int]$DetectionDelayMs = 0,
     [switch]$BrowseStress,
+    [switch]$Rotation,
     # 最小自检：不启动 App/monitor，只验证退出码优先级与报告目录隔离逻辑。
     [switch]$SelfCheck
 )
 $ErrorActionPreference = 'Stop'
+if ($Rotation -and (@($Kinds).Count -ne 1 -or $Kinds[0] -ne 'scan_long' -or $BrowseStress -or $DetectionDelayMs)) { throw 'Rotation requires a normal scan_long sample' }
 if ($TimeoutMinutes -le 0) { throw 'TimeoutMinutes must be positive' }
 if (($DetectionDelayMs -gt 0 -or $BrowseStress) -and (@($Kinds).Count -ne 1 -or $Kinds[0] -ne 'scan_long')) {
     throw 'DetectionDelayMs/BrowseStress requires Kinds=scan_long; controlled runs are behavior-only'
@@ -145,6 +147,7 @@ foreach ($name in @(
     'VIBEOCR_PADDLE_SMOKE_OPTION_VALUE', 'VIBEOCR_PADDLE_SMOKE_OPTION_KIND',
     'VIBEOCR_PADDLE_SMOKE_TOKENS', 'VIBEOCR_PADDLE_SMOKE_EXPORT_BUTTONS',
     'VIBEOCR_PADDLE_SMOKE_TIMEOUT_MINUTES', 'WEBVIEW2_USER_DATA_FOLDER',
+    'VIBEOCR_PDF_ROTATION_BASELINE', 'VIBEOCR_PADDLE_SMOKE_EXPORT_DIR',
     'VIBEOCR_PDF_DEMAND_TEST_DELAY_MS', 'VIBEOCR_PDF_DEMAND_BROWSE_STRESS'
 )) { $previous[$name] = [Environment]::GetEnvironmentVariable($name) }
 
@@ -182,6 +185,8 @@ try {
                 $env:VIBEOCR_PADDLE_SMOKE_MODE = 'paddle_text'
                 $env:VIBEOCR_PADDLE_SMOKE_PIPELINE = 'OCR'
                 $env:VIBEOCR_PADDLE_SMOKE_INPUT_KIND = 'pdf_baseline'
+                $env:VIBEOCR_PDF_ROTATION_BASELINE = if ($Rotation) { '1' } else { '0' }
+                $env:VIBEOCR_PADDLE_SMOKE_EXPORT_DIR = if ($Rotation) { Join-Path $candidate "state/output/paddle-smoke/$phaseName" }
                 $env:VIBEOCR_PDF_DEMAND_TEST_DELAY_MS = [string]$DetectionDelayMs
                 $env:VIBEOCR_PDF_DEMAND_BROWSE_STRESS = if ($BrowseStress) { '1' } else { '0' }
                 $env:VIBEOCR_PADDLE_SMOKE_PDF_TEXT_LAYER = '0'
@@ -191,7 +196,7 @@ try {
                 $env:VIBEOCR_PADDLE_SMOKE_FIXTURE = (Join-Path $fixtures "t2-baseline\$fixtureKind.pdf")
                 $secondKind = if ($kind -eq 'mixed') { 'scan_short' } else { 'mixed' }
                 $env:VIBEOCR_PADDLE_SMOKE_SECOND_FIXTURE = (Join-Path $fixtures "t2-baseline\$secondKind.pdf")
-                $env:VIBEOCR_PADDLE_SMOKE_OPTION_NAME = 'use_textline_orientation'
+                $env:VIBEOCR_PADDLE_SMOKE_OPTION_NAME = if ($Rotation) { 'use_doc_orientation_classify' } else { 'use_textline_orientation' }
                 $env:VIBEOCR_PADDLE_SMOKE_OPTION_VALUE = 'true'
                 $env:VIBEOCR_PADDLE_SMOKE_OPTION_KIND = 'bool'
                 $env:VIBEOCR_PADDLE_SMOKE_TOKENS = ''
@@ -277,6 +282,7 @@ try {
                 candidate_reused = $true
                 detection_delay_ms = $DetectionDelayMs
                 browse_stress = [bool]$BrowseStress
+                rotation = [bool]$Rotation
                 performance_eligible = ($DetectionDelayMs -eq 0 -and -not $BrowseStress)
             }
             $results += $record

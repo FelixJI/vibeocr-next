@@ -128,9 +128,10 @@ PDF 的 `pdf.demand.v1` 路径由 `Workbench/PdfDemandCoordinator` 统一调度�
 
 状态订阅使用 `WorkbenchStateMailbox` 的每 scope 最新槽和受保护完成槽，每槽最多一项，信号 channel 容量为一。
 `WorkbenchDispatcherDelivery` 在宿主层保持最多一个实际 dispatcher callback；取消旧 session 会等待其旧 callback
-释放占位但不发布旧状态。main 订阅十个 scope，现场编辑窗口只接收 shell、recognition 和仅有 theme 的 settings 投影。
+释放占位但不发布旧状态。主工作台订阅全部已知 scope，截图编辑和钉图编辑分别订阅 recognition 和 pinEdit，并共享 shell 与精简的 settings 投影。编辑设置包含主题、编辑偏好、已授权的图片输出目录和编辑偏好读取错误。
 历史缺口以同 checkpoint 的 reset/replace/ready 恢复事务提交当前权威快照，客户端最多缓冲订阅 scope 数量的状态；
 普通事件仍严格递增 revision，缺 ready 或非法恢复会显示错误并提供重新同步。这里的 ready 仅表示快照提交，不表示首帧像素或模型就绪。
+基础 bootstrap 直接读取本地状态，Runtime 连接后的目录更新经 Settings 单飞门与状态订阅送达。显式识别仍等待提交门冻结权威选择。
 
 完成/错误的长期真值仍由各 owner 的 typed ViewModel/Workspace 保存，普通进度不得替代它们；只有对应的新操作或关闭才替代。
 订阅不承诺无限历史。命令 receipt/error response 与 PDF preview flush 不进入可合并状态邮箱，PDF flush 仍通过独立

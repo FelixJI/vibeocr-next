@@ -529,7 +529,7 @@ public sealed class PdfViewModel(
     if (source is null || SessionId != session || Revision != revision || IsSettling) return;
     int oldCount = PageCount;
     await MutateAsync(token => inference.InsertPdfFromAsync(session!, source, afterIndex, token),
-      "正在插入 PDF", ct, result => InsertionMapping(afterIndex, result.PageCount - oldCount));
+      "正在插入 PDF", ct, result => InsertionMapping(afterIndex, result.RequirePageCount() - oldCount));
   }
 
   public Task ReorderAsync(int[] order, CancellationToken ct)
@@ -1227,7 +1227,7 @@ public sealed class PdfViewModel(
       }
       onSuccess?.Invoke(); Revision++; IsModified = true;
       if (result.Diff is not null) ApplyDiff(result.Diff);
-      else { PageCount = result.PageCount; await RefreshModelAsync(CancellationToken.None); }
+      else { PageCount = result.RequirePageCount(); await RefreshModelAsync(CancellationToken.None); }
       Summary = "页面操作完成，尚未保存";
       if (generation == Volatile.Read(ref _generation)) Status = "完成";
       Changed();
@@ -1571,9 +1571,13 @@ public sealed class PdfViewModel(
       if (SessionId == session && Revision == revision && generation == Volatile.Read(ref _generation)) ApplyModel(model);
     }
   }
+  internal Action<int>? ModelAppliedSmokeProbe { get; set; }
+  internal Action<int>? PageAppliedSmokeProbe { get; set; }
+
   private void ApplyModel(Wire.PdfDocumentMirror model)
   {
     if (model.Pages is null) throw new InvalidOperationException("PDF model pages missing.");
+    ModelAppliedSmokeProbe?.Invoke(model.Pages.Count);
     PageCount = model.Pages.Count; IsModified = model.IsModified == true;
     foreach (var page in model.Pages) ApplyPage(page, detected: Pages.ElementAtOrDefault(page.PageIndex)?.Detected == true);
     Changed();
@@ -1591,6 +1595,7 @@ public sealed class PdfViewModel(
   private void ApplyPage(Wire.PdfPageInfoMirror page, bool detected)
   {
     if (page.PageIndex < 0 || page.PageIndex >= Pages.Count) throw new InvalidOperationException("PDF model index mismatch.");
+    PageAppliedSmokeProbe?.Invoke(page.PageIndex);
     PdfPageViewModel target = Pages[page.PageIndex];
     CountPage(target, -1);
     target.AddedThisSession = page.HasOcrTextLayer == true || page.OcrTextBlocks is { Count: > 0 };
