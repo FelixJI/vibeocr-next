@@ -18,6 +18,7 @@ import {
 import {
   Component,
   lazy,
+  memo,
   Suspense,
   useEffect,
   useState,
@@ -286,6 +287,23 @@ function RouteSync({ viewState }: { readonly viewState: AppViewState }) {
   return null;
 }
 
+// 主窗仍使用完整快照显示诊断和全局状态，编辑器只消费自身的状态域。
+const EditorFeatureRoute = memo(FeatureRoute, (previous, next) => {
+  const left = previous.viewState;
+  const right = next.viewState;
+  return (
+    previous.actions === next.actions &&
+    left.connected === right.connected &&
+    left.captureScene === right.captureScene &&
+    left.capabilities === right.capabilities &&
+    left.projectOpenHandoff === right.projectOpenHandoff &&
+    left.features.imageEdit === right.features.imageEdit &&
+    left.features.recognition === right.features.recognition &&
+    left.features.pinEdit === right.features.pinEdit &&
+    left.features.settings === right.features.settings
+  );
+});
+
 function SceneOutlet() {
   return (
     <main className="page-region" style={{ height: "100%" }}>
@@ -362,7 +380,7 @@ export function App({
             <Route
               path="imageEdit"
               element={
-                <FeatureRoute
+                <EditorFeatureRoute
                   page="ImageEditPage"
                   actions={actions}
                   viewState={viewState}

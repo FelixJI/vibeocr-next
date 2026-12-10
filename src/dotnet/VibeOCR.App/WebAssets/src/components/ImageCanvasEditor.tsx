@@ -157,6 +157,7 @@ import {
   uploadProjectContribution,
 } from "./project/projectWire";
 import { captureSceneStyle, measureCaptureTools } from "./captureSceneLayout";
+import { renderWorkEnd, renderWorkStart } from "./renderWorkProbe";
 import type { CaptureScene } from "../bridge/captureScene";
 import { CapturePixelPresentation } from "./capturePixelPresentation";
 import { ImageTextLayer } from "./ImageTextLayer";
@@ -1240,6 +1241,8 @@ export function ImageCanvasEditor({
     width: window.innerWidth,
     height: window.innerHeight,
   }));
+  // 恢复工程的逻辑画布：undefined = 默认 900×600；install 采纳 saved canvas。
+  const [projectFrame, setProjectFrame] = useState<CanvasSize | undefined>();
   useEffect(() => {
     if (!captureGeometry) return undefined;
     const resize = () =>
@@ -1454,7 +1457,7 @@ export function ImageCanvasEditor({
   >(undefined);
   const draftMark = useRef<Mark | undefined>(undefined);
   const draftPoints = useRef<Point[]>([]);
-  function scheduleDraw() {
+  const scheduleDraw = useCallback(() => {
     if (pendingDraw.current !== undefined) return;
     pendingDraw.current = requestAnimationFrame(() => {
       pendingDraw.current = undefined;
@@ -1465,7 +1468,7 @@ export function ImageCanvasEditor({
         else throw error;
       }
     });
-  }
+  }, []);
 
   function setDraftMark(
     value: Mark | undefined | ((current: Mark | undefined) => Mark | undefined),
@@ -1976,6 +1979,7 @@ export function ImageCanvasEditor({
   useLayoutEffect(() => {
     // 保留已排队的帧，只替换绘制内容，避免连续 pointermove 饿死绘制。
     latestDraw.current = () => {
+      let started: number | undefined;
       try {
         validateBrushBudget(
           imageRef.current,
@@ -1991,7 +1995,8 @@ export function ImageCanvasEditor({
           presentation.current?.fail("draw");
           return;
         }
-        const image = imageRef.current;
+        started = renderWorkStart();
+        const image = imageForLayer;
         const offscreen = new Set(
           state.marks
             .filter((mark) =>
@@ -2095,7 +2100,7 @@ export function ImageCanvasEditor({
         }
         draw(
           canvasRef.current,
-          imageRef.current,
+          image,
           // 拖动裁剪时保留完整画面，只更新遮罩；松开后提交实际裁剪。
           renderedState,
           selectedIds,
@@ -2184,10 +2189,35 @@ export function ImageCanvasEditor({
               ? error.message
               : "图片预览失败，请减小笔刷范围后重试。",
           );
+      } finally {
+        renderWorkEnd("canvas.preview", started);
       }
     };
-    scheduleDraw();
   });
+
+  // 每次提交都替换 draw 闭包。只有这些像素依赖及显式手势/尺寸失效排队。
+  useLayoutEffect(scheduleDraw, [
+    scheduleDraw,
+    resetKey,
+    displayCanvas,
+    imageForLayer,
+    state,
+    selectedIds,
+    textEdit,
+    outputFormat,
+    captureScene,
+    projectFrame?.width,
+    projectFrame?.height,
+    tool,
+    inpaintSelection,
+    inpaintPreview,
+    inpaintCompare,
+    inpaintMaskOverlay,
+    dupmatchSelection,
+    dupmatchCandidates,
+    dupmatchAccepted,
+    spotlightRegionDraft,
+  ]);
 
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
@@ -2228,7 +2258,7 @@ export function ImageCanvasEditor({
       observer.disconnect();
       window.removeEventListener("resize", resize);
     };
-  }, [resetKey, captureGeometry]);
+  }, [resetKey, captureGeometry, scheduleDraw]);
 
   // 选区镜像：Worker 响应到达时用 ref 比对最新选区，不依赖旧闭包。
   useEffect(() => {
@@ -2543,8 +2573,6 @@ export function ImageCanvasEditor({
   // 任何 URL（source 安装强引用，不触发 URL 重载）。
   const installedProjectTokensRef = useRef<ReadonlySet<string>>(new Set());
   const preparedSourceUrlsRef = useRef<ReadonlySet<string>>(new Set());
-  // 恢复工程的逻辑画布：undefined = 默认 900×600；install 采纳 saved canvas。
-  const [projectFrame, setProjectFrame] = useState<CanvasSize | undefined>();
   useEffect(() => {
     const install = projectInstall;
     if (!install || installedProjectTokensRef.current.has(install.token)) {
@@ -4413,6 +4441,7 @@ export function ImageCanvasEditor({
           if (hitId === undefined) {
             // 空白按下：进入框选；未拖动松开时清空选择（与旧单击空白一致）。
             marqueeRef.current = { start, end: start };
+            scheduleDraw();
           } else if (event.shiftKey || event.ctrlKey || event.metaKey) {
             toggleSelection(hitId);
           } else {
@@ -10838,6 +10867,7 @@ async function exportCanvas(
   rendered.width = naturalSize.width;
   rendered.height = naturalSize.height;
   const displayScale = imageTransform(image, state.rotation, displaySize).scale;
+  const drawStarted = renderWorkStart();
   draw(
     rendered,
     image,
@@ -10854,6 +10884,7 @@ async function exportCanvas(
     true,
     options.imageAssets,
   );
+  renderWorkEnd("export.draw", drawStarted);
 
   const mappedCrop = state.crop
     ? clampRect(
@@ -10869,26 +10900,37 @@ async function exportCanvas(
   }
   // 裁剪与指定输出尺寸同一次 drawImage 完成；无 resize 时 1:1 拷贝。
   const target = finalOutputSize(image, state, displaySize);
-  const output = document.createElement("canvas");
-  output.width = target.width;
-  output.height = target.height;
-  const context = output.getContext("2d");
-  if (!context) {
-    throw new Error("canvas export is unavailable");
+  let output = rendered;
+  if (
+    mappedCrop.x !== 0 ||
+    mappedCrop.y !== 0 ||
+    mappedCrop.width !== rendered.width ||
+    mappedCrop.height !== rendered.height ||
+    target.width !== rendered.width ||
+    target.height !== rendered.height
+  ) {
+    const copyStarted = renderWorkStart();
+    output = document.createElement("canvas");
+    output.width = target.width;
+    output.height = target.height;
+    const context = output.getContext("2d");
+    if (!context) throw new Error("canvas export is unavailable");
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = "high";
+    context.drawImage(
+      rendered,
+      mappedCrop.x,
+      mappedCrop.y,
+      mappedCrop.width,
+      mappedCrop.height,
+      0,
+      0,
+      output.width,
+      output.height,
+    );
+    renderWorkEnd("export.copy", copyStarted);
   }
-  context.imageSmoothingEnabled = true;
-  context.imageSmoothingQuality = "high";
-  context.drawImage(
-    rendered,
-    mappedCrop.x,
-    mappedCrop.y,
-    mappedCrop.width,
-    mappedCrop.height,
-    0,
-    0,
-    output.width,
-    output.height,
-  );
+  const composeStarted = renderWorkStart();
   let composed = renderComposition(
     output,
     state.composition,
@@ -10902,18 +10944,26 @@ async function exportCanvas(
     for (const rect of exclusions.pixels)
       masked.fillRect(rect.x, rect.y, rect.width, rect.height);
   }
+  renderWorkEnd("export.compose", composeStarted);
   if (options.outputSize) {
-    const resized = document.createElement("canvas");
     const bounded = boundedCanvasSize(
       options.outputSize.width,
       options.outputSize.height,
     );
-    resized.width = bounded.width;
-    resized.height = bounded.height;
-    const resizedContext = resized.getContext("2d");
-    if (!resizedContext) throw new Error("输出画布不可用");
-    resizedContext.drawImage(composed, 0, 0, resized.width, resized.height);
-    composed = resized;
+    if (
+      bounded.width !== composed.width ||
+      bounded.height !== composed.height
+    ) {
+      const copyStarted = renderWorkStart();
+      const resized = document.createElement("canvas");
+      resized.width = bounded.width;
+      resized.height = bounded.height;
+      const resizedContext = resized.getContext("2d");
+      if (!resizedContext) throw new Error("输出画布不可用");
+      resizedContext.drawImage(composed, 0, 0, resized.width, resized.height);
+      composed = resized;
+      renderWorkEnd("export.copy", copyStarted);
+    }
   }
   if (options.format === "image/jpeg") {
     const composedContext = composed.getContext("2d");
@@ -10923,6 +10973,7 @@ async function exportCanvas(
     composedContext.fillRect(0, 0, composed.width, composed.height);
     composedContext.globalCompositeOperation = "source-over";
   }
+  const encodeStarted = renderWorkStart();
   const blob = await new Promise<Blob | null>((resolve) => {
     composed.toBlob(
       (value) => resolve(value),
@@ -10938,6 +10989,7 @@ async function exportCanvas(
     );
   }
   await verifyEncodedBlob(blob, options.format);
+  renderWorkEnd("export.encode", encodeStarted);
   return blob;
 }
 

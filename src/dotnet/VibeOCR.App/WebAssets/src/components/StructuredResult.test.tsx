@@ -7,7 +7,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { StructuredResult } from "./StructuredResult";
-import { linesInfoFromSource } from "./resultTextModes";
+import { projectStructuredResult } from "./structuredResultModel";
 
 afterEach(cleanup);
 
@@ -601,7 +601,7 @@ const fixtureLines = [
 it("displays host-authored mode text and low-confidence marks", () => {
   const source = JSON.stringify([linesBlock(fixtureLines, fixtureModes)]);
   // 页级模式信息与可用性由同一解析派生（工具栏据此禁用缺失模式）。
-  const info = linesInfoFromSource(source);
+  const info = projectStructuredResult(source).linesInfo;
   expect(info.hasLines).toBe(true);
   expect(info.modes).toEqual(fixtureModes);
 

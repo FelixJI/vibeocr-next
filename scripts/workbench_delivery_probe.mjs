@@ -80,7 +80,47 @@ export function workbenchProbeInstall(source) {
           'init script alone (a WebView2 surface may open in another browser ' +
           'context that was observed later, or not at all)',
       },
+      render_work: {
+        phases: {}, canvas_counters_installed: false, canvas_clear_calls: 0,
+        source_draw_calls: 0, long_tasks: null,
+      },
     };
+    const render = stats.render_work;
+    const phases = new Set(['canvas.preview', 'result.parse', 'result.grid', 'result.formula',
+      'export.draw', 'export.copy', 'export.compose', 'export.encode']);
+    w.__VIBEOCR_RENDER_WORK__ = (phase, elapsedMs) => {
+      if (!phases.has(phase) || !Number.isFinite(elapsedMs) || elapsedMs < 0) return;
+      const data = render.phases[phase] ??= { count: 0, total_ms: 0, max_ms: 0 };
+      data.count += 1;
+      data.total_ms += elapsedMs;
+      data.max_ms = Math.max(data.max_ms, elapsedMs);
+    };
+    const context = w.CanvasRenderingContext2D?.prototype;
+    if (context) {
+      const clear = context.clearRect;
+      const draw = context.drawImage;
+      context.clearRect = function (...args) {
+        if (this.canvas.getAttribute('aria-label') === '图片检查画布') render.canvas_clear_calls += 1;
+        return Reflect.apply(clear, this, args);
+      };
+      context.drawImage = function (sourceImage, ...args) {
+        if (w.HTMLImageElement && sourceImage instanceof w.HTMLImageElement &&
+          this.canvas.dataset.coordinateWidth) render.source_draw_calls += 1;
+        return Reflect.apply(draw, this, [sourceImage, ...args]);
+      };
+      render.canvas_counters_installed = true;
+    }
+    if (w.PerformanceObserver?.supportedEntryTypes?.includes('longtask')) {
+      const tasks = { count: 0, total_ms: 0, max_ms: 0 };
+      new w.PerformanceObserver((list) => {
+        for (const task of list.getEntries()) {
+          tasks.count += 1;
+          tasks.total_ms += task.duration;
+          tasks.max_ms = Math.max(tasks.max_ms, task.duration);
+        }
+      }).observe({ type: 'longtask', buffered: true });
+      render.long_tasks = tasks;
+    }
     const recordMessage = (rawData) => {
       const now = Date.now();
       let envelope = rawData;
@@ -198,6 +238,7 @@ export function workbenchProbeInstall(source) {
         copy.collected_at_ms = Date.now();
         copy.resources.performance_entries_now =
           w.performance?.getEntriesByType?.('resource')?.length ?? null;
+        copy.render_work.used_js_heap_size_bytes = w.performance?.memory?.usedJSHeapSize ?? null;
         return copy;
       },
     };
@@ -254,11 +295,13 @@ export function createWorkbenchCollector() {
     // URL sample). Marked partial for the pre-connect first screen.
     const cdp = state.cdp_requests ??= { attached_at_ms: Date.now(),
       partial_before_connect: true, count_total: 0, by_type: {},
-      js_url_count: 0, js_urls: [], truncated: false };
+      js_url_count: 0, js_urls: [], truncated: false, opaque_resource_gets: 0 };
     context.on('request', (request) => {
       cdp.count_total += 1;
       const type = request.resourceType() ?? 'other';
       cdp.by_type[type] = (cdp.by_type[type] ?? 0) + 1;
+      if (request.method?.() === 'GET' && /^https:\/\/app\.vibeocr\/__resource\//.test(request.url()))
+        cdp.opaque_resource_gets += 1;
       if (type === 'script') {
         cdp.js_url_count += 1;
         if (cdp.js_urls.length < 128) cdp.js_urls.push(request.url());
@@ -422,6 +465,12 @@ export async function runMeasurementSelfCheck() {
       observer.callback({ getEntries: () => resourceEntries });
     const message = listeners.message?.[0];
     assert(message, 'webview message listener was not attached');
+    fakeWindow.__VIBEOCR_RENDER_WORK__('export.draw', 1.25);
+    fakeWindow.__VIBEOCR_RENDER_WORK__('export.draw', 3);
+    fakeWindow.__VIBEOCR_RENDER_WORK__('unexpected', 7);
+    assert.deepEqual(probe.snapshot().render_work.phases, {
+      'export.draw': { count: 2, total_ms: 4.25, max_ms: 3 },
+    });
     message({ data: serialized });
     message({ data: envelope }); // object-form envelope: re-serialized, same bytes
     for (let index = 0; index < overflowScopes; index += 1) {
