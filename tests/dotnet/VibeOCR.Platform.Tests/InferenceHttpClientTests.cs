@@ -141,6 +141,54 @@ public sealed class InferenceHttpClientTests
     }
 
     [Fact]
+    public async Task SubmitKeepsEachAcceptedUploadUntilTransportCompletesAsync()
+    {
+        byte[] source = [1, 2, 3];
+        var uploads = new Dictionary<string, SubmitUpload> { ["file-a"] = new("image/png", source) };
+        var handler = new GatedUploadHandler();
+        await using var client = new InferenceHttpClient(Base, "tok", handler);
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        Task<JobRef> first = client.SubmitAsync(UploadRequest(), uploads, token);
+        await handler.Entered.Task.WaitAsync(token);
+        source[0] = 4;
+        handler.Resume.SetResult();
+        await first;
+        Assert.Equal(new byte[] { 1, 2, 3 }, handler.Received);
+
+        await client.SubmitAsync(UploadRequest(), uploads, token);
+        Assert.Equal(new byte[] { 4, 2, 3 }, handler.Received);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FailedUploadReleasesTransportSnapshotAsync(bool cancel)
+    {
+        byte[] source = [7, 8, 9];
+        var uploads = new Dictionary<string, SubmitUpload> { ["file-a"] = new("image/png", source) };
+        var handler = new GatedUploadHandler(HttpStatusCode.InternalServerError);
+        await using var client = new InferenceHttpClient(Base, "tok", handler);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        Task<JobRef> first = client.SubmitAsync(UploadRequest(), uploads, stop.Token);
+        await handler.Entered.Task.WaitAsync(stop.Token);
+        Array.Clear(source);
+        if (cancel)
+        {
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+            Assert.Null(handler.Received);
+        }
+        else
+        {
+            handler.Resume.SetResult();
+            await Assert.ThrowsAsync<InferenceClientException>(() => first);
+            Assert.Equal(new byte[] { 7, 8, 9 }, handler.Received);
+        }
+        Assert.Throws<ObjectDisposedException>(() => handler.SubmittedForm!.ReadAsStream(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
     public async Task SubmitRequiresUploadsToExactlyMatchManifestAsync()
     {
         var handler = new FakeHandler("{}");
@@ -898,6 +946,29 @@ public sealed class InferenceHttpClientTests
             },
         ],
     };
+
+    private sealed class GatedUploadHandler(HttpStatusCode status = HttpStatusCode.OK) : HttpMessageHandler
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public MultipartFormDataContent? SubmittedForm { get; private set; }
+        public byte[]? Received { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            SubmittedForm = Assert.IsType<MultipartFormDataContent>(request.Content);
+            Entered.TrySetResult();
+            await Resume.Task.WaitAsync(cancellationToken);
+            var form = SubmittedForm;
+            HttpContent attachment = Assert.Single(form, part => part.Headers.ContentDisposition?.Name?.Trim('"') == "file-a");
+            Received = await attachment.ReadAsByteArrayAsync(cancellationToken);
+            return new HttpResponseMessage(status)
+            {
+                Content = new StringContent("""{"job_id":"job-1","schema_version":2,"instance_id":"sup-1","state":"accepted","items":[]}"""),
+            };
+        }
+    }
+
 
     private sealed class ResultAssetHandler(HttpContent content) : HttpMessageHandler
     {
