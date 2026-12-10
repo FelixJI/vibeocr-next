@@ -71,6 +71,7 @@ def test_auto_resolves_to_cpu_without_dml_hardware_and_is_observable(
     assert snapshot["device"] == "cpu"
     assert snapshot["provider"] == "CPUExecutionProvider"
     assert snapshot["auto_device_fallback"] is True
+    assert snapshot["intra_op_num_threads"] == 4
 
 
 @pytest.mark.parametrize("device_option", [None, "auto"])
@@ -103,6 +104,7 @@ def test_auto_cpu_default_stays_cpu_without_hardware_probe(monkeypatch, device_o
     snapshot = onnx.freeze_request(_device_options(device_option))
     assert snapshot["device"] == "cpu"
     assert snapshot["auto_device_fallback"] is False
+    assert snapshot["intra_op_num_threads"] == 4
     assert probed == []
 
 
@@ -334,7 +336,25 @@ def test_auxiliary_constructor_settings_follow_admission_snapshot(monkeypatch):
         onnx.create_pipeline(json.dumps(snapshot), use_doc_orientation_classify=True)
 
 
-def test_factory_explicitly_disables_unselected_auxiliary_models(tmp_path, monkeypatch):
+def test_cpu_ocr_thread_policy_changes_the_pipeline_cache_key(monkeypatch):
+    from vibeocr.runtime.recognition.ocr_service import OCRService
+
+    monkeypatch.setenv("VIBEOCR_PRODUCT_RUNTIME", "1")
+    options = SimpleNamespace(device="cpu")
+    snapshot = onnx.freeze_request({"device": "cpu"})
+    service = OCRService()
+    with onnx.request_snapshot(snapshot):
+        current = service._pipeline_constructor_signature("OCR", options)
+    legacy = snapshot.copy()
+    del legacy["intra_op_num_threads"]
+    with onnx.request_snapshot(legacy):
+        assert service._pipeline_constructor_signature("OCR", options) != current
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_cpu_ocr_factory_preserves_frozen_threads_and_auxiliary_selection(
+    tmp_path, monkeypatch, legacy
+):
     import sys
 
     monkeypatch.setenv("VIBEOCR_PRODUCT_RUNTIME", "1")
@@ -364,7 +384,12 @@ def test_factory_explicitly_disables_unselected_auxiliary_models(tmp_path, monke
         return native
 
     monkeypatch.setitem(sys.modules, "paddleocr", SimpleNamespace(PaddleOCR=factory))
+    if legacy:
+        del snapshot["intra_op_num_threads"]
     pipeline = onnx.create_pipeline(json.dumps(snapshot))
+    assert observed["engine_config"].get("intra_op_num_threads") == (
+        None if legacy else 4
+    )
     assert observed["engine"] == "onnxruntime"
     assert not observed["use_doc_orientation_classify"]
     assert not observed["use_doc_unwarping"]
@@ -419,6 +444,7 @@ def test_factory_layout_is_shared_by_all_models_and_isolated_from_other_devices(
     assert len(pipeline.sessions) == 5
     assert all(runner.session.fallback_disabled for runner in runners)
     if device == "directml":
+        assert "intra_op_num_threads" not in config
         assert config["enable_mem_pattern"] is False
         assert config["execution_mode"] == "sequential"
     pipeline.close()
@@ -584,9 +610,11 @@ def test_retained_graph_prepares_every_role_without_retired_assets(
         {
             "use_doc_orientation_classify": False,
             "use_textline_orientation": pipeline_id == "PP-StructureV3",
+            "device": "cpu",
         },
         pipeline_id=pipeline_id,
     )
+    assert "intra_op_num_threads" not in snapshot
     assert {
         "PP-DocLayout_plus-L",
         "PP-LCNet_x1_0_doc_ori",
