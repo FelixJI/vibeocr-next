@@ -34,6 +34,17 @@ internal interface IPinSnapshotWriter
 /// <summary>历史条目图像读取结果：重开钉图所需的字节与显示尺寸。</summary>
 internal sealed record PinHistoryImage(byte[] Png, int Width, int Height);
 
+// Commit state and early text are owned by the recorder's index lock.
+internal sealed class PinHistoryCapture(Guid id, long clearGeneration)
+{
+  internal Guid Id { get; } = id;
+  internal string Key { get; } = id.ToString("N");
+  internal long ClearGeneration { get; } = clearGeneration;
+  internal volatile bool OriginalPending;
+  internal volatile bool Committed;
+  internal string? PendingText;
+}
+
 /// <summary>
 /// #238 截图历史记录器（Features/Pins 实现）：显式启用后记录成功截图会话
 /// （含未钉图），默认关闭；条数/总字节双上限，最旧先淘汰；单条超界明确
@@ -42,19 +53,22 @@ internal sealed record PinHistoryImage(byte[] Png, int Width, int Height);
 internal interface IPinHistoryRecorder
 {
   bool IsEnabled { get; }
+  PinHistoryCapture? AcceptCapture(Guid session);
+  bool CanRecord(PinHistoryCapture capture);
 
   /// <summary>原子持久化开关；按捕获被接受时的开关决定录入，变化不追溯，关闭不清既有条目。</summary>
   void SetEnabled(bool enabled);
 
   /// <summary>成功截图录入；默认拒绝停用时直接调用。acceptedWhileEnabled
   /// 仅由捕获时冻结的非空 captureKey 授权在途录入，不随随后开关变化。</summary>
-  void RecordSuccessfulCapture(string captureKey, byte[] png, bool acceptedWhileEnabled = false);
+  void RecordSuccessfulCapture(string captureKey, byte[] png, bool acceptedWhileEnabled = false,
+    PinHistoryCapture? capture = null);
 
   /// <summary>捕获图归一化失败：只更新历史提示，不回滚成功截图。</summary>
-  void ReportRecordingFailure(string message);
+  void ReportRecordingFailure(string message, PinHistoryCapture? capture = null);
 
   /// <summary>用已有识别/取字文本充实条目（无自动 OCR；仅覆盖空文本）。</summary>
-  void EnrichRecognizedText(string captureKey, string text);
+  void EnrichRecognizedText(string captureKey, string text, PinHistoryCapture? capture = null);
 
   /// <summary>当前投影（可带检索词过滤名称/日期/已存文本）。</summary>
   PinHistoryState Projection(string? query);
@@ -344,6 +358,13 @@ internal sealed partial class WorkbenchImageOwner
   // ---- #238 截图历史：开关/检索/重开/删除/清空（无编辑会话时也可用）。 ----
 
   private string? pinHistoryQuery;
+  internal bool WaitForScreenshotHistoryReveal { get; set; }
+  internal bool HoldsScreenshotHistory(Guid session) =>
+    recognitionChannel.AcceptedHistory?.Id == session && screenshotHistory.HoldsForReveal(session);
+  internal void ReleaseScreenshotHistory(Guid session) => screenshotHistory.ReleaseReveal(session);
+  internal Task SealScreenshotHistory() => screenshotHistory.Seal();
+  internal void ResumeScreenshotHistory() => screenshotHistory.Resume();
+  internal Task ScreenshotHistoryDrain => screenshotHistory.Drain;
   internal void PublishPinHistory() => operations.Publish(CurrentPinEditState());
   private PinHistoryState? PinHistoryProjection() =>
     pinHistory?.Projection(pinHistoryQuery);
@@ -417,7 +438,7 @@ internal sealed partial class WorkbenchImageOwner
     if (pinHistory is null || channel.HistoryCaptureKey is not { } key || string.IsNullOrWhiteSpace(text)) return;
     try
     {
-      pinHistory.EnrichRecognizedText(key, text);
+      pinHistory.EnrichRecognizedText(key, text, channel.AcceptedHistory);
       operations.Publish(PinEditState(false, "pinEdit.historyUpdated"));
     }
     catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -425,14 +446,13 @@ internal sealed partial class WorkbenchImageOwner
   }
 
   private Task<bool> RecordCapturedHistoryAsync(
-    string captureKey, RecognitionInput input, long generation, CancellationToken cancellationToken,
-    CapturePreparationMeasurement? measurement = null) =>
+    string captureKey, RecognitionInput input, long generation, CancellationToken cancellationToken) =>
     RecordHistoryImageAsync(captureKey, input.Data, input.MediaType,
-      () => generation == Volatile.Read(ref recognitionChannel.Generation), cancellationToken, measurement);
+      () => generation == Volatile.Read(ref recognitionChannel.Generation), cancellationToken);
 
   private async Task<bool> RecordHistoryImageAsync(
     string captureKey, byte[] data, string mediaType, Func<bool> isCurrent,
-    CancellationToken cancellationToken, CapturePreparationMeasurement? measurement = null)
+    CancellationToken cancellationToken, CapturePreparationMeasurement? measurement = null, PinHistoryCapture? capture = null)
   {
     bool Current() => !cancellationToken.IsCancellationRequested && isCurrent();
     if (!Current()) return false;
@@ -448,7 +468,7 @@ internal sealed partial class WorkbenchImageOwner
       if (!Current()) return false;
       if (measurement is not null)
         measurement.HistoryEncoded = System.Diagnostics.Stopwatch.GetTimestamp();
-      RecordPinHistory(captureKey, png);
+      RecordPinHistory(captureKey, png, capture);
       if (measurement is not null)
         measurement.HistoryRecorded = System.Diagnostics.Stopwatch.GetTimestamp();
     }
@@ -456,14 +476,14 @@ internal sealed partial class WorkbenchImageOwner
     catch (Exception error)
     {
       if (!Current()) return false;
-      ReportHistoryFailure(error);
+      ReportHistoryFailure(error, capture);
     }
     return Current();
   }
 
-  private void ReportHistoryFailure(Exception error)
+  private void ReportHistoryFailure(Exception error, PinHistoryCapture? capture = null)
   {
-    pinHistory?.ReportRecordingFailure($"截图已成功，但历史保存失败：{error.Message}");
+    pinHistory?.ReportRecordingFailure($"截图已成功，但历史保存失败：{error.Message}", capture);
     operations.Publish(PinEditState(false, "pinEdit.historyUpdated"));
     VibeOCR.App.Services.AppLog.Warn($"Screenshot history recording failed: {error.Message}");
   }
@@ -473,18 +493,20 @@ internal sealed partial class WorkbenchImageOwner
   {
     bool Current() => captureKey is not null && channel.HistoryCaptureKey == captureKey;
     if (!Current() || pinHistory is null) return;
+    PinHistoryCapture? capture = channel.AcceptedHistory;
+    if (capture is { OriginalPending: true } or { Committed: true }) return;
     try
     {
       byte[] data = await File.ReadAllBytesAsync(image.Path, cancellationToken);
-      await RecordHistoryImageAsync(captureKey!, data, image.MediaType, Current, cancellationToken);
+      await RecordHistoryImageAsync(captureKey!, data, image.MediaType, Current, cancellationToken, capture: capture);
     }
     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
     catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-    { if (Current()) ReportHistoryFailure(error); }
+    { if (Current()) ReportHistoryFailure(error, capture); }
   }
 
   /// <summary>统一 PNG 历史录入：捕获归一化与成功输出复用同一去重存储。</summary>
-  private void RecordPinHistory(string captureKey, byte[] png)
+  private void RecordPinHistory(string captureKey, byte[] png, PinHistoryCapture? capture = null)
   {
     if (pinHistory is null)
     {
@@ -492,7 +514,7 @@ internal sealed partial class WorkbenchImageOwner
     }
     try
     {
-      pinHistory.RecordSuccessfulCapture(captureKey, png, acceptedWhileEnabled: true);
+      pinHistory.RecordSuccessfulCapture(captureKey, png, acceptedWhileEnabled: true, capture);
       operations.Publish(PinEditState(false, "pinEdit.historyUpdated"));
     }
     catch (Exception error)
@@ -501,5 +523,46 @@ internal sealed partial class WorkbenchImageOwner
       VibeOCR.App.Services.AppLog.Warn(
         $"Pin history recording failed for capture {captureKey}: {error.Message}");
     }
+  }
+
+  private async Task<bool> ScheduleScreenshotHistoryAsync(PinHistoryCapture capture, byte[] data, string mediaType,
+    long generation, CancellationToken cancellationToken, CapturePreparationMeasurement? measurement)
+  {
+    if (data.LongLength > ScreenshotHistoryQueue.MaximumBytes)
+    {
+      // 超大滚动图保留旧的前台记录。等待先接受的普通截图，避免颠倒历史顺序。
+      await screenshotHistory.Drain.WaitAsync(cancellationToken);
+      return await RecordHistoryImageAsync(capture.Key, data, mediaType,
+        () => generation == Volatile.Read(ref recognitionChannel.Generation), cancellationToken, measurement, capture);
+    }
+    SynchronizationContext? context = SynchronizationContext.Current;
+    return await screenshotHistory.TryEnqueueAsync(capture, data.LongLength, WaitForScreenshotHistoryReveal,
+      () => PersistScreenshotHistoryAsync(capture, data, mediaType, measurement, context), cancellationToken);
+  }
+
+  private async Task PersistScreenshotHistoryAsync(PinHistoryCapture capture, byte[] data, string mediaType,
+    CapturePreparationMeasurement? measurement, SynchronizationContext? context)
+  {
+    if (!pinHistory!.CanRecord(capture)) return;
+    try
+    {
+      if (measurement is not null) measurement.HistoryStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+      byte[] png = mediaType == "image/png" ? data :
+        await QrCodeSavePlatform.EncodeImageAsync(data, BitmapEncoder.PngEncoderId, CancellationToken.None).ConfigureAwait(false);
+      if (measurement is not null) measurement.HistoryEncoded = System.Diagnostics.Stopwatch.GetTimestamp();
+      pinHistory.RecordSuccessfulCapture(capture.Key, png, acceptedWhileEnabled: true, capture);
+      if (measurement is not null) measurement.HistoryRecorded = System.Diagnostics.Stopwatch.GetTimestamp();
+    }
+    catch (Exception error)
+    {
+      pinHistory.ReportRecordingFailure($"截图已成功，但历史保存失败：{error.Message}", capture);
+      VibeOCR.App.Services.AppLog.Warn($"Screenshot history recording failed: {error.Message}");
+    }
+    void Publish()
+    {
+      if (!operations.IsDisposed) operations.Publish(PinEditState(false, "pinEdit.historyUpdated"));
+    }
+    if (context is null) Publish();
+    else context.Post(_ => Publish(), null);
   }
 }

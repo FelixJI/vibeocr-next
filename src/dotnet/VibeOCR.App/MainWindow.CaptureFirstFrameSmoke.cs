@@ -51,6 +51,7 @@ public sealed partial class MainWindow
     string? requestedHistory = Environment.GetEnvironmentVariable("VIBEOCR_CAPTURE_FIRST_FRAME_HISTORY");
     CapturePreparationMeasurement? measurement = requestedHistory is null ? null : new();
     ImageEditWindow? measuredEditor = null;
+    Guid? measuredSession = null;
     bool? historyAtStartup = null;
     int? historyEntries = null;
     long? historyBytes = null;
@@ -102,6 +103,8 @@ public sealed partial class MainWindow
         long presented = await editor.Presented.WaitAsync(TimeSpan.FromSeconds(10));
         if (measurement is not null)
         {
+          measuredSession = sessionId;
+          await commandHandler.Image.ScreenshotHistoryDrain.WaitAsync(TimeSpan.FromSeconds(10));
           var history = pinHistoryStore!.Projection(null);
           historyEntries = history.Count;
           historyBytes = history.TotalBytes;
@@ -193,6 +196,8 @@ public sealed partial class MainWindow
       {
         requested_history = requestedHistory, history_at_startup = historyAtStartup,
         history_enabled = measurement.HistoryEnabled, history_entries = historyEntries, history_png_bytes = historyBytes,
+        history_scheduling = "after-presented",
+        history_session_key = measuredSession?.ToString("N"),
         webview_version = browserVersion, selected_input_bytes = measurement.InputBytes,
         input_publish_started_ms = FromPixels(measurement.InputPublishStarted),
         input_published_ms = FromPixels(measurement.InputPublished),

@@ -236,6 +236,12 @@ test('the cold history comparison requires actual setting, persistence and order
   diagnostic.history_png_bytes = 0;
   assert.throws(() => validateHistoryBatch(observed, 'on'), /persisted history evidence/);
   diagnostic.history_png_bytes = 20;
+  Object.assign(diagnostic, { history_scheduling: 'after-presented', history_started_ms: 46,
+    history_encoded_ms: 47, history_recorded_ms: 55 });
+  validateHistoryBatch(observed, 'on');
+  diagnostic.history_started_ms = 44;
+  assert.throws(() => validateHistoryBatch(observed, 'on'), /timestamps are out of order/);
+  diagnostic.history_started_ms = 46;
   diagnostic.resources.css = { ...transfer, last_response_ms: 46 };
   assert.throws(() => validateHistoryBatch(observed, 'on'), /timestamps are out of order/);
   assert.throws(() => validateHistoryBatch({ state: 'failed', error: 'native timeout' }, 'on'), /native timeout/);

@@ -39,11 +39,13 @@ internal sealed class PinHistoryStore : IPinHistoryRecorder
 
   private sealed record IndexFile(bool Enabled, string? LastKey, IReadOnlyList<IndexEntry> Entries,
     IReadOnlyList<string>? PendingCleanup = null);
+  private sealed record CaptureAdmission(bool Enabled, long ClearGeneration);
 
   private readonly object gate = new();
   private readonly string root;
   private readonly TimeProvider timeProvider;
   private bool enabled;
+  private volatile CaptureAdmission admission = new(false, 0);
   private string? lastKey;
   private string? lastError;
   private List<IndexEntry> entries = [];
@@ -57,6 +59,7 @@ internal sealed class PinHistoryStore : IPinHistoryRecorder
     root = Path.Combine(dataRoot, "screenshots");
     this.timeProvider = timeProvider ?? TimeProvider.System;
     LoadMetadata();
+    admission = new(enabled, 0);
     IndexEntry[] candidates = [.. entries];
     Initialization = candidates.Length == 0 ? Task.CompletedTask :
       Task.Run(() => ValidateLoadedAsync(candidates, validateLoadedImage));
@@ -191,6 +194,15 @@ internal sealed class PinHistoryStore : IPinHistoryRecorder
     get { lock (gate) return enabled; }
   }
 
+  public PinHistoryCapture? AcceptCapture(Guid session)
+  {
+    CaptureAdmission snapshot = admission;
+    return snapshot.Enabled ? new(session, snapshot.ClearGeneration) : null;
+  }
+
+  public bool CanRecord(PinHistoryCapture capture) =>
+    capture.ClearGeneration == admission.ClearGeneration && !capture.Committed;
+
   public void SetEnabled(bool value)
   {
     lock (gate)
@@ -201,22 +213,24 @@ internal sealed class PinHistoryStore : IPinHistoryRecorder
       }
       bool previous = enabled;
       enabled = value;
-      try { SaveIndex(); lastError = null; }
+      try { SaveIndex(); admission = admission with { Enabled = value }; lastError = null; }
       catch { enabled = previous; throw; }
     }
   }
 
-  public void RecordSuccessfulCapture(string captureKey, byte[] png, bool acceptedWhileEnabled = false)
+  public void RecordSuccessfulCapture(string captureKey, byte[] png, bool acceptedWhileEnabled = false,
+    PinHistoryCapture? capture = null)
   {
     ArgumentException.ThrowIfNullOrWhiteSpace(captureKey);
     ArgumentNullException.ThrowIfNull(png);
-    if (png.Length < 1 || png.Length > MaximumEntryBytes)
-    {
-      lock (gate) lastError = "截图未录入历史：单图必须在 64MiB 以内。";
-      return;
-    }
     lock (gate)
     {
+      if (capture is not null && (capture.Key != captureKey || !CanRecord(capture))) return;
+      if (png.Length < 1 || png.Length > MaximumEntryBytes)
+      {
+        lastError = "截图未录入历史：单图必须在 64MiB 以内。";
+        return;
+      }
       if ((!enabled && !acceptedWhileEnabled) || entries.Any(entry => entry.Key == captureKey))
       {
         return;
@@ -231,7 +245,7 @@ internal sealed class PinHistoryStore : IPinHistoryRecorder
       string? previousKey = lastKey;
       string id = Guid.NewGuid().ToString("N");
       List<IndexEntry> next = [.. previous, new IndexEntry(id, captureKey,
-        timeProvider.GetUtcNow().ToLocalTime(), width, height, png.LongLength)];
+        timeProvider.GetUtcNow().ToLocalTime(), width, height, png.LongLength, capture?.PendingText)];
       List<string> evicted = [];
       while (next.Count > MaximumEntries || next.Sum(entry => entry.Bytes) > MaximumTotalBytes)
       {
@@ -250,6 +264,7 @@ internal sealed class PinHistoryStore : IPinHistoryRecorder
         pendingCleanup.UnionWith(evicted);
         SaveIndex();
         verified.Add(id);
+        if (capture is not null) { capture.Committed = true; capture.PendingText = null; }
         lastError = null;
       }
       catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -257,6 +272,7 @@ internal sealed class PinHistoryStore : IPinHistoryRecorder
         entries = previous;
         lastKey = previousKey;
         lastError = $"截图已成功，但历史保存失败：{error.Message}";
+        AppLog.Warn($"Screenshot history persistence failed: {error.Message}");
         verified.Remove(id);
         pendingCleanup.Clear();
         pendingCleanup.UnionWith(previousPending);
@@ -273,12 +289,15 @@ internal sealed class PinHistoryStore : IPinHistoryRecorder
     }
   }
 
-  public void ReportRecordingFailure(string message)
+  public void ReportRecordingFailure(string message, PinHistoryCapture? capture = null)
   {
-    lock (gate) lastError = message;
+    lock (gate)
+    {
+      if (capture is null || CanRecord(capture)) lastError = message;
+    }
   }
 
-  public void EnrichRecognizedText(string captureKey, string text)
+  public void EnrichRecognizedText(string captureKey, string text, PinHistoryCapture? capture = null)
   {
     ArgumentException.ThrowIfNullOrWhiteSpace(captureKey);
     if (string.IsNullOrWhiteSpace(text) || text.Length > 16_384)
@@ -287,6 +306,15 @@ internal sealed class PinHistoryStore : IPinHistoryRecorder
     }
     lock (gate)
     {
+      if (capture is not null)
+      {
+        if (capture.Key != captureKey || capture.ClearGeneration != admission.ClearGeneration) return;
+        if (!capture.Committed)
+        {
+          capture.PendingText ??= text;
+          return;
+        }
+      }
       IndexEntry? target = entries.FirstOrDefault(
         entry => entry.Key == captureKey && string.IsNullOrEmpty(entry.RecognizedText));
       if (target is null)
@@ -405,6 +433,7 @@ internal sealed class PinHistoryStore : IPinHistoryRecorder
         throw;
       }
       verified.Clear();
+      admission = admission with { ClearGeneration = admission.ClearGeneration + 1 };
       RetryPendingCleanup();
       if (pendingCleanup.Count == 0) lastError = null;
       return requested - pendingCleanup.Count;

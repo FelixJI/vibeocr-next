@@ -1330,6 +1330,7 @@ public sealed partial class App : Application
         {
             if (_window is not null && !await _window.PreparePdfExitAsync()) return;
             if (_window is not null && !await _window.PreparePinsExitAsync()) return;
+            if (_window is not null && !await _window.PrepareScreenshotHistoryExitAsync()) return;
             if (SmokeBeforePinShutdown is { } beforeShutdown) await beforeShutdown();
             _actionDispatcher?.EndHotkeyRecording();
             _shutdownStarted = true;

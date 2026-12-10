@@ -222,6 +222,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     public long Generation;
     public Guid? SessionId;
     public string? HistoryCaptureKey;
+    public PinHistoryCapture? AcceptedHistory;
     public long Revision;
     public bool TextSelectionRequested;
     public bool SceneEditing;
@@ -669,6 +670,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   /// <summary>#238 pin owned 快照写入器与截图历史记录器（无则钉图编辑/历史不可用）。</summary>
   private readonly IPinSnapshotWriter? pinSnapshotWriter = pinSnapshotWriter;
   private readonly IPinHistoryRecorder? pinHistory = pinHistory;
+  private readonly ScreenshotHistoryQueue screenshotHistory = new(operations);
 
   // 受控并发测试观察点：注册完成且仍持有通道锁，生产默认不设置。
   internal Action<CancellationToken>? ImportDocumentRegistered { get; set; }
@@ -1339,11 +1341,12 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
 
           // 捕获被接受即冻结历史录入决定（PublishBytesAsync/编码 await 期间
           // 开关变化不追溯）：同一 key 贯穿本次录入与后续输出消费。
-          bool historyAllowed = pinHistory?.IsEnabled == true;
+          Guid captureSession = Guid.NewGuid();
+          PinHistoryCapture? historyCapture = pinHistory?.AcceptCapture(captureSession);
           CapturePreparationMeasurement? measurement = CapturePreparationProbe;
           if (measurement is not null)
           {
-            measurement.HistoryEnabled = historyAllowed;
+            measurement.HistoryEnabled = historyCapture is not null;
             measurement.InputBytes = captured.Data.LongLength;
             measurement.InputPublishStarted = System.Diagnostics.Stopwatch.GetTimestamp();
           }
@@ -1362,13 +1365,27 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
             return;
           }
 
-          Guid captureSession = Guid.NewGuid();
-          string? frozenHistoryKey = historyAllowed ? captureSession.ToString("N") : null;
-          if (frozenHistoryKey is not null &&
-            !await RecordCapturedHistoryAsync(frozenHistoryKey, captured, generation, cancellationToken, measurement))
+          if (historyCapture is not null)
           {
-            resources.ReleaseResource(input);
-            return;
+            bool accepted;
+            try
+            {
+              accepted = await ScheduleScreenshotHistoryAsync(historyCapture, captured.Data, captured.MediaType,
+                generation, cancellationToken, measurement);
+            }
+            catch
+            {
+              resources.ReleaseResource(input);
+              throw;
+            }
+            if (!accepted || generation != Volatile.Read(ref recognitionChannel.Generation))
+            {
+              if (accepted) screenshotHistory.ReleaseReveal(captureSession);
+              resources.ReleaseResource(input);
+              if (generation == Volatile.Read(ref recognitionChannel.Generation))
+                operations.PublishTerminal(ScreenshotCaptureState(false, "recognition.cancelled"));
+              return;
+            }
           }
           ClearScreenshotSession(recognitionChannel);
           InvalidateScreenshotTextLayer(recognitionChannel);
@@ -1381,9 +1398,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
           recognitionChannel.SessionResult = null;
           recognitionChannel.ExcludeBoxes = [];
           publishedSession = true;
-          // #238 截图历史：会话确立即录入（含未钉图；捕获时未启用则不持键，
-          // 之后启用也不追溯落盘）。
-          recognitionChannel.HistoryCaptureKey = frozenHistoryKey;
+          recognitionChannel.AcceptedHistory = historyCapture;
+          recognitionChannel.HistoryCaptureKey = historyCapture?.Key;
           // 只有明确取字在成功捕获后请求服务；普通截图和自动文字层仍保持冷态。
           // 沿用识别等待的代际取消票据，让关闭/修订不会留下迟到的准备会话。
           if (textSelectionRequested && inferenceAttached?.Invoke() is false)
@@ -1879,9 +1895,12 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
           ? FilterLayerLines(ready, command.ExcludeBoxes)
           : null;
       // Retain the successful output bytes before the annotation owner moves to the pin.
-      byte[]? historyPng = channel.HistoryCaptureKey is not null ? File.ReadAllBytes(image.Path) : null;
+      string? historyKey = channel.HistoryCaptureKey;
+      PinHistoryCapture? capture = channel.AcceptedHistory;
+      byte[]? historyPng = historyKey is not null &&
+        capture is not ({ OriginalPending: true } or { Committed: true }) ? File.ReadAllBytes(image.Path) : null;
       pinScreenshot(image, command.SessionId, command.Revision, layer, command.ExcludeBoxes);
-      if (historyPng is not null) RecordPinHistory(channel.HistoryCaptureKey!, historyPng);
+      if (historyPng is not null) RecordPinHistory(historyKey!, historyPng, capture);
     }
     catch
     {
@@ -2867,6 +2886,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     channel.SessionStructuredResult = null;
     channel.SessionId = null;
     channel.HistoryCaptureKey = null;
+    channel.AcceptedHistory = null;
     channel.Revision = 0;
     channel.TextSelectionRequested = false;
     channel.SceneEditing = false;
@@ -3707,6 +3727,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   }
   internal void Stop()
   {
+    screenshotHistory.Seal();
     AdvanceImageGeneration(recognitionChannel); AdvanceImageGeneration(imageEditChannel);
     foreach (ImageSessionChannel channel in new[] { recognitionChannel, imageEditChannel, pinEditChannel })
     {

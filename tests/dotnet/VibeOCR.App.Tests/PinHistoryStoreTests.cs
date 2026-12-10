@@ -105,6 +105,29 @@ public sealed class PinHistoryStoreTests : IDisposable
   }
 
   [Fact]
+  public void AcceptedCaptureBindsEarlyTextAndCannotBeRecreatedByAnOutputAfterDelete()
+  {
+    var store = Store();
+    Assert.Null(store.AcceptCapture(Guid.NewGuid()));
+    store.SetEnabled(true);
+    PinHistoryCapture first = Assert.IsType<PinHistoryCapture>(store.AcceptCapture(Guid.NewGuid()));
+    PinHistoryCapture second = Assert.IsType<PinHistoryCapture>(store.AcceptCapture(Guid.NewGuid()));
+    store.EnrichRecognizedText(first.Key, "第一张", first);
+    store.EnrichRecognizedText(first.Key, "迟到的其他文本", first);
+    store.EnrichRecognizedText(second.Key, "第二张", second);
+    store.SetEnabled(false);
+    store.RecordSuccessfulCapture(first.Key, PngWithTag(1), acceptedWhileEnabled: true, first);
+    store.RecordSuccessfulCapture(second.Key, PngWithTag(2), acceptedWhileEnabled: true, second);
+    Assert.Equal("第二张", Assert.Single(store.Projection("第二张").Entries).RecognizedText);
+    PinHistoryEntryState entry = Assert.Single(store.Projection("第一张").Entries);
+    Assert.Equal("第一张", entry.RecognizedText);
+    Assert.True(store.DeleteEntry(entry.EntryId));
+    store.RecordSuccessfulCapture(first.Key, PngWithTag(3), acceptedWhileEnabled: true, first);
+    store.EnrichRecognizedText(first.Key, "不得复活", first);
+    Assert.Equal("第二张", Assert.Single(LoadedStore(root).Projection(null).Entries).RecognizedText);
+  }
+
+  [Fact]
   public void RecordsOncePerCaptureKeyAndEvictsOldestFirst()
   {
     var time = new FrozenTime();

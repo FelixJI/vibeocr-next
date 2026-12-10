@@ -1252,6 +1252,7 @@ public sealed class ScreenshotSessionWorkbenchTests
       state => !state.IsBusy && state.StatusCode == "recognition.failed");
     await handler.ExecuteAsync(new CaptureScreenshotTextSessionCommand(), TestContext.Current.CancellationToken);
     RecognitionWorkbenchState state = await failed.Task;
+    await handler.Image.ScreenshotHistoryDrain.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
     PinHistoryEntryState original = Assert.Single(history.Projection(null).Entries);
     preparationFails = false;
     WorkbenchAnnotationLease edited = UploadAnnotation(annotations, AnnotationPng);
@@ -5516,6 +5517,7 @@ public sealed class ScreenshotSessionWorkbenchTests
         Assert.Equal("image/bmp", state.Input!.MediaType);
         Assert.Equal(bmp, await ReadResourceAsync(broker, state.Input.Url));
         Assert.Same(bmp, recognition.CurrentInput!.Data);
+        await handler.Image.ScreenshotHistoryDrain.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.Equal(capture, history.Projection(null).Count);
         await handler.ExecuteAsync(new CloseScreenshotSessionCommand(), TestContext.Current.CancellationToken);
       }
@@ -5528,6 +5530,45 @@ public sealed class ScreenshotSessionWorkbenchTests
       Assert.Null(outcome.Error);
       Assert.NotNull(reopened);
       Assert.Equal(1, history.Projection(null).Count);
+    }
+    finally { Directory.Delete(root, recursive: true); }
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task HistoryWaitsForTheEditorAndDrainsAfterItCloses(bool clearWhileWaiting)
+  {
+    string root = TemporaryRoot();
+    try
+    {
+      CancellationToken token = TestContext.Current.CancellationToken;
+      byte[] bmp = InputService.EncodeTopDownBmp(HistoryPixels, 2, 2, 8);
+      var inference = new ThrowingSubmitClient();
+      var recognition = new RecognitionViewModel(inference, new FixedCaptureInput { Data = bmp });
+      using var broker = new WorkbenchResourceBroker(root);
+      using var annotations = new WorkbenchAnnotationStore(root);
+      var history = new PinHistoryStore(root);
+      history.SetEnabled(true);
+      await using var handler = CreateHandler(recognition, root, broker, annotations,
+        new SettingsViewModel(inference), inferenceAttached: () => false, pinHistory: history);
+      handler.Image.WaitForScreenshotHistoryReveal = true;
+      using var ready = new RecognitionStateAwaiter(handler, state => !state.IsBusy && state.ScreenshotSession is not null);
+      await handler.ExecuteAsync(new CaptureScreenshotSessionCommand(), token);
+      RecognitionWorkbenchState state = await ready.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+      Guid session = Guid.ParseExact(state.ScreenshotSession!.SessionId, "N");
+      Assert.True(handler.Image.HoldsScreenshotHistory(session));
+      Assert.False(handler.Image.ScreenshotHistoryDrain.IsCompleted);
+      Assert.Equal(bmp, await ReadResourceAsync(broker, state.Input!.Url));
+      Assert.Empty(history.Projection(null).Entries);
+      if (clearWhileWaiting)
+        Assert.Null((await handler.ExecuteAsync(new ClearPinHistoryCommand(), token)).Error);
+      Assert.Null((await handler.ExecuteAsync(new SetPinHistoryEnabledCommand(false), token)).Error);
+      Assert.Null((await handler.ExecuteAsync(new CloseScreenshotSessionCommand(), token)).Error);
+      await handler.Image.SealScreenshotHistory().WaitAsync(TimeSpan.FromSeconds(5), token);
+      if (clearWhileWaiting) Assert.Empty(history.Projection(null).Entries);
+      else await AssertHistoryImageAsync(history, HistoryPixels);
+      Assert.False(history.IsEnabled);
     }
     finally { Directory.Delete(root, recursive: true); }
   }
@@ -5621,6 +5662,7 @@ public sealed class ScreenshotSessionWorkbenchTests
       RecognitionWorkbenchState state = await ready.Task;
       Assert.NotNull(state.ScreenshotSession);
       Assert.Equal(bmp, await ReadResourceAsync(broker, state.Input!.Url));
+      await handler.Image.ScreenshotHistoryDrain.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
       Assert.Equal(0, history.Projection(null).Count);
       Assert.Contains("截图已成功，但历史保存失败", history.Projection(null).Error);
     }

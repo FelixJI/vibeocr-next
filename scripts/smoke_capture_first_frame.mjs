@@ -175,7 +175,10 @@ export function validateHistoryBatch(batch, history) {
   statistics([observed.capture_pixel_ready_ms]);
   ordered([stages.loaded, stages.webview_initialized, stages.bootstrap_received,
     stages.bridge_ready, observed.capture_pixel_ready_ms - create, row.editor_to_presented_ms]);
-  if (enabled) ordered([observed.input_published_ms, observed.history_started_ms,
+  if (enabled && observed.history_scheduling === 'after-presented')
+    ordered([row.capture_complete_to_presented_ms, observed.history_started_ms, observed.history_encoded_ms,
+      observed.history_recorded_ms]);
+  else if (enabled) ordered([observed.input_published_ms, observed.history_started_ms,
     observed.history_encoded_ms, observed.history_recorded_ms, create]);
   else for (const field of ['history_started_ms', 'history_encoded_ms', 'history_recorded_ms'])
     assert.equal(observed[field], null, 'History work occurred with history disabled.');
@@ -426,18 +429,46 @@ async function main() {
   const candidate = option('--candidate'), work = option('--work');
   const baselinePath = option('--baseline', false);
   const historyDiagnostic = process.argv.includes('--diagnose-history');
+  const historyOnce = process.argv.includes('--verify-history-once');
   const catalogIndex = process.argv.indexOf('--catalog-busy');
   const catalogMode = catalogIndex < 0 ? null : process.argv[catalogIndex + 1];
   assert(catalogMode === null || catalogMode === 'before' || catalogMode === 'after',
     'Expected --catalog-busy before or --catalog-busy after.');
   assert(!catalogMode || !baselinePath, 'Catalog-busy evidence is independent of the frozen zero-Runtime baseline.');
-  assert(!historyDiagnostic || (!catalogMode && !baselinePath), 'History diagnosis is independent of the frozen 22-row gate.');
+  assert(!(historyDiagnostic && historyOnce), 'Choose one history smoke.');
+  assert(!(historyDiagnostic || historyOnce) || (!catalogMode && !baselinePath),
+    'History smoke is independent of the frozen 22-row gate.');
   assert(!contained(candidate, work) && !contained(work, candidate), 'Candidate/Work must not nest.');
   for (const marker of ['app/VibeOCR.WinUI.exe', 'app/metadata/product-layout.json',
     'runtime/backend/runtime-manifest.json', 'runtime/env/runtime-env/python.exe'])
     assert(fs.statSync(path.join(candidate, marker)).isFile(), `Candidate marker missing: ${marker}`);
   assert(!fs.existsSync(path.join(candidate, 'state')), 'Source candidate must have no state.');
   const helpers = await import('./smoke_runtime_demand_tools.mjs');
+  if (historyOnce) {
+    const root = path.join(work, `capture433-on-${randomUUID().replaceAll('-', '')}`);
+    const batch = await batchRun(candidate, root, 1, helpers, { history: 'on' });
+    const record = { schema_version: 1, issue: 433, state: 'failed', root, timing_protocol: timingProtocol,
+      source_identity: read(path.join(candidate, 'app/metadata/component-identities.json')).project, batch };
+    try {
+      assert.equal(batch.health?.diagnostic?.history_scheduling, 'after-presented');
+      validateHistoryBatch(batch, 'on');
+      const { history_png_bytes: bytes } = batch.health.diagnostic;
+      const screenshotFolder = path.join(root, 'candidate', 'state', 'screenshots');
+      const history = read(path.join(screenshotFolder, 'index.json'));
+      assert(history.enabled && history.entries.length === 1);
+      const [entry] = history.entries;
+      assert.match(entry.id, /^[0-9a-f]{32}$/);
+      assert.equal(entry.key, batch.health.diagnostic.history_session_key);
+      assert.equal(history.lastKey, entry.key);
+      assert.equal(entry.bytes, bytes);
+      assert.equal(fs.statSync(path.join(screenshotFolder, entry.id, 'image.png')).size, bytes);
+      record.state = 'passed';
+    } catch (error) { record.error = error.stack ?? String(error); }
+    fs.writeFileSync(path.join(root, 'history-result.json'), JSON.stringify(record, null, 2));
+    console.log(JSON.stringify({ state: record.state, root, error: record.error }));
+    process.exitCode = record.state === 'passed' ? 0 : 1;
+    return;
+  }
   if (historyDiagnostic) {
     const record = await recordHistoryPairs(candidate, work, helpers);
     console.log(JSON.stringify({ state: record.state, root: record.root,

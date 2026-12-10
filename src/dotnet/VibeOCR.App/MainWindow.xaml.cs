@@ -190,6 +190,7 @@ public sealed partial class MainWindow : Window
       pinHistory: pinHistoryStore,
       projectSavePicker: projectPicker.PickSavePathAsync,
       projectOpenPicker: projectPicker.PickOpenPathAsync);
+    commandHandler.Image.WaitForScreenshotHistoryReveal = true;
     this.preparePinnedTextLayer = preparePinnedTextLayer ?? commandHandler.PreparePinnedTextLayerAsync;
     commandHandler.ScreenshotSessionReady += ShowImageEditor;
     commandHandler.PinSnapshotApplied += OnPinSnapshotApplied;
@@ -422,6 +423,21 @@ public sealed partial class MainWindow : Window
     imageEditorRequestChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
     changed.TrySetResult();
     ObserveImageEditorCreation(imageEditorCreation);
+    if (commandHandler.Image.HoldsScreenshotHistory(sessionId))
+      ReleaseScreenshotHistoryAfterReveal(sessionId, imageEditorCreation);
+  }
+
+  private async void ReleaseScreenshotHistoryAfterReveal(Guid sessionId, Task creation)
+  {
+    try
+    {
+      await creation.WaitAsync(TimeSpan.FromSeconds(10));
+      if (imageEditor is { } editor && editor.SessionId == sessionId)
+        await editor.Presented.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+    catch (OperationCanceledException) { }
+    catch (Exception error) { AppLog.Warn($"Screenshot history reveal wait ended: {error.Message}"); }
+    finally { commandHandler.Image.ReleaseScreenshotHistory(sessionId); }
   }
 
   private static async void ObserveImageEditorCreation(Task creation)
@@ -1624,9 +1640,25 @@ public sealed partial class MainWindow : Window
   internal Func<Func<Task>, Task>? SmokeExitCoordinatorFailureProbe { get; set; }
   internal void CancelPinsExitPreparation()
   {
+    commandHandler.Image.ResumeScreenshotHistory();
     foreach (PinnedImageWindow pin in pinnedImages) pin.SetExitFrozen(false);
     foreach (Features.Pins.TypedPinWindow pin in typedPins) pin.SetExitFrozen(false);
     pinsExitReview = false;
+  }
+
+  internal async Task<bool> PrepareScreenshotHistoryExitAsync()
+  {
+    try
+    {
+      await commandHandler.Image.SealScreenshotHistory().WaitAsync(TimeSpan.FromSeconds(5));
+      return true;
+    }
+    catch (TimeoutException)
+    {
+      AppLog.Warn("Application exit postponed while screenshot history drains.");
+      await ShowPinMessageAsync("截图历史仍在保存，请稍后退出。");
+      return false;
+    }
   }
 
   private async Task ShowPinMessageAsync(string message)
