@@ -285,7 +285,7 @@ public sealed class PdfSessionHttpClient : IPdfSessionClient
         if (rotatedPages is { Length: > 0 } &&
             mutation.Diff is { FullModel: null, StructuralChange: not true, ModifiedFlag: true, ReplacedPages: { } replacements } &&
             replacements.Count == rotatedPages.Length &&
-            replacements.All(page => page is { Rotation: 0 or 90 or 180 or 270, Rect.Count: 4, HasTextLayer: not null, HasOcrTextLayer: not null }) &&
+            replacements.All(HasConfirmedRotation) &&
             rotatedPages.ToHashSet().SetEquals(replacements.Select(page => page.PageIndex)))
         {
             return new PdfMutateResult(null, mutation.Diff);
@@ -303,6 +303,15 @@ public sealed class PdfSessionHttpClient : IPdfSessionClient
                 FullModel = modelDoc.RootElement.Deserialize<Wire.PdfDocumentMirror>(),
                 ReplacedPages = rotatedPages is null ? mutation.Diff.ReplacedPages : null,
             });
+    }
+
+    private static bool HasConfirmedRotation(Wire.PdfPageInfoMirror page)
+    {
+        if (page is not { Rotation: 0 or 90 or 180 or 270, Rect: { Count: 4 } rect, HasTextLayer: not null, HasOcrTextLayer: not null })
+            return false;
+        return rect.All(coordinate => coordinate.ValueKind == JsonValueKind.Number &&
+                   coordinate.TryGetDouble(out double value) && double.IsFinite(value)) &&
+               rect[2].GetDouble() > rect[0].GetDouble() && rect[3].GetDouble() > rect[1].GetDouble();
     }
 
     private static int ReadModelPageCount(JsonElement model, string operation) =>

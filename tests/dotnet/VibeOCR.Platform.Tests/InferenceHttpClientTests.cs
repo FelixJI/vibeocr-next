@@ -731,13 +731,15 @@ public sealed class InferenceHttpClientTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task RotateReadsAuthoritativeModelForIncompleteDiff(bool missingPage)
+    [InlineData(true, "[0,0,792,612]")]
+    [InlineData(false, "null")]
+    [InlineData(false, "[0,0,0,0]")]
+    [InlineData(false, "[0,0,792,null]")]
+    public async Task RotateReadsAuthoritativeModelForIncompleteDiff(bool missingPage, string rect)
     {
         var handler = new FakeHandler(
         [
-            """{"schema_version":2,"instance_id":"sup-1","diff":{"replaced_pages":[{"page_index":0,"rotation":90}],"modified_flag":true}}""",
+            $$$"""{"schema_version":2,"instance_id":"sup-1","diff":{"replaced_pages":[{"page_index":0,"rotation":90,"rect":{{{rect}}},"has_text_layer":false,"has_ocr_text_layer":false}],"modified_flag":true}}""",
             """{"schema_version":2,"instance_id":"sup-1","file_path":"C:/in.pdf","pages":[{"page_index":0},{"page_index":1}]}""",
         ]);
         await using var client = new InferenceHttpClient(Base, "tok", handler);
