@@ -97,19 +97,23 @@ internal static partial class EditorPreferencesStore
     return name + (preset.Format == "image/jpeg" ? ".jpg" : ".png");
   }
 
-  internal static async Task<string> WriteNewAsync(string source, string directory, string fileName, CancellationToken cancellationToken,
-    Func<string, string, Task>? commit = null)
+  internal static Task<string> WriteNewAsync(string source, string directory, string fileName, CancellationToken cancellationToken) =>
+    WriteNewAsync(directory, fileName, cancellationToken, async (temporary, token) =>
+    {
+      await using FileStream input = File.OpenRead(source);
+      await using FileStream output = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.Asynchronous);
+      await input.CopyToAsync(output, token);
+      await output.FlushAsync(token);
+    });
+
+  internal static async Task<string> WriteNewAsync(string directory, string fileName, CancellationToken cancellationToken,
+    Func<string, CancellationToken, Task> writeTemporary, Func<string, string, Task>? commit = null)
   {
     if (!Directory.Exists(directory)) throw new DirectoryNotFoundException("输出目录失效，请重新选择。");
     string temporary = Path.Combine(directory, $".vibeocr-{Guid.NewGuid():N}.tmp");
     try
     {
-      await using (FileStream input = File.OpenRead(source))
-      await using (FileStream output = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.Asynchronous))
-      {
-        await input.CopyToAsync(output, cancellationToken);
-        await output.FlushAsync(cancellationToken);
-      }
+      await writeTemporary(temporary, cancellationToken);
       for (int index = 0; index < 1000; index++)
       {
         cancellationToken.ThrowIfCancellationRequested();

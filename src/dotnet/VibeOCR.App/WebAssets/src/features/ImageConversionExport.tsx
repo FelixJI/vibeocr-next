@@ -3,24 +3,11 @@ import { Button } from "@fluentui/react-components";
 import type { AppAction, AppActions, AppCommandReceipt } from "../app/types";
 import { EditorPreferencesPanel } from "../components/EditorPreferencesPanel";
 import { editorPreferences } from "../components/editorPreferences";
-import { encodeImagePreset } from "../components/imagePresetEncoding";
-import {
-  discardAnnotatedImage,
-  uploadAnnotatedImage,
-} from "../components/annotationHandoff";
-import { resource } from "./FeatureValues";
-
-type ImageReady = { url: string; id: string } | { unavailable: true };
-
 interface ConversionRun {
   batchId: string;
   controller: AbortController;
   observed: boolean;
   finished: boolean;
-  pending?: {
-    requestId: string;
-    resolve: (image: ImageReady) => void;
-  };
 }
 
 async function untilStopped<T>(
@@ -69,14 +56,6 @@ export function ImageConversionExport({
     }
     if (state.batchId !== run.batchId) return;
     run.observed = true;
-    const pending = run.pending;
-    if (!pending || state.prepareRequestId !== pending.requestId) return;
-    const id = state.exportImageId;
-    if (typeof id !== "string") return;
-    const image = resource(state.exportImage);
-    if (state.exportImageError === "decode_unavailable")
-      pending.resolve({ unavailable: true });
-    else if (image) pending.resolve({ url: image.url, id });
   }, [state]);
 
   useEffect(
@@ -89,7 +68,14 @@ export function ImageConversionExport({
   );
 
   async function start() {
-    if (busy || count === 0 || (active.current && !active.current.finished))
+    const directory = settings.imageOutputDirectory;
+    if (
+      busy ||
+      count === 0 ||
+      typeof directory !== "string" ||
+      !directory ||
+      (active.current && !active.current.finished)
+    )
       return;
     const run: ConversionRun = {
       batchId: crypto.randomUUID(),
@@ -122,7 +108,10 @@ export function ImageConversionExport({
     function settleExport(receipt: AppCommandReceipt) {
       pendingExport = false;
       if (receipt === "succeeded") succeeded++;
-      else if (receipt === "rejected") failed++;
+      else if (receipt === "decodeUnavailable") {
+        unavailable++;
+        failed++;
+      } else if (receipt === "rejected") failed++;
       else unconfirmed++;
       // 停止可以先解锁界面；已经发出的保存由原批次的回执结算。
       if (run.finished) showSummary();
@@ -135,6 +124,7 @@ export function ImageConversionExport({
           type: "imageConversion.start",
           batchId,
           itemCount: count,
+          presetBinding: { preset: preferences.output, directory },
         }),
       );
       if (!started) {
@@ -145,86 +135,20 @@ export function ImageConversionExport({
         setProgress(
           `正在输出图片 ${index + 1}/${count}；已成功 ${succeeded}，失败/非图片 ${failed}`,
         );
-        const requestId = crypto.randomUUID();
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          const ready = new Promise<ImageReady>((resolve) => {
-            run.pending = { requestId, resolve };
-          });
-          const deadline = new Promise<undefined>((resolve) => {
-            timer = setTimeout(() => resolve(undefined), 15_000);
-          });
-          const prepared = actions
-            .run({
-              type: "imageConversion.prepareImageExport",
-              batchId,
-              requestId,
-              index,
-            })
-            .then((ok) => (ok ? ready : undefined));
-          const next = await untilStopped(
-            signal,
-            Promise.race([prepared, deadline]),
-          );
-          if (signal.aborted) break;
-          if (!next) throw new Error("队列图片未准备完成");
-          if ("unavailable" in next) {
-            unavailable++;
-            throw new Error("格式解码不可用或图片内容损坏");
-          }
-          const blob = await untilStopped(
-            signal,
-            encodeImagePreset(next.url, preferences.output),
-          );
-          if (!blob || signal.aborted) break;
-          const uploaded = uploadAnnotatedImage(blob).then(async (uri) => {
-            if (!signal.aborted) return uri;
-            // 上传请求可能已到达宿主；迟到的租约仍由这一次上传释放。
-            try {
-              await discardAnnotatedImage(uri);
-            } catch {
-              if (active.current === run)
-                setProgress((text) => `${text}取消上传后的图片租约释放失败。`);
-            }
-            return undefined;
-          });
-          const resourceUri = await untilStopped(signal, uploaded);
-          if (!resourceUri) break;
-          if (signal.aborted) {
-            await discardAnnotatedImage(resourceUri);
-            break;
-          }
-          const exportAction: AppAction = {
-            type: "imageConversion.exportImage",
-            batchId,
-            requestId,
-            itemId: next.id,
-            resourceUri,
-            presetId: preferences.output.id,
-            presetBinding: {
-              preset: preferences.output,
-              directory:
-                typeof settings.imageOutputDirectory === "string"
-                  ? settings.imageOutputDirectory
-                  : "",
-            },
-          };
-          const exported =
-            actions.runWithReceipt?.(exportAction) ??
-            actions
-              .run(exportAction)
-              .then((ok) => (ok ? "succeeded" : "rejected"));
-          pendingExport = true;
-          await untilStopped(
-            signal,
-            exported.then(settleExport, () => settleExport("unconfirmed")),
-          );
-        } catch {
-          if (!signal.aborted) failed++;
-        } finally {
-          clearTimeout(timer);
-          run.pending = undefined;
-        }
+        const action: AppAction = {
+          type: "imageConversion.convertItem",
+          batchId,
+          requestId: crypto.randomUUID(),
+          index,
+        };
+        const conversion =
+          actions.runWithReceipt?.(action) ??
+          actions.run(action).then((ok) => (ok ? "succeeded" : "rejected"));
+        pendingExport = true;
+        await untilStopped(
+          signal,
+          conversion.then(settleExport, () => settleExport("unconfirmed")),
+        );
       }
     } catch {
       startupFailed = !signal.aborted;

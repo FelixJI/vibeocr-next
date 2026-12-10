@@ -141,7 +141,7 @@ public sealed class DesktopWorkbenchCommandHandler :
     Image = new WorkbenchImageOwner(annotatedImagePlatform, annotationStore, ensureRuntimeReady, inferenceAttached, optionsLayout, pinScreenshot, recognitionFactory, resourceBroker, shellActions, structuredClipboard, supervisorInstanceId, textLayerRecognitionFactory, resultActionPlatform, Settings, Resources, Selection, operations, SynchronizeBatchMode, systemImportReader, projectStore, projectSavePicker, projectOpenPicker, pinSnapshotWriter, pinHistory);
     // 工程打开事务终止（取消/超时/替换）经既有状态邮箱发布终态，不触碰 UI 线程。
     Image.ProjectOpenTerminated += Image.OnProjectOpenTerminated;
-    ImageConversion = new WorkbenchImageConversionOwner(windowHandle, Settings, Resources, annotationStore);
+    ImageConversion = new WorkbenchImageConversionOwner(windowHandle, Settings);
     Batch = new WorkbenchBatchOwner(batchFactory, windowHandle, Settings, Resources, Selection, operations);
     Pdf = new WorkbenchPdfOwner(confirmPdfClose, flushPdfPreview, optionsLayout, pdfFactory, pickPdfFolder, pickPdfSavePath, windowHandle, Settings, Resources, Selection, operations);
     QrCode = new WorkbenchQrCodeOwner(annotatedImagePlatform, qrCodeFactory, windowHandle, Resources, operations);
@@ -262,6 +262,13 @@ public sealed class DesktopWorkbenchCommandHandler :
     catch (OperationCanceledException)
     {
       throw;
+    }
+    catch (WorkbenchImageConversionCodec.DecodeUnavailableException error)
+    {
+      AppLog.Warn($"Image conversion decode unavailable: {error.InnerException?.Message}");
+      return new WorkbenchCommandOutcome([], new WorkbenchProblem(
+        "image_conversion_decode_unavailable", WorkbenchProblemCategory.Unavailable,
+        false, "workbench.error.desktopCommandFailed"));
     }
     catch (WorkbenchImageConversionOwner.RetiredException)
     {
@@ -453,7 +460,7 @@ public sealed class DesktopWorkbenchCommandHandler :
           "workbench.error.clipboardBusy"));
     }
     catch (Exception error) when (
-      command is (AddDroppedImageConversionFilesCommand or StartImageConversionCommand or SavePresetImageCommand or PrepareImageConversionCommand or ExportConvertedImageCommand or PickImageOutputDirectoryCommand or SetEditorPreferencesCommand) &&
+      command is (AddDroppedImageConversionFilesCommand or StartImageConversionCommand or SavePresetImageCommand or ConvertImageItemCommand or PickImageOutputDirectoryCommand or SetEditorPreferencesCommand) &&
       error is (InvalidDataException or global::System.Text.Json.JsonException or global::System.Runtime.InteropServices.COMException))
     {
       return new WorkbenchCommandOutcome([], new WorkbenchProblem(
@@ -493,8 +500,7 @@ public sealed class DesktopWorkbenchCommandHandler :
   {
     if (!operations.BeginDispose()) return;
     Image.Stop(); Batch.Stop(); Pdf.Stop(); QrCode.Stop(); Settings.Stop(); System.Stop();
-    ImageConversion.SetRouteActive(false);
-    await operations.DrainAsync().ConfigureAwait(false);
+    await Task.WhenAll(ImageConversion.StopAsync(), operations.DrainAsync()).ConfigureAwait(false);
     Pdf.Release(); Resources.Release(); Batch.Release(); operations.Release();
   }
 
