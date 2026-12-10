@@ -22,7 +22,8 @@ export async function mountHost(
     let rejectNext = false;
     let deferredAction: string | undefined;
     let clearPinEditorOnCommit = false;
-    let deferredResponse: ((ok: boolean) => void) | undefined;
+    let deferredResponse:
+      ((ok: boolean, problemCode?: string) => void) | undefined;
     const commandProblem = {
       code: "desktop_command_failed",
       category: "Internal",
@@ -67,9 +68,9 @@ export async function mountHost(
           deferredAction = action;
           clearPinEditorOnCommit = clearPinEditor;
         },
-        releaseCommand: (ok: boolean) => {
+        releaseCommand: (ok: boolean, problemCode?: string) => {
           if (!deferredResponse) throw new Error("No deferred command");
-          deferredResponse(ok);
+          deferredResponse(ok, problemCode);
           deferredResponse = undefined;
         },
         rejectNext: () => {
@@ -110,14 +111,19 @@ export async function mountHost(
               commands.push(command);
               if (command.action === deferredAction) {
                 deferredAction = undefined;
-                deferredResponse = (ok) =>
+                deferredResponse = (ok, problemCode) =>
                   emit({
                     ...request,
                     kind: "response",
                     payload: {
                       revision,
                       ok,
-                      problem: ok ? null : commandProblem,
+                      problem: ok
+                        ? null
+                        : {
+                            ...commandProblem,
+                            code: problemCode ?? commandProblem.code,
+                          },
                     },
                   });
                 if (clearPinEditorOnCommit) {
@@ -226,7 +232,7 @@ type TestHostWindow = Window & {
     requestPinSnapshot(sourceSession: string): string;
     rejectNext(): void;
     deferCommand(action: string, clearPinEditor?: boolean): void;
-    releaseCommand(ok: boolean): void;
+    releaseCommand(ok: boolean, problemCode?: string): void;
     state(scope: string, value: unknown): void;
   };
 };
@@ -261,10 +267,15 @@ export async function deferCommand(
   );
 }
 
-export async function releaseCommand(page: Page, ok = true): Promise<void> {
+export async function releaseCommand(
+  page: Page,
+  ok = true,
+  problemCode?: string,
+): Promise<void> {
   await page.evaluate(
-    (result) => (window as TestHostWindow).__testHost.releaseCommand(result),
-    ok,
+    ([result, code]) =>
+      (window as TestHostWindow).__testHost.releaseCommand(result, code),
+    [ok, problemCode] as const,
   );
 }
 

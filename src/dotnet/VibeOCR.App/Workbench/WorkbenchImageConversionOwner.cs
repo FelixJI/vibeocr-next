@@ -1,32 +1,29 @@
 using VibeOCR.App.Features.Batch;
-using VibeOCR.App.Features.QrCode;
-using VibeOCR.App.Services;
-using VibeOCR.App.Web;
-using System.Runtime.InteropServices;
-using System.Runtime.InteropServices.WindowsRuntime;
-using Windows.Graphics.Imaging;
+using VibeOCR.App.Features.Configuration;
 using Windows.Storage;
 using Windows.Storage.Pickers;
 
 namespace VibeOCR.App.Workbench;
 
-internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, WorkbenchSettingsOwner settingsOwner, WorkbenchResourcesOwner resources, WorkbenchAnnotationStore annotationStore)
+internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, WorkbenchSettingsOwner settingsOwner)
 {
   internal sealed class RetiredException : InvalidOperationException;
 
-  private sealed record Batch(Guid Id, BatchItemViewModel[] Items)
+  private sealed record Batch(Guid Id, BatchItemViewModel[] Items, ImageOutputBinding Binding)
   {
-    internal PrepareRequest? Request { get; set; }
+    internal HashSet<Guid> RequestIds { get; } = [];
+    internal HashSet<int> AttemptedItems { get; } = [];
+    internal ConversionRequest? Request { get; set; }
   }
 
-  private sealed record PrepareRequest(Guid Id, BatchItemViewModel Item, int Index)
+  private sealed record ConversionRequest(BatchItemViewModel Item, CancellationTokenSource Cancellation)
   {
-    internal WorkbenchResourceReference? Resource { get; set; }
-    internal string? Error { get; set; }
-    internal bool Exporting { get; set; }
+    internal TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
   }
 
   private readonly object gate = new();
+  private readonly SemaphoreSlim encodeSlot = new(1, 1);
+  private readonly HashSet<ConversionRequest> inFlight = [];
   private readonly List<BatchItemViewModel> items = [];
   private Batch? batch;
   private int windowStart;
@@ -34,10 +31,9 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
   private int routeGeneration;
 
   internal IReadOnlyList<BatchItemViewModel> Items { get { lock (gate) return items.ToArray(); } }
-  internal Func<WorkbenchResourceReference, Task>? BeforePrepareAdoption { get; set; }
   internal Func<string, Task>? BeforeExportCommit { get; set; }
 
-  internal bool Handles(WorkbenchCommand command) => command is AddImageConversionFilesCommand or AddDroppedImageConversionFilesCommand or ClearImageConversionCommand or RemoveImageConversionItemCommand or MoveImageConversionItemCommand or SetImageConversionWindowCommand or StartImageConversionCommand or CancelImageConversionCommand or PrepareImageConversionCommand or ExportConvertedImageCommand;
+  internal bool Handles(WorkbenchCommand command) => command is AddImageConversionFilesCommand or AddDroppedImageConversionFilesCommand or ClearImageConversionCommand or RemoveImageConversionItemCommand or MoveImageConversionItemCommand or SetImageConversionWindowCommand or StartImageConversionCommand or CancelImageConversionCommand or ConvertImageItemCommand;
 
   internal async ValueTask<WorkbenchState?> ExecuteAsync(WorkbenchCommand command, CancellationToken token)
   {
@@ -45,10 +41,9 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
     {
       case AddImageConversionFilesCommand:
         return await PickFilesAsync(token);
-      case PrepareImageConversionCommand prepare:
-        return await PrepareImageAsync(prepare, token);
-      case ExportConvertedImageCommand export:
-        return await ExportImageAsync(export, token);
+      case ConvertImageItemCommand convert:
+        await ConvertImageAsync(convert, token);
+        return null;
     }
 
     lock (gate)
@@ -80,10 +75,12 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
           break;
         case StartImageConversionCommand start:
           if (!routeActive) throw new RetiredException();
-          if (start.BatchId == Guid.Empty || start.ItemCount <= 0 || start.ItemCount != items.Count)
+          if (start.BatchId == Guid.Empty || start.ItemCount <= 0 || start.ItemCount != items.Count || batch?.Id == start.BatchId)
             throw new InvalidDataException("批量图片项已变化。");
+          if (start.Binding is not { Preset: { } preset }) throw new InvalidDataException("缺少输出预设。");
+          settingsOwner.ValidatePresetBinding(preset.Id, start.Binding);
           RetireBatch();
-          batch = new(start.BatchId, items.ToArray());
+          batch = new(start.BatchId, items.ToArray(), start.Binding);
           break;
         case CancelImageConversionCommand cancel:
           if (batch?.Id != cancel.BatchId) return null;
@@ -157,187 +154,89 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
   private ImageConversionWorkbenchState ProjectState()
   {
     windowStart = Math.Min(windowStart, Math.Max(0, items.Count - 1));
-    var state = new ImageConversionWorkbenchState(items.Count, items.Skip(windowStart).Take(50)
+    return new ImageConversionWorkbenchState(items.Count, items.Skip(windowStart).Take(50)
       .Select(item => new ImageConversionItem(item.Id, item.Name)).ToArray(), windowStart) { BatchId = batch?.Id };
-    return batch?.Request is { Exporting: false } request && (request.Resource is not null || request.Error is not null)
-      ? state with { PrepareRequestId = request.Id, ExportImage = request.Resource, ExportImageId = request.Item.Id, ExportImageError = request.Error }
-      : state;
   }
 
   private void RetireBatch()
   {
-    RetireRequest();
+    ConversionRequest? request = batch?.Request;
     batch = null;
+    request?.Cancellation.Cancel();
   }
 
-  private void RetireRequest()
+  internal Task StopAsync()
   {
-    if (batch?.Request is not { } request) return;
-    batch.Request = null;
-    if (request.Resource is not null) resources.ReleaseResource(request.Resource);
-  }
-
-  private bool Owns(PrepareRequest request) =>
-    ReferenceEquals(batch?.Request, request) && items.Contains(request.Item);
-
-  private void EnsureCurrent(PrepareRequest request, CancellationToken token)
-  {
-    token.ThrowIfCancellationRequested();
     lock (gate)
     {
-      if (Owns(request)) return;
+      SetRouteActive(false);
+      return Task.WhenAll(inFlight.Select(request => request.Finished.Task));
     }
-    throw new RetiredException();
   }
 
-  private async Task<ImageConversionWorkbenchState> PrepareImageAsync(PrepareImageConversionCommand command, CancellationToken token)
+  private void EnsureCurrent(ConversionRequest request, CancellationToken token)
   {
-    PrepareRequest request;
+    token.ThrowIfCancellationRequested();
+    if (!ReferenceEquals(batch?.Request, request) || !items.Contains(request.Item))
+      throw new RetiredException();
+  }
+
+  private async Task ConvertImageAsync(ConvertImageItemCommand command, CancellationToken token)
+  {
+    ConversionRequest request;
+    ImageOutputBinding binding;
     lock (gate)
     {
       if (batch is not { } current || current.Id != command.BatchId) throw new RetiredException();
-      if (command.RequestId == Guid.Empty || command.Index < 0 || command.Index >= current.Items.Length)
-        throw new InvalidDataException("批量图片项已变化。");
-      RetireRequest();
-      request = new(command.RequestId, current.Items[command.Index], command.Index);
+      if (command.RequestId == Guid.Empty || command.Index < 0 || command.Index >= current.Items.Length ||
+        current.Request is not null || current.RequestIds.Contains(command.RequestId) || current.AttemptedItems.Contains(command.Index))
+        throw new InvalidDataException("批量图片项已变化或已经提交。");
+
+      binding = current.Binding;
+      settingsOwner.ValidatePresetBinding(binding.Preset.Id, binding);
+      request = new(current.Items[command.Index], CancellationTokenSource.CreateLinkedTokenSource(token));
+      current.RequestIds.Add(command.RequestId);
+      current.AttemptedItems.Add(command.Index);
       current.Request = request;
+      inFlight.Add(request);
     }
 
-    WorkbenchResourceReference? resource = null;
+    CancellationToken workToken = request.Cancellation.Token;
     try
     {
-      byte[] bytes = await ReadStaticImageAsync(request, token);
-      EnsureCurrent(request, token);
-      if (bytes.LongLength > 67108864) throw new InvalidDataException("图片静态编码超过 64MiB 上限。");
-      resource = await resources.PublishBytesAsync(bytes, "image/png", ".png", token);
-      if (BeforePrepareAdoption is { } beforeAdoption)
-      {
-        EnsureCurrent(request, token);
-        await beforeAdoption(resource);
-      }
-      token.ThrowIfCancellationRequested();
-      lock (gate)
-      {
-        if (Owns(request))
+      string name = EditorPreferencesStore.FileName(binding.Preset, request.Item.Name, command.Index + 1);
+      // WinRT 解码、像素处理、编码和临时文件 I/O 统一离开 WinUI 消息线程。
+      await Task.Run(() => EditorPreferencesStore.WriteNewAsync(binding.Directory, name, workToken,
+        async (temporary, ct) =>
         {
-          request.Resource = resource;
-          resource = null;
-          return ProjectState();
-        }
-      }
-      throw new RetiredException();
-    }
-    catch (Exception error) when (error is COMException or NotSupportedException)
-    {
-      token.ThrowIfCancellationRequested();
-      AppLog.Warn($"Batch image format decode unavailable ({Path.GetExtension(request.Item.Path)}): {error.Message}");
-      lock (gate)
-      {
-        if (Owns(request))
-        {
-          request.Error = "decode_unavailable";
-          return ProjectState();
-        }
-      }
-      throw new RetiredException();
-    }
-    catch (RetiredException) { throw; }
-    catch
-    {
-      EnsureCurrent(request, token);
-      throw;
-    }
-    finally
-    {
-      // 未被收养的资源只由产生它的 prepare 回收。
-      if (resource is not null) resources.ReleaseResource(resource);
-    }
-  }
-
-  private async Task<byte[]> ReadStaticImageAsync(PrepareRequest request, CancellationToken token)
-  {
-    string path = request.Item.Path;
-    if (!BatchCommands.MediaType(Path.GetExtension(path).ToLowerInvariant()).StartsWith("image/", StringComparison.Ordinal))
-      throw new InvalidDataException("此队列项不是可导出的图片。");
-    using FileStream input = File.OpenRead(path);
-    if (input.Length is < 1 or > 67108864) throw new InvalidDataException("图片超过 64MiB 上限。");
-    using var random = input.AsRandomAccessStream();
-    BitmapDecoder decoder = await BitmapDecoder.CreateAsync(random).AsTask(token);
-    EnsureCurrent(request, token);
-    if (decoder.OrientedPixelWidth == 0 || decoder.OrientedPixelHeight == 0 ||
-      decoder.OrientedPixelWidth > 32768 || decoder.OrientedPixelHeight > 32768 ||
-      (long)decoder.OrientedPixelWidth * decoder.OrientedPixelHeight > 64_000_000)
-      throw new InvalidDataException("图片超过 64MP 或单边 32768 上限。");
-    input.Position = 0;
-    byte[] original = new byte[checked((int)input.Length)];
-    await input.ReadExactlyAsync(original, token);
-    EnsureCurrent(request, token);
-    // 与宿主已有编码器共用真实解码：固定首帧/首页，TIFF 等不交给浏览器解码。
-    return await QrCodeSavePlatform.EncodeImageAsync(original, BitmapEncoder.PngEncoderId, token,
-      bypassPassthrough: true, respectExifOrientation: true);
-  }
-
-  private async Task<ImageConversionWorkbenchState> ExportImageAsync(ExportConvertedImageCommand command, CancellationToken token)
-  {
-    var uri = new Uri(command.ResourceUri);
-    PrepareRequest? owned = null;
-    bool annotationTaken = false;
-    try
-    {
-      token.ThrowIfCancellationRequested();
-      lock (gate)
-      {
-        if (batch is { } current && current.Id == command.BatchId &&
-          current.Request is { Resource: not null, Exporting: false } request &&
-          request.Id == command.RequestId && request.Item.Id == command.ItemId && Owns(request))
-        {
-          request.Exporting = true;
-          owned = request;
-        }
-      }
-      if (owned is null) throw new RetiredException();
-
-      settingsOwner.ValidatePresetBinding(command.PresetId, command.PresetBinding);
-      using WorkbenchAnnotationFile image = annotationStore.Take(uri);
-      annotationTaken = true;
-      EnsureCurrent(owned, token);
-      await settingsOwner.SavePresetImageAsync(image, command.PresetId, owned.Item.Name, owned.Index + 1, token,
+          await encodeSlot.WaitAsync(ct);
+          try { await WorkbenchImageConversionCodec.EncodeAsync(request.Item.Path, temporary, binding.Preset, ct); }
+          finally { encodeSlot.Release(); }
+        },
         async (temporary, candidate) =>
         {
           if (BeforeExportCommit is { } beforeCommit) await beforeCommit(temporary);
-          token.ThrowIfCancellationRequested();
           lock (gate)
           {
-            if (Owns(owned))
-            {
-              File.Move(temporary, candidate, overwrite: false);
-              return;
-            }
+            EnsureCurrent(request, workToken);
+            settingsOwner.CommitBoundPresetImage(binding, temporary, candidate);
           }
-          throw new RetiredException();
-        });
-      // 文件已经提交，晚到的成功回执保留这次写入结果，只释放本次请求。
-      lock (gate)
-      {
-        if (ReferenceEquals(batch?.Request, owned)) RetireRequest();
-        return ProjectState();
-      }
+        }), workToken);
     }
-    catch (RetiredException) { throw; }
-    catch when (owned is not null)
+    catch
     {
-      EnsureCurrent(owned, token);
+      // 使用调用方 token 保留宿主退出的取消语义，批次退休则拒绝迟到回执。
+      lock (gate) EnsureCurrent(request, token);
       throw;
     }
     finally
     {
-      if (!annotationTaken) annotationStore.Revoke(uri);
-      if (owned is not null)
+      lock (gate)
       {
-        lock (gate)
-        {
-          if (ReferenceEquals(batch?.Request, owned)) RetireRequest();
-        }
+        if (batch is { } current && ReferenceEquals(current.Request, request)) current.Request = null;
+        request.Cancellation.Dispose();
+        inFlight.Remove(request);
+        request.Finished.TrySetResult();
       }
     }
   }

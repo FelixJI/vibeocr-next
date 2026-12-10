@@ -38,7 +38,8 @@ export interface AppViewState {
 
 export type { AppAction } from "./actions";
 
-export type AppCommandReceipt = "succeeded" | "rejected" | "unconfirmed";
+export type AppCommandReceipt =
+  "succeeded" | "rejected" | "unconfirmed" | "decodeUnavailable";
 
 export interface AppActions {
   readonly reportCapturePixels?: (

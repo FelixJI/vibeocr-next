@@ -525,20 +525,24 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
       : null,
     RecognitionDevice: viewModel.RecognitionDevice);
 
+  private readonly object editorSettingsGate = new();
   private StoredEditorPreferences? editorSettings;
   private string? editorPreferencesError;
   internal StoredEditorPreferences EditorSettings
   {
     get
     {
-      if (editorSettings is not null) return editorSettings;
-      try { editorSettings = EditorPreferencesStore.Load(optionsLayout); }
-      catch (Exception error) when (error is System.Text.Json.JsonException or IOException or InvalidDataException or UnauthorizedAccessException)
+      lock (editorSettingsGate)
       {
-        editorPreferencesError = "编辑器设置无法读取，原文件已保留：" + error.Message;
-        editorSettings = new(EditorPreferences.Default, null);
+        if (editorSettings is not null) return editorSettings;
+        try { editorSettings = EditorPreferencesStore.Load(optionsLayout); }
+        catch (Exception error) when (error is System.Text.Json.JsonException or IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+          editorPreferencesError = "编辑器设置无法读取，原文件已保留：" + error.Message;
+          editorSettings = new(EditorPreferences.Default, null);
+        }
+        return editorSettings;
       }
-      return editorSettings;
     }
   }
 
@@ -552,10 +556,13 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
 
   private SettingsWorkbenchState SetEditorPreferences(EditorPreferences preferences)
   {
-    var next = EditorSettings with { Preferences = preferences };
-    try { EditorPreferencesStore.Save(optionsLayout, next); editorSettings = next; editorPreferencesError = null; }
-    catch (Exception error) when (error is System.Text.Json.JsonException or IOException or InvalidDataException or UnauthorizedAccessException)
-    { editorPreferencesError = "保存失败，原设置已保留：" + error.Message; }
+    lock (editorSettingsGate)
+    {
+      var next = EditorSettings with { Preferences = preferences };
+      try { EditorPreferencesStore.Save(optionsLayout, next); editorSettings = next; editorPreferencesError = null; }
+      catch (Exception error) when (error is System.Text.Json.JsonException or IOException or InvalidDataException or UnauthorizedAccessException)
+      { editorPreferencesError = "保存失败，原设置已保留：" + error.Message; }
+    }
     return CurrentState();
   }
 
@@ -592,25 +599,43 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
     picker.FileTypeFilter.Add("*");
     WinRT.Interop.InitializeWithWindow.Initialize(picker, windowHandle?.Invoke() ?? 0);
     StorageFolder? folder = await picker.PickSingleFolderAsync();
-    if (folder is null) return CurrentState();
-    if (!Directory.Exists(folder.Path)) throw new DirectoryNotFoundException("请选择有效输出目录。");
-    var next = EditorSettings with { Directory = folder.Path };
-    EditorPreferencesStore.Save(optionsLayout, next);
-    editorSettings = next;
-    editorPreferencesError = null;
+    if (folder is not null) SetImageOutputDirectory(folder.Path);
     return CurrentState();
+  }
+
+  internal void SetImageOutputDirectory(string directory)
+  {
+    if (!Directory.Exists(directory)) throw new DirectoryNotFoundException("请选择有效输出目录。");
+    lock (editorSettingsGate)
+    {
+      var next = EditorSettings with { Directory = directory };
+      EditorPreferencesStore.Save(optionsLayout, next);
+      editorSettings = next;
+      editorPreferencesError = null;
+    }
   }
 
   internal void ValidatePresetBinding(string presetId, ImageOutputBinding? binding)
   {
-    if (binding is null || binding.Preset != EditorSettings.Preferences.Output ||
-      presetId != binding.Preset.Id ||
-      !string.Equals(binding.Directory, ValidOutputDirectory(), StringComparison.OrdinalIgnoreCase))
-      throw new InvalidDataException("导出期间输出预设或授权目录已变化，本次未保存；请重试。");
+    lock (editorSettingsGate)
+    {
+      if (binding is null || binding.Preset != EditorSettings.Preferences.Output ||
+        presetId != binding.Preset.Id ||
+        !string.Equals(binding.Directory, ValidOutputDirectory(), StringComparison.OrdinalIgnoreCase))
+        throw new InvalidDataException("导出期间输出预设或授权目录已变化，本次未保存；请重试。");
+    }
   }
 
-  internal async Task SavePresetImageAsync(WorkbenchAnnotationFile image, string presetId, string sourceName, int index, CancellationToken token,
-    Func<string, string, Task>? commit = null)
+  internal void CommitBoundPresetImage(ImageOutputBinding binding, string temporary, string candidate)
+  {
+    lock (editorSettingsGate)
+    {
+      ValidatePresetBinding(binding.Preset.Id, binding);
+      File.Move(temporary, candidate, overwrite: false);
+    }
+  }
+
+  internal async Task SavePresetImageAsync(WorkbenchAnnotationFile image, string presetId, string sourceName, int index, CancellationToken token)
   {
     ImageOutputPreset preset = EditorSettings.Preferences.Output;
     if (presetId != preset.Id) throw new InvalidDataException("输出预设不存在。");
@@ -620,7 +645,7 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
       (long)image.Width * image.Height > VibpProjectLimits.MaximumResizePixels ||
       preset.Width > 0 && (image.Width != preset.Width || image.Height != preset.Height))
       throw new InvalidDataException("上传尺寸与输出预设或像素预算不一致。");
-    await EditorPreferencesStore.WriteNewAsync(image.Path, directory, EditorPreferencesStore.FileName(preset, sourceName, index), token, commit);
+    await EditorPreferencesStore.WriteNewAsync(image.Path, directory, EditorPreferencesStore.FileName(preset, sourceName, index), token);
   }
 
   internal SettingsWorkbenchState CurrentState() => settings is null ? SettingsShellState() : SettingsState(settings);
