@@ -501,7 +501,7 @@ export class WorkbenchWebRuntime {
     if (separator < 1 || separator === type.length - 1) return "unconfirmed";
     const command = toHostCommand(action);
     const generation = this.startGeneration;
-    const reportGlobally = type !== "imageConversion.exportImage";
+    const reportGlobally = type !== "imageConversion.convertItem";
     try {
       if (
         type === "pdf.activateDocument" &&
@@ -511,6 +511,11 @@ export class WorkbenchWebRuntime {
       const receipt = await this.bridge.execute(command);
       if (generation !== this.startGeneration) return "unconfirmed";
       if (!receipt.ok) {
+        if (
+          type === "imageConversion.convertItem" &&
+          receipt.problem?.code === "image_conversion_decode_unavailable"
+        )
+          return "decodeUnavailable";
         if (
           !reportGlobally ||
           receipt.problem?.code === "image_conversion_retired"
