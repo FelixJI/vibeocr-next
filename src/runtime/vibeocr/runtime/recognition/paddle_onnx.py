@@ -28,6 +28,7 @@ PROVIDERS = {
     "cpu": "CPUExecutionProvider",
     "directml": "DmlExecutionProvider",
 }
+_CPU_OCR_INTRA_OP_THREADS = 4
 PRESETS = ("tiny", "small", "medium")
 PIPELINES = ("OCR", "TABLE_RECOGNITION", "PP-StructureV3")
 _RETIRED = ("use_formula_recognition", "use_seal_recognition", "use_chart_recognition")
@@ -172,7 +173,7 @@ def freeze_request(
             raise PaddleOnnxError("DirectML hardware adapter unavailable")
         adapter = adapters[0]
         device_id = adapter["device_id"]
-    return {
+    snapshot = {
         "pipeline_id": pipeline_id,
         "selections": selections,
         "model_preset": preset,
@@ -186,6 +187,9 @@ def freeze_request(
         "source": source,
         "models": {name: catalog[name]["sources"][source] for name in names},
     }
+    if device == "cpu" and pipeline_id == "OCR":
+        snapshot["intra_op_num_threads"] = _CPU_OCR_INTRA_OP_THREADS
+    return snapshot
 
 
 @contextmanager
@@ -555,6 +559,12 @@ def create_pipeline(request: str, *, local_models_only: bool = False, **flags):
         raise PaddleOnnxError(
             "Paddle worker received an invalid product device snapshot"
         )
+    if "intra_op_num_threads" in snapshot and (
+        snapshot["device"] != "cpu"
+        or snapshot["pipeline_id"] != "OCR"
+        or snapshot["intra_op_num_threads"] != _CPU_OCR_INTRA_OP_THREADS
+    ):
+        raise PaddleOnnxError("Invalid CPU OCR thread configuration in snapshot")
     selections = snapshot["selections"]
     for option in (
         "use_doc_orientation_classify",
@@ -606,6 +616,9 @@ def create_pipeline(request: str, *, local_models_only: bool = False, **flags):
         {"device_id": str(snapshot["device_id"])} if snapshot["device"] != "cpu" else {}
     )
     engine_config = {"providers": [provider], "provider_options": [provider_options]}
+    # Older frozen requests retain the ORT default and their original cache key.
+    if "intra_op_num_threads" in snapshot:
+        engine_config["intra_op_num_threads"] = snapshot["intra_op_num_threads"]
     if snapshot["device"] == "directml":
         engine_config.update(enable_mem_pattern=False, execution_mode="sequential")
     os.environ["PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK"] = "True"
