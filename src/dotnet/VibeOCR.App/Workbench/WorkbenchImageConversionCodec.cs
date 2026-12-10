@@ -76,6 +76,7 @@ internal static class WorkbenchImageConversionCodec
         height = outputHeight;
       }
       // 原生操作真正结束后才释放工作槽，取消不会让两个像素缓冲并行存活。
+      token.ThrowIfCancellationRequested();
       PixelDataProvider decoded = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight,
         transform, ExifOrientationMode.RespectExifOrientation, ColorManagementMode.DoNotColorManage);
       token.ThrowIfCancellationRequested();
