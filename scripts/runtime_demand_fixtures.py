@@ -11,6 +11,7 @@ from PIL import Image, ImageDraw, ImageFont
 TEXT = "VibeOCR 123"
 SIZE = (960, 240)
 FONT = Path(r"C:\Windows\Fonts\arial.ttf")
+LONG_PDF_PAGES = 240
 
 
 def generate(out: Path) -> None:
@@ -51,7 +52,30 @@ def generate(out: Path) -> None:
     print(f"Validated {TEXT}: {SIZE[0]}x{SIZE[1]} Arial 96 PNG and one-page PDF")
 
 
+def generate_long_pdf(out: Path) -> None:
+    path = out / "render-inspection-long.pdf"
+    with pymupdf.open() as document:
+        for number in range(1, LONG_PDF_PAGES + 1):
+            page = document.new_page(width=612, height=792)
+            page.insert_text((40, 54), f"VibeOCR detail fixture {number}", fontsize=18)
+            rows = 38 if number == 1 else 210
+            detail = "Synthetic searchable text for native PDF detection. " * 4
+            text = "\n".join(
+                f"{number:03d}/{row + 1:03d}  {detail}" for row in range(rows)
+            )
+            page.insert_text((40, 86), text, fontsize=10 if number == 1 else 2.5)
+        document.save(path, deflate=True)
+    with pymupdf.open(path) as document:
+        assert document.page_count == LONG_PDF_PAGES
+        assert "VibeOCR detail fixture 1" in document[0].get_text()
+    print(f"Validated {LONG_PDF_PAGES}-page synthetic inspection PDF")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, type=Path)
-    generate(parser.parse_args().out)
+    parser.add_argument("--long-pdf", action="store_true")
+    args = parser.parse_args()
+    generate(args.out)
+    if args.long_pdf:
+        generate_long_pdf(args.out)

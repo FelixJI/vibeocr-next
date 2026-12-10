@@ -20,7 +20,7 @@ import {
   PenLine,
 } from "lucide-react";
 
-import { type CSSProperties, useEffect, useState } from "react";
+import { type CSSProperties, useEffect, useMemo, useState } from "react";
 
 import {
   hasTextSelection,
@@ -38,9 +38,12 @@ import {
   StructuredResult,
   type TableCellEditHandler,
 } from "../components/StructuredResult";
+import {
+  projectStructuredResult,
+  type StructuredResultModel,
+} from "../components/structuredResultModel";
 import type { IndexedResultLine } from "../components/ResultImageTextOverlay";
 import {
-  linesInfoFromSource,
   RESULT_TEXT_MODES,
   type ResultTextMode,
 } from "../components/resultTextModes";
@@ -114,7 +117,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   // 保留旧表及其草稿，直至提交成功或用户取消。
   const [editingTable, setEditingTable] = useState<{
     url: string;
-    text: string;
+    model: StructuredResultModel;
   }>();
   const editingResult = editingLine || !!editingTable;
   const [resultTextMode, setResultTextMode] = useState<ResultTextMode>("raw");
@@ -131,9 +134,16 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   const resultText = useResourceText(result);
   const structured = resource(state.structuredResult);
   const structuredText = useResourceText(structured);
+  const structuredUrl = structured?.url;
+  const resultModel = useMemo(
+    () => (structuredUrl ? projectStructuredResult(structuredText) : undefined),
+    [structuredUrl, structuredText],
+  );
   const displayedTableResult =
     editingTable ??
-    (structured && { url: structured.url, text: structuredText });
+    (structuredUrl && resultModel
+      ? { url: structuredUrl, model: resultModel }
+      : undefined);
   const staleTable = !!editingTable && editingTable.url !== structured?.url;
   const canEditTableCells = state.canEditTableCells === true;
   const updateTableCell: TableCellEditHandler = (
@@ -169,9 +179,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   // 识别时真实冻结的参考图（随结果原子替换/失效）：校对视图唯一图源；
   // 缺失时不渲染 bbox，不用会话基准图冒充。
   const resultImage = resource(state.resultImage);
-  const linesInfo = structured
-    ? linesInfoFromSource(structuredText ?? "")
-    : null;
+  const linesInfo = resultModel?.linesInfo;
   // 宿主未发布某模式（undefined；解析已排除空串）时禁用该项。
   const effectiveMode =
     linesInfo?.hasLines && linesInfo.modes[resultTextMode] === undefined
@@ -185,12 +193,15 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   // 左侧校对面：行框投影到识别时真实冻结的参考图（state.resultImage，
   // 随结果原子替换/失效），绝不拿会话输入基准图冒充，避免裁剪/旋转后错位。
   // 有带 bbox 的行时才提供；右侧不再重复渲染第二张校对图。
-  const proofreadLines =
-    structured && resultImage && linesInfo?.hasLines
-      ? linesInfo.lines.flatMap((line, index) =>
-          line.bbox ? [{ line, index } satisfies IndexedResultLine] : [],
-        )
-      : undefined;
+  const proofreadLines = useMemo(
+    () =>
+      linesInfo?.hasLines
+        ? linesInfo.lines.flatMap((line, index) =>
+            line.bbox ? [{ line, index } satisfies IndexedResultLine] : [],
+          )
+        : undefined,
+    [linesInfo],
+  );
   const proofread =
     resultImage && proofreadLines?.length
       ? {
@@ -654,7 +665,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                   onTableEditingChange={(editing) =>
                     setEditingTable(editing ? displayedTableResult : undefined)
                   }
-                  source={displayedTableResult.text}
+                  model={displayedTableResult.model}
                   mode={effectiveMode}
                   highlightLineIndex={hoveredLine}
                   onHoverLine={setHoveredLine}

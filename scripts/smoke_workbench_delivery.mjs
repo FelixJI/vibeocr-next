@@ -116,9 +116,17 @@ async function watchMainState(page) {
           window.__rt215Session = { sessionId: session.sessionId, revision: session.revision,
             inputUrl: state?.input?.url ?? null };
       } else if (scope === 'pdf' && state) {
-        window.__rt215Pdf = { at_ms: Date.now(), isBusy: state.isBusy,
+        const current = window.__rt215Pdf = { at_ms: Date.now(), isBusy: state.isBusy,
           sessionId: state.sessionId ?? null, pageCount: state.pageCount ?? null,
+          documentId: state.documentId ?? null, selectedPage: state.selectedPage ?? null,
+          detectedCount: state.detectedCount ?? null, inspectUrl: state.pageInspect?.url ?? null,
           statusCode: state.statusCode ?? null };
+        const observed = window.__rt415PdfInspection;
+        if (observed && current.documentId === observed.documentId) {
+          observed.identityChanged ||= current.selectedPage !== 0 || current.inspectUrl !== observed.inspectUrl;
+          if (current.detectedCount > observed.detectedCount) observed.progressEvents += 1;
+          observed.detectedCount = Math.max(observed.detectedCount, current.detectedCount ?? 0);
+        }
       } else if (scope === 'settings' && state) {
         window.__rt215Theme = { value: typeof state.theme === 'string' ? state.theme : null,
           at_ms: Date.now() };
@@ -354,12 +362,115 @@ async function backgroundActions(ctx, root) {
   return steps;
 }
 
-async function run(candidate, work, mode) {
+async function closeScene(scene) {
+  const closed = scene.waitForEvent('close', { timeout: 10000 });
+  await scene.getByRole('button', { name: '结束会话', exact: true }).click().catch(() => {});
+  await closed;
+}
+
+async function measureRealResultInteraction(ctx, root) {
+  const { page } = ctx;
+  await showMain(ctx);
+  await page.getByRole('link', { name: '单次识别', exact: true }).click();
+  await page.getByRole('button', { name: '选择图片', exact: true }).click();
+  await native('codes-open-file', { Handle: ctx.main.Handle, AppPid: ctx.child.pid,
+    FilePath: path.join(root, 'inputs', 'vibeocr-123.png') }, 20000);
+  const result = page.getByRole('region', { name: '识别行文本', exact: true });
+  const line = result.locator('.result-raw-line, .result-line').first();
+  await line.waitFor({ timeout: waitMs });
+  const snapshot = () => page.evaluate(() => window.__rt215?.snapshot?.()?.render_work ?? null);
+  const before = await snapshot();
+  const hoverStarted = performance.now();
+  for (let step = 0; step < 3; step += 1) {
+    await line.hover();
+    await result.locator('.line-hovered').first().waitFor();
+    await page.getByRole('heading', { name: '单次识别', exact: true }).hover();
+    await result.locator('.line-hovered').first().waitFor({ state: 'hidden' });
+  }
+  const hoverMs = performance.now() - hoverStarted;
+  const afterHover = await snapshot();
+  await line.dblclick();
+  const editor = result.getByRole('textbox');
+  await editor.waitFor();
+  const original = await editor.inputValue();
+  assert(original.trim(), 'The editable line did not contain OCR text.');
+  const updated = `${original} 交互验证`;
+  await editor.fill(updated);
+  const saveStarted = performance.now();
+  await result.getByRole('button', { name: '保存', exact: true }).click();
+  await result.getByText(updated, { exact: true }).waitFor();
+  const saveMs = performance.now() - saveStarted;
+  return { source: 'real packaged Supervisor and synthetic PNG', hover_cycles: 3,
+    hover_ms: hoverMs, save_ms: saveMs, before, after_hover: afterHover,
+    after_edit: await snapshot(), edit_verified: true };
+}
+
+async function measureLivePdfInspection(ctx, root) {
+  const { page } = ctx;
+  const counts = new Map();
+  const recordGet = (request) => {
+    if (request.method() !== 'GET' || !request.url().startsWith('https://app.vibeocr/__resource/')) return;
+    if (counts.has(request.url()) || counts.size < 512)
+      counts.set(request.url(), (counts.get(request.url()) ?? 0) + 1);
+  };
+  page.on('request', recordGet);
+  try {
+    await showMain(ctx);
+    await page.getByRole('link', { name: 'PDF', exact: true }).click();
+    await page.getByRole('button', { name: /^(打开 PDF|添加 PDF)$/ }).click();
+    await native('codes-open-file', { Handle: ctx.main.Handle, AppPid: ctx.child.pid,
+      FilePath: path.join(root, 'inputs', 'render-inspection-long.pdf') }, 20000);
+    const current = () => page.evaluate(() => window.__rt215Pdf);
+    await page.waitForFunction(() => window.__rt215Pdf?.pageCount === 240, null, { timeout: waitMs });
+    const openedAt = performance.now();
+    // 生产路由默认总览；通过公开缩略图的双击进入详情。
+    await page.locator("[data-page-index='0'] > button[aria-label='检查第 1 页']").dblclick();
+    const preview = page.getByRole('img', { name: '当前第 1 页高清预览', exact: true });
+    await preview.waitFor({ timeout: 20000 });
+    await page.locator('.pdf-inspection-panel .pdf-text-box').first().waitFor({ timeout: 20000 });
+    const initial = await current();
+    assert(initial?.inspectUrl && initial.documentId && initial.selectedPage === 0,
+      'A native inspection resource for the selected page was not published.');
+    assert(Number.isInteger(initial.detectedCount) && initial.detectedCount >= 0,
+      'Detection progress was not published for the long native PDF.');
+    const detailMs = performance.now() - openedAt;
+    const getsAtDetail = counts.get(initial.inspectUrl) ?? 0;
+    assert(getsAtDetail > 0, 'No real CDP GET for the published inspection URL was observed.');
+    if (initial.detectedCount >= initial.pageCount)
+      return { state: 'unverified', reason: 'Detection finished before the detail rendered.',
+        pages: initial.pageCount, detected_at_detail: initial.detectedCount, detail_ms: detailMs,
+        gets_at_detail: getsAtDetail };
+    await page.evaluate(({ documentId, detectedCount, inspectUrl }) => {
+      window.__rt415PdfInspection = { documentId, detectedCount, inspectUrl, identityChanged: false, progressEvents: 0 };
+    }, initial);
+    await page.waitForFunction(() => window.__rt415PdfInspection?.progressEvents > 0,
+      null, { timeout: 20000 });
+    const observed = await page.evaluate(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const progress = window.__rt415PdfInspection;
+      delete window.__rt415PdfInspection;
+      return progress;
+    });
+    const final = await current();
+    assert.equal(final.selectedPage, 0, 'PDF detail changed page during detection.');
+    if (observed.identityChanged || final.inspectUrl !== initial.inspectUrl)
+      return { state: 'unverified', reason: 'Detection replaced the immutable inspection URL.',
+        pages: initial.pageCount, detected_at_detail: initial.detectedCount,
+        detected_after_progress: final.detectedCount, detail_ms: detailMs, gets_at_detail: getsAtDetail };
+    return { state: 'observed', pages: initial.pageCount, detected_at_detail: initial.detectedCount,
+      detected_after_progress: final.detectedCount, detail_ms: detailMs,
+      progress_events: observed.progressEvents, gets_at_detail: getsAtDetail,
+      same_url_gets_after_progress: counts.get(initial.inspectUrl) ?? 0 };
+  } finally { page.off('request', recordGet); }
+}
+
+async function run(candidate, work, mode, isolatedRenderWork) {
   const root = path.join(work, `rt215-delivery-${randomUUID().slice(0, 8)}`);
   fs.mkdirSync(root, { recursive: true });
   const copy = path.join(root, 'candidate');
   const record = { schema_version: 1, smoke: 'workbench-delivery', issue: '215 scene/background trace',
-    mode, state: 'failed', root, app_pid: null, steps: {}, violations: [] };
+    mode, state: 'failed', root, app_pid: null, steps: {}, violations: [],
+    isolated_render_work: isolatedRenderWork };
   const ctx = { child: null, browser: null, page: null, main: null, collector: null,
     root, copy, fixture: null };
   let scene = null;
@@ -369,7 +480,8 @@ async function run(candidate, work, mode) {
     assert(fs.statSync(path.join(candidate, 'app', 'VibeOCR.WinUI.exe')).isFile(),
       'Candidate App missing');
     await exec('uv', ['run', '--frozen', 'python', path.join(scripts, 'runtime_demand_fixtures.py'),
-      '--out', path.join(root, 'inputs')], { cwd: repo, timeout: 30000, windowsHide: true });
+      '--out', path.join(root, 'inputs'), ...(isolatedRenderWork ? ['--long-pdf'] : [])],
+    { cwd: repo, timeout: 30000, windowsHide: true });
     await exec('robocopy', [candidate, copy, '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'],
       { timeout: 30 * 60 * 1000, windowsHide: true })
       .catch((error) => {
@@ -385,6 +497,10 @@ async function run(candidate, work, mode) {
         `--remote-debugging-port=${debugPort} --remote-debugging-address=127.0.0.1` };
     for (const name of Object.keys(env))
       if (name.startsWith('VIBEOCR_SELF_TEST') || name.startsWith('VIBEOCR_SOAK')) delete env[name];
+    if (isolatedRenderWork) {
+      env.VIBEOCR_SELF_TEST_SMOKE = 'native-actions-e2e';
+      env.VIBEOCR_SELF_TEST_INSTANCE = randomUUID().replaceAll('-', '');
+    }
     const executable = path.join(copy, 'app', 'VibeOCR.WinUI.exe');
     ctx.child = spawn(executable, ['--profile', 'production', '--install-root', copy],
       { cwd: path.dirname(executable), env, stdio: 'ignore' });
@@ -421,7 +537,11 @@ async function run(candidate, work, mode) {
       sceneSide: await scene.evaluate(() => window.__rt215SceneWatch?.recognition ?? null),
       sceneWatcherAtDocumentStart: await scene.evaluate(() =>
         window.__rt215SceneWatch?.installed_via === 'init-script') };
+    const sceneRender = () => scene.evaluate(() => window.__rt215?.snapshot?.()?.render_work ?? null);
+    record.render_work = { scene_before: await sceneRender(), background_started_at_ms: Date.now() };
     record.steps.background = await backgroundActions(ctx, root);
+    record.render_work.background_finished_at_ms = Date.now();
+    record.render_work.scene_after = await sceneRender();
     // Scene integrity after the background actions.
     assert(scene.url().includes('#/imageEdit?scene=1'), 'Scene URL changed');
     await scene.waitForFunction(() => {
@@ -487,6 +607,15 @@ async function run(candidate, work, mode) {
       else record.scene_identity_gap = true;
     }
     record.violations = violations;
+    if (isolatedRenderWork) {
+      await closeScene(scene);
+      scene = null;
+      record.result_interaction = await measureRealResultInteraction(ctx, root);
+      record.pdf_detection_detail = await measureLivePdfInspection(ctx, root);
+      if (mode === 'after' && record.pdf_detection_detail.state === 'observed' &&
+          record.pdf_detection_detail.same_url_gets_after_progress !== 1)
+        record.violations.push('Same inspection URL was fetched again during PDF detection.');
+    }
     record.functional_valid = true;
   } catch (error) {
     record.error = error.stderr || `${error.name}: ${error.message}`;
@@ -500,11 +629,8 @@ async function run(candidate, work, mode) {
       await ctx.collector.harvest('scene', scene);
     // Scene is closed through its public 结束会话 button while it still exists.
     if (scene) {
-      try {
-        const closed = scene.waitForEvent('close', { timeout: 10000 });
-        await scene.getByRole('button', { name: '结束会话', exact: true }).click().catch(() => {});
-        await closed;
-      } catch (error) { cleanupErrors.push(`scene close: ${error.message}`); }
+      try { await closeScene(scene); }
+      catch (error) { cleanupErrors.push(`scene close: ${error.message}`); }
     }
     if (ctx.collector && ctx.page) await ctx.collector.harvest('main', ctx.page);
     if (ctx.collector) {
@@ -550,6 +676,20 @@ async function run(candidate, work, mode) {
     if (cleanupErrors.length) {
       record.cleanup_error = cleanupErrors.join('; ');
       record.violations.push(`cleanup: ${record.cleanup_error}`);
+    }
+    if (record.render_work?.background_finished_at_ms) {
+      const samples = jsonLines(path.join(root, 'process-samples.jsonl')).filter(sample =>
+        sample.started_at_ms >= record.render_work.background_started_at_ms &&
+        sample.at_ms <= record.render_work.background_finished_at_ms);
+      const app = samples.flatMap(sample => sample.procs
+        .filter(proc => proc.pid === record.app_pid).map(proc => proc.ws_bytes));
+      const webview = samples.map(sample => sample.procs
+        .filter(proc => proc.name.toLowerCase() === 'msedgewebview2.exe'))
+        .filter(procs => procs.length)
+        .map(procs => procs.reduce((total, proc) => total + proc.ws_bytes, 0));
+      record.render_work.observed_working_set = { samples: samples.length,
+        app_peak_bytes: app.length ? Math.max(...app) : null,
+        webview_group_peak_bytes: webview.length ? Math.max(...webview) : null };
     }
     record.process_starts = jsonLines(path.join(root, 'process-starts.jsonl'));
     if (record.error) record.violations.push(`functional: ${record.error}`);
@@ -705,7 +845,7 @@ async function main() {
   assert(!contained(candidate, work) && !contained(work, candidate),
     'Candidate and Work roots must not nest.');
   assert(!fs.existsSync(path.join(candidate, 'state')), 'Source candidate must have no state');
-  const record = await run(candidate, work, mode);
+  const record = await run(candidate, work, mode, process.argv.includes('--isolated-render-work'));
   const sceneCounts = Object.fromEntries(Object.entries(record.scene_trace?.messages?.by_key ?? {})
     .map(([key, value]) => [key, value.count]));
   console.log(JSON.stringify({ state: record.state, mode: record.mode, root: record.root,
