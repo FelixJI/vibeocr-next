@@ -498,8 +498,17 @@ describe("PDF page detail", () => {
 });
 
 describe("PDF text layer information", () => {
-  it("lists the current page blocks and selects one for inspection", async () => {
+  it("keeps current page blocks editable when the original result is unavailable", async () => {
     setup({
+      pages: [
+        {
+          index: 0,
+          statusCode: "pdf.page.done",
+          detected: true,
+          hasTextLayer: true,
+          structuredResultUnavailable: true,
+        },
+      ],
       pageInspect: {
         url: "workbench://inspect/0",
         mediaType: "application/json",
@@ -520,6 +529,11 @@ describe("PDF text layer information", () => {
       screen.queryByRole("button", { name: "文字层信息" }),
     ).not.toBeInTheDocument();
     fireEvent.doubleClick(pageButton(0));
+    expect(
+      within(detailPanel(1)).getByText(
+        "原始识别结果不可用，运行时记录可能已过期。",
+      ),
+    ).toBeVisible();
     expect(fetchMock).toHaveBeenCalledWith(
       "workbench://inspect/0",
       expect.objectContaining({ cache: "no-store" }),

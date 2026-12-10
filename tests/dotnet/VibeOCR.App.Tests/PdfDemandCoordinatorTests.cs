@@ -1446,7 +1446,8 @@ public sealed class PdfDemandCoordinatorTests
   {
     var client = new Client(64) { IncludeStructuredResults = true };
     var clock = new PdfLeaseClock();
-    await using var fixture = new Fixture(client, leaseTime: clock);
+    var clipboard = new RecordingPdfClipboard();
+    await using var fixture = new Fixture(client, clipboard: clipboard, leaseTime: clock);
     await fixture.OpenAsync("structured.pdf");
     PdfViewModel model = Assert.Single(fixture.Handler.PdfDocuments).Model;
     await model.StartOcrAsync(Enumerable.Range(0, 64).ToArray(), false, Ct);
@@ -1475,18 +1476,78 @@ public sealed class PdfDemandCoordinatorTests
       clock.UtcNow += TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1);
       client.OnResultAsset = (_, _) => Task.FromException<byte[]>(
         new InferenceClientException(HttpV2ErrorCode.JobNotFound, "terminal assets expired", retryable: false));
+      int readbacks = 0;
+      client.BeforeObserve = (_, _) => { readbacks++; return Task.CompletedTask; };
       using var refreshed = new StateObserver(fixture.Handler, state => state.SelectedPage == 63 &&
         state.Pages?.Any(page => page.Index == 63 && page.StructuredResult is { } result && result.Url != oldUrl) == true);
-      await fixture.SelectAsync(63);
-      string newUrl = (await refreshed.Next.WaitAsync(Timeout, Ct)).Pages!.Single(page => page.Index == 63).StructuredResult!.Url;
+      var published = new HashSet<string>();
+      void RecordRenewal(WorkbenchState state)
+      {
+        if (state is PdfWorkbenchState pdf && pdf.Pages?.Single(page => page.Index == 63).StructuredResult is { } result)
+          published.Add(result.Url);
+      }
+      fixture.Handler.StateChanged += RecordRenewal;
+      string newUrl;
+      try
+      {
+        await Task.WhenAll(
+          fixture.StateAsync(new SetPdfProcessingSettingsCommand(model.ProcessingSettings with { CleanOnSave = true })),
+          fixture.StateAsync(new SetPdfTaskModelPresetCommand("small")),
+          fixture.StateAsync(new SetPdfProcessingSettingsCommand(model.ProcessingSettings with { CompressOnSave = false })));
+        newUrl = (await refreshed.Next.WaitAsync(Timeout, Ct)).Pages!.Single(page => page.Index == 63).StructuredResult!.Url;
+        Assert.Equal(newUrl, Assert.Single(published));
+        Assert.Equal(0, readbacks);
+      }
+      finally { fixture.Handler.StateChanged -= RecordRenewal; }
       await using WorkbenchResourceResponse structure = await fixture.Broker.OpenAsync(new Uri(newUrl), Ct);
       using var json = await JsonDocument.ParseAsync(structure.Content, cancellationToken: Ct);
       Assert.Equal("page-63", json.RootElement[0].GetProperty("text").GetString());
       var image = new Uri(json.RootElement[2].GetProperty("image").GetProperty("resource").GetProperty("url").GetString()!);
       await Assert.ThrowsAsync<WorkbenchResourceAccessException>(() => fixture.Broker.OpenAsync(image, Ct).AsTask());
+      await Assert.ThrowsAsync<WorkbenchResourceAccessException>(() => fixture.Broker.OpenAsync(image, Ct).AsTask());
+      Assert.Equal(model.Pages[63].ResultReference!.ItemId, await client.ResultAssetReads.Reader.ReadAsync(Ct).AsTask().WaitAsync(Timeout, Ct));
+      Assert.False(client.ResultAssetReads.Reader.TryRead(out _));
+      await fixture.CommandAsync(new CopyStructuredResultCommand(newUrl, 1, "table"));
+      Assert.Equal("page-63", clipboard.Tsv?.TrimEnd());
     }
     finally { release.TrySetResult(Client.Png); }
   });
+  [Fact]
+  public Task PurgedResultForAnEvictedPageReportsUnavailableWithoutBlockingPageInspection() => OnDispatcherAsync(async () =>
+  {
+    var client = new Client(68) { IncludeStructuredResults = true };
+    await using var fixture = new Fixture(client);
+    await fixture.OpenAsync("structured.pdf");
+    PdfViewModel model = Assert.Single(fixture.Handler.PdfDocuments).Model;
+    model.SetInspectionCapabilities(new[] { "pdf.demand.v1", "pdf.page-inspect.v1", "pdf.block-edit.v1", "pdf.copy-export.v1" });
+    await model.StartOcrAsync(Enumerable.Range(0, 68).ToArray(), false, Ct);
+    await fixture.SelectAsync(67);
+    await fixture.StateAsync(new SetPdfWindowCommand(64));
+    PdfPageViewModel evicted = model.Pages[0];
+    Assert.Null(evicted.Result);
+    string expiredJob = evicted.ResultReference!.JobId;
+    client.ExpireJob(expiredJob);
+    int reads = 0;
+    client.BeforeObserve = (job, _) => { if (job == expiredJob) reads++; return Task.CompletedTask; };
+
+    using var unavailable = new StateObserver(fixture.Handler, state =>
+      state.SelectedPage == 0 && state.CurrentPage?.StructuredResultUnavailable == true);
+    PdfWorkbenchState inspected = await fixture.SelectReadyAsync(0);
+    PdfWorkbenchState expired = await unavailable.Next.WaitAsync(Timeout, Ct);
+    Assert.Equal(evicted.PageKey, expired.CurrentPage!.PageKey);
+    Assert.Null(expired.CurrentPage.StructuredResult);
+    Assert.NotNull(inspected.PageInspect);
+    Assert.NotNull(inspected.PagePreview);
+    Assert.True(inspected.CanCorrectText);
+    Assert.True(inspected.CanCopyExport);
+
+    PdfWorkbenchState reprojected = await fixture.StateAsync(new SetPdfProcessingSettingsCommand(model.ProcessingSettings));
+    Assert.True(reprojected.CurrentPage!.StructuredResultUnavailable);
+    Assert.Equal(1, reads);
+    Assert.False(client.ResultAssetReads.Reader.TryRead(out _));
+    Assert.False((await fixture.SelectAsync(67)).Pages!.Single(page => page.Index == 67).StructuredResultUnavailable);
+  });
+
   [Fact]
   public Task StaleSelectedResultDoesNotBlockNextPageOrReleaseJobBeforeTheReadReturns() => OnDispatcherAsync(async () =>
   {
@@ -1642,6 +1703,7 @@ public sealed class PdfDemandCoordinatorTests
     internal Action<string>? BeforeCancel;
     internal Action<string>? BeforeForget;
     internal int OwnedJobs => jobs.Count;
+    internal void ExpireJob(string id) => Assert.True(jobs.Remove(id));
     internal string? FailPage { get; set; }
     internal bool IncludeOpenMirrorRects { get; set; } = true;
     internal int LegacyInspects => Volatile.Read(ref legacyInspects);
@@ -1815,12 +1877,14 @@ public sealed class PdfDemandCoordinatorTests
     public override async Task<JobUpdate> ObserveAsync(string id, int sequence, CancellationToken ct)
     {
       if (BeforeObserve is { } gate) await gate(id, ct);
+      if (!jobs.TryGetValue(id, out JobItem[]? items))
+        throw new InferenceClientException(HttpV2ErrorCode.JobNotFound, "terminal OCR job expired", retryable: false);
       return new JobUpdate
       {
         Events = [], ThroughSequence = sequence + 1,
         Snapshot = new JobSnapshot { JobId = id, Kind = JobKind.Recognition, Priority = JobPriority.Background,
-          State = JobState.Completed, Items = jobs[id] },
-        Outcomes = jobs[id].Select(item => new ItemOutcome { ItemId = item.ItemId, Attempt = 1,
+          State = JobState.Completed, Items = items },
+        Outcomes = items.Select(item => new ItemOutcome { ItemId = item.ItemId, Attempt = 1,
           State = item.ClientItemKey == FailPage ? ItemState.Failed : ItemState.Succeeded,
           PayloadType = "ocr.v1", Payload = new Dictionary<string, JsonElement>
           {

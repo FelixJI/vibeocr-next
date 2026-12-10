@@ -1028,7 +1028,7 @@ public sealed record PdfWorkbenchPage(
   int Rotation = 0, double Width = 0, double Height = 0,
   long? RecognitionRevision = null, bool CorrectedAfterRecognition = false,
   long PageKey = 0, long ContentGeneration = 0,
-  string DetectionState = "unknown");
+  string DetectionState = "unknown", bool StructuredResultUnavailable = false);
 
 public sealed record QrCodeWorkbenchState(
   bool IsBusy,
