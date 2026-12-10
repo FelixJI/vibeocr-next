@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanupLineage, zeroEvidence, allowsLocalToolRequest } from '../../scripts/smoke_runtime_demand_tools.mjs';
-import { statistics, attachWorkingSets, summarize, summarizeBusyCatalog, validateBaseline, checkAfter } from '../../scripts/smoke_capture_first_frame.mjs';
+import { statistics, attachWorkingSets, summarize, summarizeBusyCatalog, validateBaseline, checkAfter,
+  validateHistoryBatch } from '../../scripts/smoke_capture_first_frame.mjs';
 
 const baselineCounts = { Subscriptions: 1, Resources: 0, AnnotationEntries: 0,
   AnnotationReservations: 0, AnnotationOwnedFiles: 0, ResourceFiles: 0, EditorWebViews: 0, TotalWebViews: 1 };
@@ -211,4 +212,31 @@ test('isolated tool network policy permits only local resources and loopback', (
   for (const url of ['https://example.com/', 'https://app.vibeocr.evil/',
     'http://app.vibeocr/', 'https://127.0.0.1.evil/', 'wss://example.com/'])
     assert.equal(allowsLocalToolRequest(url), false, url);
+});
+
+test('the cold history comparison requires actual setting, persistence and ordered resource evidence', () => {
+  const observed = batch(1);
+  const transfer = { responses: 1, bytes: 200, first_request_ms: 29, last_response_ms: 40 };
+  observed.health.rows[0].editor_stages_from_create_ms = {
+    loaded: 6, webview_initialized: 14, bootstrap_received: 20, bridge_ready: 25,
+  };
+  const diagnostic = {
+    requested_history: 'off', history_at_startup: false, history_enabled: false, history_entries: 0,
+    history_png_bytes: 0, selected_input_bytes: 200, webview_version: '158.0.0.0',
+    input_publish_started_ms: 1, input_published_ms: 3, capture_pixel_ready_ms: 44,
+    history_started_ms: null, history_encoded_ms: null, history_recorded_ms: null,
+    resources: { selected_input: transfer, capture_background: transfer, javascript: transfer, css: transfer },
+  };
+  observed.health.diagnostic = diagnostic;
+  validateHistoryBatch(observed, 'off');
+  assert.throws(() => validateHistoryBatch(observed, 'on'));
+  Object.assign(diagnostic, { requested_history: 'on', history_at_startup: true, history_enabled: true,
+    history_entries: 1, history_png_bytes: 20, history_started_ms: 3.1, history_encoded_ms: 4, history_recorded_ms: 4.5 });
+  validateHistoryBatch(observed, 'on');
+  diagnostic.history_png_bytes = 0;
+  assert.throws(() => validateHistoryBatch(observed, 'on'), /persisted history evidence/);
+  diagnostic.history_png_bytes = 20;
+  diagnostic.resources.css = { ...transfer, last_response_ms: 46 };
+  assert.throws(() => validateHistoryBatch(observed, 'on'), /timestamps are out of order/);
+  assert.throws(() => validateHistoryBatch({ state: 'failed', error: 'native timeout' }, 'on'), /native timeout/);
 });
