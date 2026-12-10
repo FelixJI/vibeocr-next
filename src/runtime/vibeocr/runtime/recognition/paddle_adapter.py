@@ -515,7 +515,6 @@ class PaddlePipelineAdapter:
         if not PaddlePipelineAdapter._has_overlay_bbox(payload.get("text_blocks")):
             return
         from vibeocr.runtime.recognition.result_assets import (
-            REASON_ENCODE_FAILED,
             REASON_SOURCE_UNAVAILABLE,
             REASON_STORE_UNAVAILABLE,
             unavailable_asset,
@@ -534,17 +533,7 @@ class PaddlePipelineAdapter:
         if sink is None:
             payload["reference_image"] = unavailable_asset(REASON_STORE_UNAVAILABLE)
             return
-        from PIL import Image as PILImage
-
-        # preprocessed_image 已是 PNG bytes；_encode_png 只接 PIL/ndarray，
-        # 解码后复用 sink.save（预算/上限/落盘失败语义一致）。
-        try:
-            with PILImage.open(io.BytesIO(bytes(preprocessed))) as image:
-                reference = image.copy()
-        except Exception:
-            payload["reference_image"] = unavailable_asset(REASON_ENCODE_FAILED)
-            return
-        payload["reference_image"] = sink.save(reference)
+        payload["reference_image"] = sink.save_preprocessed_png(bytes(preprocessed))
 
     @staticmethod
     def _result_to_payload(result: Any) -> dict[str, Any]:
