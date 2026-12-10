@@ -143,9 +143,12 @@ describe("PDF HD inspection", () => {
     });
     // 刷新入口常驻（不只在失败态出现），忙态禁用。
     expect(screen.getByRole("button", { name: "刷新预览" })).toBeEnabled();
-    view.rerender(<PdfInspection {...value} busy />);
+    view.rerender(
+      <PdfInspection {...value} inspect={{ ...value.inspect }} busy />,
+    );
     expect(screen.getByRole("button", { name: "刷新预览" })).toBeDisabled();
     view.rerender(<PdfInspection {...value} />);
+    expect(fetch).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "刷新预览" }));
     expect(value.actions.run).toHaveBeenLastCalledWith({
       type: "pdf.retryPageInspect",
