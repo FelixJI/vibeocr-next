@@ -26,6 +26,12 @@ Desktop facade 只组合依赖、分派到功能 owner 并统一映射错误；o
 
 图像编辑预览由 `ImageCanvasEditor` 按动画帧合并绘制最新草稿；换图、换会话和卸载取消旧帧与拖拽。已提交文档仍是撤销、重做和全尺寸导出的共同来源；交互绘制不编码、不传输整图，只有明确输出或按需检查才编码。
 
+编辑路由消费会话对应的图片、截图、钉图和编辑设置快照，主壳继续读取全局诊断。画布只为当前源图、标注、裁剪、旋转、选区、修补和输出底色等像素依赖合成。手势草稿直接请求下一帧。布局和 DPI 改变实际背板尺寸时重新绘制。换源后只绘制与当前源匹配的解码对象。
+
+结构化结果在当前文本内容上共享只读投影，保留宿主原始区块和行下标。表格网格、列宽和公式输出复用自身输入，悬停与选区更新对应高亮。打开编辑草稿时保留对应结果投影，提交仍由宿主校验旧值和资源身份。文本桥接资源以不可变 URL 为读取身份。到期、撤销和切页继续走现有结果失效路径。
+
+全尺寸导出和自动取字共享同一绘制入口。裁剪范围完整且像素尺寸一致时直接编码现有合成画布，尺寸变化仍走明确的复制阶段。PNG 保留 alpha，JPEG 合成白底，识别副本按现有规则写入排除区。
+
 ## 协议不变量
 
 - bridge protocol 与 Desktop↔Runtime 内部 HTTP wire（`contracts/runtime` 的唯一 v2 契约）
@@ -56,6 +62,8 @@ receipt/error response 与 PDF preview flush 走独立关联通道；reset 完�
 纯工具首帧测量使用打包应用的 `capture-first-frame-e2e`，三个隔离 App/UDF 冷批次分别 20/1/1 轮，保留 22 行真实原生 editor 的时间、dispatch lag、资源/订阅计数、工作集采样与进程角色。计时终点固定为原生 Opacity 揭示之后；输入开始点是 synthetic GDI capture，不包含人类热键或框选时间。普通启动不创建采样定时器。after 使用保存的 before 冻结预算；完整失败 before 可作为性能基线，但 cleanup、资源及 zero-Runtime 证据失败不能接受。每轮 closed 的工作集采样窗口固定一秒。进程证据按 `runtime_demand_process_probe.ps1` 实际分工：CIM 负责命令行与分类（installer action、supervisor/python-child、WebView 角色）和持久归属登记，结束清理也只终止 CIM 登记过的身份；已确认归属的进程由同一监控进程内的独立任务每 250ms 用 .NET 直接读取真实工作集，不做逐样本全机 CIM 查询；capture-first-frame 握手下每个样本先以 Toolhelp 快照按精确 PID/创建 FILETIME 做有根 census，CIM 命令行到达前即可发现并采样归属子进程，root 首样本回执只在含该身份的完整样本落盘后原子写出。每条样本记录实际读取起止时间，只有整个读取区间落在窗口内才计入；停止监控会等待采样任务退出。仅样本可见、未经 CIM 登记的残留不会被主动终止，清理后仍存活即判失败；ProcessStartTrace 不可用时，短命进程仍可能漏掉，不据此宣称完整进程追踪。工作集增长是门禁证据，不能据此单独归因为浏览器缓存或资源泄漏。混合 DPI/负坐标副屏需要真实硬件证据，浏览器 DPR 测试不替代该验收。
 
 ## WebView2 与恢复
+
+`e2e/render-dependencies.spec.ts` 用生产 WebAssets 和受控宿主事件对比画布调用、结果解析与全尺寸 PNG 拷贝，证据由 Playwright 附件输出。原生测量使用 `node scripts/smoke_workbench_delivery.mjs --candidate <目录> --work <目录> --mode baseline|after --isolated-render-work`。同一宿主与 Runtime 的两个隔离便携副本分别装载基线及实现后的 WebAssets。记录现场在真实后台操作前后的被动绘制计数、可用的长任务与 JS 堆、受监控进程工作集和 opaque GET。后台操作区间同时包含原生窗口、二维码、PDF 和主题交互。该区间数据不单独归因到 Canvas 或 OCR。精确的表格/公式/导出阶段计数来自显式安装的 Web 探针。
 
 主窗口持有一个 WebView2，截图编辑器按需创建且最多一个；共享应用、资源 broker 与 WebView2 UDF，不池化或预热。替换、会话 detach、识别交接、用户 Closed 和 shutdown 都进入同一个退休屏障：旧 host 订阅与事件 drain、WebView Close 完成后才创建下一窗口。等待后再次验证截图会话与请求 generation，过期/取消的待用 scene 转移或执行一次 owner 恢复并关闭；旧 Closed 不关闭新会话。主窗关闭共享 ShutdownCompletion，App 退出须等待它，失败保留日志并非零退出。独立 `capture-replacement-e2e` 使用真实 WebView disposal gate 验证连续替换、待建取消和 shutdown，并实际 Reload 主窗/editor；该入口不诱发 ProcessFailed，不能替代 renderer crash 实测。主窗口和独立 scene 各持有自己的 WebView2 host。静态资产映射到 `https://app.vibeocr/`，顶层导航限制在产品入口与 hash route；外部导航被拒绝。renderer/browser 故障每个 episode 最多自动恢复一次，连续失败显示原生恢复页，提供重载、导出脱敏诊断和退出。
 

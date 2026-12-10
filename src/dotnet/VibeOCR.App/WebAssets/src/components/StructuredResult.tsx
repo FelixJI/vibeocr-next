@@ -2,6 +2,7 @@ import { Button } from "@fluentui/react-components";
 import katex from "katex";
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type MouseEvent,
@@ -14,36 +15,21 @@ import { hasTextSelection, shouldRunDocumentCommand } from "../app/keyboard";
 import { LineEditor } from "./LineEditor";
 import { prepareTablePaste, type TableCellEdit } from "./tableClipboardPaste";
 import { startEditOnEnterOrDoubleActivate } from "./lineEditorTrigger";
+import { renderWorkEnd, renderWorkStart } from "./renderWorkProbe";
+import {
+  projectStructuredResult,
+  type Block,
+  type Cell,
+  type StructuredResultModel,
+} from "./structuredResultModel";
 import {
   confidenceLabel,
   isLowConfidence,
   mapModeTextLineSegments,
-  parseResultLines,
-  parseResultModes,
   type ResultTextLine,
   type ResultTextMode,
   type ResultTextModes,
 } from "./resultTextModes";
-
-/** 宿主发布的结构化区块（形状宽松：type/text/table/lines/modes/image）。 */
-interface Block {
-  type?: unknown;
-  text?: unknown;
-  table?: {
-    schema_version: number;
-    row_count: number;
-    column_count: number;
-    coordinate_space?: unknown;
-    cells: Cell[];
-  };
-  lines?: unknown;
-  modes?: unknown;
-  image?: {
-    available?: boolean;
-    reason?: string;
-    resource?: { url: string; mediaType: string };
-  };
-}
 
 export type StructuredCopyFormat = "table" | "latex";
 
@@ -88,78 +74,6 @@ export type TableCellEditHandler = (
   newText: string,
 ) => Promise<boolean>;
 
-interface BlockEntry {
-  readonly block: Block;
-  /** 宿主原始数组下标：所有剪贴板/编辑命令的稳定标识。 */
-  readonly index: number;
-}
-
-/**
- * 解析结构化结果并保留宿主原始下标：无效条目不渲染但仍占位，避免
- * table/formula/lines 的 blockIndex 相对宿主数组漂移。
- */
-function blocksFrom(value: string): readonly BlockEntry[] {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(value);
-  } catch {
-    return [];
-  }
-  if (!Array.isArray(parsed)) return [];
-  const entries: BlockEntry[] = [];
-  parsed.forEach((item, index) => {
-    if (item !== null && typeof item === "object" && !Array.isArray(item)) {
-      if (
-        !["seal", "retired"].includes(
-          String((item as Block).type).toLowerCase(),
-        )
-      )
-        entries.push({ block: item as Block, index });
-    }
-  });
-  return entries;
-}
-
-interface Cell {
-  row: number;
-  column: number;
-  rowspan: number;
-  colspan: number;
-  text: string;
-  is_header?: boolean;
-  bbox?: unknown;
-}
-
-function tableCells(block: Block): Cell[] {
-  const table = block.table;
-  if (
-    !table ||
-    table.schema_version !== 1 ||
-    !Number.isSafeInteger(table.row_count) ||
-    !Number.isSafeInteger(table.column_count) ||
-    table.row_count < 1 ||
-    table.column_count < 1 ||
-    !Array.isArray(table.cells)
-  )
-    return [];
-  return table.cells.filter(
-    (cell) =>
-      cell !== null &&
-      typeof cell === "object" &&
-      Number.isSafeInteger(cell.row) &&
-      Number.isSafeInteger(cell.column) &&
-      Number.isSafeInteger(cell.rowspan) &&
-      Number.isSafeInteger(cell.colspan) &&
-      cell.row >= 0 &&
-      cell.column >= 0 &&
-      cell.rowspan >= 1 &&
-      cell.colspan >= 1 &&
-      cell.row + cell.rowspan <= table.row_count &&
-      cell.column + cell.colspan <= table.column_count &&
-      typeof cell.text === "string",
-  );
-}
-
 function isTextBlock(block: Block): block is Block & { text: string } {
   return (
     typeof block.type === "string" &&
@@ -175,19 +89,24 @@ function Formula({
   readonly text: string;
   readonly onCopyLaTeX: () => void;
 }) {
-  let markup: string | undefined;
-  try {
-    markup = katex.renderToString(text, {
-      displayMode: true,
-      output: "mathml",
-      throwOnError: true,
-      trust: false,
-      maxExpand: 100,
-      macros: {},
-    });
-  } catch {
-    /* Raw LaTeX remains visible below. */
-  }
+  const markup = useMemo(() => {
+    const started = renderWorkStart();
+    try {
+      return katex.renderToString(text, {
+        displayMode: true,
+        output: "mathml",
+        throwOnError: true,
+        trust: false,
+        maxExpand: 100,
+        macros: {},
+      });
+    } catch {
+      // 原始 LaTeX 仍可复制。
+      return undefined;
+    } finally {
+      renderWorkEnd("result.formula", started);
+    }
+  }, [text]);
   return (
     <div className="structured-formula">
       {markup ? (
@@ -319,7 +238,8 @@ function tableColumnWidths(
 }
 
 function TableBlock({
-  block,
+  table,
+  cells,
   blockIndex,
   ordinal,
   onCopy,
@@ -328,7 +248,8 @@ function TableBlock({
   onUpdateTableCells,
   activeEditor,
 }: {
-  readonly block: Block;
+  readonly table: NonNullable<Block["table"]>;
+  readonly cells: readonly Cell[];
   readonly blockIndex: number;
   readonly ordinal: number;
   readonly onCopy: StructuredCopyHandler;
@@ -348,8 +269,6 @@ function TableBlock({
     error: boolean;
   }>();
   const tableRef = useRef<HTMLTableElement>(null);
-  const cells = tableCells(block);
-  const table = block.table!;
   const dimensionsTooLarge =
     table.row_count > 1000 || table.column_count > 1000;
   const gridTooLarge =
@@ -357,7 +276,15 @@ function TableBlock({
     table.row_count * table.column_count > MAX_TABLE_GRID_AREA;
   const supportedBlock = blockIndex <= MAX_STRUCTURED_BLOCK_INDEX;
   const hostActionsAvailable = supportedBlock && !gridTooLarge;
-  const widths = gridTooLarge ? undefined : tableColumnWidths(table, cells);
+  const layout = useMemo(() => {
+    if (gridTooLarge) return undefined;
+    const started = renderWorkStart();
+    const grid = buildTableGrid(cells, table.row_count, table.column_count);
+    const widths = tableColumnWidths(table, cells);
+    renderWorkEnd("result.grid", started);
+    return { grid, widths };
+  }, [cells, gridTooLarge, table]);
+  const widths = layout?.widths;
   const selection = range && selectionRect(range.anchor, range.focus);
   const selectCell = (cell: Cell, shiftKey: boolean) =>
     setRange({ anchor: (shiftKey && range?.anchor) || cell, focus: cell });
@@ -378,9 +305,9 @@ function TableBlock({
     let target: Cell | undefined;
     while (
       row >= 0 &&
-      row < block.table!.row_count &&
+      row < table.row_count &&
       column >= 0 &&
-      column < block.table!.column_count
+      column < table.column_count
     ) {
       target = cells.find(
         (candidate) =>
@@ -570,50 +497,48 @@ function TableBlock({
               </colgroup>
             )}
             <tbody>
-              {buildTableGrid(cells, table.row_count, table.column_count).map(
-                (row, rowNumber) => (
-                  <tr key={rowNumber}>
-                    {row.map((placed, columnNumber) => {
-                      if (placed === "covered") return null; // 由锚点 span 覆盖。
-                      if (placed === null)
-                        // 稀疏空位：非交互占位保持列对齐。
-                        return (
-                          <td
-                            key={columnNumber}
-                            className="cell-empty"
-                            data-row={rowNumber}
-                            data-column={columnNumber}
-                          />
-                        );
-                      const cell = placed;
-                      const selected =
-                        selection && cellIntersectsSelection(cell, selection);
-                      const editor =
-                        activeEditor?.cell.row === cell.row &&
-                        activeEditor.cell.column === cell.column
-                          ? activeEditor.content
-                          : undefined;
-                      const CellTag = cell.is_header ? "th" : "td";
+              {layout?.grid.map((row, rowNumber) => (
+                <tr key={rowNumber}>
+                  {row.map((placed, columnNumber) => {
+                    if (placed === "covered") return null; // 由锚点 span 覆盖。
+                    if (placed === null)
+                      // 稀疏空位：非交互占位保持列对齐。
                       return (
-                        <CellTag
+                        <td
                           key={columnNumber}
-                          rowSpan={cell.rowspan}
-                          colSpan={cell.colspan}
-                          className={selected ? "cell-selected" : undefined}
-                          data-row={cell.row}
-                          data-column={cell.column}
-                          tabIndex={supportedBlock ? 0 : undefined}
-                          {...(editor || !supportedBlock
-                            ? {}
-                            : cellHandlers(cell))}
-                        >
-                          {editor ?? cell.text}
-                        </CellTag>
+                          className="cell-empty"
+                          data-row={rowNumber}
+                          data-column={columnNumber}
+                        />
                       );
-                    })}
-                  </tr>
-                ),
-              )}
+                    const cell = placed;
+                    const selected =
+                      selection && cellIntersectsSelection(cell, selection);
+                    const editor =
+                      activeEditor?.cell.row === cell.row &&
+                      activeEditor.cell.column === cell.column
+                        ? activeEditor.content
+                        : undefined;
+                    const CellTag = cell.is_header ? "th" : "td";
+                    return (
+                      <CellTag
+                        key={columnNumber}
+                        rowSpan={cell.rowspan}
+                        colSpan={cell.colspan}
+                        className={selected ? "cell-selected" : undefined}
+                        data-row={cell.row}
+                        data-column={cell.column}
+                        tabIndex={supportedBlock ? 0 : undefined}
+                        {...(editor || !supportedBlock
+                          ? {}
+                          : cellHandlers(cell))}
+                      >
+                        {editor ?? cell.text}
+                      </CellTag>
+                    );
+                  })}
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
@@ -687,11 +612,23 @@ function LinesBlock({
     onEditingChange?.(true);
     return () => onEditingChange?.(false);
   }, [editing, onEditingChange]);
-  const knownScores = lines.filter((line) => line.score !== null);
-  const lowCount = lines.filter((line) => isLowConfidence(line.score)).length;
+  const scores = useMemo(
+    () => ({
+      known: lines.some((line) => line.score !== null),
+      lowCount: lines.filter((line) => isLowConfidence(line.score)).length,
+    }),
+    [lines],
+  );
   // 展示用宿主预计算的模式文本（拼接权威）；缺失时由页级选择器禁用，
   // 这里仅回退基础逐行内容。
   const modeText = modes[mode];
+  const segments = useMemo(
+    () =>
+      mode === "line" || modeText === undefined
+        ? []
+        : mapModeTextLineSegments(modeText, lines),
+    [lines, mode, modeText],
+  );
   // 跳转请求消费在 render 期派生调整（同页级 hover 绑定先例）：新对象
   // 即新请求，越界下标忽略；编辑框由 LineEditor 自行聚焦全选。
   // 与行内双击/Enter 入口同一编辑保护：正在编辑（含保存请求进行中）
@@ -729,8 +666,8 @@ function LinesBlock({
     <section className="structured-block" aria-label="识别行文本">
       <p className="result-lines-summary">
         共 {lines.length} 行
-        {knownScores.length > 0
-          ? `，低置信（<80%）${lowCount} 个`
+        {scores.known
+          ? `，低置信（<80%）${scores.lowCount} 个`
           : "，本引擎未提供置信度"}
       </p>
       {mode === "line" || modeText === undefined ? (
@@ -780,7 +717,7 @@ function LinesBlock({
         <pre className="result-document">
           {/* 原文（宿主拼接权威）整段保留：仅能精确映射的行文本拆为
               可悬停 span；无法精确对应（改写/重排）的行不高亮不误亮。 */}
-          {mapModeTextLineSegments(modeText, lines).map((segment, position) =>
+          {segments.map((segment, position) =>
             segment.lineIndex === undefined ? (
               segment.text
             ) : editing === segment.lineIndex && onUpdateLine ? (
@@ -820,6 +757,7 @@ function LinesBlock({
  */
 export function StructuredResult({
   source,
+  model,
   onCopy,
   onCopyCells,
   onUpdateLine,
@@ -832,7 +770,6 @@ export function StructuredResult({
   activateLineRequest,
   mode = "raw",
 }: {
-  readonly source: string;
   readonly onCopy: StructuredCopyHandler;
   readonly onCopyCells?: CellsCopyHandler;
   readonly onUpdateLine?: LineEditHandler;
@@ -847,13 +784,17 @@ export function StructuredResult({
   readonly activateLineRequest?: { index: number };
   /** 页级排版模式（lines 块展示形态；非 lines 块不受影响）。 */
   readonly mode?: ResultTextMode;
-}) {
-  const entries = blocksFrom(source);
-  const linesEntry = entries.find(
-    (entry) => entry.block.type === "lines" && Array.isArray(entry.block.lines),
+} & (
+  | { readonly source: string; readonly model?: never }
+  | { readonly model: StructuredResultModel; readonly source?: never }
+)) {
+  const {
+    entries,
+    linesInfo: { lines, modes: lineModes },
+  } = useMemo(
+    () => model ?? projectStructuredResult(source ?? ""),
+    [model, source],
   );
-  const lines = parseResultLines(linesEntry?.block.lines);
-  const lineModes = parseResultModes(linesEntry?.block.modes);
   const [copyFailed, setCopyFailed] = useState(false);
   const [cellEdit, setCellEdit] = useState<{
     blockIndex: number;
@@ -887,19 +828,9 @@ export function StructuredResult({
     setCopyFailed(!copied);
     return copied;
   };
-  let tableOrdinal = 0;
-  // 表格显示序号与宿主 blockIndex 分离：序号仅用于标签，命令一律用
-  // 原始下标。预计算映射避免渲染循环内可变量。
-  const tableOrdinals = new Map<number, number>();
-  for (const { block, index } of entries) {
-    if (block.type === "table" && tableCells(block).length > 0) {
-      tableOrdinal += 1;
-      tableOrdinals.set(index, tableOrdinal);
-    }
-  }
   return (
     <div className="structured-result">
-      {entries.map(({ block, index }) => {
+      {entries.map(({ block, index, table }) => {
         if (block.type === "lines" && Array.isArray(block.lines)) {
           return lines.length > 0 ? (
             <LinesBlock
@@ -915,13 +846,14 @@ export function StructuredResult({
             />
           ) : null;
         }
-        if (block.type === "table" && tableOrdinals.has(index)) {
+        if (table && block.table) {
           return (
             <TableBlock
               key={index}
-              block={block}
+              table={block.table}
+              cells={table.cells}
               blockIndex={index}
-              ordinal={tableOrdinals.get(index)!}
+              ordinal={table.ordinal}
               onCopy={copy}
               onCopyCells={onCopyCells}
               onUpdateTableCells={submitRange}

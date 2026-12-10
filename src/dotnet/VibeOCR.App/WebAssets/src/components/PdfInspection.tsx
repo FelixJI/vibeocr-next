@@ -171,9 +171,10 @@ export function PdfInspection({
   const [blocks, setBlocks] = useState<readonly Block[]>([]);
   const [error, setError] = useState("");
   const [truncated, setTruncated] = useState(false);
-  const [inspectionUrl, setInspectionUrl] = useState(inspect?.url);
-  if (inspectionUrl !== inspect?.url) {
-    setInspectionUrl(inspect?.url);
+  const url = inspect?.url;
+  const [inspectionUrl, setInspectionUrl] = useState(url);
+  if (inspectionUrl !== url) {
+    setInspectionUrl(url);
     setBlocks([]);
     setTruncated(false);
     setError("");
@@ -436,9 +437,9 @@ export function PdfInspection({
   useEffect(() => {
     // 宿主撤下检查资源（显式刷新、修订切换）时立即清掉旧文字框，不让旧框
     // 叠在新预览上等待重新下发。
-    if (!inspect) return;
+    if (!url) return;
     const cancellation = new AbortController();
-    void fetch(inspect.url, {
+    void fetch(url, {
       cache: "no-store",
       credentials: "omit",
       signal: cancellation.signal,
@@ -466,7 +467,7 @@ export function PdfInspection({
           setError("文字框读取失败，请重试当前页。");
       });
     return () => cancellation.abort();
-  }, [inspect, page, revision]);
+  }, [url, page, sessionId, documentId, demandIdentity]);
   const fit = Math.min(
     (space.width - 24) / dimensions.width,
     (space.height - 24) / dimensions.height,
