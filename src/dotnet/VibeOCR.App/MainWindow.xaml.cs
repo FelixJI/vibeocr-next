@@ -81,7 +81,7 @@ public sealed partial class MainWindow : Window
   private PendingImageEditor? pendingImageEditor;
   private Task imageEditorCreation = Task.CompletedTask;
   private TaskCompletionSource imageEditorRequestChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
-  private TaskCompletionSource? captureFinished;
+  private readonly ScreenshotCaptureLifecycle captureLifecycle = new();
   private bool pendingCaptureFocus;
   private bool shuttingDown;
   private TaskCompletionSource? shutdownCompletion;
@@ -479,7 +479,7 @@ public sealed partial class MainWindow : Window
     try
     {
       await editorRetirement.Drain;
-      while (captureFinished is { } capture) await capture.Task;
+      await captureLifecycle.WaitAsync();
       if (!editorRetirement.IsCurrent(pending.Generation, pending.SessionId,
           commandHandler.CurrentImageSessionId, shuttingDown) ||
           !ReferenceEquals(pendingImageEditor, pending)) return;
@@ -529,14 +529,18 @@ public sealed partial class MainWindow : Window
 
   private void OnScreenshotCaptureStarting()
   {
-    captureFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    imageEditor?.HideForCapture();
+    // 重叠的截图共享一个等待：首个 Starting 建立等待，最后一个 Finished 才恢复
+    // 一次窗口。编辑窗只在首个 Starting 隐藏（重复隐藏会覆盖其记录的前台焦点）；
+    // 在途的现场窗每次都重新隐藏，重叠期间可能换成了新的现场。
+    bool first = captureLifecycle.Starting();
+    if (first) imageEditor?.HideForCapture();
     if (pendingImageEditor?.Scene is not { } scene) return;
-    pendingCaptureFocus = GetForegroundWindow() == WindowNative.GetWindowHandle(scene.Window);
+    // 累计而非覆盖：重叠期间窗口已隐藏，前台判定会失真，保留首个隐藏时的意图。
+    pendingCaptureFocus |= GetForegroundWindow() == WindowNative.GetWindowHandle(scene.Window);
     scene.Window.AppWindow.Hide();
   }
 
-  private void OnScreenshotCaptureFinished()
+  private void OnScreenshotCaptureFinished() => captureLifecycle.Finished(() =>
   {
     imageEditor?.RestoreAfterCapture();
     if (pendingImageEditor?.Scene is { } scene)
@@ -545,10 +549,7 @@ public sealed partial class MainWindow : Window
       if (pendingCaptureFocus) SetForegroundWindow(WindowNative.GetWindowHandle(scene.Window));
     }
     pendingCaptureFocus = false;
-    TaskCompletionSource? finished = captureFinished;
-    captureFinished = null;
-    finished?.TrySetResult();
-  }
+  });
 
   [DllImport("user32.dll")]
   private static extern nint GetForegroundWindow();
@@ -1103,9 +1104,7 @@ public sealed partial class MainWindow : Window
     commandHandler.ScreenshotCaptureStarting -= OnScreenshotCaptureStarting;
     commandHandler.ScreenshotCaptureFinished -= OnScreenshotCaptureFinished;
     CancelPendingImageEditor(null);
-    TaskCompletionSource? finished = captureFinished;
-    captureFinished = null;
-    finished?.TrySetResult();
+    captureLifecycle.Reset();
     imageEditorRequestChanged.TrySetResult();
     if (imageEditor is { } editor) RetireImageEditor(editor, null);
     shutdownStarted.TrySetResult();

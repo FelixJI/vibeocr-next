@@ -53,6 +53,8 @@ export function imageRecognitionModes(
       typeof mode.modeId === "string" &&
       typeof mode.displayName === "string" &&
       typeof mode.availability === "string" &&
+      (mode.reasonCode == null || typeof mode.reasonCode === "string") &&
+      (mode.hint == null || typeof mode.hint === "string") &&
       (mode.intent == null ||
         ((mode.intent === 0 || mode.intent === 1) &&
           mode.modeId === "" &&
