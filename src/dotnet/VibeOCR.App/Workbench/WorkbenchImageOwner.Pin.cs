@@ -425,13 +425,14 @@ internal sealed partial class WorkbenchImageOwner
   }
 
   private Task<bool> RecordCapturedHistoryAsync(
-    string captureKey, RecognitionInput input, long generation, CancellationToken cancellationToken) =>
+    string captureKey, RecognitionInput input, long generation, CancellationToken cancellationToken,
+    CapturePreparationMeasurement? measurement = null) =>
     RecordHistoryImageAsync(captureKey, input.Data, input.MediaType,
-      () => generation == Volatile.Read(ref recognitionChannel.Generation), cancellationToken);
+      () => generation == Volatile.Read(ref recognitionChannel.Generation), cancellationToken, measurement);
 
   private async Task<bool> RecordHistoryImageAsync(
     string captureKey, byte[] data, string mediaType, Func<bool> isCurrent,
-    CancellationToken cancellationToken)
+    CancellationToken cancellationToken, CapturePreparationMeasurement? measurement = null)
   {
     bool Current() => !cancellationToken.IsCancellationRequested && isCurrent();
     if (!Current()) return false;
@@ -440,10 +441,16 @@ internal sealed partial class WorkbenchImageOwner
     {
       // 仅归一化历史副本；OCR/编辑保留原始捕获 BMP，普通复制/保存
       // 保留用户选择的 JPEG 字节。
+      if (measurement is not null)
+        measurement.HistoryStarted = System.Diagnostics.Stopwatch.GetTimestamp();
       byte[] png = mediaType == "image/png" ? data :
         await QrCodeSavePlatform.EncodeImageAsync(data, BitmapEncoder.PngEncoderId, cancellationToken);
       if (!Current()) return false;
+      if (measurement is not null)
+        measurement.HistoryEncoded = System.Diagnostics.Stopwatch.GetTimestamp();
       RecordPinHistory(captureKey, png);
+      if (measurement is not null)
+        measurement.HistoryRecorded = System.Diagnostics.Stopwatch.GetTimestamp();
     }
     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return false; }
     catch (Exception error)

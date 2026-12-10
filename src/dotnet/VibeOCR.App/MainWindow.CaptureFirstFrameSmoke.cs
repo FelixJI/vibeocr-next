@@ -11,6 +11,13 @@ using WinRT.Interop;
 
 namespace VibeOCR.App;
 
+internal sealed class CapturePreparationMeasurement
+{
+  internal bool? HistoryEnabled;
+  internal long InputBytes, InputPublishStarted, InputPublished;
+  internal long HistoryStarted, HistoryEncoded, HistoryRecorded;
+}
+
 public sealed partial class MainWindow
 {
   private sealed record CaptureResourceCounts(
@@ -41,6 +48,13 @@ public sealed partial class MainWindow
     CaptureResourceCounts? baseline = null;
     int callbacksAfterStop = -1;
     bool busyCatalog = Environment.GetEnvironmentVariable("VIBEOCR_CAPTURE_FIRST_FRAME_CATALOG_BUSY") == "1";
+    string? requestedHistory = Environment.GetEnvironmentVariable("VIBEOCR_CAPTURE_FIRST_FRAME_HISTORY");
+    CapturePreparationMeasurement? measurement = requestedHistory is null ? null : new();
+    ImageEditWindow? measuredEditor = null;
+    bool? historyAtStartup = null;
+    int? historyEntries = null;
+    long? historyBytes = null;
+    string? browserVersion = null;
     object? catalogSupervisor = null;
     string? catalogInstance = null;
     try
@@ -51,6 +65,14 @@ public sealed partial class MainWindow
       if (screenshotSmokePicker is null || smokeSubmitAttempts is null ||
           smokeStartupEnsureAttempts is null || smokeInferenceAttached is null)
         throw new InvalidOperationException("Capture measurement dependencies are missing.");
+      if (measurement is not null)
+      {
+        historyAtStartup = pinHistoryStore?.IsEnabled;
+        if (cycles != 1 || busyCatalog || requestedHistory is not ("off" or "on") ||
+            historyAtStartup != (requestedHistory == "on"))
+          throw new InvalidOperationException("Cold history diagnostic requires one pure capture and the requested runtime history setting.");
+        commandHandler.Image.CapturePreparationProbe = measurement;
+      }
       await Task.Yield();
       if (busyCatalog)
       {
@@ -75,8 +97,16 @@ public sealed partial class MainWindow
         await WaitForImageEditorRequestAsync(sessionId).WaitAsync(TimeSpan.FromSeconds(10));
         await imageEditorCreation.WaitAsync(TimeSpan.FromSeconds(10));
         ImageEditWindow editor = imageEditor ?? throw new InvalidOperationException("Real capture editor missing.");
+        measuredEditor = measurement is null ? null : editor;
         object? catalogEvidence = catalogGate is null ? null : await catalogGate.ObserveAsync(editor);
         long presented = await editor.Presented.WaitAsync(TimeSpan.FromSeconds(10));
+        if (measurement is not null)
+        {
+          var history = pinHistoryStore!.Projection(null);
+          historyEntries = history.Count;
+          historyBytes = history.TotalBytes;
+          browserVersion = editor.WebView.CoreWebView2.Environment.BrowserVersionString;
+        }
         if (editor.SessionId.ToString("N") != state.ScreenshotSession?.SessionId || !editor.ReusesCaptureOverlay)
           throw new InvalidOperationException("Capture overlay/session handoff mismatch.");
         CaptureResourceCounts ready = CaptureCounts();
@@ -86,7 +116,7 @@ public sealed partial class MainWindow
         ScreenshotCaptureScene scene = editor.CaptureScene ??
           throw new InvalidOperationException("Capture scene missing.");
         object geometry = await VerifyCaptureFrameAsync(editor, scene);
-        if (cycle == 1)
+        if (cycle == 1 && measurement is null)
         {
           string previewPath = Path.Combine(Path.GetDirectoryName(path)!, "capture-first-frame-preview.png");
           File.Create(previewPath).Dispose();
@@ -150,11 +180,35 @@ public sealed partial class MainWindow
     catch (Exception error) { failure = error.ToString(); }
     finally
     {
+      commandHandler.Image.CapturePreparationProbe = null;
       if (probe is not null)
       {
         try { await probe.StopAsync(); callbacksAfterStop = probe.PendingCallbacks; }
         catch (Exception error) { failure = (failure is null ? "" : failure + "\n") + error; }
       }
+      long pixels = screenshotSmokePicker?.CaptureCompletedTimestamp ?? 0;
+      double? FromPixels(long timestamp) => pixels == 0 || timestamp == 0
+        ? null : Stopwatch.GetElapsedTime(pixels, timestamp).TotalMilliseconds;
+      object? diagnostic = measurement is null ? null : new
+      {
+        requested_history = requestedHistory, history_at_startup = historyAtStartup,
+        history_enabled = measurement.HistoryEnabled, history_entries = historyEntries, history_png_bytes = historyBytes,
+        webview_version = browserVersion, selected_input_bytes = measurement.InputBytes,
+        input_publish_started_ms = FromPixels(measurement.InputPublishStarted),
+        input_published_ms = FromPixels(measurement.InputPublished),
+        history_started_ms = FromPixels(measurement.HistoryStarted),
+        history_encoded_ms = FromPixels(measurement.HistoryEncoded),
+        history_recorded_ms = FromPixels(measurement.HistoryRecorded),
+        capture_pixel_ready_ms = FromPixels(measuredEditor?.Host.CapturePixelReadyTimestamp ?? 0),
+        resources = measuredEditor?.Host.CaptureResourceTimings?.ToDictionary(
+          pair => pair.Key, pair => new
+          {
+            responses = pair.Value.Responses, bytes = pair.Value.Bytes,
+            first_request_ms = FromPixels(pair.Value.FirstRequest),
+            last_response_ms = FromPixels(pair.Value.LastResponse),
+            response_duration_sum_ms = Stopwatch.GetElapsedTime(0, pair.Value.ResponseTicks).TotalMilliseconds,
+          }),
+      };
       File.WriteAllText(path, JsonSerializer.Serialize(new
       {
         schema_version = 1, smoke = busyCatalog ? "capture-catalog-busy-e2e" : "capture-first-frame-e2e",
@@ -163,6 +217,7 @@ public sealed partial class MainWindow
         submit_attempts = smokeSubmitAttempts?.Invoke(),
         startup_ensure_attempts = smokeStartupEnsureAttempts?.Invoke(),
         inference_attached = smokeInferenceAttached?.Invoke(),
+        diagnostic,
         catalog_supervisor = catalogSupervisor,
         dpi = WindowGeometryPolicy.GetWindowScale(WindowNative.GetWindowHandle(this)) * 96,
         timing_endpoint = "source canvas/background ready; native WebView Opacity=1",
