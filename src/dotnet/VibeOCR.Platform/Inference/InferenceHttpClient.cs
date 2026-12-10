@@ -95,7 +95,8 @@ public sealed class InferenceHttpClient : IInferenceClient
                     SubmitUpload upload = uploads[pair.Key];
                     return new RuntimeUpload(
                         pair.Value.DisplayName,
-                        upload.Content.ToArray(),
+                        // The multipart builder takes the private transport snapshot before PostAsync.
+                        upload.Content is byte[] bytes ? bytes : upload.Content.ToArray(),
                         upload.ContentType ?? "application/octet-stream");
                 },
                 StringComparer.Ordinal));
