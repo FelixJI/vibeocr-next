@@ -69,6 +69,9 @@ public sealed class WebWorkbenchHost : IAsyncDisposable
   private readonly bool pinEditRoute;
   private readonly WorkbenchDispatcherDelivery stateDelivery = new();
   internal byte[]? CaptureBackground { get; set; }
+  private IRandomAccessStream? captureBackgroundBuffer;
+  private (long Document, Task Work)? captureBackgroundPreparation;
+  internal bool HasCaptureBackground => CaptureBackground is not null || captureBackgroundBuffer is not null;
   internal CaptureSceneConfiguration? CaptureScene { get; set; }
   private PendingCapturePixels? pendingCapturePixels;
   private sealed record PendingCapturePixels(Guid Session, CaptureSceneDescriptor Scene, CancellationTokenSource Cancellation);
@@ -148,7 +151,19 @@ public sealed class WebWorkbenchHost : IAsyncDisposable
   internal bool HasWebViewBindings => core is not null;
   internal bool HasSubscription => subscription is { IsCompleted: false };
   private readonly CancellationTokenSource lifetime = new();
-  private CancellationTokenSource importDocumentCancellation;
+  private CancellationTokenSource documentCancellation;
+  private readonly HashSet<Task> resourceRequests = [];
+  internal int ActiveResourceRequests => resourceRequests.Count;
+  internal readonly record struct ResourceTransfers(int Responses, long Bytes, int FullBuffers, long BufferedBytes)
+  {
+    internal ResourceTransfers Record(long length, bool buffered) =>
+      new(Responses + 1, Bytes + length, FullBuffers + (buffered ? 1 : 0), BufferedBytes + (buffered ? length : 0));
+    internal ResourceTransfers RecordBuffer(long length) =>
+      this with { FullBuffers = FullBuffers + 1, BufferedBytes = BufferedBytes + length };
+  }
+  internal ResourceTransfers CaptureTransfers { get; private set; }
+  internal ResourceTransfers OpaqueTransfers { get; private set; }
+  internal ResourceTransfers PackagedTransfers { get; private set; }
   private readonly List<Uri> uploadedAnnotations = [];
   private PendingPdfPreviewFlush? pendingPdfPreviewFlush;
   private sealed record PendingPdfPreviewFlush(Guid Id, Guid Session, string DocumentId, TaskCompletionSource<bool> Completion);
@@ -387,7 +402,7 @@ public sealed class WebWorkbenchHost : IAsyncDisposable
     this.fixedRoute = fixedRoute;
     pinEditRoute = pinEditHost;
     projectionScopes = pinEditHost ? PinScopes : SceneScopes;
-    importDocumentCancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+    documentCancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
   }
 
   // 两个原生 Drop 入口共用；固定编辑窗口始终承载 recognition，与 CaptureScene 是否存在无关。
@@ -399,7 +414,7 @@ public sealed class WebWorkbenchHost : IAsyncDisposable
       ? new ImportDroppedImageEditContentCommand(content)
       : new ImportDroppedScreenshotContentCommand(content);
     return application.ExecuteAsync(new WorkbenchCommandEnvelope(Guid.NewGuid(), command),
-      importDocumentCancellation.Token);
+      documentCancellation.Token);
   }
   public event Action<string>? StateChanged;
 
@@ -699,7 +714,7 @@ public sealed class WebWorkbenchHost : IAsyncDisposable
           envelope,
           envelope.Command is PasteImageEditSystemContentCommand or PasteScreenshotSystemContentCommand or
             AckImageEditProjectOpenCommand
-            ? importDocumentCancellation.Token : lifetime.Token);
+            ? documentCancellation.Token : lifetime.Token);
         snapshotSucceeded = receipt.Ok;
         observeSaveAs?.Invoke(envelope.Id, $"receipt={receipt.Error?.Code ?? "ok"}");
       }
@@ -914,11 +929,11 @@ public sealed class WebWorkbenchHost : IAsyncDisposable
     if (disposed) return;
     if (applicationOwner && fixedRoute is null && application is WorkbenchApplication workbench)
       workbench.RetireImageConversionDocument();
-    importDocumentCancellation.Cancel();
-    importDocumentCancellation.Dispose();
-    importDocumentCancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
     Interlocked.Increment(ref bootstrapGeneration);
     Interlocked.Increment(ref documentGeneration);
+    documentCancellation.Cancel();
+    documentCancellation.Dispose();
+    documentCancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
     sessionId = null;
     subscriptionCancellation?.Cancel();
     CancelCapturePixels();
@@ -948,8 +963,13 @@ public sealed class WebWorkbenchHost : IAsyncDisposable
     CoreWebView2WebResourceRequestedEventArgs args)
   {
     Task request = HandleWebResourceRequestedAsync(sender, args);
-    SmokeResourceRequestStarted?.Invoke(args.Request.Uri, request);
-    await request;
+    resourceRequests.Add(request);
+    try
+    {
+      SmokeResourceRequestStarted?.Invoke(args.Request.Uri, request);
+      await request;
+    }
+    finally { resourceRequests.Remove(request); }
   }
 
   private async Task HandleWebResourceRequestedAsync(
@@ -960,8 +980,10 @@ public sealed class WebWorkbenchHost : IAsyncDisposable
     bool Current() => !disposed && ReferenceEquals(core, sender) &&
       document == Volatile.Read(ref documentGeneration);
     if (!Current()) return;
+    CancellationToken cancellationToken = documentCancellation.Token;
     var deferral = args.GetDeferral();
-    IRandomAccessStream? buffered = null;
+    IRandomAccessStream? body = null;
+    Uri? pendingAnnotation = null;
     CoreWebView2Environment? environment = null;
     try
     {
@@ -988,7 +1010,7 @@ public sealed class WebWorkbenchHost : IAsyncDisposable
         }
         using Stream upload = args.Request.Content.AsStreamForRead();
         WorkbenchProjectContributionLease lease = await projectStore.UploadAsync(
-          upload, this, lifetime.Token);
+          upload, this, cancellationToken);
         if (!Current())
         {
           // 与 /__annotation 对称的销毁竞态守卫：不向已分离 core 构造响应；
@@ -1000,17 +1022,17 @@ public sealed class WebWorkbenchHost : IAsyncDisposable
         {
           contributeId = lease.ContributeId.ToString("N"),
         }));
-        buffered = await BufferBytesAsync(payload, CancellationToken.None);
+        body = await BufferBytesAsync(payload, cancellationToken);
         if (!Current()) return;
         args.Response = environment.CreateWebResourceResponse(
-          buffered,
+          body,
           201,
           "Created",
           "Content-Type: application/json; charset=utf-8\r\n" +
           $"Content-Length: {payload.LongLength}\r\n" +
           "Cache-Control: no-store\r\n" +
           "X-Content-Type-Options: nosniff");
-        buffered = null;
+        body = null;
         return;
       }
       if (IsAnnotationUploadRequest(uri, args.Request.Method, contentType))
@@ -1018,33 +1040,26 @@ public sealed class WebWorkbenchHost : IAsyncDisposable
         using Stream upload = args.Request.Content.AsStreamForRead();
         WorkbenchAnnotationLease lease = await annotationStore.UploadImageAsync(
           upload, contentType.ToLowerInvariant().Trim(),
-          lifetime.Token);
-        if (!Current())
-        {
-          annotationStore.Revoke(lease.ResourceUri);
-          return;
-        }
-        TrackAnnotationLease(lease.ResourceUri);
+          cancellationToken);
+        pendingAnnotation = lease.ResourceUri;
+        if (!Current()) return;
         byte[] payload = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
         {
           resourceUri = lease.ResourceUri.AbsoluteUri,
         }));
-        buffered = await BufferBytesAsync(payload, CancellationToken.None);
-        if (!Current())
-        {
-          uploadedAnnotations.Remove(lease.ResourceUri);
-          annotationStore.Revoke(lease.ResourceUri);
-          return;
-        }
+        body = await BufferBytesAsync(payload, cancellationToken);
+        if (!Current()) return;
         args.Response = environment.CreateWebResourceResponse(
-          buffered,
+          body,
           201,
           "Created",
           "Content-Type: application/json; charset=utf-8\r\n" +
           $"Content-Length: {payload.LongLength}\r\n" +
           "Cache-Control: no-store\r\n" +
           "X-Content-Type-Options: nosniff");
-        buffered = null;
+        body = null;
+        TrackAnnotationLease(lease.ResourceUri);
+        pendingAnnotation = null;
         return;
       }
       if (string.Equals(args.Request.Method, "DELETE", StringComparison.Ordinal) &&
@@ -1058,28 +1073,57 @@ public sealed class WebWorkbenchHost : IAsyncDisposable
         args.Response = Forbidden(environment);
         return;
       }
-      WorkbenchResourceResponse response = CaptureBackground is { } background &&
-        uri.AbsoluteUri == $"https://{VirtualHost}/__capture_background"
-        ? new WorkbenchResourceResponse("image/bmp", background.Length, new MemoryStream(background, writable: false))
-        : uri.AbsolutePath.StartsWith(
-        "/__resource/", StringComparison.Ordinal)
-        ? await resourceBroker.OpenAsync(uri)
-        : packagedAssets?.Open(uri) ??
-          throw new WorkbenchResourceAccessException("Unknown workbench resource.");
-      contentType = response.ContentType;
-      long contentLength = response.ContentLength;
-      buffered = await BufferResourceAsync(response, CancellationToken.None);
-      if (SmokeBeforeResourceResponse is { } beforeResponse) await beforeResponse(uri, buffered);
+      bool capture = false;
+      bool opaque = uri.AbsolutePath.StartsWith("/__resource/", StringComparison.Ordinal);
+      long contentLength;
+      if (HasCaptureBackground && uri.AbsoluteUri == $"https://{VirtualHost}/__capture_background")
+      {
+        capture = true;
+        contentType = "image/bmp";
+        if (captureBackgroundBuffer is null && CaptureBackground is { } background)
+        {
+          if (captureBackgroundPreparation is not { } pending || pending.Document != document)
+            captureBackgroundPreparation = pending = (document, PrepareCaptureBackgroundAsync(background, cancellationToken));
+          await pending.Work;
+        }
+        if (!Current()) return;
+        // Native clone holds the same backing storage with its own lifetime and cursor.
+        body = captureBackgroundBuffer!.CloneStream();
+        contentLength = checked((long)body.Size);
+      }
+      else
+      {
+        WorkbenchResourceResponse response = opaque ? await resourceBroker.OpenAsync(uri, cancellationToken)
+          : packagedAssets?.Open(uri) ?? throw new WorkbenchResourceAccessException("Unknown workbench resource.");
+        contentType = response.ContentType;
+        contentLength = response.ContentLength;
+        body = await BufferResourceAsync(response, cancellationToken);
+      }
+      if (SmokeBeforeResourceResponse is { } beforeResponse)
+        await beforeResponse(uri, body).WaitAsync(cancellationToken);
       if (!Current()) return;
+      if (opaque && !resourceBroker.IsActive(uri))
+      {
+        args.Response = Forbidden(environment);
+        return;
+      }
       args.Response = environment.CreateWebResourceResponse(
-        buffered,
+        body,
         200,
         "OK",
         $"Content-Type: {contentType}\r\n" +
         $"Content-Length: {contentLength}\r\n" +
         "Cache-Control: no-store\r\n" +
         "X-Content-Type-Options: nosniff");
-      buffered = null;
+      // WebView holds the handed-off native stream through consumption.
+      body = null;
+      if (capture) CaptureTransfers = CaptureTransfers.Record(contentLength, buffered: false);
+      else if (opaque) OpaqueTransfers = OpaqueTransfers.Record(contentLength, buffered: true);
+      else PackagedTransfers = PackagedTransfers.Record(contentLength, buffered: true);
+    }
+    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+    {
+      // The document's deferral must complete even when no response can be posted.
     }
     catch (Exception)
     {
@@ -1091,9 +1135,28 @@ public sealed class WebWorkbenchHost : IAsyncDisposable
     }
     finally
     {
-      try { buffered?.Dispose(); }
+      try
+      {
+        body?.Dispose();
+        if (pendingAnnotation is not null) annotationStore.Revoke(pendingAnnotation);
+      }
       finally { deferral.Complete(); }
     }
+  }
+
+  private async Task PrepareCaptureBackgroundAsync(byte[] background, CancellationToken cancellationToken)
+  {
+    var response = new WorkbenchResourceResponse("image/bmp", background.LongLength,
+      new MemoryStream(background, writable: false));
+    IRandomAccessStream prepared = await BufferResourceAsync(response, cancellationToken);
+    if (cancellationToken.IsCancellationRequested)
+    {
+      prepared.Dispose();
+      cancellationToken.ThrowIfCancellationRequested();
+    }
+    captureBackgroundBuffer = prepared;
+    CaptureBackground = null;
+    CaptureTransfers = CaptureTransfers.RecordBuffer(background.LongLength);
   }
 
   internal static async Task<IRandomAccessStream> BufferResourceAsync(
@@ -1105,9 +1168,11 @@ public sealed class WebWorkbenchHost : IAsyncDisposable
     try
     {
       await using WorkbenchResourceResponse ownedResponse = response;
-      using IRandomAccessStream source = response.Content.AsRandomAccessStream();
-      await RandomAccessStream.CopyAsync(source, buffered).AsTask(cancellationToken);
-      buffered.Seek(0);
+      // The adapter owns an independent WinRT cursor, while the response owns
+      // the original cursor. ReadAsync receives the document token directly.
+      using Stream output = buffered.CloneStream().AsStreamForWrite(bufferSize: 0);
+      await response.Content.CopyToAsync(output, cancellationToken).ConfigureAwait(false);
+      await output.FlushAsync(cancellationToken).ConfigureAwait(false);
       return buffered;
     }
     catch
@@ -1162,7 +1227,7 @@ public sealed class WebWorkbenchHost : IAsyncDisposable
     projectStore?.RevokeAll(this);
     CaptureBackground = null;
     lifetime.Cancel();
-    importDocumentCancellation.Dispose();
+    documentCancellation.Dispose();
     subscriptionCancellation?.Cancel();
     if (subscription is not null)
     {
@@ -1175,6 +1240,10 @@ public sealed class WebWorkbenchHost : IAsyncDisposable
       }
     }
     subscriptionCancellation?.Dispose();
+    await Task.WhenAll(resourceRequests.ToArray());
+    captureBackgroundBuffer?.Dispose();
+    captureBackgroundBuffer = null;
+    captureBackgroundPreparation = null;
 
     CoreWebView2? current = Interlocked.Exchange(ref core, null);
     bridge = null;

@@ -37,7 +37,7 @@ Desktop facade 只组合依赖、分派到功能 owner 并统一映射错误；o
 - 副作用命令在 WebView 恢复后不自动重放。
 
 每个订阅按 scope 保存最多一个最新槽和一个受保护完成槽，信号 channel 容量一，每个宿主最多一个实际 dispatcher callback。
-main 订阅十个 scope；scene 只订阅 shell、recognition、仅 theme 的 settings，不接 PDF、batch、环境列表和安装日志。
+main 订阅十个 scope。截图编辑订阅 shell、recognition 和 settings，钉图编辑订阅 shell、pinEdit 和 settings。两个编辑窗口的 settings 投影包含主题、编辑偏好、已授权的图片输出目录和编辑偏好读取错误。
 历史缺口或多个完成事件合并后，reset→每 scope replace→ready 在同 checkpoint 原子提交当前权威状态，缓冲不超过投影 scope 数。
 普通消息仍严格递增 revision。当前错误/完成真值由实际 ViewModel/Workspace 保留到对应新操作或关闭，不由整个 scope 门冻结其他操作。
 receipt/error response 与 PDF preview flush 走独立关联通道；reset 完成仍按最终 documents 清理 retiring PDF drain。
@@ -49,7 +49,11 @@ receipt/error response 与 PDF preview flush 走独立关联通道；reset 完�
 
 普通产品启动创建原生壳并在首窗就绪后，经同一 `RuntimeDemandCoordinator` 在后台自动准备识别服务（恰一次 prepare/attach）；显式 OCR/计算需求与该后台准备共享唯一 Attempt，完成准备、目录获取、失败与取消，不复制第二套能力真值。本地工具与通用设置不等待该准备过程。
 
+main、截图和钉图窗口的 bootstrap 直接读取原生快照。Runtime 已连接时，bootstrap 和连接回调按服务实例共享有界的目录刷新，经 Settings 单飞门与 revision 通知更新界面。连接更换使旧目录失效。显式 OCR 仍须经原有提交门冻结权威模式和设备。
+
 原生选区从同一次 GDI 冻结画面创建一个背景 BMP，WinUI 解码展示后把同一数组交给 `ScreenshotCaptureScene`，编辑宿主经 `TakeBackground()` 最多领取一次；确认编辑不再重新编码整屏。选区裁剪输入仍单独形成当前修订，快速复制/保存/钉图不创建截图编辑 WebView，取消和替换沿用既有 scene 关闭与 owner 恢复归属。隐藏宿主后的 180ms 等待保留：当前合成场景测量不足以证明所有 DWM/真实宿主可见性条件，不能据此移除等待。
+
+冻结背景在首次 GET 时进入会话的 WinRT 内存流，之后每次 GET 只创建共享同一存储的独立游标。宿主负责未交付的游标，成功交付后由 WebView2 响应引用持有。打包 bundle 继续用同源精确白名单，opaque GET 经过租约检查和可取消缓冲，交付前重检撤销与 TTL。资源响应使用 `no-store`。导航取消旧文档读取，宿主关闭等待在途 deferral 排空。首帧 smoke 记录三类 GET 实际交付的响应、字节和完整缓冲计数。
 
 截图编辑器不再注入 `window` 几何或由宿主轮询 DOM。前端确认对应输入的实际解码尺寸，完成源图画布绘制与冻结背景解码，再在后续 rAF 通过既有 bridge 发送一次 `capture.pixelReady`；解码/绘制失败只发送有界 `capture.pixelFailed` reason。宿主必须匹配当前 bridge session、document/bootstrap generation、surface、截图会话、输入资源和内容 revision，才原生设置 Opacity 揭示。旧、重复、导航后和关闭后的回报不生效。普通主窗 bootstrap-ready 保持原语义；截图只在匹配像素 ready 后重置一次自动恢复预算，十秒首帧期限和 renderer 失败最多自动 reload 一次，再显示可退出的原生恢复入口。导航、替换 bootstrap 和 dispose 撤销旧期限；command receipt 与 PDF preview flush 仍是独立契约。
 

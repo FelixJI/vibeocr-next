@@ -92,7 +92,7 @@ public sealed partial class MainWindow
         long disposed = Stopwatch.GetTimestamp();
         if (Stopwatch.GetElapsedTime(closeStarted, disposed) > TimeSpan.FromSeconds(5) ||
             editor.Host.HasBridgeBinding || editor.Host.HasWebViewBindings || editor.Host.HasSubscription ||
-            editor.Host.CaptureBackground is not null || imageEditor is not null ||
+            editor.Host.HasCaptureBackground || editor.Host.ActiveResourceRequests != 0 || imageEditor is not null ||
             CaptureCounts() != baseline || !webHost.HasBridgeBinding)
           throw new InvalidOperationException("Closed editor retained callbacks/resources or destroyed the main bridge.");
         if (smokeSubmitAttempts() != 0 || smokeStartupEnsureAttempts() != 0 ||
@@ -124,6 +124,12 @@ public sealed partial class MainWindow
           command_to_presented_ms = Stopwatch.GetElapsedTime(commandStarted, presented).TotalMilliseconds,
           dispose_ms = Stopwatch.GetElapsedTime(closeStarted, disposed).TotalMilliseconds,
           before, ready, closed = CaptureCounts(), capture, geometry,
+          resource_transfers = new
+          {
+            capture_background = editor.Host.CaptureTransfers,
+            opaque = editor.Host.OpaqueTransfers,
+            packaged = editor.Host.PackagedTransfers,
+          },
           dispatch_lag_ms = probe.Drain(),
         });
       }

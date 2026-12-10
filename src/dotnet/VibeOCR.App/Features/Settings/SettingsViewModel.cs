@@ -324,7 +324,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             _generation++;
             // 实例更换同样作废在途目录读取的选择代：旧实例 selection 的
             // 迟到成功/失败都不得越过新状态（与 ClearSelection 同一语义）。
-            Interlocked.Increment(ref _selectionGeneration);
+            ClearSelection();
             IsBusy = false;
             Backend = null;
             Status = status ?? "服务实例已更换，状态待重新检查。";
@@ -735,8 +735,10 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         try
         {
             Wire.Health health = await _inference.GetHealthAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             RuntimeSelectionService selection = new(health);
             SettingsSnapshot settings = await _inference.GetSettingsAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             IReadOnlyList<string> selectedSourceIds = settings.DownloadSourceIds ?? [];
             if (selectionGeneration != Volatile.Read(ref _selectionGeneration)) return false;
 

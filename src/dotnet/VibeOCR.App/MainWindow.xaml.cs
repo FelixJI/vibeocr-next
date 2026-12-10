@@ -603,7 +603,7 @@ public sealed partial class MainWindow : Window
   }
 
   internal Task RefreshRecognitionCatalogAsync(CancellationToken cancellationToken) =>
-    commandHandler.RefreshRecognitionCatalogAsync(cancellationToken);
+    commandHandler.RefreshRecognitionCatalogAsync(cancellationToken, forceReload: false);
 
   internal async Task RecognizeScreenshotAsync()
   {

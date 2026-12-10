@@ -25,7 +25,9 @@ public sealed class WorkbenchResourceBrokerTests : IDisposable
     WorkbenchResourceLease lease = broker.Lease("snapshot.png", "image/png", TimeSpan.FromMinutes(1));
     await using WorkbenchResourceResponse current = await broker.OpenAsync(lease.Uri,
       TestContext.Current.CancellationToken);
+    Assert.True(broker.IsActive(lease.Uri));
     Assert.True(broker.Revoke(lease));
+    Assert.False(broker.IsActive(lease.Uri));
     File.Delete(path);
     await Assert.ThrowsAsync<WorkbenchResourceAccessException>(async () =>
       await broker.OpenAsync(lease.Uri, TestContext.Current.CancellationToken));
@@ -140,6 +142,7 @@ public sealed class WorkbenchResourceBrokerTests : IDisposable
       TimeSpan.FromSeconds(1));
     clock.Advance(TimeSpan.FromSeconds(2));
 
+    Assert.False(broker.IsActive(expired.Uri));
     await Assert.ThrowsAsync<WorkbenchResourceAccessException>(async () =>
       await broker.OpenAsync(expired.Uri, TestContext.Current.CancellationToken));
     await Assert.ThrowsAsync<WorkbenchResourceAccessException>(async () =>

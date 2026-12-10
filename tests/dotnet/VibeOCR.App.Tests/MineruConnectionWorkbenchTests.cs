@@ -677,11 +677,14 @@ public sealed class MineruConnectionWorkbenchTests
         broker,
         resourceRoot,
         static () => 0,
-        annotationStore);
+        annotationStore,
+        inferenceAttached: () => true);
       await using var application = new WorkbenchApplication(
         (string[])["recognition.engine"], WorkbenchRoute.Settings, handler);
       WorkbenchBootstrap initial = await application.BootstrapAsync(
         TestContext.Current.CancellationToken);
+      await handler.RefreshRecognitionCatalogAsync(TestContext.Current.CancellationToken, forceReload: false);
+      initial = await application.BootstrapAsync(TestContext.Current.CancellationToken);
       AssertMineruMode(Assert.IsAssignableFrom<WorkbenchState>(
           initial.States.Single(state => state.Scope == "recognition").State),
         "preparation_required", requiresDownload: true);
