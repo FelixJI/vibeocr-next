@@ -144,7 +144,7 @@ class ResultAssetSink:
             with PILImage.open(io.BytesIO(encoded), formats=("PNG",)) as image:
                 width, height = image.size
                 image.verify()
-        except (OSError, ValueError, SyntaxError, PILImage.DecompressionBombError):
+        except Exception:  # Pillow 插件解析失败时，保留已识别文字。
             return unavailable_asset(REASON_ENCODE_FAILED)
         return self._write_png(encoded, width, height)
 

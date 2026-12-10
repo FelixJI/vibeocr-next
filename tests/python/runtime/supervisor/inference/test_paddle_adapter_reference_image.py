@@ -360,14 +360,15 @@ def test_block_without_text_not_published(tmp_path: Path) -> None:
     assert "reference_image" not in payload
 
 
-def test_unavailable_marker_when_preprocessing_needed_but_decode_fails(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    "encoded", [b"not png", _png((1, 2, 3))[:33] + _png((1, 2, 3))[-12:]]
+)
+def test_invalid_preprocessed_png_preserves_text(
+    tmp_path: Path, encoded: bytes
 ) -> None:
-    class _BrokenBytes(bytes):
-        pass
-
-    service = _ResultService(_ocr_result(preprocessed=_BrokenBytes(b"not png")))
+    service = _ResultService(_ocr_result(preprocessed=encoded))
     payload = _recognize(service, _item(asset_dir=str(tmp_path / "r")))
+    assert payload["raw_text"] == "旋转文本"
     assert payload["reference_image"] == {
         "available": False,
         "reason": "asset_encode_failed",
