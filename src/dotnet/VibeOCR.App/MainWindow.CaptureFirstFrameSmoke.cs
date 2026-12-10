@@ -40,14 +40,23 @@ public sealed partial class MainWindow
     string? failure = null;
     CaptureResourceCounts? baseline = null;
     int callbacksAfterStop = -1;
+    bool busyCatalog = Environment.GetEnvironmentVariable("VIBEOCR_CAPTURE_FIRST_FRAME_CATALOG_BUSY") == "1";
+    object? catalogSupervisor = null;
+    string? catalogInstance = null;
     try
     {
       int cycles = Environment.GetEnvironmentVariable("VIBEOCR_CAPTURE_FIRST_FRAME_CYCLES") switch
-      { "20" => 20, "1" => 1, _ => throw new InvalidOperationException("Expected 20 or 1 capture cycles.") };
+      { "20" when !busyCatalog => 20, "1" when !busyCatalog => 1, "2" when busyCatalog => 2,
+        _ => throw new InvalidOperationException("Expected 20 or 1 pure capture cycles, or 2 busy-directory cycles.") };
       if (screenshotSmokePicker is null || smokeSubmitAttempts is null ||
           smokeStartupEnsureAttempts is null || smokeInferenceAttached is null)
         throw new InvalidOperationException("Capture measurement dependencies are missing.");
       await Task.Yield();
+      if (busyCatalog)
+      {
+        catalogSupervisor = await AttachCaptureCatalogSupervisorAsync();
+        catalogInstance = smokeManagedSession?.Invoke()?.InstanceId;
+      }
       baseline = CaptureCounts();
       if (baseline.Subscriptions != 1 || baseline.EditorWebViews != 0 || baseline.TotalWebViews != 1)
         throw new InvalidOperationException("Expected one main bridge before capture.");
@@ -56,6 +65,7 @@ public sealed partial class MainWindow
       {
         CaptureResourceCounts before = CaptureCounts();
         if (before != baseline) throw new InvalidOperationException("Previous capture did not return to baseline.");
+        await using var catalogGate = busyCatalog ? await CaptureCatalogGate.EnterAsync(commandHandler.Settings.EnsureModel()) : null;
         long commandStarted = Stopwatch.GetTimestamp();
         long commandAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         await CaptureScreenshotForEditAsync();
@@ -65,6 +75,7 @@ public sealed partial class MainWindow
         await WaitForImageEditorRequestAsync(sessionId).WaitAsync(TimeSpan.FromSeconds(10));
         await imageEditorCreation.WaitAsync(TimeSpan.FromSeconds(10));
         ImageEditWindow editor = imageEditor ?? throw new InvalidOperationException("Real capture editor missing.");
+        object? catalogEvidence = catalogGate is null ? null : await catalogGate.ObserveAsync(editor);
         long presented = await editor.Presented.WaitAsync(TimeSpan.FromSeconds(10));
         if (editor.SessionId.ToString("N") != state.ScreenshotSession?.SessionId || !editor.ReusesCaptureOverlay)
           throw new InvalidOperationException("Capture overlay/session handoff mismatch.");
@@ -95,9 +106,10 @@ public sealed partial class MainWindow
             editor.Host.HasCaptureBackground || editor.Host.ActiveResourceRequests != 0 || imageEditor is not null ||
             CaptureCounts() != baseline || !webHost.HasBridgeBinding)
           throw new InvalidOperationException("Closed editor retained callbacks/resources or destroyed the main bridge.");
-        if (smokeSubmitAttempts() != 0 || smokeStartupEnsureAttempts() != 0 ||
-            smokeInferenceAttached())
-          throw new InvalidOperationException("Pure capture created Runtime/OCR demand.");
+        if (smokeSubmitAttempts() != 0 || smokeStartupEnsureAttempts() != (busyCatalog ? 1 : 0) ||
+            smokeInferenceAttached() != busyCatalog ||
+            (busyCatalog && smokeManagedSession?.Invoke()?.InstanceId != catalogInstance))
+          throw new InvalidOperationException("Capture changed the expected Runtime/OCR demand.");
         long closedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         await Task.Delay(1000);
         long settledAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -123,6 +135,7 @@ public sealed partial class MainWindow
           },
           command_to_presented_ms = Stopwatch.GetElapsedTime(commandStarted, presented).TotalMilliseconds,
           dispose_ms = Stopwatch.GetElapsedTime(closeStarted, disposed).TotalMilliseconds,
+          catalog_gate = catalogEvidence,
           before, ready, closed = CaptureCounts(), capture, geometry,
           resource_transfers = new
           {
@@ -144,12 +157,13 @@ public sealed partial class MainWindow
       }
       File.WriteAllText(path, JsonSerializer.Serialize(new
       {
-        schema_version = 1, smoke = "capture-first-frame-e2e",
+        schema_version = 1, smoke = busyCatalog ? "capture-catalog-busy-e2e" : "capture-first-frame-e2e",
         state = failure is null ? "passed" : "failed", error = failure,
         baseline, rows, dispatch_tail_ms = probe?.Drain(), callbacks_after_stop = callbacksAfterStop,
         submit_attempts = smokeSubmitAttempts?.Invoke(),
         startup_ensure_attempts = smokeStartupEnsureAttempts?.Invoke(),
         inference_attached = smokeInferenceAttached?.Invoke(),
+        catalog_supervisor = catalogSupervisor,
         dpi = WindowGeometryPolicy.GetWindowScale(WindowNative.GetWindowHandle(this)) * 96,
         timing_endpoint = "source canvas/background ready; native WebView Opacity=1",
         limitations = new[] {

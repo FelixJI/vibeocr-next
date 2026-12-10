@@ -701,6 +701,9 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
 
     public void Cancel() { }
 
+    // 仅隔离首帧 smoke 设置。回调进入时，真实 Settings 单飞门已经占用。
+    internal Func<CancellationToken, Task>? SmokeBeforeSelectionRead { get; set; }
+
     private async Task<bool> LoadSelectionSerializedAsync(
         bool forceReload,
         CancellationToken cancellationToken,
@@ -721,6 +724,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                 return true;
             }
             if (forceReload) ClearSelection();
+            if (SmokeBeforeSelectionRead is { } beforeRead) await beforeRead(cancellationToken);
             return await LoadSelectionCoreAsync(cancellationToken);
         }
         finally

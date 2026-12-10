@@ -24,7 +24,7 @@ export function statistics(values) {
     p95: sorted[Math.ceil(sorted.length * 0.95) - 1], max: sorted.at(-1) };
 }
 
-export function attachWorkingSets(health, samples, appPid) {
+export function attachWorkingSets(health, samples, appPid, supervisorPid = null) {
   assert(samples.length, 'Owned process samples are missing.');
   for (const sample of samples)
     assert(Number.isFinite(sample.started_at_ms) && sample.started_at_ms <= sample.at_ms, 'Invalid working-set sample interval.');
@@ -42,6 +42,12 @@ export function attachWorkingSets(health, samples, appPid) {
     }
     const active = samples.filter((sample) => sample.started_at_ms >= row.command_at_ms &&
       sample.at_ms <= row.settled_at_ms);
+    const supervisor = supervisorPid === null ? {} : {
+      supervisor_observed_peak_bytes: statistics(active.flatMap(sample =>
+        sample.procs.filter(proc => proc.pid === supervisorPid).map(proc => proc.ws_bytes))).max,
+      supervisor_closed_median_bytes: statistics(closed.flatMap(sample =>
+        sample.procs.filter(proc => proc.pid === supervisorPid).map(proc => proc.ws_bytes))).median,
+    };
     const roles = {};
     const appPeak = [], webPeak = [];
     for (const sample of active) {
@@ -61,7 +67,7 @@ export function attachWorkingSets(health, samples, appPid) {
       app_closed_median_bytes: statistics(app).median,
       webview_closed_median_bytes: statistics(webview).median,
       app_observed_peak_bytes: statistics(appPeak).max, webview_observed_peak_bytes: statistics(webPeak).max,
-      webview_role_observed_peaks: roles } };
+      webview_role_observed_peaks: roles, ...supervisor } };
   });
 }
 
@@ -179,7 +185,7 @@ function option(name, required = true) {
   return fs.realpathSync(process.argv[index + 1]);
 }
 
-async function batchRun(candidate, root, cycleCount, helpers, replacement = false) {
+async function batchRun(candidate, root, cycleCount, helpers, { replacement = false, catalogMode = null } = {}) {
   fs.mkdirSync(root);
   // capture-first-frame 握手（非 replacement）：marker 让采样器在 root 登记后
   // 发出首样本回执；App 端经 VIBEOCR_CAPTURE_FIRST_FRAME_MONITOR 有界等待，
@@ -205,6 +211,7 @@ async function batchRun(candidate, root, cycleCount, helpers, replacement = fals
       VIBEOCR_CAPTURE_FIRST_FRAME_HEALTH: path.join(root, 'capture-first-frame-health.json'),
       VIBEOCR_CAPTURE_FIRST_FRAME_MONITOR: root,
       WEBVIEW2_USER_DATA_FOLDER: path.join(root, 'webview') });
+    if (catalogMode) env.VIBEOCR_CAPTURE_FIRST_FRAME_CATALOG_BUSY = '1';
     if (replacement) {
       delete env.VIBEOCR_CAPTURE_FIRST_FRAME_CYCLES;
       delete env.VIBEOCR_CAPTURE_FIRST_FRAME_HEALTH;
@@ -251,11 +258,14 @@ async function batchRun(candidate, root, cycleCount, helpers, replacement = fals
       } catch (error) { record.cleanup_error = error.stack ?? String(error); }
     }
     try {
-      record.zero_evidence = helpers.zeroEvidence(copy, root, record.app_pid);
-      assert.equal(record.zero_evidence.violations.length, 0, JSON.stringify(record.zero_evidence.violations));
+      const evidence = helpers.zeroEvidence(copy, root, record.app_pid, { expectStartupPrepare: catalogMode !== null });
+      if (catalogMode) record.catalog_runtime_evidence = evidence;
+      else record.zero_evidence = evidence;
+      assert.equal(evidence.violations.length, 0, JSON.stringify(evidence.violations));
       record.monitor = read(path.join(root, 'monitor-info.json'));
       if (record.health && !replacement) record.health.rows = attachWorkingSets(record.health,
-        lines(path.join(root, 'process-samples.jsonl')), record.app_pid);
+        lines(path.join(root, 'process-samples.jsonl')), record.app_pid,
+        catalogMode ? record.health.catalog_supervisor?.pid ?? null : null);
       if (!record.error && !record.cleanup_error && record.health?.state === 'passed') record.state = 'passed';
     } catch (error) { record.evidence_error = error.stack ?? String(error); }
     fs.writeFileSync(path.join(root, 'result.json'), JSON.stringify(record, null, 2));
@@ -266,7 +276,49 @@ async function batchRun(candidate, root, cycleCount, helpers, replacement = fals
 // The independent lifecycle entry reuses owned launch/monitor/cleanup, without
 // joining the frozen 22-row timing or working-set performance comparison.
 export async function runCaptureReplacementBatch(candidate, root, helpers) {
-  return batchRun(candidate, root, 1, helpers, true);
+  return batchRun(candidate, root, 1, helpers, { replacement: true });
+}
+
+export function summarizeBusyCatalog(batch, mode) {
+  assert.equal(batch.state, 'passed', batch.error ?? batch.cleanup_error ?? batch.evidence_error);
+  assert(mode === 'before' || mode === 'after');
+  const { health, catalog_runtime_evidence: evidence } = batch;
+  assert.equal(health.schema_version, 1);
+  assert.equal(health.smoke, 'capture-catalog-busy-e2e');
+  assert.equal(health.callbacks_after_stop, 0);
+  assert.equal(health.inference_attached, true);
+  assert.equal(health.startup_ensure_attempts, 1);
+  assert.equal(health.submit_attempts, 0);
+  assert(health.catalog_supervisor.instance_id.length > 0, 'Attached instance id missing.');
+  const starts = evidence.process_starts.filter(entry => entry.class === 'supervisor');
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].pid, health.catalog_supervisor.pid, 'The attached Supervisor was not the owned process.');
+  assert.deepEqual(health.rows.map(row => row.temperature), ['cold', 'warm']);
+  for (const row of health.rows) {
+    const gate = row.catalog_gate;
+    statistics([gate.bootstrap_after_enter_ms, gate.barrier_release_after_enter_ms,
+      gate.refresh_completed_after_enter_ms, gate.native_reveal_after_enter_ms]);
+    assert(gate.bootstrap_after_enter_ms < gate.barrier_release_after_enter_ms &&
+      gate.barrier_release_after_enter_ms <= gate.refresh_completed_after_enter_ms &&
+      gate.bootstrap_after_enter_ms <= gate.native_reveal_after_enter_ms, 'Invalid Settings gate order.');
+    assert.equal(gate.native_reveal_while_held,
+      gate.native_reveal_after_enter_ms < gate.barrier_release_after_enter_ms);
+    assert.deepEqual(row.before, health.baseline);
+    assert.deepEqual(row.closed, health.baseline);
+  }
+  const dispatch = statistics([...health.rows.flatMap(row => row.dispatch_lag_ms), ...health.dispatch_tail_ms]);
+  const [cold, warm] = health.rows.map(row => ({
+    capture_to_presented_ms: row.capture_to_presented_ms,
+    editor_to_presented_ms: row.editor_to_presented_ms,
+    synthetic_capture_ms: row.synthetic_capture_ms,
+    catalog_gate: row.catalog_gate,
+    resource_transfers: row.resource_transfers ?? null,
+    working_set: row.working_set,
+  }));
+  const passesGateOrder = health.rows.every(({ catalog_gate: gate }) => mode === 'after'
+    ? gate.native_reveal_while_held : gate.native_reveal_after_enter_ms >= gate.refresh_completed_after_enter_ms);
+  return { passes_gate_order: passesGateOrder,
+    cold, warm, ui_dispatch_lag_ms: dispatch, supervisor: health.catalog_supervisor };
 }
 
 async function main() {
@@ -279,12 +331,33 @@ async function main() {
   assert.equal(process.platform, 'win32', 'Real Windows desktop required.');
   const candidate = option('--candidate'), work = option('--work');
   const baselinePath = option('--baseline', false);
+  const catalogIndex = process.argv.indexOf('--catalog-busy');
+  const catalogMode = catalogIndex < 0 ? null : process.argv[catalogIndex + 1];
+  assert(catalogMode === null || catalogMode === 'before' || catalogMode === 'after',
+    'Expected --catalog-busy before or --catalog-busy after.');
+  assert(!catalogMode || !baselinePath, 'Catalog-busy evidence is independent of the frozen zero-Runtime baseline.');
   assert(!contained(candidate, work) && !contained(work, candidate), 'Candidate/Work must not nest.');
   for (const marker of ['app/VibeOCR.WinUI.exe', 'app/metadata/product-layout.json',
     'runtime/backend/runtime-manifest.json', 'runtime/env/runtime-env/python.exe'])
     assert(fs.statSync(path.join(candidate, marker)).isFile(), `Candidate marker missing: ${marker}`);
   assert(!fs.existsSync(path.join(candidate, 'state')), 'Source candidate must have no state.');
   const helpers = await import('./smoke_runtime_demand_tools.mjs');
+  if (catalogMode) {
+    const root = path.join(work, `catalog416-${catalogMode}-${randomUUID().replaceAll('-', '')}`);
+    const batch = await batchRun(candidate, root, 2, helpers, { catalogMode });
+    const record = { schema_version: 1, issue: 416, mode: catalogMode, state: 'failed', measurement_complete: false,
+      root, source_identity: read(path.join(candidate, 'app/metadata/component-identities.json')).project, batch };
+    try {
+      record.summary = summarizeBusyCatalog(batch, catalogMode);
+      record.measurement_complete = true;
+      assert(record.summary.passes_gate_order, 'Native reveal order differs from the requested busy-directory phase.');
+      record.state = catalogMode === 'before' ? 'observed' : 'passed';
+    } catch (error) { record.error = error.stack ?? String(error); }
+    fs.writeFileSync(path.join(root, 'result.json'), JSON.stringify(record, null, 2));
+    console.log(JSON.stringify({ state: record.state, root, summary: record.summary, error: record.error }));
+    process.exitCode = record.state === 'failed' ? 1 : 0;
+    return;
+  }
   const root = path.join(work, `capture216-${randomUUID().replaceAll('-', '')}`);
   fs.mkdirSync(root);
   const record = { schema_version: 1, issue: 216, state: 'failed', measurement_complete: false, root,

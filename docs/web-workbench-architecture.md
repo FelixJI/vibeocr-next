@@ -59,6 +59,8 @@ main、截图和钉图窗口的 bootstrap 直接读取原生快照。Runtime 已
 
 纯工具首帧测量使用打包应用的 `capture-first-frame-e2e`，三个隔离 App/UDF 冷批次分别 20/1/1 轮，保留 22 行真实原生 editor 的时间、dispatch lag、资源/订阅计数、工作集采样与进程角色。计时终点固定为原生 Opacity 揭示之后；输入开始点是 synthetic GDI capture，不包含人类热键或框选时间。普通启动不创建采样定时器。after 使用保存的 before 冻结预算；完整失败 before 可作为性能基线，但 cleanup、资源及 zero-Runtime 证据失败不能接受。每轮 closed 的工作集采样窗口固定一秒。进程证据按 `runtime_demand_process_probe.ps1` 实际分工：CIM 负责命令行与分类（installer action、supervisor/python-child、WebView 角色）和持久归属登记，结束清理也只终止 CIM 登记过的身份；已确认归属的进程由同一监控进程内的独立任务每 250ms 用 .NET 直接读取真实工作集，不做逐样本全机 CIM 查询；capture-first-frame 握手下每个样本先以 Toolhelp 快照按精确 PID/创建 FILETIME 做有根 census，CIM 命令行到达前即可发现并采样归属子进程，root 首样本回执只在含该身份的完整样本落盘后原子写出。每条样本记录实际读取起止时间，只有整个读取区间落在窗口内才计入；停止监控会等待采样任务退出。仅样本可见、未经 CIM 登记的残留不会被主动终止，清理后仍存活即判失败；ProcessStartTrace 不可用时，短命进程仍可能漏掉，不据此宣称完整进程追踪。工作集增长是门禁证据，不能据此单独归因为浏览器缓存或资源泄漏。混合 DPI/负坐标副屏需要真实硬件证据，浏览器 DPR 测试不替代该验收。
 
+目录繁忙测量使用同一入口的 `--catalog-busy before` 或 `--catalog-busy after`，在独立 App/UDF 中各保留一轮冷、热编辑器。准备随包 Supervisor 和读取权威快照发生在计时前。每轮先暂停真实 Settings 目录单飞门，再用同一合成图和像素握手采集首帧。旧候选在 bootstrap 收到后约四秒放行，再记录原生揭示；after 只在两轮均于放行前完成原生揭示时通过。该证据另存 `catalog416-*`，不纳入 22 行零 Runtime 预算。
+
 ## WebView2 与恢复
 
 主窗口持有一个 WebView2，截图编辑器按需创建且最多一个；共享应用、资源 broker 与 WebView2 UDF，不池化或预热。替换、会话 detach、识别交接、用户 Closed 和 shutdown 都进入同一个退休屏障：旧 host 订阅与事件 drain、WebView Close 完成后才创建下一窗口。等待后再次验证截图会话与请求 generation，过期/取消的待用 scene 转移或执行一次 owner 恢复并关闭；旧 Closed 不关闭新会话。主窗关闭共享 ShutdownCompletion，App 退出须等待它，失败保留日志并非零退出。独立 `capture-replacement-e2e` 使用真实 WebView disposal gate 验证连续替换、待建取消和 shutdown，并实际 Reload 主窗/editor；该入口不诱发 ProcessFailed，不能替代 renderer crash 实测。主窗口和独立 scene 各持有自己的 WebView2 host。静态资产映射到 `https://app.vibeocr/`，顶层导航限制在产品入口与 hash route；外部导航被拒绝。renderer/browser 故障每个 episode 最多自动恢复一次，连续失败显示原生恢复页，提供重载、导出脱敏诊断和退出。
