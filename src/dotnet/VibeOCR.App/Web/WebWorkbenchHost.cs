@@ -138,6 +138,8 @@ public sealed class WebWorkbenchHost : IAsyncDisposable
     if (!report.Ready) { FailCapturePixels("renderer"); return; }
     CancelCapturePixels();
     recoveryPolicy.MarkReady();
+    if (CaptureResourceTimings is not null)
+      CapturePixelReadyTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
     StateChanged?.Invoke("capture-pixel-ready");
   }
 
@@ -164,6 +166,10 @@ public sealed class WebWorkbenchHost : IAsyncDisposable
   internal ResourceTransfers CaptureTransfers { get; private set; }
   internal ResourceTransfers OpaqueTransfers { get; private set; }
   internal ResourceTransfers PackagedTransfers { get; private set; }
+  internal readonly record struct CaptureResourceTiming(
+    int Responses, long Bytes, long FirstRequest, long LastResponse, long ResponseTicks);
+  internal Dictionary<string, CaptureResourceTiming>? CaptureResourceTimings { get; set; }
+  internal long CapturePixelReadyTimestamp { get; private set; }
   private readonly List<Uri> uploadedAnnotations = [];
   private PendingPdfPreviewFlush? pendingPdfPreviewFlush;
   private sealed record PendingPdfPreviewFlush(Guid Id, Guid Session, string DocumentId, TaskCompletionSource<bool> Completion);
@@ -980,6 +986,7 @@ public sealed class WebWorkbenchHost : IAsyncDisposable
     bool Current() => !disposed && ReferenceEquals(core, sender) &&
       document == Volatile.Read(ref documentGeneration);
     if (!Current()) return;
+    long requestStarted = CaptureResourceTimings is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
     CancellationToken cancellationToken = documentCancellation.Token;
     var deferral = args.GetDeferral();
     IRandomAccessStream? body = null;
@@ -1120,6 +1127,21 @@ public sealed class WebWorkbenchHost : IAsyncDisposable
       if (capture) CaptureTransfers = CaptureTransfers.Record(contentLength, buffered: false);
       else if (opaque) OpaqueTransfers = OpaqueTransfers.Record(contentLength, buffered: true);
       else PackagedTransfers = PackagedTransfers.Record(contentLength, buffered: true);
+      if (CapturePixelReadyTimestamp == 0 && CaptureResourceTimings is { } timings)
+      {
+        long responded = System.Diagnostics.Stopwatch.GetTimestamp();
+        string kind = capture ? "capture_background" : opaque ? "selected_input" : contentType switch
+        {
+          "text/javascript; charset=utf-8" => "javascript",
+          "text/css; charset=utf-8" => "css",
+          "font/woff" or "font/woff2" => "fonts",
+          _ => "other_packaged",
+        };
+        CaptureResourceTiming prior = timings.GetValueOrDefault(kind);
+        timings[kind] = new(prior.Responses + 1, prior.Bytes + contentLength,
+          prior.Responses == 0 ? requestStarted : Math.Min(prior.FirstRequest, requestStarted),
+          responded, prior.ResponseTicks + responded - requestStarted);
+      }
     }
     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
     {
