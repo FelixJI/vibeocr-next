@@ -4,8 +4,10 @@ import { writeFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import type { HostCommand } from "../src/bridge/client";
 import {
+  deferCommand,
   expectCommand,
   mountHost,
+  releaseCommand,
   sendState,
   snapshot,
 } from "./workbench-host";
@@ -87,9 +89,11 @@ for (const scope of ["imageEdit", "recognition"] as const) {
         ? route.fulfill({ contentType: "image/png", body: importPng })
         : route.abort();
     });
-    await page.route(textUrl, (route) =>
-      route.fulfill({ contentType: "text/plain", body: "Import text" }),
-    );
+    let textReads = 0;
+    await page.route(textUrl, (route) => {
+      textReads++;
+      return route.fulfill({ contentType: "text/plain", body: "Import text" });
+    });
     await page.route("**/__resource/bad-png", (route) =>
       route.fulfill({ contentType: "image/png", body: "not a PNG" }),
     );
@@ -303,6 +307,77 @@ for (const scope of ["imageEdit", "recognition"] as const) {
     });
     await expect(list.locator("option")).toHaveCount(3);
     expect(await save("failed-batch-preserves-canvas")).toEqual(imported);
+    // 坏字段批次：首项是能稳定 fetch 的有效文字，次项图片用了非 owned 资源 URI。
+    // 整批不解码、不 fetch、不提交，只拒收一次；旧实现会只挑文字提交后全量 ack。
+    const readsBeforeMalformed = imageReads;
+    const textReadsBeforeMalformed = textReads;
+    await sendState(page, scope, {
+      ...state,
+      screenshotSession: { ...state.screenshotSession, revision },
+      import: {
+        ...descriptor,
+        requestId: "malformed-batch",
+        revision,
+        items: [
+          descriptor.items[1],
+          {
+            ...descriptor.items[0],
+            resourceUri: "https://example.invalid/foreign-image",
+          },
+        ],
+      },
+    });
+    await expectCommand(page, {
+      scope,
+      action: "rejectImport",
+      arguments: { sessionId, revision, requestId: "malformed-batch" },
+    });
+    await expect(list.locator("option")).toHaveCount(3);
+    expect(imageReads).toBe(readsBeforeMalformed);
+    expect(textReads).toBe(textReadsBeforeMalformed);
+    expect(
+      (await commands(page)).filter(
+        (command) =>
+          command.action === "rejectImport" &&
+          command.arguments.requestId === "malformed-batch",
+      ),
+    ).toHaveLength(1);
+    expect(
+      (await commands(page)).some(
+        (command) =>
+          command.action === "ackImport" &&
+          command.arguments.requestId === "malformed-batch",
+      ),
+    ).toBe(false);
+    // 宿主拒绝 ack：本地已提交但不得显示“已导入”，并拒收一次让宿主回收暂存。
+    await deferCommand(page, "ackImport");
+    await sendState(page, scope, {
+      ...state,
+      screenshotSession: { ...state.screenshotSession, revision },
+      import: {
+        ...descriptor,
+        requestId: "unconfirmed-batch",
+        revision,
+        items: [descriptor.items[1]],
+      },
+    });
+    await expectCommand(page, {
+      scope,
+      action: "ackImport",
+      arguments: { sessionId, revision, requestId: "unconfirmed-batch" },
+    });
+    await releaseCommand(page, false);
+    await expectCommand(page, {
+      scope,
+      action: "rejectImport",
+      arguments: { sessionId, revision, requestId: "unconfirmed-batch" },
+    });
+    await expect(page.locator("output.editor-operation-status")).toHaveText(
+      /宿主未确认本批导入/,
+    );
+    await expect(list.locator("option")).toHaveCount(4);
+    await action(page, "撤销");
+    await expect(list.locator("option")).toHaveCount(3);
     await action(page, "撤销");
     // 新分支截断包含导入对象的redo历史后，宿主才收到该图片的精确释放。
     await action(page, "矩形");

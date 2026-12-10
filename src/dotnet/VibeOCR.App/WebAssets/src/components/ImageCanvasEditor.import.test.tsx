@@ -13,6 +13,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AppActions } from "../app/types";
+import { imageEditImport } from "../features/ScreenshotSession";
 import type { EditorImportDescriptor } from "./ImageCanvasEditor";
 import { ImageCanvasEditor } from "./ImageCanvasEditor";
 
@@ -708,6 +709,95 @@ describe("image canvas editor system import", () => {
     unmount();
   });
 
+  it("rejects a malformed batch whole once without decoding, committing or acknowledging", async () => {
+    const images = stubImageDecode();
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const actions = createActions();
+    const descriptor = imageDescriptor("req-malformed");
+    // 页面真实入口：宿主批次里混入一个非 owned 资源 URI 的项目。
+    const handoff = imageEditImport({
+      ...descriptor,
+      items: [
+        descriptor.items[0]!,
+        { ...descriptor.items[1]!, resourceUri: "file:///C:/Windows/win.ini" },
+      ],
+    });
+    const props = {
+      actions,
+      canExport: false,
+      canRecognize: false,
+      source: "https://app.vibeocr/__resource/base.png",
+      session: SESSION_A,
+      systemImport: handoff,
+    };
+    const { rerender, unmount } = render(<ImageCanvasEditor {...props} />);
+    await waitFor(() =>
+      expect(actions.run).toHaveBeenCalledWith({
+        type: "recognition.rejectImport",
+        sessionId: SESSION_A.sessionId,
+        revision: SESSION_A.revision,
+        requestId: "req-malformed",
+      }),
+    );
+    // 状态重放同一坏批次：仍只拒收一次。
+    rerender(<ImageCanvasEditor {...props} />);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    const types = actions.run.mock.calls.map(
+      ([action]) => (action as { type: string }).type,
+    );
+    expect(types).toEqual(["recognition.rejectImport"]);
+    // 编辑器只解码自己的基准图；坏批次的项目一个都不解码。
+    expect(images.map((image) => (image as { src: string }).src)).toEqual([
+      "https://app.vibeocr/__resource/base.png",
+    ]);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "撤销" })).toBeDisabled();
+    expect(screen.queryByText(/已导入/)).toBeNull();
+    unmount();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // 整批已由 rejectImport 回收：没有已采纳资源可释放。
+    expect(actions.run).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "recognition.releaseAssets" }),
+    );
+  });
+
+  it("rejects a locatable batch without importable items instead of leaving it pending", async () => {
+    stubImageDecode();
+    const actions = createActions();
+    const { unmount } = render(
+      <ImageCanvasEditor
+        actions={actions}
+        canExport
+        canRecognize={false}
+        source="https://app.vibeocr/__resource/base.png"
+        session={SESSION_A}
+        systemImport={imageEditImport({
+          ...imageDescriptor("req-empty"),
+          items: [],
+        })}
+      />,
+    );
+    // 宿主侧批次在确认前一直占着单飞位；静默忽略会让后续导入永远 inProgress。
+    await waitFor(() =>
+      expect(actions.run).toHaveBeenCalledWith({
+        type: "recognition.rejectImport",
+        sessionId: SESSION_A.sessionId,
+        revision: SESSION_A.revision,
+        requestId: "req-empty",
+      }),
+    );
+    expect(actions.run).toHaveBeenCalledTimes(1);
+    expect(actions.run).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "recognition.ackImport" }),
+    );
+    unmount();
+  });
+
   it("rejects a stale import without touching the current canvas", async () => {
     stubImageDecode();
     const actions = createActions();
@@ -775,6 +865,153 @@ describe("image canvas editor system import", () => {
       ),
     ).toBe(false);
     unmount();
+  });
+
+  it("does not report success when the host refuses the acknowledgement and retires the staged batch", async () => {
+    stubImageDecode();
+    const actions = createActions();
+    actions.run.mockImplementation((action: { type: string }) =>
+      action.type === "recognition.ackImport"
+        ? Promise.resolve(false)
+        : Promise.resolve(true),
+    );
+    const descriptor = imageDescriptor("req-unconfirmed");
+    const { unmount } = render(
+      <ImageCanvasEditor
+        actions={actions}
+        canExport
+        canRecognize={false}
+        source="https://app.vibeocr/__resource/base.png"
+        session={SESSION_A}
+        systemImport={{ ...descriptor, items: [descriptor.items[0]!] }}
+      />,
+    );
+    // 宿主回执拒绝（修订过期/运行时重启）：对象已在本地历史，但未采纳；
+    // 必须拒收一次让宿主回收暂存，不能用成功反馈覆盖。
+    await waitFor(() =>
+      expect(actions.run).toHaveBeenCalledWith({
+        type: "recognition.rejectImport",
+        sessionId: SESSION_A.sessionId,
+        revision: SESSION_A.revision,
+        requestId: "req-unconfirmed",
+      }),
+    );
+    const types = actions.run.mock.calls.map(([action]) => action.type);
+    expect(types).toEqual([
+      "recognition.notifyScreenshotRevision",
+      "recognition.ackImport",
+      "recognition.rejectImport",
+    ]);
+    expect(screen.queryByText(/已导入/)).toBeNull();
+    expect(screen.getByText(/宿主未确认本批导入/)).toBeVisible();
+    unmount();
+  });
+
+  it("rejects a batch only once when unmount retires it before the failing decode settles", async () => {
+    let failDecode!: () => void;
+    class ControlledImage {
+      naturalWidth = 900;
+      naturalHeight = 600;
+      decoding = "async";
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(value: string) {
+        if (value.includes("import-image")) failDecode = () => this.onerror?.();
+        else queueMicrotask(() => this.onload?.());
+      }
+    }
+    vi.stubGlobal("Image", ControlledImage);
+    recordCanvasDrawImage([]);
+    const actions = createActions();
+    const descriptor = imageDescriptor("req-unmount-fail");
+    const { unmount } = render(
+      <ImageCanvasEditor
+        actions={actions}
+        canExport
+        canRecognize={false}
+        source="https://app.vibeocr/__resource/base.png"
+        session={SESSION_A}
+        systemImport={{ ...descriptor, items: [descriptor.items[0]!] }}
+      />,
+    );
+    await waitFor(() => expect(failDecode).toBeDefined());
+    const rejects = () =>
+      actions.run.mock.calls.filter(
+        ([action]) => action.type === "recognition.rejectImport",
+      ).length;
+    // 卸载先回收 pending（微任务中退役）；随后异步 catch 不得对同一批次再发第二次拒收。
+    unmount();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(rejects()).toBe(1);
+    await act(async () => {
+      failDecode();
+      await Promise.resolve();
+    });
+    expect(rejects()).toBe(1);
+  });
+
+  it("routes a late rejection to the scope that received the batch, exactly once", async () => {
+    let failDecode!: () => void;
+    class ControlledImage {
+      naturalWidth = 900;
+      naturalHeight = 600;
+      decoding = "async";
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(value: string) {
+        if (value.includes("import-image")) failDecode = () => this.onerror?.();
+        else queueMicrotask(() => this.onload?.());
+      }
+    }
+    vi.stubGlobal("Image", ControlledImage);
+    recordCanvasDrawImage([]);
+    const actions = createActions();
+    const descriptor = imageDescriptor("req-scope");
+    const props = {
+      actions,
+      canExport: true,
+      canRecognize: false,
+      source: "https://app.vibeocr/__resource/base.png",
+      systemImport: { ...descriptor, items: [descriptor.items[0]!] },
+    };
+    const { rerender } = render(
+      <ImageCanvasEditor
+        {...props}
+        commandScope="recognition"
+        session={SESSION_A}
+      />,
+    );
+    await waitFor(() => expect(failDecode).toBeDefined());
+    // 同一编辑器实例切换 scope 与会话：重置退役在途批次，随后旧解码才失败。
+    // 迟到拒收必须回到接收批次的 recognition 通道，不能改发 imageEdit.*。
+    rerender(
+      <ImageCanvasEditor
+        {...props}
+        commandScope="imageEdit"
+        session={{ sessionId: "session-b", revision: 0 }}
+        systemImport={undefined}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      failDecode();
+      await Promise.resolve();
+    });
+    const rejects = actions.run.mock.calls
+      .map(([action]) => action as { type: string })
+      .filter((action) => action.type.endsWith(".rejectImport"));
+    expect(rejects).toEqual([
+      {
+        type: "recognition.rejectImport",
+        sessionId: "session-a",
+        revision: 0,
+        requestId: "req-scope",
+      },
+    ]);
   });
 });
 
