@@ -805,6 +805,63 @@ class TestRecognizeBatch:
                 OCROptions(pipeline=OCRPipeline.PP_STRUCTURE_V3),
             )
 
+    def test_real_specs_report_pipeline_type_through_service(self):
+        """真实注册表端到端：单图 OCR（经 recognize_batch）、批量 OCR 与
+        PP-Structure（无 recognize_batch，回退 spec.recognize）产出的结果必须
+        携带各自 pipeline_type，并经过 service 层 bbox 归一化。"""
+        import numpy as np
+        from vibeocr.runtime.recognition.core.pipelines import PP_STRUCTURE_V3_SPEC
+
+        img = np.zeros((100, 200, 3), dtype=np.uint8)
+
+        class OcrPipeline:
+            def predict(self, input, **_kwargs):  # noqa: A002
+                return iter(
+                    {
+                        "rec_texts": ["a"],
+                        "rec_scores": [0.0],
+                        "rec_boxes": [[0, 0, 200, 100]],
+                    }
+                    for _ in input
+                )
+
+        service = OCRService()
+        service._pipelines = {"OCR": OcrPipeline()}
+        service._pipeline_signatures = {"OCR": ()}
+
+        ocr_options = OCROptions(pipeline=OCRPipeline.OCR)
+        single = service.recognize(img, ocr_options)
+        batch = service.recognize_batch([img, img], ocr_options)
+
+        assert single.pipeline_type == "OCR"
+        assert [r.pipeline_type for r in batch] == ["OCR", "OCR"]
+        # 0.0 是真实低置信度（区别于 unknown None）
+        assert single.low_confidence_items == [("a", 0.0)]
+        assert single.text_blocks[0].bbox == (0.0, 0.0, 1000.0, 1000.0)
+
+        class _Block:
+            label = "text"
+            content = "t"
+            bbox = [0, 0, 200, 100]
+            order_index = 0
+            image = None
+
+        class StructurePipeline:
+            def predict(self, input, **_kwargs):  # noqa: A002
+                return [{"parsing_res_list": [_Block()]}]
+
+        service._pipelines["PP-StructureV3"] = StructurePipeline()
+        structure_options = OCROptions(pipeline=OCRPipeline.PP_STRUCTURE_V3)
+        service._pipeline_signatures["PP-StructureV3"] = tuple(
+            sorted(PP_STRUCTURE_V3_SPEC.constructor_kwargs(structure_options).items())
+        )
+        structure = service.recognize_batch([img], structure_options)[0]
+
+        assert structure.pipeline_type == "PP-StructureV3"
+        assert structure.avg_score == 0.0
+        assert structure.low_confidence_items == []
+        assert structure.text_blocks[0].bbox == (0.0, 0.0, 1000.0, 1000.0)
+
     def test_gpu_path_does_not_apply_cpu_onednn_fallback(self):
         """未启用 CPU oneDNN 的路径即使出现同文案异常也不执行重建。"""
         import numpy as np
