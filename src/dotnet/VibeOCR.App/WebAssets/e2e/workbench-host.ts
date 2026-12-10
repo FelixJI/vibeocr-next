@@ -22,7 +22,8 @@ export async function mountHost(
     let rejectNext = false;
     let deferredAction: string | undefined;
     let clearPinEditorOnCommit = false;
-    let deferredResponse: ((ok: boolean) => void) | undefined;
+    let deferredResponse:
+      ((ok: boolean, problemCode?: string) => void) | undefined;
     const commandProblem = {
       code: "desktop_command_failed",
       category: "Internal",
@@ -67,9 +68,9 @@ export async function mountHost(
           deferredAction = action;
           clearPinEditorOnCommit = clearPinEditor;
         },
-        releaseCommand: (ok: boolean) => {
+        releaseCommand: (ok: boolean, problemCode?: string) => {
           if (!deferredResponse) throw new Error("No deferred command");
-          deferredResponse(ok);
+          deferredResponse(ok, problemCode);
           deferredResponse = undefined;
         },
         rejectNext: () => {
@@ -110,14 +111,19 @@ export async function mountHost(
               commands.push(command);
               if (command.action === deferredAction) {
                 deferredAction = undefined;
-                deferredResponse = (ok) =>
+                deferredResponse = (ok, problemCode) =>
                   emit({
                     ...request,
                     kind: "response",
                     payload: {
                       revision,
                       ok,
-                      problem: ok ? null : commandProblem,
+                      problem: ok
+                        ? null
+                        : {
+                            ...commandProblem,
+                            code: problemCode ?? commandProblem.code,
+                          },
                     },
                   });
                 if (clearPinEditorOnCommit) {
@@ -226,7 +232,7 @@ type TestHostWindow = Window & {
     requestPinSnapshot(sourceSession: string): string;
     rejectNext(): void;
     deferCommand(action: string, clearPinEditor?: boolean): void;
-    releaseCommand(ok: boolean): void;
+    releaseCommand(ok: boolean, problemCode?: string): void;
     state(scope: string, value: unknown): void;
   };
 };
@@ -261,10 +267,15 @@ export async function deferCommand(
   );
 }
 
-export async function releaseCommand(page: Page, ok = true): Promise<void> {
+export async function releaseCommand(
+  page: Page,
+  ok = true,
+  problemCode?: string,
+): Promise<void> {
   await page.evaluate(
-    (result) => (window as TestHostWindow).__testHost.releaseCommand(result),
-    ok,
+    ([result, code]) =>
+      (window as TestHostWindow).__testHost.releaseCommand(result, code),
+    [ok, problemCode] as const,
   );
 }
 
@@ -294,6 +305,38 @@ export async function expectCommand(
       page.evaluate(() => (window as TestHostWindow).__testHost.commands),
     )
     .toContainEqual(expected);
+}
+
+/** 进入页详情：总览默认不挂载高清检查，双击缩略图（或状态格）才进入；
+ * 进入时总会发送 setCurrentPage（当前页再入也不例外）。 */
+export async function openPdfDetail(page: Page, pageIndex = 0): Promise<void> {
+  await page
+    .getByRole("button", { name: `检查第 ${pageIndex + 1} 页`, exact: true })
+    .dblclick();
+  await expect(page.getByRole("button", { name: "返回总览" })).toBeVisible();
+}
+
+/** 已在详情里则不动（文档切换会回到总览），否则重新进入。 */
+export async function ensurePdfDetail(
+  page: Page,
+  pageIndex = 0,
+): Promise<void> {
+  const back = page.getByRole("button", { name: "返回总览" });
+  await expect(
+    back.or(
+      page.getByRole("button", {
+        name: `检查第 ${pageIndex + 1} 页`,
+        exact: true,
+      }),
+    ),
+  ).toBeVisible();
+  if ((await back.count()) === 0) await openPdfDetail(page, pageIndex);
+}
+
+/** 返回总览：详情独有的高清区域卸载，总览重新可见。 */
+export async function closePdfDetail(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "返回总览" }).click();
+  await expect(page.getByRole("button", { name: "返回总览" })).toHaveCount(0);
 }
 
 // 模拟原生边界已加载的权威文字/表格目录；无目录用例应显式省略。

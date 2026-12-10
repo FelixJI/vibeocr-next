@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanupLineage, zeroEvidence, allowsLocalToolRequest } from '../../scripts/smoke_runtime_demand_tools.mjs';
-import { statistics, attachWorkingSets, summarize, validateBaseline, checkAfter } from '../../scripts/smoke_capture_first_frame.mjs';
+import { statistics, attachWorkingSets, summarize, summarizeBusyCatalog, validateBaseline, checkAfter } from '../../scripts/smoke_capture_first_frame.mjs';
 
 const baselineCounts = { Subscriptions: 1, Resources: 0, AnnotationEntries: 0,
   AnnotationReservations: 0, AnnotationOwnedFiles: 0, ResourceFiles: 0, EditorWebViews: 0, TotalWebViews: 1 };
@@ -104,6 +104,21 @@ export function runSelfCheck() {
     /App\/shared WebView working set is missing/);
   assert.throws(() => attachWorkingSets(batches[1].health, [{ ...samples[0], started_at_ms: 1999 }], 99), /No closed/);
   assert.throws(() => attachWorkingSets(batches[1].health, [{ ...samples[0], started_at_ms: 2301 }], 99), /sample interval/);
+  const busy = batch(2);
+  busy.catalog_runtime_evidence = { process_starts: [{ class: 'supervisor', pid: 99 }] };
+  Object.assign(busy.health, { smoke: 'capture-catalog-busy-e2e', startup_ensure_attempts: 1,
+    inference_attached: true, catalog_supervisor: { instance_id: 'real-runtime', pid: 99 }, dispatch_tail_ms: [] });
+  for (const row of busy.health.rows)
+    row.catalog_gate = { bootstrap_after_enter_ms: 10, barrier_release_after_enter_ms: 100,
+      refresh_completed_after_enter_ms: 105, native_reveal_after_enter_ms: 90, native_reveal_while_held: true };
+  assert.equal(summarizeBusyCatalog(busy, 'after').passes_gate_order, true);
+  assert.equal(summarizeBusyCatalog(busy, 'before').passes_gate_order, false);
+  for (const row of busy.health.rows) Object.assign(row.catalog_gate,
+    { native_reveal_after_enter_ms: 140, native_reveal_while_held: false });
+  assert.equal(summarizeBusyCatalog(busy, 'before').passes_gate_order, true);
+  assert.equal(summarizeBusyCatalog(busy, 'after').passes_gate_order, false);
+  busy.health.catalog_supervisor.pid = 111;
+  assert.throws(() => summarizeBusyCatalog(busy, 'before'), /owned process/);
 }
 if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
   runSelfCheck();

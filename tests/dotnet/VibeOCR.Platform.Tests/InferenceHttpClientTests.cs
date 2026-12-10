@@ -730,18 +730,41 @@ public sealed class InferenceHttpClientTests
         Assert.Equal(HttpV2ErrorCode.ResourceNotFound, error.Code);
     }
 
+    [Theory]
+    [InlineData(true, "[0,0,792,612]")]
+    [InlineData(false, "null")]
+    [InlineData(false, "[0,0,0,0]")]
+    [InlineData(false, "[0,0,792,null]")]
+    public async Task RotateReadsAuthoritativeModelForIncompleteDiff(bool missingPage, string rect)
+    {
+        var handler = new FakeHandler(
+        [
+            $$$"""{"schema_version":2,"instance_id":"sup-1","diff":{"replaced_pages":[{"page_index":0,"rotation":90,"rect":{{{rect}}},"has_text_layer":false,"has_ocr_text_layer":false}],"modified_flag":true}}""",
+            """{"schema_version":2,"instance_id":"sup-1","file_path":"C:/in.pdf","pages":[{"page_index":0},{"page_index":1}]}""",
+        ]);
+        await using var client = new InferenceHttpClient(Base, "tok", handler);
+
+        PdfMutateResult result = await client.RotatePdfPagesAsync(
+            "pdf-1", missingPage ? [0, 1] : [0], 90, TestContext.Current.CancellationToken);
+
+        Assert.Equal("/v2/pdf/sessions/pdf-1/model", handler.LastPath);
+        Assert.Equal(2, result.RequirePageCount());
+        Assert.NotNull(result.Diff?.FullModel);
+        Assert.Null(result.Diff.ReplacedPages);
+    }
+
     [Fact]
     public async Task PdfMutationsPostWirePayloadsAndReadResultsAsync()
     {
         // Responses are shaped exactly like the generated v2 wire contracts:
         // open -> PdfOpenResponse {session_id, model{file_path, pages}},
-        // rotate/delete -> PdfMutationResponse {diff{full_model?}}; without a
-        // full_model the authoritative page count comes from the existing
-        // /model endpoint, and save -> SaveResponse {path}.
+        // Rotate preserves the document structure and returns only changed pages.
+        // Structural mutations without a full model still read /model for
+        // the authoritative page count. Save returns SaveResponse {path}.
         var handler = new FakeHandler(
         [
             """{"schema_version":2,"instance_id":"sup-1","session_id":"pdf-1","model":{"file_path":"C:/in.pdf","pages":[{"page_index":0},{"page_index":1},{"page_index":2}]}}""",
-            """{"schema_version":2,"instance_id":"sup-1","diff":{"structural_change":true,"full_model":{"file_path":"C:/in.pdf","pages":[{"page_index":0},{"page_index":1},{"page_index":2}]}},"extra":null}""",
+            """{"schema_version":2,"instance_id":"sup-1","diff":{"structural_change":false,"replaced_pages":[{"page_index":0,"rotation":90,"rect":[0,0,792,612],"has_text_layer":false,"has_ocr_text_layer":false},{"page_index":2,"rotation":90,"rect":[0,0,792,612],"has_text_layer":true,"has_ocr_text_layer":true}],"invalidated_thumbnails":[0,2],"modified_flag":true},"extra":null}""",
             """{"schema_version":2,"instance_id":"sup-1","diff":{"structural_change":true},"extra":null}""",
             """{"schema_version":2,"instance_id":"sup-1","file_path":"C:/in.pdf","pages":[{"page_index":0},{"page_index":2}]}""",
             """{"schema_version":2,"instance_id":"sup-1","path":"C:/out.pdf","diff":{"replaced_pages":[]}}""",
@@ -766,7 +789,8 @@ public sealed class InferenceHttpClientTests
 
         PdfMutateResult rotated = await client.RotatePdfPagesAsync(
             "pdf-1", [0, 2], 90, cancellationToken);
-        Assert.Equal(3, rotated.PageCount);
+        Assert.Equal([0, 2], rotated.Diff!.ReplacedPages!.Select(page => page.PageIndex));
+        Assert.True(rotated.Diff.ModifiedFlag);
         Assert.Equal("/v2/pdf/sessions/pdf-1/rotate", handler.LastPath);
         using (JsonDocument body = JsonDocument.Parse(handler.LastBody!))
         {

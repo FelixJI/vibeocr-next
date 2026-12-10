@@ -1,7 +1,9 @@
 import { expect, test } from "@playwright/test";
 import {
+  ensurePdfDetail,
   expectCommand,
   mountHost,
+  openPdfDetail,
   rejectNextCommand,
   sendState,
   snapshot,
@@ -71,6 +73,17 @@ test("PDF HD inspection and correction remain reachable at 640px", async ({
     ...snapshot,
     route: "pdf",
     features: { pdf: pdfState },
+  });
+  // 总览默认不挂载高清检查；双击缩略图进入详情，当前页再入也会发送
+  // setCurrentPage。
+  await expect(page.getByRole("region", { name: "高清 PDF 页面" })).toHaveCount(
+    0,
+  );
+  await openPdfDetail(page, 0);
+  await expectCommand(page, {
+    scope: "pdf",
+    action: "setCurrentPage",
+    arguments: { documentId, documentRevision: 9, page: 0 },
   });
   const region = page.getByRole("region", { name: "高清 PDF 页面" });
   await expect(page.getByAltText("当前第 1 页高清预览")).toBeVisible();
@@ -218,6 +231,7 @@ test("same named PDF documents bind commands and restore only their own draft at
     route: "pdf",
     features: { ...snapshot.features, pdf: state },
   });
+  await openPdfDetail(page, 0);
   await page.getByRole("button", { name: /OCR.*OWNED TEXT202/ }).click();
   await page.getByLabel("校正文字").fill("ONLY A DRAFT202");
   await page.locator(".pdf-documents button").nth(1).click();
@@ -252,8 +266,10 @@ test("same named PDF documents bind commands and restore only their own draft at
       zoom: 1.5,
     },
   });
+  // 切换文档会回到总览：重新进入 A 的详情后只恢复 A 自己的草稿。
+  await ensurePdfDetail(page, 0);
   await expect(page.getByLabel("校正文字")).toHaveValue("ONLY A DRAFT202");
-  await page.getByText("高级与导出", { exact: true }).click();
+  await page.getByText("页面工具与导出", { exact: true }).click();
   await expect(
     page.getByText(/导出副本保留原文档修改状态和保存目标/),
   ).toBeVisible();
@@ -349,6 +365,7 @@ test("forced-colors keeps PDF text boxes from painting over the preview", async 
     route: "pdf",
     features: { pdf: pdfState },
   });
+  await openPdfDetail(page, 0);
   await expect(page.getByAltText("当前第 1 页高清预览")).toBeVisible();
   const ocrBox = page.getByRole("button", {
     name: /OCR · 置信度未知 · HC-OCR-BOX/,
@@ -387,4 +404,55 @@ test("forced-colors keeps PDF text boxes from painting over the preview", async 
   expect(fullyTransparent(selected.background)).toBe(true);
   expect(selected.borderColor).not.toBe("rgb(21, 122, 202)");
   expect(selected.borderWidth).toBe("2px");
+});
+
+test("横向缩略图按页面比例展示，状态格整格可双击进入详情", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await mountHost(page, {
+    ...snapshot,
+    route: "pdf",
+    features: {
+      pdf: {
+        documentId: "1234567890abcdef1234567890abcdef",
+        sessionId: "page-layout",
+        pageCount: 2,
+        selectedPage: 0,
+        selectedPages: [],
+        revision: 1,
+        pages: [
+          {
+            index: 0,
+            statusCode: "pdf.page.done",
+            width: 800,
+            height: 480,
+            rotation: 90,
+            detected: true,
+            hasTextLayer: true,
+          },
+          {
+            index: 1,
+            statusCode: "pdf.page.none",
+            width: 480,
+            height: 800,
+            detected: true,
+            hasTextLayer: false,
+          },
+        ],
+      },
+    },
+  });
+  const thumbnails = page.locator(".pdf-thumbnail-button");
+  const landscape = await thumbnails.nth(0).boundingBox();
+  const portrait = await thumbnails.nth(1).boundingBox();
+  expect(landscape!.height).toBeLessThan(portrait!.height);
+  await page.getByRole("button", { name: "状态格" }).click();
+  const grid = page.getByRole("list", { name: "PDF 页面文字层状态" });
+  const cell = grid.getByRole("button").first();
+  const square = await cell.boundingBox();
+  expect(square!.width).toBeGreaterThanOrEqual(32);
+  expect(Math.abs(square!.width - square!.height)).toBeLessThanOrEqual(1);
+  await cell.dblclick();
+  await expect(page.getByRole("button", { name: "返回总览" })).toBeVisible();
+  await page.getByRole("button", { name: "返回总览" }).click();
+  await expect(grid).toBeVisible();
 });

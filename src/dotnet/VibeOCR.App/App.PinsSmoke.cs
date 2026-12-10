@@ -58,6 +58,7 @@ public sealed partial class App
       finally { SmokeBeforePinShutdown = null; _window = previous; }
     };
     main.Activate();
+    bool scenarioPassed = false;
     try
     {
       await decodeStarted.Task;
@@ -66,13 +67,13 @@ public sealed partial class App
       await main.VerifyLoadingHistoryQueryAsync(() => decodeReleased.TrySetResult(true));
       await main.SmokeHistoryInitialization;
       await main.VerifyPinsSelfCheckAsync(lifecycle);
+      scenarioPassed = true;
     }
     finally
     {
       CaptureUiSmokeTrace.Stage("pins.main-shutdown.begin");
       decodeReleased.TrySetResult(true);
-      main.Close();
-      await main.ShutdownCompletion;
+      await main.ShutdownPinsSmokeAsync(scenarioPassed);
       CaptureUiSmokeTrace.Stage("pins.main-shutdown.end");
     }
   }

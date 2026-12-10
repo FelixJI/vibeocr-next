@@ -9,9 +9,9 @@
 不依赖 PaddleOCR / GPU，可在任意 CI 环境运行。
 复现脚本见 scripts/verify_preproc_channels.py。
 
-pipeline_formula / pipeline_pp_structure / ocr_service 中的内联逻辑
-与 _extract_preproc_info 完全一致（同样从 output_img 直接转 RGB），
-由本测试 + 代码审查共同覆盖。
+pipeline_table / pipeline_pp_structure 仍保留各自的内联预处理逻辑（角度语义
+与 OCR 不同：原样透传上游角度，不投影象限），同样从 output_img 直接转 RGB，
+由代码审查覆盖。ocr_service 中已删除的重复解析链不再存在。
 """
 
 from __future__ import annotations

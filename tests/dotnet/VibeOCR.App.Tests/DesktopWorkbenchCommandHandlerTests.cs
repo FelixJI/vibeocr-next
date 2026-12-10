@@ -1196,6 +1196,16 @@ public sealed class DesktopWorkbenchCommandHandlerTests
 
     public string? CopiedText { get; private set; }
 
+    public string? PickedSavePath { get; private set; }
+
+    public Task<string?> PickSaveImagePathAsync(CancellationToken cancellationToken, nint? pickerOwner = null)
+    {
+      string directory = Path.Combine(Path.GetTempPath(), $"vibeocr-save-{Guid.NewGuid():N}");
+      Directory.CreateDirectory(directory);
+      PickedSavePath = Path.Combine(directory, "save.png");
+      return Task.FromResult<string?>(PickedSavePath);
+    }
+
     public async Task<bool> SaveImageAsync(
       string sourcePath,
       CancellationToken cancellationToken,

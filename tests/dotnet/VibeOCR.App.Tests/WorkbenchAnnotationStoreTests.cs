@@ -213,6 +213,27 @@ public sealed class WorkbenchAnnotationStoreTests : IDisposable
   }
 
   [Fact]
+  public async Task LargeScreenshotUploadReadsTheRequestStreamInFewRoundTrips()
+  {
+    // WebView2 请求体每次 ReadAsync 都是一次跨进程往返且续体回 UI 线程：4 MiB 截图
+    // 按 64 KiB 分块需要 65 次读取才能开始校验、再发保存命令；大块读取必须把这个
+    // 次数压到个位数，否则“点击保存到对话框弹出”会随图片体积线性变慢。
+    byte[] large = BuildPng(2048, 512, imageDataBytes: 4 * 1024 * 1024);
+    await using CountingPngStream upload = new(large);
+    using WorkbenchAnnotationStore store = new(resourceRoot);
+
+    WorkbenchAnnotationLease lease = await store.UploadPngAsync(
+      upload,
+      TestContext.Current.CancellationToken);
+
+    Assert.InRange(upload.Reads, 1, 8);
+    using WorkbenchAnnotationFile image = store.Take(lease.ResourceUri);
+    Assert.Equal(2048, image.Width);
+    Assert.Equal(512, image.Height);
+    Assert.Equal(large, await File.ReadAllBytesAsync(image.Path, TestContext.Current.CancellationToken));
+  }
+
+  [Fact]
   public async Task ExpiredLeaseIsRejectedAndDeleted()
   {
     AdjustableTimeProvider clock = new(
@@ -371,7 +392,8 @@ public sealed class WorkbenchAnnotationStoreTests : IDisposable
     uint height,
     bool includeHeader = true,
     bool duplicateHeader = false,
-    bool invalidHeaderLength = false)
+    bool invalidHeaderLength = false,
+    int imageDataBytes = 0)
   {
     using MemoryStream png = new();
     png.Write(Png.AsSpan(0, 8));
@@ -391,7 +413,7 @@ public sealed class WorkbenchAnnotationStoreTests : IDisposable
     {
       WriteChunk(png, "IHDR", header);
     }
-    WriteChunk(png, "IDAT", []);
+    WriteChunk(png, "IDAT", new byte[imageDataBytes]);
     WriteChunk(png, "IEND", []);
     return png.ToArray();
   }
@@ -449,6 +471,57 @@ public sealed class WorkbenchAnnotationStoreTests : IDisposable
     public override DateTimeOffset GetUtcNow() => utcNow;
 
     public void Advance(TimeSpan duration) => utcNow += duration;
+  }
+
+  private sealed class CountingPngStream(byte[] content) : Stream
+  {
+    private long position;
+    private int readCount;
+
+    public int Reads => Volatile.Read(ref readCount);
+
+    public override bool CanRead => true;
+
+    public override bool CanSeek => false;
+
+    public override bool CanWrite => false;
+
+    public override long Length => content.Length;
+
+    public override long Position
+    {
+      get => throw new NotSupportedException();
+      set => throw new NotSupportedException();
+    }
+
+    // 模拟按请求大小返回可用字节的请求体：读取次数由调用方缓冲区大小决定。
+    public override ValueTask<int> ReadAsync(
+      Memory<byte> buffer,
+      CancellationToken cancellationToken = default)
+    {
+      cancellationToken.ThrowIfCancellationRequested();
+      Interlocked.Increment(ref readCount);
+      int read = (int)Math.Min(buffer.Length, content.Length - position);
+      content.AsSpan((int)position, read).CopyTo(buffer.Span);
+      position += read;
+      return ValueTask.FromResult(read);
+    }
+
+    public override int Read(byte[] buffer, int offset, int count) =>
+      throw new NotSupportedException();
+
+    public override void Flush()
+    {
+    }
+
+    public override long Seek(long offset, SeekOrigin origin) =>
+      throw new NotSupportedException();
+
+    public override void SetLength(long value) =>
+      throw new NotSupportedException();
+
+    public override void Write(byte[] buffer, int offset, int count) =>
+      throw new NotSupportedException();
   }
 
   private sealed class BlockingPngStream(byte[] content) : Stream

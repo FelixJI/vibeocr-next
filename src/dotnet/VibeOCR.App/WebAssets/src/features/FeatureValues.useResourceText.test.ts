@@ -53,6 +53,19 @@ function deferredFetch() {
 }
 
 describe("useResourceText binds text to the resource url", () => {
+  it("reads an immutable URL once across independently serialized scope events", async () => {
+    const request = vi.fn().mockResolvedValue(new Response("结果A"));
+    vi.stubGlobal("fetch", request);
+    const url = "https://host/a.json";
+    const { result, rerender } = renderHook(useResourceText, {
+      initialProps: reference(url),
+    });
+    await act(async () => {});
+    rerender(reference(url));
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(result.current).toBe("结果A");
+  });
+
   it("never renders the previous resource text while the new one loads (A→B)", async () => {
     const deferred = deferredFetch();
     // 记录每次渲染的返回值：B 的首帧（effect 尚未运行、内部文本仍是 A）

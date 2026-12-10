@@ -23,10 +23,11 @@ type SessionResource = SessionRevision & Resource;
 type ProjectContribution = SessionRevision & { contributeId: string };
 type ProjectOpen = SessionRevision & { pendingId: string };
 type Exclusions = { excludeBoxes: readonly Rect[] };
-type PresetResource = Resource & {
-  presetId: ImageOutputPreset["id"];
+type PresetBinding = {
   presetBinding: { preset: ImageOutputPreset; directory: string };
 };
+type PresetResource = Resource &
+  PresetBinding & { presetId: ImageOutputPreset["id"] };
 type OptionalSessionRevision =
   SessionRevision | { sessionId?: never; revision?: never };
 type RecognitionSelection =
@@ -202,15 +203,14 @@ type NonDocumentAction =
   | SetTaskEngineAction<Exclude<TaskScope, "pdf">>
   | SetTaskModelPresetAction<Exclude<TaskScope, "pdf">>
   | Action<`${"batch" | "imageConversion"}.${"addFiles" | "clear"}`>
-  | Action<"imageConversion.start", { batchId: string; itemCount: number }>
+  | Action<
+      "imageConversion.start",
+      PresetBinding & { batchId: string; itemCount: number }
+    >
   | Action<"imageConversion.cancel", { batchId: string }>
   | Action<
-      "imageConversion.prepareImageExport",
+      "imageConversion.convertItem",
       { batchId: string; requestId: string; index: number }
-    >
-  | Action<
-      "imageConversion.exportImage",
-      PresetResource & { batchId: string; requestId: string; itemId: string }
     >
   | Action<
       `${"batch" | "imageConversion"}.moveItem`,

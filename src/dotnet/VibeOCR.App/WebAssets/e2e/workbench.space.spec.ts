@@ -1,7 +1,9 @@
 import { expect, test } from "@playwright/test";
 import {
+  closePdfDetail,
   expectCommand,
   mountHost,
+  openPdfDetail,
   sendState,
   snapshot,
 } from "./workbench-host";
@@ -305,6 +307,8 @@ for (const size of [
         },
       },
     });
+    // 总览不占高清预览的高度：进详情后才检查预览是否完整可见。
+    await openPdfDetail(page, 0);
     await expect(page.getByAltText("当前第 1 页高清预览")).toBeVisible();
     const region = page.getByRole("region", { name: "高清 PDF 页面" });
     if (size.height < 560) await region.scrollIntoViewIfNeeded();
@@ -391,7 +395,7 @@ for (const size of [
   });
 }
 
-test("pdf narrow window shows page inspection before the thumbnail list", async ({
+test("pdf narrow window shows the overview first and page inspection only in detail", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 640, height: 480 });
@@ -416,20 +420,34 @@ test("pdf narrow window shows page inspection before the thumbnail list", async 
     },
     "/#/pdf",
   );
-  const review = page.getByRole("region", { name: "页面检查" });
+  // 默认总览：不挂载页面检查，页面区在首屏内。
+  const overview = page.getByRole("region", { name: "文档总览", exact: true });
+  const review = page.getByRole("region", { name: "第 1 页 · 页面详情" });
+  await expect(overview).toBeVisible();
+  await expect(review).toHaveCount(0);
+  const pagesTop = (await overview.boundingBox())!.y;
+  expect(pagesTop).toBeLessThan(480);
+  // 双击缩略图进入页详情：页面检查接替总览，返回入口在其上方；没有
+  // inspect 能力时详情与返回入口同样可用。
+  await openPdfDetail(page, 0);
   await expect(review).toBeVisible();
+  await expect(overview).toHaveCount(0);
   const reviewTop = (await review.boundingBox())!.y;
-  const pagesTop = (await page
-    .getByRole("region", { name: "页面", exact: true })
+  const backTop = (await page
+    .getByRole("button", { name: "返回总览" })
     .boundingBox())!.y;
-  // 窄窗口主预览优先：页面检查在缩略图列表之前进入视口。
-  expect(reviewTop).toBeLessThan(pagesTop);
+  expect(backTop - reviewTop).toBeLessThan(40);
   expect(reviewTop).toBeLessThan(480);
   expect(
     await page
       .getByRole("main")
       .evaluate((element) => element.scrollWidth - element.clientWidth),
   ).toBeLessThanOrEqual(1);
+  // 返回总览：页面检查卸载，总览回到原位。
+  await closePdfDetail(page);
+  await expect(overview).toBeVisible();
+  await expect(review).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "检查第 1 页" })).toBeFocused();
 });
 
 test("pdf main preview precedes advanced controls at 1280x800", async ({
@@ -453,11 +471,13 @@ test("pdf main preview precedes advanced controls at 1280x800", async ({
       },
     },
   });
-  const review = page.getByRole("region", { name: "页面检查" });
+  // 页面检查只在详情里挂载：进入后应位于折叠区之前。
+  await openPdfDetail(page, 0);
+  const review = page.getByRole("region", { name: "第 1 页 · 页面详情" });
   await expect(review).toBeVisible();
   const reviewTop = (await review.boundingBox())!.y;
   // 主预览优先：页面检查面板位于插入/参数/导出折叠区之前。
-  const advanced = page.getByText("高级与导出");
+  const advanced = page.getByText("页面工具与导出");
   const advancedTop = (await advanced.boundingBox())!.y;
   expect(reviewTop).toBeLessThan(advancedTop);
   expect(reviewTop).toBeLessThan(600);
@@ -498,10 +518,10 @@ test("pdf empty state keeps only open entry and status at 640x480", async ({
   expect(openBox!.y).toBeLessThan(480);
   // 空状态不再常驻整套禁用页面命令：高频命令只在打开文档后出现。
   await expect(
-    page.getByRole("button", { name: "提取/解析选中页" }),
+    page.getByRole("button", { name: "识别选中页内容" }),
   ).toHaveCount(0);
   await expect(page.getByRole("button", { name: "删除选中页" })).toHaveCount(0);
-  await expect(page.getByText("高级与导出")).toHaveCount(0);
+  await expect(page.getByText("页面工具与导出")).toHaveCount(0);
   const status = page.locator(".status-line");
   const statusBox = await status.boundingBox();
   expect(statusBox).not.toBeNull();

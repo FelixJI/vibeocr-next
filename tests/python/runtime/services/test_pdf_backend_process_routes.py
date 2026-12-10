@@ -203,6 +203,7 @@ class TestRenderRoutes:
             f"/session/{sid}/render_thumbnail", json={"page": 0, "size": 128}
         )
         assert resp.status_code == 200
+        assert int(resp.headers["content-length"]) == len(resp.content)
         assert resp.headers["content-type"] == "image/png"
         assert resp.content[:8] == b"\x89PNG\r\n\x1a\n"
 
@@ -212,6 +213,7 @@ class TestRenderRoutes:
             f"/session/{sid}/render_preview", json={"page": 0, "dpi": 72}
         )
         assert resp.status_code == 200
+        assert int(resp.headers["content-length"]) == len(resp.content)
         assert resp.content[:8] == b"\x89PNG\r\n\x1a\n"
 
     def test_render_thumbnail_invalid_page_400(self, opened_session):

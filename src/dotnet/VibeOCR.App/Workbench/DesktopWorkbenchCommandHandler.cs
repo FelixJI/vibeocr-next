@@ -72,6 +72,10 @@ public sealed class DesktopWorkbenchCommandHandler :
     StringComparer.Ordinal);
 
   private readonly WorkbenchOperations operations = new();
+  private readonly Func<bool>? inferenceAttached;
+  private readonly Func<string?> supervisorInstanceId;
+  private readonly object catalogRefreshGate = new();
+  private (string? Instance, Task Work)? catalogRefresh;
 
   internal DesktopWorkbenchCommandHandler(
     Func<RecognitionViewModel> recognitionFactory,
@@ -132,6 +136,8 @@ public sealed class DesktopWorkbenchCommandHandler :
       new WindowsStructuredClipboardPlatform();
     resultActionPlatform ??= new WindowsResultActionPlatform(windowHandle);
     supervisorInstanceId = supervisorInstanceId ?? (() => null);
+    this.supervisorInstanceId = supervisorInstanceId;
+    this.inferenceAttached = inferenceAttached;
     textLayerRecognitionFactory = textLayerRecognitionFactory ?? recognitionFactory;
     confirmPdfClose = confirmPdfClose ?? (_ => Task.FromResult(PdfCloseDecision.Cancel));
 
@@ -141,7 +147,7 @@ public sealed class DesktopWorkbenchCommandHandler :
     Image = new WorkbenchImageOwner(annotatedImagePlatform, annotationStore, ensureRuntimeReady, inferenceAttached, optionsLayout, pinScreenshot, recognitionFactory, resourceBroker, shellActions, structuredClipboard, supervisorInstanceId, textLayerRecognitionFactory, resultActionPlatform, Settings, Resources, Selection, operations, SynchronizeBatchMode, systemImportReader, projectStore, projectSavePicker, projectOpenPicker, pinSnapshotWriter, pinHistory);
     // 工程打开事务终止（取消/超时/替换）经既有状态邮箱发布终态，不触碰 UI 线程。
     Image.ProjectOpenTerminated += Image.OnProjectOpenTerminated;
-    ImageConversion = new WorkbenchImageConversionOwner(windowHandle, Settings, Resources, annotationStore);
+    ImageConversion = new WorkbenchImageConversionOwner(windowHandle, Settings);
     Batch = new WorkbenchBatchOwner(batchFactory, windowHandle, Settings, Resources, Selection, operations);
     Pdf = new WorkbenchPdfOwner(confirmPdfClose, flushPdfPreview, optionsLayout, pdfFactory, pickPdfFolder, pickPdfSavePath, windowHandle, Settings, Resources, Selection, operations);
     QrCode = new WorkbenchQrCodeOwner(annotatedImagePlatform, qrCodeFactory, windowHandle, Resources, operations);
@@ -185,42 +191,54 @@ public sealed class DesktopWorkbenchCommandHandler :
   internal event Action? ScreenshotSelectionRecognized { add => Image.ScreenshotSelectionRecognized += value; remove => Image.ScreenshotSelectionRecognized -= value; }
   /// <summary>普通截图动作栏“打开设置”意图：放弃本次截图并显式进入现有设置页。</summary>
   internal event Action? ScreenshotSelectionSettingsRequested { add => Image.ScreenshotSelectionSettingsRequested += value; remove => Image.ScreenshotSelectionSettingsRequested -= value; }
-  /// <summary>bootstrap 目录预取上限：目录请求挂起或失败时，基础快照
-  /// （about/update/诊断等）不得依赖目录成功；超时同时取消内部加载，
-  /// 释放设置单飞门，首个命令仍经同一门重新协商目录。</summary>
-  internal static readonly TimeSpan BootstrapCatalogTimeout = TimeSpan.FromSeconds(5);
+  private static readonly TimeSpan CatalogRefreshTimeout = TimeSpan.FromSeconds(5);
 
-  public async ValueTask PrepareBootstrapAsync(CancellationToken cancellationToken)
+  public ValueTask PrepareBootstrapAsync(CancellationToken cancellationToken)
   {
-    // 独立 linked CTS：超时即取消内部 LoadSelection（真实 HTTP 观察同一
-    // 令牌），不残留占用 SettingsViewModel 单飞门的后台任务。
-    using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-    bound.CancelAfter(BootstrapCatalogTimeout);
+    cancellationToken.ThrowIfCancellationRequested();
+    _ = StartCatalogRefresh();
+    return ValueTask.CompletedTask;
+  }
+
+  private Task StartCatalogRefresh()
+  {
+    lock (catalogRefreshGate)
+    {
+      if (operations.IsDisposed || inferenceAttached?.Invoke() != true) return Task.CompletedTask;
+      string? instance = supervisorInstanceId();
+      if (catalogRefresh is { } current && current.Instance == instance &&
+          !current.Work.IsCompleted)
+        return current.Work;
+      if (Settings.HasCatalogForCurrentInstance) return Task.CompletedTask;
+      Task refresh = LoadCatalogInBackgroundAsync(operations.Token);
+      catalogRefresh = (instance, refresh);
+      operations.Track(refresh);
+      return refresh;
+    }
+  }
+
+  private async Task LoadCatalogInBackgroundAsync(CancellationToken lifetime)
+  {
+    // 让本地快照先返回，同时保留原生状态通知所用的 UI 上下文。
+    await Task.Yield();
+    using var bound = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+    bound.CancelAfter(CatalogRefreshTimeout);
     try
     {
-      await Selection.EnsureSelectionLoadedAsync(bound.Token);
+      bound.Token.ThrowIfCancellationRequested();
+      await Settings.RefreshRecognitionCatalogAsync(bound.Token, forceReload: false);
     }
     catch (InferenceClientNotAttachedException)
     {
-      // The window intentionally appears before Supervisor startup completes.
-      // Bootstrap exposes no guessed catalog; the first command after attach
-      // crosses the same gate and negotiates the authoritative runtime state.
+      // 下一次连接或显式请求经同一设置门读取权威目录。
     }
-    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+    catch (OperationCanceledException) when (bound.IsCancellationRequested)
     {
-      // 目录预取超时：基础快照继续发布，目录由后续命令按需重载。
-      AppLog.Warn("Workbench bootstrap catalog load timed out; publishing base snapshot without catalog.");
-    }
-    catch (OperationCanceledException)
-    {
-      // 生命周期取消（应用关闭/释放）必须继续传播，不得被下方通用异常
-      // 分支吞成一次“成功”的 bootstrap。
-      throw;
+      if (!lifetime.IsCancellationRequested) AppLog.Warn("Workbench background catalog refresh timed out.");
     }
     catch (Exception error)
     {
-      // 目录加载失败（HTTP/运行时异常等）同样不得阻断基础快照握手。
-      AppLog.Warn($"Workbench bootstrap catalog load failed: {error.GetType().Name}: {error.Message}");
+      AppLog.Warn($"Workbench background catalog refresh failed: {error.GetType().Name}: {error.Message}");
     }
   }
 
@@ -262,6 +280,13 @@ public sealed class DesktopWorkbenchCommandHandler :
     catch (OperationCanceledException)
     {
       throw;
+    }
+    catch (WorkbenchImageConversionCodec.DecodeUnavailableException error)
+    {
+      AppLog.Warn($"Image conversion decode unavailable: {error.InnerException?.Message}");
+      return new WorkbenchCommandOutcome([], new WorkbenchProblem(
+        "image_conversion_decode_unavailable", WorkbenchProblemCategory.Unavailable,
+        false, "workbench.error.desktopCommandFailed"));
     }
     catch (WorkbenchImageConversionOwner.RetiredException)
     {
@@ -453,7 +478,7 @@ public sealed class DesktopWorkbenchCommandHandler :
           "workbench.error.clipboardBusy"));
     }
     catch (Exception error) when (
-      command is (AddDroppedImageConversionFilesCommand or StartImageConversionCommand or SavePresetImageCommand or PrepareImageConversionCommand or ExportConvertedImageCommand or PickImageOutputDirectoryCommand or SetEditorPreferencesCommand) &&
+      command is (AddDroppedImageConversionFilesCommand or StartImageConversionCommand or SavePresetImageCommand or ConvertImageItemCommand or PickImageOutputDirectoryCommand or SetEditorPreferencesCommand) &&
       error is (InvalidDataException or global::System.Text.Json.JsonException or global::System.Runtime.InteropServices.COMException))
     {
       return new WorkbenchCommandOutcome([], new WorkbenchProblem(
@@ -492,9 +517,11 @@ public sealed class DesktopWorkbenchCommandHandler :
   public async ValueTask DisposeAsync()
   {
     if (!operations.BeginDispose()) return;
-    Image.Stop(); Batch.Stop(); Pdf.Stop(); QrCode.Stop(); Settings.Stop(); System.Stop();
-    ImageConversion.SetRouteActive(false);
-    await operations.DrainAsync().ConfigureAwait(false);
+    // 与可能已进入 StartCatalogRefresh 的调用同步，保证先入账再排空。
+    lock (catalogRefreshGate) catalogRefresh = null;
+    Image.Stop(); Batch.Stop(); Pdf.Stop(); QrCode.Stop(); System.Stop();
+    await Task.WhenAll(ImageConversion.StopAsync(), operations.DrainAsync()).ConfigureAwait(false);
+    Settings.Stop();
     Pdf.Release(); Resources.Release(); Batch.Release(); operations.Release();
   }
 
@@ -541,7 +568,9 @@ public sealed class DesktopWorkbenchCommandHandler :
   internal static string? EffectiveModeIdOrDefault(RecognitionSelectionSnapshot? snapshot, string? taskEngine, bool requireUsable) => WorkbenchSelectionOwner.EffectiveModeIdOrDefault(snapshot, taskEngine, requireUsable);
   public Task<bool> RequestCloseAllPdfAsync() => Pdf.RequestCloseAllPdfAsync();
   internal void EndHotkeyRecording() => Settings.EndHotkeyRecording();
-  internal Task RefreshRecognitionCatalogAsync(CancellationToken cancellationToken) => Settings.RefreshRecognitionCatalogAsync(cancellationToken);
+  internal Task RefreshRecognitionCatalogAsync(CancellationToken cancellationToken, bool forceReload = true) =>
+    forceReload ? Settings.RefreshRecognitionCatalogAsync(cancellationToken)
+      : StartCatalogRefresh().WaitAsync(cancellationToken);
 }
 
 

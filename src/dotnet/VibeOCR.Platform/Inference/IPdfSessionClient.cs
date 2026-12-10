@@ -7,7 +7,11 @@ using Wire = VibeOCR.Runtime.Contracts.Generated.Wire;
 namespace VibeOCR.Platform.Inference;
 
 public sealed record PdfSessionOpenResult(string SessionId, int PageCount, string FilePath, Wire.PdfDocumentMirror? Model = null);
-public sealed record PdfMutateResult(int PageCount, Wire.ModelDiff? Diff = null);
+// A confirmed page-only mutation leaves the session's existing count authoritative.
+public sealed record PdfMutateResult(int? PageCount, Wire.ModelDiff? Diff = null)
+{
+    public int RequirePageCount() => PageCount ?? throw new InvalidOperationException("Missing structural PDF page count.");
+}
 
 /// <summary>
 /// PDF session operations via the v2 supervisor. The supervisor owns the PDF

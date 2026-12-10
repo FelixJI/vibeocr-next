@@ -124,152 +124,158 @@ export function DiagnosticsPage({ viewState, actions }: FeatureProps) {
       }
     >
       <div className="diagnostics-grid">
-        <Panel title="工作进程空闲策略">
-          {workers.length === 0 ? (
-            <p>尚无工作进程快照，请刷新。</p>
-          ) : (
-            workers.map((worker, index) => (
-              <pre key={index}>{JSON.stringify(worker, null, 2)}</pre>
-            ))
-          )}
-        </Panel>
-        <Panel title="VibeOCR Next">
-          <p>Windows 本地文字识别工作台</p>
-          <dl className="detail-list">
-            <dt>版本</dt>
-            <dd>{version}</dd>
-            <dt>许可</dt>
-            <dd>{license}</dd>
-            <dt>项目</dt>
-            <dd>{projectUrl || "由宿主提供"}</dd>
-          </dl>
-          <CapabilityGate
-            capability="about.openProject"
-            capabilities={viewState.capabilities}
-            action={{ type: "about.openProject" }}
-            actions={actions}
-            icon={<ExternalLink aria-hidden="true" size={16} />}
-          >
-            打开项目主页
-          </CapabilityGate>
-        </Panel>
-        <Panel title="更新">
-          <p className="form-note">
-            {statusLabel(update.statusCode, "更新状态尚未同步。")}
-            {typeof update.latestVersion === "string"
-              ? ` · 最新版本 ${update.latestVersion}`
-              : ""}
-          </p>
-          {update.statusCode === "update.downloading" &&
-            typeof update.downloadPercent === "number" && (
-              <div>
-                <span>{update.downloadPercent}%</span>
-                <ProgressBar
-                  aria-label="更新下载进度"
-                  max={100}
-                  value={update.downloadPercent}
-                />
-              </div>
-            )}
-          {statusMessage ? <p className="form-note">{statusMessage}</p> : null}
-          <UpdateSourceControl
-            connected={viewState.connected}
-            capabilities={viewState.capabilities}
-            sources={sources}
-            detectionEndpoint={detectionEndpoint}
-            busy={updateBusy}
-            actions={actions}
-          />
-          <div className="workspace-actions">
+        <div className="preferences-column">
+          <Panel title="VibeOCR Next">
+            <p>Windows 本地文字识别工作台</p>
+            <dl className="detail-list">
+              <dt>版本</dt>
+              <dd>{version}</dd>
+              <dt>许可</dt>
+              <dd>{license}</dd>
+              <dt>项目</dt>
+              <dd>{projectUrl || "由宿主提供"}</dd>
+            </dl>
             <CapabilityGate
-              capability="update.check"
+              capability="about.openProject"
               capabilities={viewState.capabilities}
-              action={{ type: "update.check" }}
+              action={{ type: "about.openProject" }}
               actions={actions}
-              disabled={updateBusy}
-              icon={<RefreshCw aria-hidden="true" size={16} />}
+              icon={<ExternalLink aria-hidden="true" size={16} />}
             >
-              检查更新
+              打开项目主页
             </CapabilityGate>
-            <CapabilityGate
-              appearance="primary"
-              capability="update.install"
+          </Panel>
+          <Panel title="更新">
+            <p className="form-note">
+              {statusLabel(update.statusCode, "更新状态尚未同步。")}
+              {typeof update.latestVersion === "string"
+                ? ` · 最新版本 ${update.latestVersion}`
+                : ""}
+            </p>
+            {update.statusCode === "update.downloading" &&
+              typeof update.downloadPercent === "number" && (
+                <div>
+                  <span>{update.downloadPercent}%</span>
+                  <ProgressBar
+                    aria-label="更新下载进度"
+                    max={100}
+                    value={update.downloadPercent}
+                  />
+                </div>
+              )}
+            {statusMessage ? (
+              <p className="form-note">{statusMessage}</p>
+            ) : null}
+            <UpdateSourceControl
+              connected={viewState.connected}
               capabilities={viewState.capabilities}
-              action={{ type: "update.download" }}
+              sources={sources}
+              detectionEndpoint={detectionEndpoint}
+              busy={updateBusy}
               actions={actions}
-              disabled={!booleanValue(update.updateAvailable) || updateBusy}
-              icon={<Download aria-hidden="true" size={16} />}
-            >
-              下载并安装
-            </CapabilityGate>
-            <CapabilityGate
-              capability="update.install"
-              capabilities={viewState.capabilities}
-              action={{ type: "update.cancel" }}
-              actions={actions}
-              disabled={!updateBusy}
-              icon={<Square aria-hidden="true" size={16} />}
-            >
-              取消
-            </CapabilityGate>
-          </div>
-        </Panel>
-        <Panel title="服务健康" className="diagnostics-health-panel">
-          <div className="health-row">
-            <span>识别服务</span>
-            <Badge appearance="tint">
-              {typeof state.supervisorStatus === "string"
-                ? state.supervisorStatus
-                : "等待连接"}
-            </Badge>
-          </div>
-          <p className="form-note">
-            识别服务未就绪时，可在设置中检查服务状态。
-          </p>
-          <div className="setting-row">
-            <Button
-              onClick={openSettings}
-              icon={<Settings aria-hidden="true" size={16} />}
-            >
-              打开识别服务设置
-            </Button>
-          </div>
-          {/* 技术详情默认折叠：原生 details 可键盘展开；内部协议与实例证据
-              只服务排错，不在普通界面与产品信息并列。 */}
-          <details className="diagnostics-tech-details">
-            <summary>技术详情（内部协议与排错证据）</summary>
+            />
+            <div className="workspace-actions">
+              <CapabilityGate
+                capability="update.check"
+                capabilities={viewState.capabilities}
+                action={{ type: "update.check" }}
+                actions={actions}
+                disabled={updateBusy}
+                icon={<RefreshCw aria-hidden="true" size={16} />}
+              >
+                检查更新
+              </CapabilityGate>
+              <CapabilityGate
+                appearance="primary"
+                capability="update.install"
+                capabilities={viewState.capabilities}
+                action={{ type: "update.download" }}
+                actions={actions}
+                disabled={!booleanValue(update.updateAvailable) || updateBusy}
+                icon={<Download aria-hidden="true" size={16} />}
+              >
+                下载并安装
+              </CapabilityGate>
+              <CapabilityGate
+                capability="update.install"
+                capabilities={viewState.capabilities}
+                action={{ type: "update.cancel" }}
+                actions={actions}
+                disabled={!updateBusy}
+                icon={<Square aria-hidden="true" size={16} />}
+              >
+                取消
+              </CapabilityGate>
+            </div>
+          </Panel>
+        </div>
+        <div className="preferences-column">
+          <Panel title="服务健康" className="diagnostics-health-panel">
             <div className="health-row">
-              <span>内部协议</span>
-              <span>
-                {typeof state.protocolStatus === "string"
-                  ? state.protocolStatus
+              <span>识别服务</span>
+              <Badge appearance="tint">
+                {typeof state.supervisorStatus === "string"
+                  ? state.supervisorStatus
                   : "等待连接"}
-              </span>
+              </Badge>
             </div>
-            <div>
-              <p className="form-note">
-                设备决策与回退日志；不表示识别作业已成功执行。
-              </p>
-              {deviceEvidence.length > 0 ? (
-                <pre>{deviceEvidence.join("\n")}</pre>
-              ) : (
-                <p className="form-note">尚无设备证据。</p>
-              )}
+            <p className="form-note">
+              识别服务未就绪时，可在设置中检查服务状态。
+            </p>
+            <div className="setting-row">
+              <Button
+                onClick={openSettings}
+                icon={<Settings aria-hidden="true" size={16} />}
+              >
+                打开识别服务设置
+              </Button>
             </div>
-            <div>
-              <h3>启动里程碑</h3>
-              {milestones.length > 0 ? (
-                <ol className="milestone-list">
-                  {milestones.map((milestone) => (
-                    <li key={milestone}>{milestone}</li>
-                  ))}
-                </ol>
-              ) : (
-                <p className="form-note">尚无启动里程碑快照。</p>
-              )}
-            </div>
-          </details>
-        </Panel>
+            {/* 技术详情默认折叠：原生 details 可键盘展开；内部协议与实例证据
+              只服务排错，不在普通界面与产品信息并列。 */}
+            <details className="diagnostics-tech-details">
+              <summary>技术详情（内部协议与排错证据）</summary>
+              <div className="health-row">
+                <span>内部协议</span>
+                <span>
+                  {typeof state.protocolStatus === "string"
+                    ? state.protocolStatus
+                    : "等待连接"}
+                </span>
+              </div>
+              <div>
+                <p className="form-note">
+                  设备决策与回退日志；不表示识别作业已成功执行。
+                </p>
+                {deviceEvidence.length > 0 ? (
+                  <pre>{deviceEvidence.join("\n")}</pre>
+                ) : (
+                  <p className="form-note">尚无设备证据。</p>
+                )}
+              </div>
+              <div>
+                <h3>启动里程碑</h3>
+                {milestones.length > 0 ? (
+                  <ol className="milestone-list">
+                    {milestones.map((milestone) => (
+                      <li key={milestone}>{milestone}</li>
+                    ))}
+                  </ol>
+                ) : (
+                  <p className="form-note">尚无启动里程碑快照。</p>
+                )}
+              </div>
+            </details>
+          </Panel>
+          <Panel title="工作进程空闲策略">
+            {workers.length === 0 ? (
+              <p>尚无工作进程快照，请刷新。</p>
+            ) : (
+              workers.map((worker, index) => (
+                <pre key={index}>{JSON.stringify(worker, null, 2)}</pre>
+              ))
+            )}
+          </Panel>
+        </div>
       </div>
     </Workspace>
   );

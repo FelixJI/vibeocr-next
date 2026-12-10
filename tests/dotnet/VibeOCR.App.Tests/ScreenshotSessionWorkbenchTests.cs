@@ -1730,12 +1730,61 @@ public sealed class ScreenshotSessionWorkbenchTests
   private sealed class RecordingAnnotatedImagePlatform : IAnnotatedImagePlatform
   {
     public byte[]? CopiedBytes { get; private set; }
-    public byte[]? SavedBytes { get; private set; }
+    private byte[]? savedBytes;
+    private string? pickedSavePath;
+    /// <summary>保存产物；直接截图保存从已选目标读取一次后即清理测试文件。</summary>
+    public byte[]? SavedBytes
+    {
+      get
+      {
+        if (savedBytes is null && pickedSavePath is { } path && File.Exists(path))
+        {
+          savedBytes = File.ReadAllBytes(path);
+          DeletePickedSaveFile(path);
+        }
+        return savedBytes;
+      }
+      private set => savedBytes = value;
+    }
+    /// <summary>直接截图保存的已选目标：宿主在用户选定后才编码并原子写入。</summary>
+    public string? PickedSavePath => pickedSavePath;
+    public int PickSavePathCalls { get; private set; }
     public bool SaveAccepted { get; set; } = true;
     public bool FailSave { get; set; }
     public string? SaveSourcePath { get; private set; }
     public TaskCompletionSource? OutputStarted;
     public TaskCompletionSource? OutputGate;
+
+    public async Task<string?> PickSaveImagePathAsync(CancellationToken cancellationToken, nint? pickerOwner = null)
+    {
+      PickSavePathCalls++;
+      OutputStarted?.TrySetResult();
+      if (OutputGate is { } gate) await gate.Task.WaitAsync(cancellationToken);
+      if (!SaveAccepted) return null;
+      // 失败用例：目标目录不存在，宿主的原子写入必然失败且不留半成品。
+      pickedSavePath = FailSave
+        ? Path.Combine(Path.GetTempPath(), $"vibeocr-missing-{Guid.NewGuid():N}", "save.png")
+        : Path.Combine(CreateSaveDirectory(), "save.png");
+      return pickedSavePath;
+    }
+
+    private static string CreateSaveDirectory()
+    {
+      string directory = Path.Combine(Path.GetTempPath(), $"vibeocr-save-{Guid.NewGuid():N}");
+      Directory.CreateDirectory(directory);
+      return directory;
+    }
+
+    private static void DeletePickedSaveFile(string path)
+    {
+      try
+      {
+        File.Delete(path);
+        Directory.Delete(Path.GetDirectoryName(path)!, recursive: false);
+      }
+      catch (IOException) { }
+      catch (UnauthorizedAccessException) { }
+    }
 
     public async Task CopyImageAsync(string sourcePath, CancellationToken cancellationToken)
     {
@@ -4526,6 +4575,93 @@ public sealed class ScreenshotSessionWorkbenchTests
     }
   }
 
+  [Fact]
+  public async Task DirectScreenshotSavePicksTargetBeforeWritingAndNeverStagesTempResource()
+  {
+    string root = TemporaryRoot();
+    try
+    {
+      CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+      byte[] captureData = InputService.EncodeTopDownBmp([0, 0, 255, 255], 1, 1, 4);
+      byte[] expectedPng = await QrCodeSavePlatform.EncodeImageAsync(
+        captureData, BitmapEncoder.PngEncoderId, cancellationToken);
+      var inference = new ThrowingSubmitClient();
+      var inputs = new SelectionActionCaptureInput(ScreenshotSelectionAction.Save, data: captureData);
+      var recognition = new RecognitionViewModel(inference, inputs);
+      var platform = new RecordingAnnotatedImagePlatform
+      {
+        OutputStarted = new(TaskCreationOptions.RunContinuationsAsynchronously),
+        OutputGate = new(TaskCreationOptions.RunContinuationsAsynchronously),
+      };
+      using var broker = new WorkbenchResourceBroker(root);
+      using var annotations = new WorkbenchAnnotationStore(root);
+      await using var handler = CreateHandler(
+        recognition, root, broker, annotations, settings: new SettingsViewModel(inference), platform);
+
+      using var terminal = new RecognitionStateAwaiter(handler,
+        state => state.IsTerminal && state.StatusCode is "recognition.ready" or "recognition.cancelled" or "recognition.failed");
+      await handler.ExecuteAsync(new CaptureScreenshotSessionCommand(), cancellationToken);
+      await platform.OutputStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+
+      // 选择器已打开、用户尚未选目标：零临时资源上传，磁盘上也没有任何产物。
+      Assert.Equal(1, platform.PickSavePathCalls);
+      Assert.Equal((0, 0, 0), annotations.ActiveCounts);
+      Assert.Null(platform.PickedSavePath);
+      Assert.Empty(Directory.GetFiles(root, "*.png"));
+
+      platform.OutputGate.TrySetResult();
+      RecognitionWorkbenchState result = await terminal.Task;
+
+      Assert.Equal("recognition.ready", result.StatusCode);
+      Assert.NotNull(platform.PickedSavePath);
+      Assert.Equal(expectedPng, platform.SavedBytes);
+      // 原子写入：目标目录只多出最终文件，不残留 .vibeocr-*.tmp。
+      Assert.Empty(Directory.GetFiles(root, ".vibeocr-*.tmp"));
+      Assert.Empty(Directory.GetFiles(root, "*.png"));
+      Assert.Equal((0, 0, 0), annotations.ActiveCounts);
+      Assert.Null(platform.SaveSourcePath);
+      Assert.Null(platform.CopiedBytes);
+    }
+    finally
+    {
+      Directory.Delete(root, recursive: true);
+    }
+  }
+
+  [Fact]
+  public async Task WriteImageBytesReplacesDestinationAtomicallyAndLeavesNoTemporaryFile()
+  {
+    string root = TemporaryRoot();
+    try
+    {
+      CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+      string destination = Path.Combine(root, "existing.png");
+      await File.WriteAllBytesAsync(destination, [1, 2, 3], cancellationToken);
+
+      await AnnotatedImagePlatform.WriteImageBytesAsync([9, 8, 7], destination, cancellationToken);
+
+      Assert.Equal(new byte[] { 9, 8, 7 }, await File.ReadAllBytesAsync(destination, cancellationToken));
+      Assert.Equal(new[] { destination }, Directory.GetFiles(root));
+
+      // 预先取消：不触碰目标，也不留下临时文件。
+      using var cancelled = new CancellationTokenSource();
+      cancelled.Cancel();
+      await Assert.ThrowsAnyAsync<OperationCanceledException>(
+        () => AnnotatedImagePlatform.WriteImageBytesAsync([4, 4], destination, cancelled.Token));
+      Assert.Equal(new byte[] { 9, 8, 7 }, await File.ReadAllBytesAsync(destination, cancellationToken));
+      Assert.Equal(new[] { destination }, Directory.GetFiles(root));
+
+      // 目标目录不存在：失败且不产生半成品。
+      await Assert.ThrowsAnyAsync<IOException>(
+        () => AnnotatedImagePlatform.WriteImageBytesAsync([5], Path.Combine(root, "missing", "x.png"), cancellationToken));
+      Assert.Equal(new[] { destination }, Directory.GetFiles(root));
+    }
+    finally
+    {
+      Directory.Delete(root, recursive: true);
+    }
+  }
+
   [Theory]
   [InlineData(ScreenshotSelectionAction.Copy)]
   [InlineData(ScreenshotSelectionAction.Save)]
@@ -4705,8 +4841,10 @@ public sealed class ScreenshotSessionWorkbenchTests
       platform.OutputGate.TrySetResult();
       await finished.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
 
-      Assert.NotNull(platform.SaveSourcePath);
-      Assert.False(File.Exists(platform.SaveSourcePath));
+      Assert.Equal(1, platform.PickSavePathCalls);
+      // 直接截图保存不再经过临时资源文件，也不向 annotation store 上传。
+      Assert.Null(platform.SaveSourcePath);
+      Assert.Equal(outcome == "saved", platform.PickedSavePath is not null && File.Exists(platform.PickedSavePath));
       Assert.Equal((0, 0, 0), annotations.ActiveCounts);
       if (outcome is "saved" or "stale")
       {
@@ -4718,6 +4856,10 @@ public sealed class ScreenshotSessionWorkbenchTests
           Assert.Null(recognition.CurrentInput);
           Assert.Null(recognition.Result);
           Assert.Single(history.Projection(null).Entries);
+          Assert.Equal(
+            await QrCodeSavePlatform.EncodeImageAsync(InputService.EncodeTopDownBmp(HistoryPixels, 2, 2, 8),
+              BitmapEncoder.PngEncoderId, cancellationToken),
+            platform.SavedBytes);
         }
         else
         {
@@ -4902,6 +5044,338 @@ public sealed class ScreenshotSessionWorkbenchTests
     {
       Directory.Delete(root, recursive: true);
     }
+  }
+
+  private static RecognitionInput CapturedInput(
+    byte[] data, ScreenshotSelectionAction? action = null, string? modeId = null) =>
+    new(data, "image/bmp", "screenshot.bmp", "screenshot")
+    {
+      SelectionAction = action,
+      SelectionRecognitionMode = modeId,
+    };
+
+  /// <summary>
+  /// 按调用顺序出队的截图桩：每次捕获消费一个脚本，多余调用直接失败以
+  /// 暴露意外的额外选区；用于终态同步回调重入用例。
+  /// </summary>
+  private sealed class ScriptedCaptureInput : IInputService
+  {
+    private readonly Queue<Func<CancellationToken, Task<RecognitionInput?>>> scripts = [];
+    public int CaptureCalls;
+
+    public void Enqueue(Func<CancellationToken, Task<RecognitionInput?>> script) => scripts.Enqueue(script);
+
+    public Task<RecognitionInput?> PickFileAsync(CancellationToken cancellationToken) =>
+      Task.FromResult<RecognitionInput?>(null);
+
+    public Task<RecognitionInput?> ReadClipboardAsync(CancellationToken cancellationToken) =>
+      Task.FromResult<RecognitionInput?>(null);
+
+    public Task<RecognitionInput?> CaptureScreenAsync(CancellationToken cancellationToken) =>
+      CaptureScreenWithActionsAsync(null, cancellationToken);
+
+    public Task<RecognitionInput?> CaptureScreenWithActionsAsync(
+      ScreenshotSelectionActions? actions, CancellationToken cancellationToken)
+    {
+      Interlocked.Increment(ref CaptureCalls);
+      if (scripts.Count == 0) throw new InvalidOperationException("Unexpected capture call.");
+      return scripts.Dequeue()(cancellationToken);
+    }
+
+    public Task<RecognitionInput?> CaptureScrollingScreenAsync(CancellationToken cancellationToken) =>
+      CaptureScreenAsync(cancellationToken);
+
+    public Task<RecognitionInput?> ReadDroppedFileAsync(
+      string path, CancellationToken cancellationToken) =>
+      Task.FromResult<RecognitionInput?>(null);
+  }
+
+  [Theory]
+  [InlineData("session")]
+  [InlineData("cancelled")]
+  [InlineData("copy")]
+  [InlineData("recognized")]
+  public async Task TerminalCallbackReentrantCaptureKeepsGuardAndSharesHostWait(string firstOutcome)
+  {
+    string root = TemporaryRoot();
+    try
+    {
+      CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+      // 真实 1×1 BMP：本地输出路径要解码选区像素后重编码为 PNG。
+      byte[] localOutputBytes = InputService.EncodeTopDownBmp([0, 0, 255, 255], 1, 1, 4);
+      var inference = new SelectionSubmitClient();
+      var inputs = new ScriptedCaptureInput();
+      inputs.Enqueue(ct => Task.FromResult(firstOutcome switch
+      {
+        "session" => CapturedInput(CaptureBytes),
+        "cancelled" => null,
+        "copy" => CapturedInput(localOutputBytes, ScreenshotSelectionAction.Copy),
+        _ => CapturedInput(CaptureBytes, ScreenshotSelectionAction.Recognize, "paddle_table"),
+      }));
+      var recognition = new RecognitionViewModel(inference, inputs);
+      var settings = new SettingsViewModel(inference);
+      await settings.LoadSelectionAsync(cancellationToken);
+      using var broker = new WorkbenchResourceBroker(root);
+      using var annotationStore = new WorkbenchAnnotationStore(root);
+      await using var handler = CreateHandler(
+        recognition, root, broker, annotationStore, settings,
+        new RecordingAnnotatedImagePlatform(), inferenceAttached: () => true);
+
+      // 第一次截图终态的同步广播内重入第二次截图：第二次在选区挂起直到
+      // 测试放行；此刻旧任务尚未离开 PublishTerminal，其 finally 还未执行。
+      // 宿主侧接线与 MainWindow 一致：Starting 加深在途计数，Finished 由
+      // 生命周期决定是否恢复窗口（最后一个结束才恢复一次）；先于下方 finished
+      // 信号订阅，测试观察到收尾时窗口账目已更新。
+      var lifecycle = new ScreenshotCaptureLifecycle();
+      int restores = 0, finishedCount = 0;
+      var thirdFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      handler.ScreenshotCaptureStarting += () => lifecycle.Starting();
+      handler.ScreenshotCaptureFinished += () =>
+      {
+        lifecycle.Finished(() => restores++);
+        if (++finishedCount == 3) thirdFinished.TrySetResult();
+      };
+      var secondGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      var reentered = new TaskCompletionSource<Task<WorkbenchCommandOutcome>>(
+        TaskCreationOptions.RunContinuationsAsynchronously);
+      RecognitionWorkbenchState? firstTerminal = null;
+      handler.StateChanged += state =>
+      {
+        if (firstTerminal is not null ||
+          state is not RecognitionWorkbenchState { IsTerminal: true, IsBusy: false } terminal)
+          return;
+        firstTerminal = terminal;
+        inputs.Enqueue(async ct =>
+        {
+          await secondGate.Task.WaitAsync(ct);
+          return CapturedInput(CaptureBytes);
+        });
+        reentered.TrySetResult(handler.ExecuteAsync(
+          new CaptureScreenshotSessionCommand(), cancellationToken).AsTask());
+      };
+      var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      handler.ScreenshotCaptureFinished += () => finished.TrySetResult();
+
+      WorkbenchCommandOutcome first = await handler.ExecuteAsync(
+        new CaptureScreenshotSessionCommand(), cancellationToken);
+      Assert.Null(first.Error);
+      // 终态允许重入：第二次截图被接受并停在选区。
+      Task<WorkbenchCommandOutcome> reentrantCapture = await reentered.Task.WaitAsync(
+        TimeSpan.FromSeconds(5), cancellationToken);
+      WorkbenchCommandOutcome second = await reentrantCapture;
+      Assert.Null(second.Error);
+      Assert.NotNull(firstTerminal);
+      if (firstOutcome == "recognized") Assert.NotNull(firstTerminal.Result);
+      else
+      {
+        Assert.Equal(
+          firstOutcome == "session" ? "recognition.session"
+            : firstOutcome == "cancelled" ? "recognition.cancelled" : "recognition.ready",
+          firstTerminal.StatusCode);
+      }
+      // 旧任务离开终态广播后执行 finally；等其收尾（ScreenshotCaptureFinished
+      // 是 finally 的最后一步）再发起第三次，排除时序侥幸。
+      await finished.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+      Assert.Equal(2, inputs.CaptureCalls);
+      // 旧任务已收尾、第二次仍在选区：宿主等待未结束，窗口尚未恢复。
+      Assert.Equal(0, restores);
+      Assert.False(lifecycle.WaitAsync().IsCompleted);
+
+      // 第二次仍在选区：旧任务 finally 迟到的释放不得清掉它持有的 guard。
+      WorkbenchCommandOutcome third = await handler.ExecuteAsync(
+        new CaptureScreenshotSessionCommand(), cancellationToken);
+      Assert.Equal("capture_in_progress", third.Error?.Code);
+      Assert.Equal(2, inputs.CaptureCalls);
+
+      // 第二次到达终态后才释放 guard：第四次可再次进入。
+      using (var secondTerminal = new RecognitionStateAwaiter(handler,
+        state => state.IsTerminal && state.ScreenshotSession is not null))
+      {
+        secondGate.TrySetResult();
+        await secondTerminal.Task;
+      }
+      inputs.Enqueue(ct => Task.FromResult<RecognitionInput?>(CapturedInput(CaptureBytes)));
+      using (var fourthTerminal = new RecognitionStateAwaiter(handler,
+        state => state.IsTerminal && state.ScreenshotSession is not null))
+      {
+        WorkbenchCommandOutcome fourth = await handler.ExecuteAsync(
+          new CaptureScreenshotSessionCommand(), cancellationToken);
+        Assert.Null(fourth.Error);
+        await fourthTerminal.Task;
+      }
+      Assert.Equal(3, inputs.CaptureCalls);
+      // 第二、四次各自收尾：每个重叠周期只在最后恢复一次，等待随之结束。
+      await thirdFinished.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+      Assert.Equal(2, restores);
+      await lifecycle.WaitAsync();
+    }
+    finally { Directory.Delete(root, recursive: true); }
+  }
+
+  [Fact]
+  public async Task SynchronousStartFailureAfterStartingRaisesFinishedOnceAndFreesGuard()
+  {
+    string root = TemporaryRoot();
+    try
+    {
+      CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+      var inference = new SelectionSubmitClient();
+      var inputs = new FixedCaptureInput();
+      var recognition = new RecognitionViewModel(inference, inputs);
+      var settings = new SettingsViewModel(inference);
+      await settings.LoadSelectionAsync(cancellationToken);
+      using var broker = new WorkbenchResourceBroker(root);
+      using var annotationStore = new WorkbenchAnnotationStore(root);
+      await using var handler = CreateHandler(
+        recognition, root, broker, annotationStore, settings,
+        new RecordingAnnotatedImagePlatform(), inferenceAttached: () => true);
+      int started = 0, finished = 0;
+      handler.ScreenshotCaptureStarting += () => started++;
+      handler.ScreenshotCaptureFinished += () => finished++;
+      // busy 状态的同步广播抛错：Starting 之后、后台任务启动之前失败。
+      bool fail = true;
+      handler.StateChanged += state =>
+      {
+        if (fail && state is RecognitionWorkbenchState { IsBusy: true })
+          throw new InvalidOperationException("Synthetic bridge failure.");
+      };
+
+      WorkbenchCommandOutcome failed = await handler.ExecuteAsync(
+        new CaptureScreenshotSessionCommand(), cancellationToken);
+      Assert.NotNull(failed.Error);
+      Assert.Equal(1, started);
+      // 补发一次 Finished 配对：宿主的截图等待不会泄漏。
+      Assert.Equal(1, finished);
+      Assert.Equal(0, inputs.CaptureCalls);
+
+      // guard 与 demand 已清理：下一次截图正常进入、配对到达终态。
+      fail = false;
+      using (var terminal = new RecognitionStateAwaiter(handler,
+        state => state.IsTerminal && state.ScreenshotSession is not null))
+      {
+        WorkbenchCommandOutcome retried = await handler.ExecuteAsync(
+          new CaptureScreenshotSessionCommand(), cancellationToken);
+        Assert.Null(retried.Error);
+        await terminal.Task;
+      }
+      Assert.Equal(1, inputs.CaptureCalls);
+      Assert.Equal(2, started);
+      Assert.Equal(2, finished);
+    }
+    finally { Directory.Delete(root, recursive: true); }
+  }
+
+  /// <summary>
+  /// 普通识别输入桩：选图/剪贴板/拖入返回同一张图并分别计数，用于验证
+  /// 三个非截图识别入口都不占用截图单飞 guard。
+  /// </summary>
+  private sealed class OrdinaryInputService : IInputService
+  {
+    public int FileReads, ClipboardReads, DropReads, CaptureCalls;
+
+    private static Task<RecognitionInput?> Image() =>
+      Task.FromResult<RecognitionInput?>(new RecognitionInput(CaptureBytes, "image/png", "image.png", "file"));
+
+    public Task<RecognitionInput?> PickFileAsync(CancellationToken cancellationToken)
+    {
+      Interlocked.Increment(ref FileReads);
+      return Image();
+    }
+
+    public Task<RecognitionInput?> ReadClipboardAsync(CancellationToken cancellationToken)
+    {
+      Interlocked.Increment(ref ClipboardReads);
+      return Image();
+    }
+
+    public Task<RecognitionInput?> ReadDroppedFileAsync(string path, CancellationToken cancellationToken)
+    {
+      Interlocked.Increment(ref DropReads);
+      return Image();
+    }
+
+    public Task<RecognitionInput?> CaptureScreenAsync(CancellationToken cancellationToken)
+    {
+      Interlocked.Increment(ref CaptureCalls);
+      return Task.FromResult<RecognitionInput?>(CapturedInput(CaptureBytes));
+    }
+
+    public Task<RecognitionInput?> CaptureScrollingScreenAsync(CancellationToken cancellationToken) =>
+      CaptureScreenAsync(cancellationToken);
+  }
+
+  [Theory]
+  [InlineData("file")]
+  [InlineData("clipboard")]
+  [InlineData("drop")]
+  public async Task OrdinaryInputRecognitionDoesNotOwnCaptureGuard(string entry)
+  {
+    string root = TemporaryRoot();
+    try
+    {
+      CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+      var inference = new SelectionSubmitClient();
+      var inputs = new OrdinaryInputService();
+      var recognition = new RecognitionViewModel(inference, inputs);
+      var settings = new SettingsViewModel(inference);
+      await settings.LoadSelectionAsync(cancellationToken);
+      using var broker = new WorkbenchResourceBroker(root);
+      using var annotationStore = new WorkbenchAnnotationStore(root);
+      await using var handler = CreateHandler(
+        recognition, root, broker, annotationStore, settings,
+        new RecordingAnnotatedImagePlatform(), inferenceAttached: () => true);
+      WorkbenchCommand command = entry switch
+      {
+        "clipboard" => new ReadRecognitionClipboardCommand(),
+        "drop" => new RecognizeDroppedFileCommand(Path.Combine(root, "dropped.png")),
+        _ => new SelectRecognitionImageCommand(),
+      };
+
+      // 识别在途（提交挂起）时截图不被拒绝：普通输入不占用截图单飞 guard，
+      // 截图照常取代旧识别并到达会话终态。
+      inference.SubmitGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      WorkbenchCommandOutcome started = await handler.ExecuteAsync(command, cancellationToken);
+      Assert.Null(started.Error);
+      while (inference.Requests.Count == 0) await Task.Delay(20, cancellationToken);
+      using (var captured = new RecognitionStateAwaiter(handler,
+        state => state.IsTerminal && state.ScreenshotSession is not null))
+      {
+        WorkbenchCommandOutcome capture = await handler.ExecuteAsync(
+          new CaptureScreenshotSessionCommand(), cancellationToken);
+        Assert.Null(capture.Error);
+        await captured.Task;
+      }
+      Assert.Equal(1, inputs.CaptureCalls);
+
+      // 被取代的识别放行后不得发布迟到终态；重发同一输入按原行为完成：
+      // 产出结果并建立 recognition 自身编辑会话。
+      inference.SubmitGate.TrySetResult();
+      inference.SubmitGate = null;
+      using (var recognized = new RecognitionStateAwaiter(handler,
+        state => state.IsTerminal && state.StatusCode == "recognition.completed" && state.Result is not null))
+      {
+        WorkbenchCommandOutcome retried = await handler.ExecuteAsync(command, cancellationToken);
+        Assert.Null(retried.Error);
+        RecognitionWorkbenchState ready = await recognized.Task;
+        Assert.NotNull(ready.ScreenshotSession);
+      }
+      Assert.Equal(2, inference.Requests.Count);
+      Assert.Equal(entry == "file" ? 2 : 0, inputs.FileReads);
+      Assert.Equal(entry == "clipboard" ? 2 : 0, inputs.ClipboardReads);
+      Assert.Equal(entry == "drop" ? 2 : 0, inputs.DropReads);
+
+      // 识别终态不触碰截图 guard：之后截图仍可进入并到达终态。
+      using (var after = new RecognitionStateAwaiter(handler,
+        state => state.IsTerminal && state.Result is null && state.ScreenshotSession is not null))
+      {
+        WorkbenchCommandOutcome capture = await handler.ExecuteAsync(
+          new CaptureScreenshotSessionCommand(), cancellationToken);
+        Assert.Null(capture.Error);
+        await after.Task;
+      }
+      Assert.Equal(2, inputs.CaptureCalls);
+    }
+    finally { Directory.Delete(root, recursive: true); }
   }
 
   [Fact]

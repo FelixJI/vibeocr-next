@@ -63,7 +63,7 @@ public sealed class PdfViewModel(
   private TaskCompletionSource? _settlement;
   public Task WaitForSettlementAsync() => _settlement?.Task ?? Task.CompletedTask;
   public async Task CancelAndSettleAsync() { Cancel(); await WaitForSettlementAsync(); await _cancelSignal; }
-  private void BeginRun() { if (_inflight++ == 0) _settlement = new(TaskCreationOptions.RunContinuationsAsynchronously); }
+  private void BeginRun() { if (_inflight++ == 0) { ProgressCurrent = 0; ProgressTotal = 0; _settlement = new(TaskCreationOptions.RunContinuationsAsynchronously); } }
   private void EndRun() { if (--_inflight == 0) { Phase = "idle"; _settlement?.TrySetResult(); } }
   private bool _modelAvailable;
   private bool _requiresReopen;
@@ -83,6 +83,13 @@ public sealed class PdfViewModel(
   public string Phase { get; private set; } = "idle";
   public int ProgressCurrent { get; private set; }
   public int ProgressTotal { get; private set; }
+  /// <summary>
+  /// 分页操作进度帧：进行中的 OCR/朝向运行把 <see cref="ProgressTotal"/> 固定为请求页数，当前值只计
+  /// 已到达终态的页数（已识别/已写回/跳过/失败）；渲染完成、识别条目运行中成功都不折算成页。
+  /// 帧（文字层检测/渲染/识别/写入）只推进 <see cref="ProgressCurrent"/>；帧内 presence
+  /// 子流不得改写总数或把当前值归零。0 表示无帧（打开/删除文字层沿用各流自己的刻度）。
+  /// </summary>
+  private int _progressFrameTotal;
   public int DetectedCount => UsesDemand ? _detectedCount : Pages.Count(page => page.Detected);
   public int TextLayerCount => UsesDemand ? _textLayerCount : Pages.Count(page => page.Detected && page.HasTextLayer);
   public int AddedCount => UsesDemand ? _addedCount : Pages.Count(page => page.AddedThisSession);
@@ -155,6 +162,8 @@ public sealed class PdfViewModel(
 
   public Task<string?> PickFileAsync(CancellationToken ct) => files.PickFileAsync(ct);
 
+
+
   public async Task OpenAsync(CancellationToken ct) { string? path = await files.PickFileAsync(ct); if (path is null) { Status = "已取消选择"; return; } await OpenPathAsync(path, ct); }
 
   public async Task OpenPathAsync(string path, CancellationToken ct)
@@ -166,7 +175,7 @@ public sealed class PdfViewModel(
     var run = CancellationTokenSource.CreateLinkedTokenSource(ct);
     _activeRun = run;
     _retiringResults++;
-    BeginRun(); Changed();
+    Phase = "open"; BeginRun(); Changed();
     RuntimePreparationIncomplete = false;
     TerminalIssue = null; IsBusy = true; Status = "正在打开";
     if (!HasSession && !HasPendingResultCleanup) FilePath = path;
@@ -179,6 +188,15 @@ public sealed class PdfViewModel(
         await ensureRuntimeReady(run.Token);
         run.Token.ThrowIfCancellationRequested();
         if (generation == Volatile.Read(ref _generation)) RuntimePreparationIncomplete = false;
+      }
+      // 首次打开可发生在识别目录加载之前。只协商 PDF 读取所需的健康能力，
+      // 不在首屏路径读取 OCR 设置或等待模型目录。
+      if (_demand is not null && !CanDemandPages)
+      {
+        try { SetInspectionCapabilities((await inference.GetHealthAsync(run.Token)).Capabilities); }
+        catch (NotSupportedException) { /* 旧服务沿用全量读取。 */ }
+        catch (InferenceClientException error) { AppLog.Warn($"PDF capability lookup failed: {error.Message}"); }
+        run.Token.ThrowIfCancellationRequested();
       }
       if (_unclosedSession is not null)
       {
@@ -511,7 +529,7 @@ public sealed class PdfViewModel(
     if (source is null || SessionId != session || Revision != revision || IsSettling) return;
     int oldCount = PageCount;
     await MutateAsync(token => inference.InsertPdfFromAsync(session!, source, afterIndex, token),
-      "正在插入 PDF", ct, result => InsertionMapping(afterIndex, result.PageCount - oldCount));
+      "正在插入 PDF", ct, result => InsertionMapping(afterIndex, result.RequirePageCount() - oldCount));
   }
 
   public Task ReorderAsync(int[] order, CancellationToken ct)
@@ -567,6 +585,7 @@ public sealed class PdfViewModel(
     var run = CancellationTokenSource.CreateLinkedTokenSource(ct); _activeRun = run; BeginRun();
     BeginOcrUse();
     IsBusy = true; TerminalIssue = null;
+    _progressFrameTotal = pages.Length;
     int corrected = 0, unchanged = 0, failed = 0, completed = 0;
     string detail = "";
     void Progress() { ProgressCurrent = completed; ProgressTotal = pages.Length; Summary = $"已纠正 {corrected} 页、无需处理 {unchanged} 页、失败 {failed} 页、未处理 {pages.Length - completed} 页{detail}"; Changed(); }
@@ -665,6 +684,7 @@ public sealed class PdfViewModel(
     catch (Exception) { MarkUnconfirmedOcr(session, revision); TerminalIssue = PdfIssueKind.Failed; detail = "；方向操作失败"; Progress(); }
     finally
     {
+      _progressFrameTotal = 0;
       if (SessionId == session)
       {
         foreach (int index in pages) if (Pages[index].State == PdfPageState.Processing) Pages[index].State = PdfPageState.None;
@@ -726,10 +746,19 @@ public sealed class PdfViewModel(
     BeginRun(); Changed();
     TerminalIssue = null; IsBusy = true; Status = "正在识别";
     bool cancelled = false;
+    // 进度帧：总数固定为本次请求页数；当前值只计已到达终态的页（已识别/已写回/跳过/
+    // 失败），Phase 标示当前活动阶段。渲染完成、识别条目运行中成功都不折算页数；跳过/
+    // 失败页在状态落定处记满。跨批、跨阶段单调递增，正常结束时终值恰等于总数；取消/
+    // 异常停留在真实完结数。
+    int total = pages.Length, finished = 0;
+    _progressFrameTotal = total;
+    void Progress(string phase) => SetOcrProgress(phase, finished, total);
+    void Finish(string phase, int settled) { finished += settled; Progress(phase); }
     foreach (int idx in pages) if (idx < Pages.Count) Pages[idx].State = PdfPageState.Processing;
     try
     {
       await inference.ResetPdfCancelAsync(sessionId, CancellationToken.None);
+      Progress("render");
       int s = 0, f = 0, overBudget = 0;
       bool skipExisting = UsesDemand && addTextLayer && !overwrite;
       var targets = pages.Select(index => new OcrTarget(index, Pages[index].PageKey)).ToArray();
@@ -740,11 +769,12 @@ public sealed class PdfViewModel(
       {
         next = NextBatch();
         await PrepareOcrBatchAsync(sessionId, current, settings, skipExisting, run.Token,
-          index => SetOcrProgress("render", Array.BinarySearch(pages, index), pages.Length));
+          rendered: () => Progress("render"));
         run.Token.ThrowIfCancellationRequested();
         if (generation != Volatile.Read(ref _generation) || revision != Revision || SessionId != sessionId) return;
         var inputs = new List<InferenceUploadInput>(current.Targets.Length);
         var batch = new List<int>(current.Targets.Length);
+        int settledSkipped = 0, settledFailed = 0;
         foreach (PreparedOcrPage prepared in current.Pages)
         {
           int index = prepared.Target.Index;
@@ -757,24 +787,25 @@ public sealed class PdfViewModel(
           {
             skippedExisting++;
             Pages[index].State = PdfPageState.None;
+            settledSkipped++;
           }
           else
           {
             f++;
             if (prepared.OverBudget) overBudget++;
             Pages[index].State = PdfPageState.Failed;
+            settledFailed++;
           }
         }
         current.Pages.Clear();
+        // 跳过页是检测文字层的结论，在“检测文字层”处结清；准备失败（超预算/渲染或检测
+        // 失败）页在当前活动阶段结清：标签与真实终态一致。
+        if (settledSkipped > 0) Finish("load", settledSkipped);
+        if (settledFailed > 0) Finish(Phase, settledFailed);
         if (batch.Count == 0) continue;
-        SetOcrProgress("ocr", 0, batch.Count);
+        Progress("ocr");
         Task<InferenceJobRun> recognition = _jobs.RunRecognitionAsync(pipeline, JobPriority.Background, inputs,
             options: options, cancellationToken: run.Token, engine: engine, settleOnCancellation: true,
-            progress: snapshot =>
-            {
-              if (generation == Volatile.Read(ref _generation))
-                SetOcrProgress("ocr", snapshot.Summary.Succeeded + snapshot.Summary.Failed, batch.Count);
-            },
             submitted: submitted => RecordDocumentJob(sessionId, submitted),
             terminalObserved: snapshot => ConfirmDocumentJob(sessionId, snapshot));
         InferenceJobRun job;
@@ -819,9 +850,11 @@ public sealed class PdfViewModel(
           else { Pages[idx].State = outcome.State == ItemState.Cancelled ? PdfPageState.None : PdfPageState.Failed; f++; }
         }
         run.Token.ThrowIfCancellationRequested();
+        // 本批不进入写入的页（识别失败/无可逆坐标块/已取消）此刻到达终态；纯识别模式下
+        // 整批都在此结清。不切到“写入文字层”标签：这些页没有写入要做。
+        if (batch.Count > writes.Count) Finish(Phase, batch.Count - writes.Count);
         if (writes.Count > 0)
         {
-          SetOcrProgress("write", 0, writes.Count);
           await using var lease = await AcquireWriteAsync(sessionId, revision, generation, run.Token);
           if (lease is null)
           {
@@ -830,6 +863,8 @@ public sealed class PdfViewModel(
             Summary = "读端尚未确认暂停，本批文字层未发送"; Changed();
             return;
           }
+          // 写入请求在途：活动阶段切到“写入文字层”，当前值仍只计已落定的页。
+          Progress("write");
           try
           {
             Wire.PdfMutationResponse response = await inference.AddPdfTextLayersAsync(sessionId,
@@ -863,6 +898,8 @@ public sealed class PdfViewModel(
               Pages[index].AddedThisSession = true;
               CountPage(Pages[index], 1);
             }
+            // 写入响应落定：成功与失败的写入页都在此刻结清。
+            Finish("write", writes.Count);
             Changed();
           }
           catch (Exception) when (UsesDemand && SessionId == sessionId)
@@ -873,7 +910,6 @@ public sealed class PdfViewModel(
         }
         if (generation != Volatile.Read(ref _generation)) return;
         TrimResultCache(Math.Max(0, batch[^1] - 63), 64);
-        SetOcrProgress(Phase, batch.Count, batch.Count);
       }
       Summary = addTextLayer ? $"已添加 {s} 页、跳过 {skippedExisting} 页、失败 {f} 页；{(IsModified ? "尚未保存" : "当前修订已保存")}" : $"已提取/解析 {s} 页、失败 {f} 页";
       if (overBudget > 0) Summary += $"；{overBudget} 页达到渲染预算，请缩小选区后重试";
@@ -901,6 +937,7 @@ public sealed class PdfViewModel(
     }
     finally
     {
+      _progressFrameTotal = 0;
       if (generation == Volatile.Read(ref _generation))
         foreach (int idx in pages)
           if ((uint)idx < (uint)Pages.Count && Pages[idx].State == PdfPageState.Processing)
@@ -1058,7 +1095,7 @@ public sealed class PdfViewModel(
     CancelActiveRun();
     long generation = Volatile.Read(ref _generation);
     _retiringResults++;
-    BeginRun(); Changed();
+    Phase = "close"; BeginRun(); Changed();
     IAsyncDisposable? lease = null;
     try
     {
@@ -1190,7 +1227,7 @@ public sealed class PdfViewModel(
       }
       onSuccess?.Invoke(); Revision++; IsModified = true;
       if (result.Diff is not null) ApplyDiff(result.Diff);
-      else { PageCount = result.PageCount; await RefreshModelAsync(CancellationToken.None); }
+      else { PageCount = result.RequirePageCount(); await RefreshModelAsync(CancellationToken.None); }
       Summary = "页面操作完成，尚未保存";
       if (generation == Volatile.Read(ref _generation)) Status = "完成";
       Changed();
@@ -1534,9 +1571,13 @@ public sealed class PdfViewModel(
       if (SessionId == session && Revision == revision && generation == Volatile.Read(ref _generation)) ApplyModel(model);
     }
   }
+  internal Action<int>? ModelAppliedSmokeProbe { get; set; }
+  internal Action<int>? PageAppliedSmokeProbe { get; set; }
+
   private void ApplyModel(Wire.PdfDocumentMirror model)
   {
     if (model.Pages is null) throw new InvalidOperationException("PDF model pages missing.");
+    ModelAppliedSmokeProbe?.Invoke(model.Pages.Count);
     PageCount = model.Pages.Count; IsModified = model.IsModified == true;
     foreach (var page in model.Pages) ApplyPage(page, detected: Pages.ElementAtOrDefault(page.PageIndex)?.Detected == true);
     Changed();
@@ -1554,6 +1595,7 @@ public sealed class PdfViewModel(
   private void ApplyPage(Wire.PdfPageInfoMirror page, bool detected)
   {
     if (page.PageIndex < 0 || page.PageIndex >= Pages.Count) throw new InvalidOperationException("PDF model index mismatch.");
+    PageAppliedSmokeProbe?.Invoke(page.PageIndex);
     PdfPageViewModel target = Pages[page.PageIndex];
     CountPage(target, -1);
     target.AddedThisSession = page.HasOcrTextLayer == true || page.OcrTextBlocks is { Count: > 0 };
@@ -1626,11 +1668,16 @@ public sealed class PdfViewModel(
     Changed();
   }
 
+  /// <summary>
+  /// 准备一批 OCR 输入；<paramref name="rendered"/> 为 null 时是投机准备（不触碰进度），
+  /// 否则每页渲染完成后回调一次，只用于把进度标签切到“渲染”（渲染不折算完结页）。
+  /// 跳过/失败页的完结计数在调用方落定页状态处记，不在此回调内。
+  /// </summary>
   private async Task PrepareOcrBatchAsync(string session, OcrBatch batch, PdfProcessingSettings settings,
-    bool skipExisting, CancellationToken stop, Action<int>? renderStarted = null,
+    bool skipExisting, CancellationToken stop, Action? rendered = null,
     Func<bool>? canSpeculate = null, CancellationToken cancelRun = default)
   {
-    bool speculative = renderStarted is null;
+    bool speculative = rendered is null;
     if (speculative) await Task.Yield();
     bool Owns(OcrTarget target) => SessionId == session && (uint)target.Index < (uint)Pages.Count &&
       Pages[target.Index].PageKey == target.PageKey;
@@ -1641,6 +1688,8 @@ public sealed class PdfViewModel(
     }
     int stale = batch.Pages.FindIndex(prepared => Pages[prepared.Target.Index].ContentGeneration != prepared.ContentGeneration);
     if (stale >= 0) batch.Pages.RemoveRange(stale, batch.Pages.Count - stale);
+    // 投机阶段已就绪的页在此（非投机 pass）确认；已渲染页只切换阶段标签。
+    if (rendered is not null) foreach (PreparedOcrPage done in batch.Pages) if (done.Input is not null) rendered();
     long bytes = batch.Pages.Sum(prepared => (long)(prepared.Input?.Content.Count ?? 0));
     long pixels = batch.Pages.Sum(prepared => prepared.Pixels);
     bool present = speculative || batch.Pages.Count == batch.Targets.Length ||
@@ -1691,7 +1740,6 @@ public sealed class PdfViewModel(
             }
             else
             {
-              renderStarted!(target.Index);
               image = await RenderBusinessPreviewAsync(session, target.Index, dpi, UsesDemand ? stop : CancellationToken.None);
               stop.ThrowIfCancellationRequested();
             }
@@ -1726,6 +1774,7 @@ public sealed class PdfViewModel(
         throw new InvalidOperationException("PDF OCR target page content changed.");
       }
       batch.Pages.Add(prepared);
+      if (prepared.Input is not null) rendered?.Invoke();
     }
   }
 
@@ -1735,7 +1784,10 @@ public sealed class PdfViewModel(
     int[] missing = pages.Where(index => Pages[index].DetectionState != PdfDetectionState.Known ||
       !Pages[index].HasReliableGeometry).ToArray();
     if (missing.Length == 0) return true;
-    Phase = "load"; ProgressCurrent = 0; ProgressTotal = missing.Length; Changed();
+    // 进度帧内只切换阶段标签（“检测文字层”），不改写总数、不把当前值归零。
+    Phase = "load";
+    if (_progressFrameTotal == 0) { ProgressCurrent = 0; ProgressTotal = missing.Length; }
+    Changed();
     bool ok;
     try { ok = await _demand!.EnsurePresenceAsync(this, session, missing, ct); }
     catch (Exception) when (!ct.IsCancellationRequested) { ok = false; }
@@ -1824,7 +1876,13 @@ public sealed class PdfViewModel(
   private void UpdateProgress(JsonElement progress)
   {
     Phase = progress.GetProperty("phase").GetString() ?? "idle";
-    ProgressCurrent = progress.GetProperty("current").GetInt32(); ProgressTotal = progress.GetProperty("total").GetInt32(); Changed();
+    // 分页操作进度帧内，presence 子流（后台文字层检测）不改写总数/当前值，避免 0/N 回跳。
+    if (_progressFrameTotal == 0)
+    {
+      ProgressCurrent = progress.GetProperty("current").GetInt32();
+      ProgressTotal = progress.GetProperty("total").GetInt32();
+    }
+    Changed();
   }
   private static bool HasValidBlocks(JsonElement[]? blocks) => blocks is not null && blocks.Any(block =>
     block.ValueKind == JsonValueKind.Object && block.TryGetProperty("text", out var text) && text.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(text.GetString()) &&

@@ -185,6 +185,402 @@
   border: 0;
 }
 
+/* 文档总览：两种模式（紧凑缩略图 / 每页文字层状态色格），页详情时收起。 */
+.pdf-page .pdf-overview-shell {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.pdf-page .pdf-overview-shell[hidden] {
+  display: none;
+}
+.pdf-page .pdf-workspace.is-detail {
+  grid-template-columns: minmax(0, 1fr);
+}
+.pdf-page .pdf-overview-modes {
+  display: inline-flex;
+  gap: 2px;
+}
+.pdf-page .pdf-overview-modes .fui-Button {
+  min-width: 0;
+  min-height: 24px;
+  padding: 0 6px;
+  font-size: 12px;
+}
+.pdf-page .pdf-overview-modes .fui-Button[aria-pressed="true"] {
+  background: var(--colorBrandBackground2);
+  color: var(--colorBrandForeground1);
+}
+.pdf-page .pdf-selection-actions {
+  gap: 4px 6px;
+  font-size: 12px;
+  color: var(--colorNeutralForeground2);
+}
+.pdf-page .pdf-selection-actions .fui-Button {
+  min-width: 0;
+  min-height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+.pdf-overview-hint {
+  margin: 0;
+  color: var(--colorNeutralForeground3);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+/* 紧凑缩略图卡：缩略图占满卡宽，勾选框叠在左上角、页码叠在右上角，
+   底部一行是文字层状态点 + 移动按钮。按钮的宽高比取自页面 points（横向
+   页因此更矮），缺几何时回退 0.72 竖向比例。 */
+.pdf-page .pdf-page-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "thumb thumb"
+    "tone move";
+  align-items: center;
+  gap: 4px 4px;
+  padding: 5px;
+  border-radius: 8px;
+  text-align: left;
+  transition:
+    background var(--vibe-motion-fast) var(--vibe-ease),
+    border-color var(--vibe-motion-fast) var(--vibe-ease);
+}
+.pdf-page .pdf-page-card:hover {
+  border-color: var(--colorNeutralStroke1);
+}
+.pdf-page .pdf-page-card.is-current {
+  border-color: var(--colorBrandStroke1);
+  box-shadow: inset 0 0 0 1px var(--colorBrandStroke1);
+}
+.pdf-page .pdf-page-card.is-processing {
+  border-color: var(--colorBrandStroke1);
+  animation: pdf-page-processing 1.2s ease-in-out infinite;
+}
+.pdf-page .pdf-page-card.is-failed {
+  border-color: var(--colorPaletteRedBorderActive);
+}
+.pdf-page .pdf-page-card > .fui-Checkbox {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  z-index: 1;
+  padding: 1px;
+  border-radius: 4px;
+  background: color-mix(
+    in srgb,
+    var(--colorNeutralBackground1) 82%,
+    transparent
+  );
+}
+.pdf-page .pdf-thumbnail-button {
+  grid-area: thumb;
+  aspect-ratio: 0.72;
+  max-height: 160px;
+  overflow: hidden;
+  border-radius: 5px;
+  background: var(--colorNeutralBackground2);
+}
+.pdf-page .pdf-thumbnail-button img,
+.pdf-page .pdf-thumbnail-placeholder {
+  display: block;
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+  object-fit: contain;
+}
+.pdf-page .pdf-page-caption {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  z-index: 1;
+  min-width: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(
+    in srgb,
+    var(--colorNeutralBackground1) 82%,
+    transparent
+  );
+  color: var(--colorNeutralForeground1);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+  text-align: center;
+}
+.pdf-page-tone,
+.pdf-tone {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--colorNeutralForeground2);
+  white-space: nowrap;
+}
+.pdf-page-tone {
+  grid-area: tone;
+  overflow: hidden;
+}
+.pdf-page-tone-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pdf-page-flag {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--colorPaletteRedBackground3);
+  color: var(--colorPaletteRedForeground2);
+  font-size: 10px;
+  font-weight: 600;
+}
+.pdf-page .pdf-page-move {
+  grid-area: move;
+  flex-wrap: nowrap;
+  gap: 2px;
+}
+.pdf-page .pdf-page-move .fui-Button {
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0;
+}
+.tone-native > i,
+.pdf-tone.tone-native > i {
+  background: var(--colorPaletteGreenBackground3);
+  border-color: var(--colorPaletteGreenBorderActive);
+}
+.tone-ocr > i,
+.pdf-tone.tone-ocr > i {
+  background: var(--colorBrandBackground2);
+  border-color: var(--colorBrandStroke1);
+}
+.tone-none > i,
+.pdf-tone.tone-none > i {
+  background: var(--colorNeutralBackground2);
+}
+.tone-pending > i,
+.pdf-tone.tone-pending > i {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--colorNeutralBackground2) 0 3px,
+    var(--colorNeutralStroke2) 3px 4px
+  );
+}
+.tone-failed > i,
+.pdf-tone.tone-failed > i {
+  background: var(--colorPaletteRedBackground3);
+  border-color: var(--colorPaletteRedBorderActive);
+}
+.pdf-page-tone > i,
+.pdf-tone > i {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: 50%;
+}
+
+/* 状态色格：每页一个方块，颜色即文字层状态；当前页外框、勾选内框。 */
+.pdf-status-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(34px, 1fr));
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.pdf-status-cell {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  width: 100%;
+  min-width: 34px;
+  padding: 0;
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: 6px;
+  background: var(--colorNeutralBackground2);
+  color: var(--colorNeutralForeground1);
+  font: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition-property: background-color, border-color, color;
+}
+.pdf-status-cell:hover {
+  border-color: var(--colorBrandStroke1);
+}
+.pdf-status-cell.tone-native {
+  background: var(--colorPaletteGreenBackground1);
+  color: var(--colorPaletteGreenForeground1);
+  border-color: var(--colorPaletteGreenBorderActive);
+}
+.pdf-status-cell.tone-ocr {
+  background: var(--colorBrandBackground2);
+  border-color: var(--colorBrandStroke1);
+  color: var(--colorBrandForeground1);
+}
+.pdf-status-cell.tone-pending {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--colorNeutralBackground2) 0 4px,
+    var(--colorNeutralBackground3) 4px 6px
+  );
+}
+.pdf-status-cell.tone-failed {
+  background: var(--colorPaletteRedBackground3);
+  border-color: var(--colorPaletteRedBorderActive);
+  color: var(--colorPaletteRedForeground2);
+}
+.pdf-status-cell.is-selected {
+  box-shadow: inset 0 0 0 2px var(--colorBrandStroke1);
+}
+.pdf-status-cell.is-current {
+  outline: 2px solid var(--colorBrandStroke1);
+  outline-offset: 1px;
+}
+.pdf-status-cell.is-processing {
+  animation: pdf-page-processing 1.2s ease-in-out infinite;
+}
+.pdf-status-cell:focus-visible,
+.pdf-thumbnail-button:focus-visible {
+  scroll-margin: 4px;
+}
+.pdf-status-check {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  color: var(--colorBrandForeground1);
+}
+.pdf-tone-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  font-size: 11px;
+  color: var(--colorNeutralForeground2);
+}
+@keyframes pdf-page-processing {
+  50% {
+    opacity: 0.55;
+  }
+}
+@media (forced-colors: active) {
+  /* 色格在系统色下用边框线型区分状态，不只依赖颜色。 */
+  .pdf-status-cell.tone-native {
+    border: 3px solid CanvasText;
+  }
+  .pdf-status-cell.tone-ocr {
+    border: 3px dashed CanvasText;
+  }
+  .pdf-status-cell.tone-pending {
+    border: 3px dotted CanvasText;
+  }
+  .pdf-status-cell.tone-failed {
+    border: 3px double CanvasText;
+  }
+}
+@media (min-width: 901px) and (min-height: 560px) {
+  .pdf-page .pdf-page-list li {
+    gap: 3px;
+    padding: 4px;
+  }
+}
+
+/* 页详情：返回总览入口放在高清操作行最前；跳页输入与文字层信息面板。 */
+.pdf-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--colorNeutralForeground2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.pdf-jump-input.fui-Input {
+  width: 64px;
+}
+.pdf-jump-input input {
+  padding: 2px 6px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.pdf-page-position,
+.pdf-zoom-value {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pdf-page .pdf-busy > p {
+  margin: 0;
+}
+.pdf-page .pdf-progress-summary {
+  flex-basis: 100%;
+  color: var(--colorNeutralForeground1);
+}
+.pdf-layer-info {
+  padding: 6px 8px;
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: 8px;
+  background: var(--colorNeutralBackground2);
+  font-size: 12px;
+}
+.pdf-layer-info-summary {
+  margin: 0;
+  color: var(--colorNeutralForeground2);
+}
+.pdf-layer-list {
+  display: grid;
+  gap: 2px;
+  max-height: 150px;
+  margin: 4px 0 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.pdf-layer-item {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.pdf-layer-item:hover {
+  background: var(--colorNeutralBackground3);
+}
+.pdf-layer-item.is-active {
+  border-color: var(--colorBrandStroke1);
+  background: var(--colorBrandBackground2);
+}
+.pdf-layer-item-source,
+.pdf-layer-item-confidence,
+.pdf-layer-item-edited {
+  flex: 0 0 auto;
+  color: var(--colorNeutralForeground2);
+  font-size: 11px;
+}
+.pdf-layer-item-edited {
+  color: var(--colorBrandForeground1);
+}
+.pdf-layer-item-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* 后台忙态：阶段、进度、取消与说明合并为一行可换行的横幅。 */
 .pdf-page .pdf-busy {
   display: flex;
@@ -224,4 +620,51 @@
   .pdf-page .pdf-main > .work-panel.pdf-inspection-panel {
     flex: 1 1 280px;
   }
+}
+
+.pdf-page .pdf-overview .pdf-page-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(118px, 100%), 1fr));
+  align-content: start;
+  align-items: start;
+  max-height: none;
+}
+.pdf-page .pdf-main > .pdf-overview-shell {
+  flex: 1 1 240px;
+}
+.pdf-overview-shell > .work-panel {
+  min-height: 0;
+  flex: 1;
+}
+.pdf-page .pdf-overview .panel-content {
+  overflow: auto;
+}
+.pdf-page .pdf-overview .pdf-status-grid {
+  align-content: start;
+}
+.pdf-page .pdf-fallback-navigation {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.pdf-fallback-navigation input {
+  width: 5em;
+}
+@media (max-width: 900px), (max-height: 559px) {
+  .pdf-page .pdf-main > .pdf-overview-shell {
+    flex: 0 0 auto;
+  }
+}
+
+.pdf-page .pdf-thumbnail-button:not([style]):has(img) {
+  aspect-ratio: auto;
+}
+.pdf-page .pdf-thumbnail-button:not([style]) img {
+  height: auto;
+  max-height: 160px;
+}
+.pdf-page .pdf-thumbnail-placeholder {
+  display: grid;
+  place-items: center;
 }

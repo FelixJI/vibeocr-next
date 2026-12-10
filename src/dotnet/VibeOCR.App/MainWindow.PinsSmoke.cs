@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Microsoft.Web.WebView2.Core;
 using VibeOCR.App.Features.Pins;
 using VibeOCR.App.Features.Recognition;
 using VibeOCR.App.Web;
@@ -12,6 +13,39 @@ namespace VibeOCR.App;
 
 public sealed partial class MainWindow
 {
+  internal async Task ShutdownPinsSmokeAsync(bool verifyBrowserExit)
+  {
+    CoreWebView2? core = verifyBrowserExit ? WorkbenchWebView.CoreWebView2 : null;
+    CoreWebView2Environment? environment = core?.Environment;
+    uint browserPid = core?.BrowserProcessId ?? 0;
+    var browserExited = new TaskCompletionSource<CoreWebView2BrowserProcessExitKind>(
+      TaskCreationOptions.RunContinuationsAsynchronously);
+    void OnBrowserExited(CoreWebView2Environment _, CoreWebView2BrowserProcessExitedEventArgs args)
+    {
+      if (args.BrowserProcessId == browserPid) browserExited.TrySetResult(args.BrowserProcessExitKind);
+    }
+
+    // A closed App process does not prove the browser group released the isolated test profile.
+    if (environment is not null) environment.BrowserProcessExited += OnBrowserExited;
+    try
+    {
+      Close();
+      await ShutdownCompletion;
+      if (!verifyBrowserExit) return;
+      if (environment is null || browserPid == 0)
+        throw new InvalidOperationException("Pin smoke WebView2 browser process is missing.");
+      WorkbenchWebView.Close();
+      CoreWebView2BrowserProcessExitKind exitKind = await browserExited.Task.WaitAsync(TimeSpan.FromSeconds(10));
+      if (exitKind != CoreWebView2BrowserProcessExitKind.Normal)
+        throw new InvalidOperationException($"Pin smoke WebView2 process {browserPid} exited with {exitKind}.");
+      CaptureUiSmokeTrace.Stage("pins.browser-exited");
+    }
+    finally
+    {
+      if (environment is not null) environment.BrowserProcessExited -= OnBrowserExited;
+    }
+  }
+
   private static async Task WaitForPinCheckAsync(Func<Task<bool>> condition, string failure)
   {
     var elapsed = Stopwatch.StartNew();

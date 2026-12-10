@@ -21,7 +21,7 @@
 | 宿主：窗口、单实例与跨产品互斥、热键、剪贴板/文件授权 | C#/WinUI（`VibeOCR.App`、`VibeOCR.Platform`） | WinUI/Win32 原生；剪贴板/文件命令经 `App/Workbench` 暴露给 Web | 系统级集成与权限仲裁只能在原生层 |
 | 桌面工作流、应用权威状态与更新 | C#（`src/dotnet/VibeOCR.App/Features`、ViewModels） | ViewModel → Platform typed client；更新走 Velopack feed | 权威状态单点，UI 不复制协议/进程细节 |
 | Workbench 展示与局部编辑 | React/TypeScript（`WebAssets/src` 的 `features`/`components`） | WebView2 消息桥：`WebAssets/src/bridge` ↔ `App/Web` codec ↔ `App/Workbench` handler | 富交互迭代快；浏览器内容无直接系统/Runtime 权限 |
-| 图像转换（独立文件队列） | C# `WorkbenchImageConversionOwner` 持有输入授权与队列；React `ImageConversionPage` / `ImageConversionExport` 负责预设转换 | `imageConversion` 独立 bridge scope；文件选择、解码边界、资源租约及写盘仍由宿主校验 | 与批量 OCR 队列隔离，不启动识别运行环境；复用既有输出预设与不覆盖原图的保存规则 |
+| 图像转换（独立文件队列） | C# `WorkbenchImageConversionOwner` 持有输入授权与队列，WIC 定向解码、缩放并编码；React `ImageConversionExport` 负责预设和进度 | `imageConversion` 命令只传批次、条目与预设，宿主校验授权并提交文件 | 与批量 OCR 队列隔离，不启动识别运行环境；复用既有输出预设与不覆盖原图的保存规则 |
 | 二维码/条码生成、本地解码与 PNG/JPEG 保存 | C#（`VibeOCR.App/Features/QrCode`、`VibeOCR.App/Inference/LocalQrCodeClient`） | WebView 命令 → 本地 ZXing.Net 与 Windows 图片编码/BitmapDecoder（≤4096 有界缩放，有界趟次）；不等待 Supervisor | 无需识别运行环境即可生成与解码，文件授权留在宿主 |
 | OCR/MinerU 推理、PDF/表格/导出、二维码兼容生成/解码 route | Python/CPython（`runtime/recognition`、`documents`、`codes`） | Desktop↔Runtime 唯一 v2 内部 HTTP wire（`contracts/runtime` + `VibeOCR.Runtime.Client`）；桌面已不消费解码 route | 直接消费 OCR/PDF 生态；worker 隔离与引擎生命周期同源；保留的兼容 wire 面不构成桌面依赖；本地 MinerU 4 无 language 上行通道，OCR 恒用内置 ch 模型（覆盖中英） |
 | 任务调度与共享子进程 | Python（`runtime/jobs`、`processes`） | 入口是 host 暴露的 v2 内部 HTTP 路由；Paddle/MinerU/PDF worker 是 Runtime 内部管理的子进程，不经桌面直接调用 | 跨 job 状态与进程复用集中在 Runtime |
@@ -128,9 +128,10 @@ PDF 的 `pdf.demand.v1` 路径由 `Workbench/PdfDemandCoordinator` 统一调度�
 
 状态订阅使用 `WorkbenchStateMailbox` 的每 scope 最新槽和受保护完成槽，每槽最多一项，信号 channel 容量为一。
 `WorkbenchDispatcherDelivery` 在宿主层保持最多一个实际 dispatcher callback；取消旧 session 会等待其旧 callback
-释放占位但不发布旧状态。main 订阅十个 scope，现场编辑窗口只接收 shell、recognition 和仅有 theme 的 settings 投影。
+释放占位但不发布旧状态。主工作台订阅全部已知 scope，截图编辑和钉图编辑分别订阅 recognition 和 pinEdit，并共享 shell 与精简的 settings 投影。编辑设置包含主题、编辑偏好、已授权的图片输出目录和编辑偏好读取错误。
 历史缺口以同 checkpoint 的 reset/replace/ready 恢复事务提交当前权威快照，客户端最多缓冲订阅 scope 数量的状态；
 普通事件仍严格递增 revision，缺 ready 或非法恢复会显示错误并提供重新同步。这里的 ready 仅表示快照提交，不表示首帧像素或模型就绪。
+基础 bootstrap 直接读取本地状态，Runtime 连接后的目录更新经 Settings 单飞门与状态订阅送达。显式识别仍等待提交门冻结权威选择。
 
 完成/错误的长期真值仍由各 owner 的 typed ViewModel/Workspace 保存，普通进度不得替代它们；只有对应的新操作或关闭才替代。
 订阅不承诺无限历史。命令 receipt/error response 与 PDF preview flush 不进入可合并状态邮箱，PDF flush 仍通过独立

@@ -326,7 +326,30 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     SetResultImage(null);
   }
 
-  private int captureInFlight;
+  /// <summary>
+  /// 截图单飞 guard 的持有者票据：null 表示空闲，否则为在途截图操作
+  /// （纯截图/滚动截图/截图识别）的票据。释放必须校验票据：旧任务在终态
+  /// 同步回调重入新截图之后迟到的 finally 不得释放新截图的 guard。
+  /// </summary>
+  private object? captureInFlight;
+
+  /// <summary>占用截图单飞 guard；已被其他截图持有时拒绝重复启动。</summary>
+  private object AcquireCaptureGuard()
+  {
+    object owner = new();
+    if (Interlocked.CompareExchange(ref captureInFlight, owner, null) is not null)
+      throw new CaptureInProgressException();
+    return owner;
+  }
+
+  /// <summary>
+  /// 释放截图单飞 guard：在任何终态/会话状态发布前调用，保证观察者看到
+  /// 终态即可重入；动作在途（显式识别/本地输出）仍持 guard。只释放本操作
+  /// 持有的 guard：终态回调若已重入启动新截图，finally 内迟到的释放对新
+  /// 持有者无效（同步启动段故障的安全网同样幂等）。
+  /// </summary>
+  private void ReleaseCaptureGuard(object owner) =>
+    Interlocked.CompareExchange(ref captureInFlight, null, owner);
 
   internal Guid? CurrentImageSessionId => recognitionChannel.SessionId;
 
@@ -995,12 +1018,12 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         operations.PublishTerminal(ImportTerminalState(channel, descriptor, null));
       }
     }
-    catch (Exception error) when (
-      error is SystemImportRejectException or InvalidDataException or
-        IOException or UnauthorizedAccessException or OperationCanceledException)
+    catch (Exception error)
     {
       lock (import)
       {
+        // 预期拒绝/IO/取消与意外异常共用同一回收入口：整批释放已发布资源并
+        // 回到终态，不让导入 busy 永久滞留；旧画布保持不变。
         ForgetPendingImport(import, requestId);
         foreach (StagedImportAsset asset in staged) resources.ReleaseResource(asset.Reference);
         bool current = import.ActiveRequestId == requestId &&
@@ -1012,26 +1035,14 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
           SystemImportRejectException rejected => rejected.Reason,
           _ => "invalid",
         };
-        AppLog.Warn($"Image import failed ({reason}): {error.Message}");
+        if (error is SystemImportRejectException or InvalidDataException or IOException or
+          UnauthorizedAccessException or OperationCanceledException)
+          AppLog.Warn($"Image import failed ({reason}): {error.Message}");
+        else
+          AppLog.Error("Image import crashed", error);
         if (current)
           operations.PublishTerminal(ImportTerminalState(channel, null,
             originCancellation.IsCancellationRequested ? null : reason));
-      }
-    }
-    catch (Exception error)
-    {
-      lock (import)
-      {
-        // 意外异常也必须回到终态：不能让导入 busy 永久滞留，旧画布保持不变。
-        ForgetPendingImport(import, requestId);
-        foreach (StagedImportAsset asset in staged) resources.ReleaseResource(asset.Reference);
-        bool current = import.ActiveRequestId == requestId &&
-          generation == Volatile.Read(ref channel.Generation) &&
-          channel.SessionId == sessionId && channel.Revision == revision;
-        AppLog.Error("Image import crashed", error);
-        if (current)
-          operations.PublishTerminal(ImportTerminalState(channel, null,
-            originCancellation.IsCancellationRequested ? null : "invalid"));
       }
     }
     finally
@@ -1058,6 +1069,24 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     return lines;
   }
 
+  /// <summary>
+  /// 采纳/拒收共用的定位入口（调用者持有通道锁）：按定位键（会话 + 请求 id +
+  /// 修订）取出唯一暂存批次并清除其投影。重复、未知或修订不符的确认返回 null
+  /// 且无副作用，不得误删另一批次。
+  /// </summary>
+  private static StagedImportBatch? TakeStagedImport(
+    ImageSessionChannel channel,
+    ImportChannelState import,
+    IImageImportTarget target)
+  {
+    if (channel.SessionId != target.SessionId ||
+      !import.Unacknowledged.TryGetValue(target.RequestId, out StagedImportBatch? staged) ||
+      staged.Revision != target.Revision)
+      return null;
+    ForgetPendingImport(import, target.RequestId);
+    return staged;
+  }
+
   /// <summary>Web 采纳确认：暂存转入会话资产集；重复/未知请求幂等无副作用。</summary>
   private WorkbenchState? AcknowledgeImport(
     ImageSessionChannel channel,
@@ -1066,14 +1095,9 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   {
     lock (import)
     {
-      if (channel.SessionId == ack.SessionId &&
-        import.Unacknowledged.TryGetValue(ack.RequestId, out StagedImportBatch? staged) &&
-        staged.Revision == ack.Revision)
-      {
-        ForgetPendingImport(import, ack.RequestId);
+      if (TakeStagedImport(channel, import, ack) is { } staged)
         foreach (StagedImportAsset asset in staged.Assets)
           import.Adopted[asset.Reference.Url] = asset;
-      }
       PruneDocumentRegistrations(import);
       return CurrentChannelState(channel);
     }
@@ -1087,14 +1111,9 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   {
     lock (import)
     {
-      if (channel.SessionId == reject.SessionId &&
-        import.Unacknowledged.TryGetValue(reject.RequestId, out StagedImportBatch? staged) &&
-        staged.Revision == reject.Revision)
-      {
-        ForgetPendingImport(import, reject.RequestId);
+      if (TakeStagedImport(channel, import, reject) is { } staged)
         foreach (StagedImportAsset asset in staged.Assets)
           resources.ReleaseResource(asset.Reference);
-      }
       PruneDocumentRegistrations(import);
       return CurrentChannelState(channel);
     }
@@ -1199,42 +1218,48 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     // 截图单飞：任一截图入口（主窗/热键/悬浮栏/页面按钮）同时只允许一个
     // 选区会话；拒绝重复必须先于推进 generation/清会话，同步启动段故障
     // 则在此释放 guard，否则截图永久 busy。
-    if (Interlocked.Exchange(ref captureInFlight, 1) != 0)
-    {
-      throw new CaptureInProgressException();
-    }
-
+    object captureOwner = AcquireCaptureGuard();
+    CancellationTokenSource? startedDemand = null;
+    bool startingRaised = false;
     try
     {
       var demand = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operations.Token);
+      startedDemand = demand;
       long generation = AdvanceImageGeneration(recognitionChannel);
       recognitionChannel.CaptureDemand = demand;
       // 框选取消或失败时保留旧图、标注、结果与修订；成功捕获才替换。
+      // Starting 之后若同步启动段抛错（订阅者或 busy 状态广播），后台完成不会
+      // 运行：catch 里补发一次 Finished 配对，宿主的截图等待才不会泄漏。
+      startingRaised = true;
       ScreenshotCaptureStarting?.Invoke();
       return operations.Start(
         ScreenshotCaptureState(true, "recognition.running"),
         () => CompleteScreenshotSessionAsync(generation, textSelectionRequested, scrolling,
-          demand, request));
+          demand, captureOwner, request));
     }
     catch
     {
-      Interlocked.Exchange(ref captureInFlight, 0);
+      if (startingRaised)
+      {
+        try { ScreenshotCaptureFinished?.Invoke(); }
+        catch (Exception error) { AppLog.Warn($"Screenshot capture finish notification failed: {error.Message}"); }
+      }
+      if (startedDemand is not null)
+      {
+        if (ReferenceEquals(recognitionChannel.CaptureDemand, startedDemand)) recognitionChannel.CaptureDemand = null;
+        startedDemand.Dispose();
+      }
+      ReleaseCaptureGuard(captureOwner);
       throw;
     }
   }
-
-  /// <summary>
-  /// 释放截图单飞 guard：在任何终态/会话状态发布前调用，保证观察者看到
-  /// 终态即可重入；动作在途（显式识别/本地输出）仍持 guard。finally 内
-  // 的释放保留为同步启动段故障的安全网（幂等）。
-  /// </summary>
-  private void ReleaseCaptureGuard() => Interlocked.Exchange(ref captureInFlight, 0);
 
   private async Task CompleteScreenshotSessionAsync(
     long generation,
     bool textSelectionRequested,
     bool scrolling,
     CancellationTokenSource demand,
+    object captureOwner,
     ScreenshotCaptureRequest? request = null)
   {
     CancellationToken cancellationToken = demand.Token;
@@ -1264,7 +1289,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         }
         if (viewModel.TerminalState is JobState.Cancelled or JobState.Failed)
         {
-          ReleaseCaptureGuard();
+          ReleaseCaptureGuard(captureOwner);
           // #245 C3：本地截图校验拒绝走稳定 captureRefused 状态码（WebAssets
           // FeatureValues 提供对应指引文案），不与 Runtime 失败混为
           // recognition.failed。
@@ -1278,7 +1303,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         {
           // 平台等待期间仍可换图，旧快捷输出必须随截图代际取消。
           recognitionChannel.RecognitionDemand = demand;
-          await CompleteScreenshotLocalOutputAsync(generation, capturedInput, localAction, cancellationToken);
+          await CompleteScreenshotLocalOutputAsync(
+            generation, capturedInput, localAction, cancellationToken, captureOwner);
           return;
         }
         if (viewModel.CurrentInput is { } captured)
@@ -1290,21 +1316,21 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
             case ScreenshotSelectionAction.Recognize
               when captured.SelectionRecognitionMode is { Length: > 0 } || captured.SelectionRecognitionIntent is not null:
               await CompleteScreenshotSelectionRecognitionAsync(
-                generation, captured, captured.SelectionRecognitionMode, cancellationToken);
+                generation, captured, captured.SelectionRecognitionMode, cancellationToken, captureOwner);
               return;
             case ScreenshotSelectionAction.Recognize:
               AppLog.Warn(
                 $"Screenshot selection recognition arrived without a typed mode id: {captured.SelectionRecognitionMode}");
               RecognitionVm.ReleaseInput();
               capturedInput = null;
-              ReleaseCaptureGuard();
+              ReleaseCaptureGuard(captureOwner);
               operations.PublishTerminal(new RecognitionWorkbenchState(false, "recognition.failed"));
               return;
             case ScreenshotSelectionAction.OpenSettings:
               // 放弃本次捕获并显式进入现有设置页；不残留会话或隐式 OCR。
               RecognitionVm.ReleaseInput();
               capturedInput = null;
-              ReleaseCaptureGuard();
+              ReleaseCaptureGuard(captureOwner);
               operations.PublishTerminal(new RecognitionWorkbenchState(false, "recognition.cancelled"));
               ScreenshotSelectionSettingsRequested?.Invoke();
               return;
@@ -1358,19 +1384,19 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
             if (generation != Volatile.Read(ref recognitionChannel.Generation)) return;
             if (!prepared)
             {
-              ReleaseCaptureGuard();
+              ReleaseCaptureGuard(captureOwner);
               operations.PublishTerminal(SessionState(recognitionChannel, false, "recognition.cancelled"));
               return;
             }
           }
           recognitionChannel.TextSelectionRequested = textSelectionRequested;
-          ReleaseCaptureGuard();
+          ReleaseCaptureGuard(captureOwner);
           operations.PublishTerminal(SessionState(recognitionChannel, false, "recognition.session"));
         }
         else
         {
           // 用户在选区界面取消：不残留会话与遮罩状态；此前的文件输入保持可见。
-          ReleaseCaptureGuard();
+          ReleaseCaptureGuard(captureOwner);
           operations.PublishTerminal(recognitionChannel.SessionId is not null
             ? SessionState(recognitionChannel, false, "recognition.cancelled")
             : await CurrentRecognitionStateAsync("recognition.cancelled", cancellationToken));
@@ -1394,7 +1420,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     }
     finally
     {
-      Interlocked.Exchange(ref captureInFlight, 0);
+      // 迟到的 finally 只释放自己的 guard：终态回调重入的新截图不受影响。
+      ReleaseCaptureGuard(captureOwner);
       try
       {
         if (publishedSession &&
@@ -1536,7 +1563,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     long generation,
     RecognitionInput input,
     string? modeId,
-    CancellationToken cancellationToken)
+    CancellationToken cancellationToken,
+    object captureOwner)
   {
     bool terminalVisible = false;
     // 捕获被接受即冻结是否录入与 key：方法首个 await（提交前目录/readiness
@@ -1552,7 +1580,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         if (generation != Volatile.Read(ref recognitionChannel.Generation)) return;
         RecognitionVm.InvalidateResult();
         ClearResultActions();
-        ReleaseCaptureGuard();
+        ReleaseCaptureGuard(captureOwner);
         operations.PublishTerminal(new RecognitionWorkbenchState(false, "recognition.cancelled"));
         terminalVisible = true;
         return;
@@ -1609,7 +1637,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       // typed 意图在显式识别链路中的终态由调用方按代际发布。
       if (generation == Volatile.Read(ref recognitionChannel.Generation))
       {
-        ReleaseCaptureGuard();
+        ReleaseCaptureGuard(captureOwner);
         operations.PublishTerminal(state);
         terminalVisible = true;
       }
@@ -1618,7 +1646,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     {
       if (generation == Volatile.Read(ref recognitionChannel.Generation))
       {
-        ReleaseCaptureGuard();
+        ReleaseCaptureGuard(captureOwner);
         operations.PublishTerminal(new RecognitionWorkbenchState(false, "recognition.cancelled"));
         terminalVisible = true;
       }
@@ -1630,7 +1658,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       AppLog.Warn($"Screenshot selection mode refused: {error.Message}");
       if (generation == Volatile.Read(ref recognitionChannel.Generation))
       {
-        ReleaseCaptureGuard();
+        ReleaseCaptureGuard(captureOwner);
         operations.PublishTerminal(ModeUnavailableRecognitionState(error.IsRetired, error.ReasonCode));
         terminalVisible = true;
       }
@@ -1640,7 +1668,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       AppLog.Warn($"Screenshot selection mode refused: {error.Message}");
       if (generation == Volatile.Read(ref recognitionChannel.Generation))
       {
-        ReleaseCaptureGuard();
+        ReleaseCaptureGuard(captureOwner);
         operations.PublishTerminal(ModeUnavailableRecognitionState(error.Kind == RuntimeSelectionErrorKind.RecognitionModeRetired, error.ReasonCode));
         terminalVisible = true;
       }
@@ -1650,7 +1678,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       AppLog.Error("Screenshot selection recognition failed", error);
       if (generation == Volatile.Read(ref recognitionChannel.Generation))
       {
-        ReleaseCaptureGuard();
+        ReleaseCaptureGuard(captureOwner);
         operations.PublishTerminal(new RecognitionWorkbenchState(false, "recognition.failed"));
         terminalVisible = true;
       }
@@ -1661,12 +1689,16 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     }
   }
 
-  /// <summary>本地输出持有本次 PNG，确认成功后才结束旧会话。</summary>
+  /// <summary>
+  /// 本地输出持有本次 PNG，确认成功后才结束旧会话。直接截图保存先选目标，再做
+  /// PNG 编码与原子写入：选择器弹出不等待编码/上传，取消时零编码/零上传。
+  /// </summary>
   private async Task CompleteScreenshotLocalOutputAsync(
     long generation,
     RecognitionInput input,
     ScreenshotSelectionAction action,
-    CancellationToken cancellationToken)
+    CancellationToken cancellationToken,
+    object captureOwner)
   {
     string statusCode = "recognition.ready";
     WorkbenchAnnotationLease? lease = null;
@@ -1676,28 +1708,40 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     string? frozenHistoryKey = pinHistory?.IsEnabled == true ? outputSession.ToString("N") : null;
     try
     {
+      string? destination = null;
+      if (action == ScreenshotSelectionAction.Save)
+      {
+        destination = await annotatedImagePlatform.PickSaveImagePathAsync(cancellationToken, input.CaptureScene?.Handle);
+        if (destination is null) throw new AnnotatedImageOperationCancelledException();
+        if (generation != Volatile.Read(ref recognitionChannel.Generation)) return;
+      }
+      cancellationToken.ThrowIfCancellationRequested();
       byte[] png = await QrCodeSavePlatform.EncodeImageAsync(
         input.Data, BitmapEncoder.PngEncoderId, cancellationToken);
-      using var content = new MemoryStream(png);
-      lease = await annotationStore.UploadPngAsync(content, cancellationToken);
-      if (generation != Volatile.Read(ref recognitionChannel.Generation)) return;
-      cancellationToken.ThrowIfCancellationRequested();
-      annotation = annotationStore.Take(lease.ResourceUri);
-      switch (action)
+      if (destination is not null)
       {
-        case ScreenshotSelectionAction.Copy:
-          await annotatedImagePlatform.CopyImageAsync(annotation.Path, cancellationToken);
-          break;
-        case ScreenshotSelectionAction.Save:
-          if (!await annotatedImagePlatform.SaveImageAsync(annotation.Path, cancellationToken, input.CaptureScene?.Handle))
-            throw new AnnotatedImageOperationCancelledException();
-          break;
-        case ScreenshotSelectionAction.Pin:
-          if (pinScreenshot is null)
-            throw new InvalidOperationException("Desktop pinning is unavailable.");
-          pinScreenshot(annotation, outputSession, 0, null, []);
-          annotation = null; // 钉图窗口接管文件。
-          break;
+        if (generation != Volatile.Read(ref recognitionChannel.Generation)) return;
+        await AnnotatedImagePlatform.WriteImageBytesAsync(png, destination, cancellationToken);
+      }
+      else
+      {
+        using var content = new MemoryStream(png);
+        lease = await annotationStore.UploadPngAsync(content, cancellationToken);
+        if (generation != Volatile.Read(ref recognitionChannel.Generation)) return;
+        cancellationToken.ThrowIfCancellationRequested();
+        annotation = annotationStore.Take(lease.ResourceUri);
+        switch (action)
+        {
+          case ScreenshotSelectionAction.Copy:
+            await annotatedImagePlatform.CopyImageAsync(annotation.Path, cancellationToken);
+            break;
+          case ScreenshotSelectionAction.Pin:
+            if (pinScreenshot is null)
+              throw new InvalidOperationException("Desktop pinning is unavailable.");
+            pinScreenshot(annotation, outputSession, 0, null, []);
+            annotation = null; // 钉图窗口接管文件。
+            break;
+        }
       }
       cancellationToken.ThrowIfCancellationRequested();
       if (frozenHistoryKey is not null && generation == Volatile.Read(ref recognitionChannel.Generation))
@@ -1730,7 +1774,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     // 直接钉图沿用独立快照提示，供用户按钉图原图重新取字。
     if (succeeded && action == ScreenshotSelectionAction.Pin)
       ScreenshotSessionDetached?.Invoke(outputSession, 0);
-    ReleaseCaptureGuard();
+    ReleaseCaptureGuard(captureOwner);
     operations.PublishTerminal(state);
   }
 
@@ -2823,46 +2867,21 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
 
   private RecognitionWorkbenchState? StartRecognition(
     Func<RecognitionViewModel, CancellationToken, Task> action,
-    CancellationToken cancellationToken,
-    bool screenCapture = false)
+    CancellationToken cancellationToken)
   {
     _ = RecognitionVm;
-    // 截图类输入与其他入口共用单飞 guard：选区进行中重复触发（同动作或
-    // 跨纯截图/识别）先被拒绝，再推进 generation/清会话；同步启动段
-    // 故障在此释放 guard，后台完成由 CompleteRecognitionAsync 的 finally
-    // 释放。
-    if (screenCapture && Interlocked.Exchange(ref captureInFlight, 1) != 0)
-    {
-      throw new CaptureInProgressException();
-    }
-
-    try
-    {
-      long generation = AdvanceImageGeneration(recognitionChannel);
-      // 新输入（文件/剪贴板/拖入/即时截图识别）取代 recognition 通道的
-      // 截图会话：旧会话命令立即失效，避免旧图混入新输入。imageEdit
-      // 通道的会话与输入不受影响（两页独立）。
-      ClearScreenshotSession(recognitionChannel);
-      InvalidateScreenshotTextLayer(recognitionChannel);
-      var demand = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operations.Token);
-      recognitionChannel.RecognitionDemand = demand;
-      return operations.Start(
-        RecognitionState(true, "recognition.running"),
-        () => CompleteRecognitionAsync(
-          action,
-          generation,
-          demand,
-          screenCapture));
-    }
-    catch
-    {
-      if (screenCapture)
-      {
-        Interlocked.Exchange(ref captureInFlight, 0);
-      }
-
-      throw;
-    }
+    // 普通识别输入（文件/剪贴板/拖入）取代 recognition 通道的截图会话：旧
+    // 会话命令立即失效，避免旧图混入新输入。imageEdit 通道的会话与输入
+    // 不受影响（两页独立）。这类输入不经过选区，不占用截图单飞 guard；
+    // 截图识别入口与纯截图同走 StartScreenshotSession。
+    long generation = AdvanceImageGeneration(recognitionChannel);
+    ClearScreenshotSession(recognitionChannel);
+    InvalidateScreenshotTextLayer(recognitionChannel);
+    var demand = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operations.Token);
+    recognitionChannel.RecognitionDemand = demand;
+    return operations.Start(
+      RecognitionState(true, "recognition.running"),
+      () => CompleteRecognitionAsync(action, generation, demand));
   }
 
   internal RecognitionWorkbenchState RecognitionState(
@@ -2894,60 +2913,41 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   private async Task CompleteRecognitionAsync(
     Func<RecognitionViewModel, CancellationToken, Task> action,
     long generation,
-    CancellationTokenSource demand,
-    bool screenCapture)
+    CancellationTokenSource demand)
   {
-    // 截图入口（主窗/热键/悬浮栏）统一让位悬浮工具栏；非截图输入不受影响。
-    // 无论成功、取消或失败都释放截图单飞 guard，保证可重试。
     CancellationToken cancellationToken = demand.Token;
     try
     {
-      RecognitionWorkbenchState state;
-      using (screenCapture ? shellActions?.SuspendFloatingToolbarForCapture() : null)
+      bool deferredSelection = !await selectionPolicy.EnsureSelectionLoadedAsync(cancellationToken);
+      cancellationToken.ThrowIfCancellationRequested();
+      SynchronizeRecognitionMode(requireUsable: true);
+      RecognitionWorkbenchState state =
+        await RunRecognitionAsync(vm => action(vm, cancellationToken), generation, cancellationToken);
+      // 普通识别输入（选图/粘贴/拖放）完成后建立 recognition 自身编辑
+      // 会话：编辑器获得 sessionId/修订合同，去水印/旋转/屏蔽等后处理
+      // 之后可显式识别当前图；不改变“选图即识别”的既有自动语义。
+      // 代际在 adoption 内部先行校验：结果发布 await 期间被取消/新输入
+      // 取代时不建会话、不覆盖新状态。
+      state = AdoptSessionForRecognitionInput(state, generation);
+      if (deferredSelection && !cancellationToken.IsCancellationRequested)
       {
-        bool deferredSelection = !await selectionPolicy.EnsureSelectionLoadedAsync(cancellationToken);
-        cancellationToken.ThrowIfCancellationRequested();
-        SynchronizeRecognitionMode(requireUsable: true);
-        state = await RunRecognitionAsync(vm => action(vm, cancellationToken), generation, cancellationToken);
-        // 普通识别输入（选图/粘贴/拖放）完成后建立 recognition 自身编辑
-        // 会话：编辑器获得 sessionId/修订合同，去水印/旋转/屏蔽等后处理
-        // 之后可显式识别当前图；不改变“选图即识别”的既有自动语义。
-        // 代际在 adoption 内部先行校验：结果发布 await 期间被取消/新输入
-        // 取代时不建会话、不覆盖新状态。
-        state = AdoptSessionForRecognitionInput(state, generation);
-        if (screenCapture && !cancellationToken.IsCancellationRequested &&
-          generation == Volatile.Read(ref recognitionChannel.Generation) &&
-          recognitionChannel.SessionId is not null && RecognitionVm.CurrentInput is { } captured)
+        // The run started before the Supervisor attached; its submit already
+        // waited for readiness, so the authoritative catalog can load now and
+        // the completion state carries the engine list.
+        try
         {
-          // 会话确立时已冻结录入决定：此处不重新查询开关，同一 key 贯穿
-          // （OCR await 期间启用不追溯）。
-          if (recognitionChannel.HistoryCaptureKey is { } frozenKey &&
-            !await RecordCapturedHistoryAsync(frozenKey, captured, generation, cancellationToken)) return;
-          if (RecognitionVm.Result is { } recognized)
-            EnrichHistoryText(recognitionChannel, recognized.RawText ?? recognized.Text);
+          await selectionPolicy.EnsureSelectionLoadedAsync(cancellationToken);
+          state = state with { Engines = selectionPolicy.RecognitionEngines(selectionPolicy.TaskModelPreset) };
         }
-        if (deferredSelection && !cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
-          // The run started before the Supervisor attached; its submit already
-          // waited for readiness, so the authoritative catalog can load now and
-          // the completion state carries the engine list.
-          try
-          {
-            await selectionPolicy.EnsureSelectionLoadedAsync(cancellationToken);
-            state = state with { Engines = selectionPolicy.RecognitionEngines(selectionPolicy.TaskModelPreset) };
-          }
-          catch (OperationCanceledException)
-          {
-            throw;
-          }
-          catch (Exception)
-          {
-            // 本次识别已完成；目录补载失败只影响引擎列表，不推翻结果。
-          }
+          throw;
         }
-
+        catch (Exception)
+        {
+          // 本次识别已完成；目录补载失败只影响引擎列表，不推翻结果。
+        }
       }
-      // 完成状态发布前恢复悬浮栏，调用方看到终态时截图让位已结束。
       if (generation == Volatile.Read(ref recognitionChannel.Generation))
       {
         if (ReferenceEquals(recognitionChannel.RecognitionDemand, demand))
@@ -2994,14 +2994,6 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       if (ReferenceEquals(recognitionChannel.RecognitionDemand, demand))
         recognitionChannel.RecognitionDemand = null;
       demand.Dispose();
-      if (screenCapture)
-      {
-        Interlocked.Exchange(ref captureInFlight, 0);
-        // 截图识别终态（完成/失败/取消）后显示主窗呈现结果：仅在真正
-        // 进入后台的会话上触发，拒绝重入的命令不经过此处。复用现有
-        // ShowWorkbench 动作，不新增完成接口或轮询。
-        shellActions?.TryDispatch(HotkeyActionCatalog.ShowWorkbench);
-      }
     }
   }
 

@@ -217,6 +217,9 @@ public sealed class ImageEditIsolationWorkbenchTests
       CopiedBytes = await File.ReadAllBytesAsync(sourcePath, cancellationToken);
     }
 
+    public Task<string?> PickSaveImagePathAsync(CancellationToken cancellationToken, nint? pickerOwner = null) =>
+      throw new NotSupportedException("direct screenshot save is not exercised here.");
+
     public async Task<bool> SaveImageAsync(string sourcePath, CancellationToken cancellationToken, nint? pickerOwner = null)
     {
       CopiedBytes = await File.ReadAllBytesAsync(sourcePath, cancellationToken);

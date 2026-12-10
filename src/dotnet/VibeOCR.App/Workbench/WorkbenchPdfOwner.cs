@@ -102,7 +102,7 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
   // Capture document ownership at command entry; the async flow retains it across pickers/awaits.
   private readonly AsyncLocal<PdfDocumentEntry?> pdfContext = new();
   private PdfDocumentEntry? PdfEntry => pdfContext.Value ?? pdfWorkspace.Active;
-  private PdfViewModel? ActivePdf => pdfWorkspace.Active?.Model;
+  internal PdfViewModel? ActivePdf => pdfWorkspace.Active?.Model;
   private readonly HashSet<int> emptyPdfSelection = [];
   private HashSet<int> selectedPdfPages => PdfEntry?.SelectedPages ?? emptyPdfSelection;
   public IReadOnlyList<PdfDocumentEntry> PdfDocuments => pdfWorkspace.Documents;
@@ -125,7 +125,7 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
   private void SynchronizePdfMode(bool requireUsable = false)
   {
     RecognitionSelectionSnapshot? snapshot = settingsOwner.CurrentModel?.RecognitionSelection;
-    if (settingsOwner.CurrentModel is not null) foreach (PdfDocumentEntry entry in pdfWorkspace.Documents) entry.Model.SetInspectionCapabilities(snapshot?.Catalog.Health.Capabilities ?? []);
+    if (snapshot is not null) foreach (PdfDocumentEntry entry in pdfWorkspace.Documents) entry.Model.SetInspectionCapabilities(snapshot.Catalog.Health.Capabilities);
     if (pdf is null || snapshot?.Catalog.SupportsRecognitionModes is not true)
     {
       if (requireUsable) WorkbenchSelectionOwner.EnsureUsableModeOverrideOrThrow(snapshot?.Catalog, pdfTaskEngine);
@@ -173,9 +173,9 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
     return PdfState(pdf);
   }
 
-  private PdfViewModel CreatePdfViewModel()
+  private PdfViewModel CreatePdfViewModel(PdfViewModel? candidate = null)
   {
-    PdfViewModel model = pdfFactory();
+    PdfViewModel model = candidate ?? pdfFactory();
     // 写栅栏在创建点注入：VM 实际 write RPC 点统一使用（见 PdfViewModel）。
     model.AttachDemand(PdfDemand);
     if (optionsLayout is not null) model.SetProcessingSettings(PdfProcessingSettings.Load(optionsLayout));
@@ -260,12 +260,18 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
   {
     // 退出审阅中拒绝新的打开入口：新会话不会进入退出快照，未经确认即被留下。
     if (pdfExitReview || pdfWorkspace.Documents.Any(entry => entry.Closing)) throw new InvalidOperationException("正在关闭确认中，不能打开新 PDF。");
-    pdf ??= CreatePdfViewModel();
-    string? path = await pdf.PickFileAsync(ct);
-    return path is null ? PdfState(ActivePdf ?? pdf) : await AddPdfPathAsync(path, ct);
+    // 空工作台：picker 确认前不建工作区条目、不读处理设置（取消不留空条目、不占
+    // 文档槽位/显示序号）；选择器由不注册的临时模型承载，确认后在实际加入点
+    // 由 AddPdfPathAsync 建模型。已有条目沿用命令入口捕获的模型；等待期间切文档
+    // 仍以当时活动文档出状态，退出/排空重查都在实际加入点，语义不变。
+    PdfViewModel? owned = pdf;
+    PdfViewModel picker = owned ?? pdfFactory();
+    string? path = await picker.PickFileAsync(ct);
+    if (path is null) return ActivePdf is { } active ? PdfState(active) : owned is { } owner ? PdfState(owner) : EmptyPdfState();
+    return await AddPdfPathAsync(path, ct, owned is null ? picker : null);
   }
   private Task<PdfWorkbenchState> OpenDroppedPdfAsync(OpenDroppedPdfCommand command, CancellationToken ct) => AddPdfPathAsync(command.Path, ct);
-  private async Task<PdfWorkbenchState> AddPdfPathAsync(string path, CancellationToken ct)
+  private async Task<PdfWorkbenchState> AddPdfPathAsync(string path, CancellationToken ct, PdfViewModel? candidate = null)
   {
     // 实际加入入口重查：退出审阅开始前已打开的 picker 迟到返回同样拒绝。
     if (pdfExitReview || pdfWorkspace.Documents.Any(entry => entry.Closing)) throw new InvalidOperationException("正在关闭确认中，不能打开新 PDF。");
@@ -286,7 +292,7 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
     if (pdfWorkspace.Documents.Count >= PdfWorkspace.MaxDocuments && pdf is not { HasRemoteSession: false, IsSettling: false }) throw new InvalidOperationException("最多同时打开 16 份 PDF，请先关闭文档。");
     ActivePdf?.TrimResultCache(0, 0);
     ReleasePdfWindowResources(force: true);
-    PdfViewModel model = pdf is { HasRemoteSession: false, IsSettling: false } empty ? empty : CreatePdfViewModel();
+    PdfViewModel model = pdf is { HasRemoteSession: false, IsSettling: false } empty ? empty : CreatePdfViewModel(candidate);
     PdfDocumentEntry entry = pdfWorkspace.For(model)!;
     entry.RequestedPath = path;
     pdfWorkspace.Activate(entry); pdfContext.Value = entry;
