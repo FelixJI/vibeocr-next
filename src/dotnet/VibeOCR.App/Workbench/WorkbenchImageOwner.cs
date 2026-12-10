@@ -1018,12 +1018,12 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         operations.PublishTerminal(ImportTerminalState(channel, descriptor, null));
       }
     }
-    catch (Exception error) when (
-      error is SystemImportRejectException or InvalidDataException or
-        IOException or UnauthorizedAccessException or OperationCanceledException)
+    catch (Exception error)
     {
       lock (import)
       {
+        // 预期拒绝/IO/取消与意外异常共用同一回收入口：整批释放已发布资源并
+        // 回到终态，不让导入 busy 永久滞留；旧画布保持不变。
         ForgetPendingImport(import, requestId);
         foreach (StagedImportAsset asset in staged) resources.ReleaseResource(asset.Reference);
         bool current = import.ActiveRequestId == requestId &&
@@ -1035,26 +1035,14 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
           SystemImportRejectException rejected => rejected.Reason,
           _ => "invalid",
         };
-        AppLog.Warn($"Image import failed ({reason}): {error.Message}");
+        if (error is SystemImportRejectException or InvalidDataException or IOException or
+          UnauthorizedAccessException or OperationCanceledException)
+          AppLog.Warn($"Image import failed ({reason}): {error.Message}");
+        else
+          AppLog.Error("Image import crashed", error);
         if (current)
           operations.PublishTerminal(ImportTerminalState(channel, null,
             originCancellation.IsCancellationRequested ? null : reason));
-      }
-    }
-    catch (Exception error)
-    {
-      lock (import)
-      {
-        // 意外异常也必须回到终态：不能让导入 busy 永久滞留，旧画布保持不变。
-        ForgetPendingImport(import, requestId);
-        foreach (StagedImportAsset asset in staged) resources.ReleaseResource(asset.Reference);
-        bool current = import.ActiveRequestId == requestId &&
-          generation == Volatile.Read(ref channel.Generation) &&
-          channel.SessionId == sessionId && channel.Revision == revision;
-        AppLog.Error("Image import crashed", error);
-        if (current)
-          operations.PublishTerminal(ImportTerminalState(channel, null,
-            originCancellation.IsCancellationRequested ? null : "invalid"));
       }
     }
     finally
@@ -1081,6 +1069,24 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     return lines;
   }
 
+  /// <summary>
+  /// 采纳/拒收共用的定位入口（调用者持有通道锁）：按定位键（会话 + 请求 id +
+  /// 修订）取出唯一暂存批次并清除其投影。重复、未知或修订不符的确认返回 null
+  /// 且无副作用，不得误删另一批次。
+  /// </summary>
+  private static StagedImportBatch? TakeStagedImport(
+    ImageSessionChannel channel,
+    ImportChannelState import,
+    IImageImportTarget target)
+  {
+    if (channel.SessionId != target.SessionId ||
+      !import.Unacknowledged.TryGetValue(target.RequestId, out StagedImportBatch? staged) ||
+      staged.Revision != target.Revision)
+      return null;
+    ForgetPendingImport(import, target.RequestId);
+    return staged;
+  }
+
   /// <summary>Web 采纳确认：暂存转入会话资产集；重复/未知请求幂等无副作用。</summary>
   private WorkbenchState? AcknowledgeImport(
     ImageSessionChannel channel,
@@ -1089,14 +1095,9 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   {
     lock (import)
     {
-      if (channel.SessionId == ack.SessionId &&
-        import.Unacknowledged.TryGetValue(ack.RequestId, out StagedImportBatch? staged) &&
-        staged.Revision == ack.Revision)
-      {
-        ForgetPendingImport(import, ack.RequestId);
+      if (TakeStagedImport(channel, import, ack) is { } staged)
         foreach (StagedImportAsset asset in staged.Assets)
           import.Adopted[asset.Reference.Url] = asset;
-      }
       PruneDocumentRegistrations(import);
       return CurrentChannelState(channel);
     }
@@ -1110,14 +1111,9 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   {
     lock (import)
     {
-      if (channel.SessionId == reject.SessionId &&
-        import.Unacknowledged.TryGetValue(reject.RequestId, out StagedImportBatch? staged) &&
-        staged.Revision == reject.Revision)
-      {
-        ForgetPendingImport(import, reject.RequestId);
+      if (TakeStagedImport(channel, import, reject) is { } staged)
         foreach (StagedImportAsset asset in staged.Assets)
           resources.ReleaseResource(asset.Reference);
-      }
       PruneDocumentRegistrations(import);
       return CurrentChannelState(channel);
     }
