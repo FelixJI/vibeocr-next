@@ -131,6 +131,8 @@ async function run() {
     path.join(candidate, 'runtime', 'env', 'runtime-env', 'python.exe')));
   const fixtureCommand = ['run', '--no-project', '--no-python-downloads', '--python',
     fixturePython, 'python', fixtureScript];
+  const opaqueDownscale = process.argv.includes('--opaque-downscale');
+  const fixtureOptions = opaqueDownscale ? ['--opaque-downscale'] : [];
   const evidence = { candidate, fixturePython, rounds: [], errors: [], valid: false };
   let app;
   let browser;
@@ -142,7 +144,7 @@ async function run() {
   const { monitor, connect, freePort, cleanupLineage } = await helpers('smoke_runtime_demand_tools.mjs');
   const { windows, native, area, stopOwned } = await helpers('smoke_native_actions.mjs');
   try {
-    await exec('uv', [...fixtureCommand, 'create', inputs],
+    await exec('uv', [...fixtureCommand, 'create', inputs, ...fixtureOptions],
       { cwd: tooling, windowsHide: true, timeout: 90000 });
     await exec('robocopy', [candidate, copy, '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/XJ', '/MT:12'],
       { windowsHide: true, timeout: 180000 })
@@ -236,8 +238,13 @@ async function run() {
     await page.getByRole('button', { name: '清空队列', exact: true }).click();
     await addFiles(['first-frame.gif', 'first-page.tiff', 'corrupt.png']);
     await measure('special-formats', /成功 2，失败\/非图片 1/);
+    if (opaqueDownscale) {
+      await page.getByRole('button', { name: '清空队列', exact: true }).click();
+      await addFiles(['opaque-png.png', 'opaque-bmp.bmp']);
+      await measure('opaque-downscale', /成功 2，失败\/非图片 0/);
+    }
     assert.equal(fs.readFileSync(path.join(output, 'large-alpha.png'), 'utf8'), 'existing output sentinel');
-    const report = await exec('uv', [...fixtureCommand, 'inspect', output],
+    const report = await exec('uv', [...fixtureCommand, 'inspect', output, ...fixtureOptions],
       { cwd: tooling, windowsHide: true, timeout: 90000 });
     evidence.outputs = JSON.parse(report.stdout);
     evidence.valid = true;

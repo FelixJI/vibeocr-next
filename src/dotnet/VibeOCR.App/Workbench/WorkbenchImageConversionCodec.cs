@@ -62,15 +62,44 @@ internal static class WorkbenchImageConversionCodec
         outputHeight is 0 or > VibpProjectLimits.MaximumResizeSide ||
         (long)outputWidth * outputHeight > VibpProjectLimits.MaximumResizePixels)
         throw new InvalidDataException("输出图片超过 64MP 或单边 16384 上限。");
+      var transform = new BitmapTransform();
+      Guid codec = decoder.DecoderInformation.CodecId;
+      bool shrink = outputWidth <= width && outputHeight <= height && (outputWidth < width || outputHeight < height);
+      if (shrink && decoder.BitmapAlphaMode == BitmapAlphaMode.Ignore &&
+        decoder.PixelWidth == width && decoder.PixelHeight == height &&
+        (codec == BitmapDecoder.BmpDecoderId || (codec == BitmapDecoder.PngDecoderId && await HasDefaultOrientationAsync(decoder))))
+      {
+        transform.ScaledWidth = outputWidth;
+        transform.ScaledHeight = outputHeight;
+        transform.InterpolationMode = BitmapInterpolationMode.Linear;
+        width = outputWidth;
+        height = outputHeight;
+      }
       // 原生操作真正结束后才释放工作槽，取消不会让两个像素缓冲并行存活。
+      token.ThrowIfCancellationRequested();
       PixelDataProvider decoded = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight,
-        new BitmapTransform(), ExifOrientationMode.RespectExifOrientation, ColorManagementMode.DoNotColorManage);
+        transform, ExifOrientationMode.RespectExifOrientation, ColorManagementMode.DoNotColorManage);
       token.ThrowIfCancellationRequested();
       return (width, height, outputWidth, outputHeight, decoded.DetachPixelData());
     }
     catch (Exception error) when (error is COMException or NotSupportedException)
     {
       throw new DecodeUnavailableException(error);
+    }
+  }
+
+  private static async Task<bool> HasDefaultOrientationAsync(BitmapDecoder decoder)
+  {
+    const string orientation = "System.Photo.Orientation";
+    try
+    {
+      var properties = await decoder.BitmapProperties.GetPropertiesAsync((string[])[orientation]);
+      return !properties.TryGetValue(orientation, out BitmapTypedValue? value) || value.Value is (ushort)1;
+    }
+    catch (Exception error) when (error is COMException or NotSupportedException)
+    {
+      // 元数据读取不可用时沿用完整解码、再编码缩放的路径。
+      return false;
     }
   }
 
