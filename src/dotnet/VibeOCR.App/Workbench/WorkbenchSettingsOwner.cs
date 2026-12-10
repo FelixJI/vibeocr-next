@@ -62,6 +62,8 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
   private string pinnedServiceInstance = supervisorInstanceId() ?? string.Empty;
   private SettingsViewModel? settings;
   internal SettingsViewModel? CurrentModel => settings;
+  internal bool HasCatalogForCurrentInstance => settings?.RecognitionSelection is not null &&
+    pinnedServiceInstance == (supervisorInstanceId() ?? string.Empty);
   internal SettingsViewModel EnsureModel() => settings ??= CreateSettings();
   internal WorkbenchTheme Theme => theme;
   internal bool IsDeviceChanging => Volatile.Read(ref deviceChanging) != 0;
@@ -316,22 +318,30 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
 
   private Task RefreshRecognitionCatalogStatesAsync(CancellationToken cancellationToken) => refreshFeatureStates(cancellationToken);
 
-  internal async Task RefreshRecognitionCatalogAsync(CancellationToken cancellationToken)
+  internal async Task RefreshRecognitionCatalogAsync(CancellationToken cancellationToken, bool forceReload = true)
   {
     settings ??= CreateSettings();
     // Announce the session before capturing its catalog generation. Initial
     // status/property projection must not invalidate that session's first load.
-    OnSettingsChanged();
-    settings.ClearSelection();
+    bool instanceChanged = pinnedServiceInstance != (supervisorInstanceId() ?? string.Empty);
+    if (forceReload || instanceChanged) OnSettingsChanged();
+    if (forceReload) settings.ClearSelection();
+    if (!forceReload && HasCatalogForCurrentInstance) return;
+    bool loaded = false;
     try
     {
       if (inferenceAttached?.Invoke() != false)
-        await settings.RefreshSelectionAsync(cancellationToken);
+        loaded = await (forceReload ? settings.RefreshSelectionAsync(cancellationToken)
+          : settings.LoadSelectionAsync(cancellationToken));
     }
     finally
     {
-      if (!operations.IsDisposed)
+      if (!operations.IsDisposed && !cancellationToken.IsCancellationRequested &&
+          (forceReload || instanceChanged || (loaded && HasCatalogForCurrentInstance)))
+      {
+        if (!forceReload && loaded && HasCatalogForCurrentInstance) OnSettingsChanged();
         await RefreshRecognitionCatalogStatesAsync(cancellationToken);
+      }
     }
   }
 
@@ -385,7 +395,8 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
     Sources: [],
     MinimizeToTray: shell.Value.MinimizeToTray, ShellSettingsError: shell.Value.SettingsError,
     HotkeyActions: HotkeyActionStates(),
-    FloatingToolbar: ToolbarProjection(), EditorPreferences: EditorSettings.Preferences, ImageOutputDirectory: ValidOutputDirectory(), EditorPreferencesError: editorPreferencesError);
+    FloatingToolbar: ToolbarProjection(), EditorPreferences: EditorSettings.Preferences, ImageOutputDirectory: ValidOutputDirectory(), EditorPreferencesError: editorPreferencesError,
+    SelectionToolbar: SelectionToolbarTools, SelectionToolbarError: selectionToolbarError);
 
   private IReadOnlyList<SettingsHotkeyActionState> HotkeyActionStates() =>
     shellActions is null

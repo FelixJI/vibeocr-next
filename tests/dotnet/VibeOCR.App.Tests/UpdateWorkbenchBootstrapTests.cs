@@ -44,8 +44,10 @@ public sealed class UpdateWorkbenchBootstrapTests
     finally { Directory.Delete(root, recursive: true); }
   }
 
-  [Fact]
-  public async Task BootstrapCompletesWhenAttachedCatalogRequestHangs()
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task MainSceneAndPinBootstrapCompleteBeforeAttachedCatalogBarrier(bool gateAlreadyHeld)
   {
     string root = NewRoot();
     try
@@ -58,24 +60,61 @@ public sealed class UpdateWorkbenchBootstrapTests
         DesktopWorkbenchCommandHandler.Capabilities,
         WorkbenchRoute.Recognition,
         fixture.Handler);
+      await using var scene = new WebWorkbenchHost(application, fixture.Broker, fixture.Annotations,
+        applicationOwner: false, fixedRoute: WorkbenchRoute.ImageEdit);
+      await using var pin = new WebWorkbenchHost(application, fixture.Broker, fixture.Annotations,
+        applicationOwner: false, fixedRoute: WorkbenchRoute.ImageEdit, pinEditHost: true);
+      using var release = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+      CancellationToken token = TestContext.Current.CancellationToken;
+      Task<bool>? loadHoldingGate = gateAlreadyHeld ? settings.LoadSelectionAsync(release.Token) : null;
+      if (gateAlreadyHeld) await inference.Started.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
 
-      // 旧实现无限等待目录请求：这里的受限等待证明握手被上限约束。
-      WorkbenchBootstrap bootstrap = await application.BootstrapAsync(
-        TestContext.Current.CancellationToken).AsTask()
-        .WaitAsync(Timeout.Add(TimeSpan.FromSeconds(25)), TestContext.Current.CancellationToken);
+      try
+      {
+        ValueTask<WorkbenchBootstrap> first = application.BootstrapAsync(token);
+        Assert.True(first.IsCompletedSuccessfully);
+        WorkbenchBootstrap bootstrap = await first;
+        await inference.Started.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
 
-      Assert.Contains("about", bootstrap.States.Select(state => state.Scope));
-      Assert.Contains("update", bootstrap.States.Select(state => state.Scope));
-      UpdateWorkbenchState update = Assert.IsType<UpdateWorkbenchState>(
-        bootstrap.States.Single(state => state.Scope == "update").State);
-      Assert.Equal("update.unchecked", update.StatusCode);
-      Assert.False(update.UpdateAvailable);
-      Assert.NotNull(update.Sources);
-      Assert.Contains(update.Sources!, source => source.Id == "direct");
-      AboutWorkbenchState about = Assert.IsType<AboutWorkbenchState>(
-        bootstrap.States.Single(state => state.Scope == "about").State);
-      Assert.Equal("MIT", about.License);
-      Assert.Equal("https://github.com/FelixJI/vibeocr-next", about.ProjectUrl);
+        Assert.Contains("about", bootstrap.States.Select(state => state.Scope));
+        Assert.Contains("update", bootstrap.States.Select(state => state.Scope));
+        UpdateWorkbenchState update = Assert.IsType<UpdateWorkbenchState>(
+          bootstrap.States.Single(state => state.Scope == "update").State);
+        Assert.Equal("update.unchecked", update.StatusCode);
+        Assert.False(update.UpdateAvailable);
+        Assert.NotNull(update.Sources);
+        Assert.Contains(update.Sources!, source => source.Id == "direct");
+        AboutWorkbenchState about = Assert.IsType<AboutWorkbenchState>(
+          bootstrap.States.Single(state => state.Scope == "about").State);
+        Assert.Equal("MIT", about.License);
+        Assert.Equal("https://github.com/FelixJI/vibeocr-next", about.ProjectUrl);
+
+        WorkbenchCommandReceipt theme = await application.ExecuteAsync(
+          new WorkbenchCommandEnvelope(Guid.NewGuid(), new SetThemeCommand(WorkbenchTheme.Dark)), token);
+        Assert.True(theme.Ok);
+        foreach ((WebWorkbenchHost host, string scope) in new[] { (scene, "recognition"), (pin, "pinEdit") })
+        {
+          ValueTask<WorkbenchBootstrap> next = application.BootstrapAsync(token);
+          Assert.True(next.IsCompletedSuccessfully);
+          WorkbenchBootstrap projected = host.ProjectBootstrap(await next);
+          Assert.Equal(WorkbenchRoute.ImageEdit, projected.Route);
+          Assert.Equal(new[] { scope, "settings", "shell" }, projected.States.Select(state => state.Scope));
+          Assert.Equal(WorkbenchTheme.Dark, Assert.IsType<ThemeWorkbenchState>(
+            projected.States.Single(state => state.Scope == "settings").State).Theme);
+        }
+        Assert.Equal(1, inference.HealthCalls);
+        Assert.False(inference.Cancelled.Task.IsCompleted);
+      }
+      finally
+      {
+        if (loadHoldingGate is not null)
+        {
+          release.Cancel();
+          await Assert.ThrowsAnyAsync<OperationCanceledException>(() => loadHoldingGate);
+        }
+        await application.DisposeAsync();
+      }
+      Assert.True(inference.Cancelled.Task.IsCompletedSuccessfully);
     }
     finally
     {
@@ -100,8 +139,8 @@ public sealed class UpdateWorkbenchBootstrapTests
         DesktopWorkbenchCommandHandler.Capabilities,
         WorkbenchRoute.Recognition,
         fixture.Handler);
-      await application.BootstrapAsync(TestContext.Current.CancellationToken).AsTask()
-        .WaitAsync(Timeout.Add(TimeSpan.FromSeconds(25)), TestContext.Current.CancellationToken);
+      await application.BootstrapAsync(TestContext.Current.CancellationToken);
+      await inference.Started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
       var terminal = new TaskCompletionSource<UpdateWorkbenchState>(
         TaskCreationOptions.RunContinuationsAsynchronously);
@@ -211,9 +250,9 @@ public sealed class UpdateWorkbenchBootstrapTests
         DesktopWorkbenchCommandHandler.Capabilities,
         WorkbenchRoute.Recognition,
         fixture.Handler);
-      await application.BootstrapAsync(
-        TestContext.Current.CancellationToken).AsTask()
-        .WaitAsync(Timeout.Add(TimeSpan.FromSeconds(25)), TestContext.Current.CancellationToken);
+      await application.BootstrapAsync(TestContext.Current.CancellationToken);
+      await fixture.Handler.RefreshRecognitionCatalogAsync(TestContext.Current.CancellationToken, forceReload: false)
+        .WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
       Assert.Equal(1, inference.HealthCalls);
 
       // 第二次经同一单飞门加载目录：首请求被取消后必须能真实重入并成功。
@@ -481,8 +520,6 @@ public sealed class UpdateWorkbenchBootstrapTests
     }
   }
 
-  private static TimeSpan Timeout => DesktopWorkbenchCommandHandler.BootstrapCatalogTimeout;
-
   private static string NewRoot()
   {
     string root = Path.Combine(Path.GetTempPath(),
@@ -534,11 +571,25 @@ public sealed class UpdateWorkbenchBootstrapTests
   /// <summary>已 attach 但健康/目录请求永不返回：模拟挂起的 Runtime 目录握手。</summary>
   private sealed class HangingHealthInferenceClient : InferenceClientStub
   {
-    private readonly TaskCompletionSource<Wire.Health> _health = new(
-      TaskCreationOptions.RunContinuationsAsynchronously);
+    private int healthCalls;
+    public int HealthCalls => Volatile.Read(ref healthCalls);
+    public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public override Task<Wire.Health> GetHealthAsync(CancellationToken cancellationToken) =>
-      _health.Task.WaitAsync(cancellationToken);
+    public override async Task<Wire.Health> GetHealthAsync(CancellationToken cancellationToken)
+    {
+      Interlocked.Increment(ref healthCalls);
+      Started.TrySetResult();
+      try
+      {
+        return await new TaskCompletionSource<Wire.Health>(TaskCreationOptions.RunContinuationsAsynchronously)
+          .Task.WaitAsync(cancellationToken);
+      }
+      finally
+      {
+        if (cancellationToken.IsCancellationRequested) Cancelled.TrySetResult();
+      }
+    }
   }
 
   /// <summary>已 attach 且目录请求立即拋 HTTP 类异常：基础快照不得被阻断。</summary>

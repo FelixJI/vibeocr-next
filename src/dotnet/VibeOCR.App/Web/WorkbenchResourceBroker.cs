@@ -172,6 +172,17 @@ public sealed class WorkbenchResourceBroker : IDisposable
     }
   }
 
+  // The GET may have been buffered while its lease was revoked or expired.
+  internal bool IsActive(Uri requestUri)
+  {
+    string token = ParseToken(requestUri);
+    lock (gate)
+    {
+      return !disposed && entries.TryGetValue(token, out ResourceEntry? entry) &&
+        entry.ExpiresAt > timeProvider.GetUtcNow();
+    }
+  }
+
   public void Dispose()
   {
     lock (gate)

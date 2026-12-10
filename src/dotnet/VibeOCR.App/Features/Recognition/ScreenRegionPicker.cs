@@ -961,24 +961,29 @@ public sealed class ScreenRegionPicker(
       canvas.ReleasePointerCaptures();
     }
     var magnifierCanvas = new Canvas { Width = 99, Height = 99 };
-    SolidColorBrush[] pixelBrushes = Enumerable.Range(0, 121).Select(_ => new SolidColorBrush()).ToArray();
-    for (int i = 0; i < pixelBrushes.Length; i++)
+    // 放大镜可见前不需要 121 个像素图元。首次实际取样再创建，随后原位更新。
+    SolidColorBrush[] CreateMagnifierPixels()
     {
-      var pixel = new Rectangle { Width = 9, Height = 9, Fill = pixelBrushes[i] };
-      Canvas.SetLeft(pixel, i % 11 * 9);
-      Canvas.SetTop(pixel, i / 11 * 9);
-      magnifierCanvas.Children.Add(pixel);
+      SolidColorBrush[] pixelBrushes = Enumerable.Range(0, 121).Select(_ => new SolidColorBrush()).ToArray();
+      for (int i = 0; i < pixelBrushes.Length; i++)
+      {
+        var pixel = new Rectangle { Width = 9, Height = 9, Fill = pixelBrushes[i] };
+        Canvas.SetLeft(pixel, i % 11 * 9);
+        Canvas.SetTop(pixel, i / 11 * 9);
+        magnifierCanvas.Children.Add(pixel);
+      }
+      var crosshair = new Rectangle
+      {
+        Width = 11,
+        Height = 11,
+        Stroke = new SolidColorBrush(Microsoft.UI.Colors.Red),
+        StrokeThickness = 2,
+      };
+      Canvas.SetLeft(crosshair, 44);
+      Canvas.SetTop(crosshair, 44);
+      magnifierCanvas.Children.Add(crosshair);
+      return pixelBrushes;
     }
-    var crosshair = new Rectangle
-    {
-      Width = 11,
-      Height = 11,
-      Stroke = new SolidColorBrush(Microsoft.UI.Colors.Red),
-      StrokeThickness = 2,
-    };
-    Canvas.SetLeft(crosshair, 44);
-    Canvas.SetTop(crosshair, 44);
-    magnifierCanvas.Children.Add(crosshair);
     var colorLabel = new TextBlock();
     var magnifierPanel = new StackPanel { Spacing = 4 };
     magnifierPanel.Children.Add(magnifierCanvas);
@@ -1011,6 +1016,7 @@ public sealed class ScreenRegionPicker(
     void OnPickerThemeChanged(FrameworkElement sender, object args) => ApplyTheme();
     root.ActualThemeChanged += OnPickerThemeChanged;
     ApplyTheme();
+    SolidColorBrush[]? magnifierPixels = null;
     bool showMagnifier = true;
     string? colorHex = null;
     Windows.Foundation.Point? lastPoint = null;
@@ -1144,6 +1150,7 @@ public sealed class ScreenRegionPicker(
       magnifier.Visibility = showMagnifier && !overToolbar && (!inside || handle >= 0)
         ? Visibility.Visible : Visibility.Collapsed;
       if (magnifier.Visibility != Visibility.Visible) return;
+      SolidColorBrush[] pixelBrushes = magnifierPixels ??= CreateMagnifierPixels();
       PhysicalPoint location = session.SamplePoint(ToPhysical(point), handle);
       int x = Math.Clamp(location.X, 0, desktop.Width - 1);
       int y = Math.Clamp(location.Y, 0, desktop.Height - 1);
@@ -1664,13 +1671,12 @@ public sealed class ScreenRegionPicker(
     private static async Task<BitmapImage> LoadBitmapAsync(byte[] data, int physicalWidth, int physicalHeight)
     {
         using var stream = new InMemoryRandomAccessStream();
-        using (var writer = new DataWriter(stream))
+        // 独立写游标直接填充原生流。解码游标从 0 开始，也不持有托管 BMP。
+        using (Stream output = stream.CloneStream().AsStreamForWrite(bufferSize: 0))
         {
-            writer.WriteBytes(data);
-            await writer.StoreAsync();
-            writer.DetachStream();
+            await output.WriteAsync(data);
+            await output.FlushAsync();
         }
-        stream.Seek(0);
         var bitmap = new BitmapImage
         {
             // Pin the decode size to the captured physical pixels and interpret it

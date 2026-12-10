@@ -434,6 +434,8 @@ public sealed class ImageImportWorkbenchTests
       await using var app = new WorkbenchApplication([], route, handler);
       await using var host = new WebWorkbenchHost(app, broker, store, applicationOwner: false);
       await app.BootstrapAsync(TestContext.Current.CancellationToken);
+      // 固定初始目录发布，再用真实导入的两个终态触发 mailbox resync。
+      await handler.RefreshRecognitionCatalogAsync(TestContext.Current.CancellationToken, forceReload: false);
       WorkbenchCommandReceipt seed = await app.ExecuteAsync(new WorkbenchCommandEnvelope(Guid.NewGuid(), new NavigateWorkbenchCommand(route)), TestContext.Current.CancellationToken);
       await using var delayed = app.SubscribeAsync(seed.Revision - 1, TestContext.Current.CancellationToken).GetAsyncEnumerator(TestContext.Current.CancellationToken);
       Assert.True(await delayed.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
