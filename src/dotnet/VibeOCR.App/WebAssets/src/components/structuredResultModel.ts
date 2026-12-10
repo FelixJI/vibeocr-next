@@ -22,7 +22,7 @@ export interface Block {
   image?: {
     available?: boolean;
     reason?: string;
-    resource?: { url: string; mediaType: string };
+    resource?: { url: string; mediaType: string; byteLength?: number };
   };
 }
 

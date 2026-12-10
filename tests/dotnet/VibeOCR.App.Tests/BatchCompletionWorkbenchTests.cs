@@ -207,6 +207,7 @@ public sealed class BatchCompletionWorkbenchTests
   [InlineData("beforeTerminal")]
   [InlineData("duringPublication")]
   [InlineData("restart")]
+  [InlineData("close")]
   public async Task QueueActionsRemainAvailableWithoutOldStructuredResults(string queueAction)
   {
     await CheckPartialCancellationAsync(queueAction);
@@ -275,9 +276,15 @@ public sealed class BatchCompletionWorkbenchTests
         return;
       }
 
+      BatchWorkbenchState completedWithResource = await enriched.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      Assert.False(fetch.Task.IsCompleted);
+      Assert.False(completedWithResource.IsTerminal);
+      Assert.False(completedWithResource.IsRunning);
+      WorkbenchResourceReference image = await harness.PreviewReferenceAsync(
+        completedWithResource.Items![0].StructuredResult!, ct);
+      Task<byte[]> pendingImage = harness.ReadResourceAsync(image, ct);
       CancellationToken publication = await fetch.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
       Assert.False(publication.IsCancellationRequested);
-      Assert.False(enriched.Task.IsCompleted);
       Assert.Equal(1, terminal.CompletedCount);
       Assert.Equal(new[] { "batch.item.completed", "batch.item.cancelled" },
         terminal.Items!.Select(item => item.StatusCode));
@@ -291,10 +298,21 @@ public sealed class BatchCompletionWorkbenchTests
         Assert.False(cleared.IsRunning);
         Assert.Empty(cleared.Items!);
         asset.TrySetResult(InferenceClientStub.TestPng);
+        await Assert.ThrowsAsync<WorkbenchResourceAccessException>(() => pendingImage);
         await harness.Handler.DisposeAsync();
-        Assert.False(enriched.Task.IsCompleted);
         Assert.Equal(initialResources, harness.ActiveResourceCount);
         Assert.Equal(1, counter.Count);
+        return;
+      }
+      if (queueAction == "close")
+      {
+        Task closing = harness.Handler.DisposeAsync().AsTask();
+        Assert.True(publication.IsCancellationRequested);
+        Assert.False(closing.IsCompleted);
+        asset.TrySetResult(InferenceClientStub.TestPng);
+        await closing.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await Assert.ThrowsAsync<WorkbenchResourceAccessException>(() => pendingImage);
+        Assert.Equal(initialResources, harness.ActiveResourceCount);
         return;
       }
       if (queueAction == "restart")
@@ -305,18 +323,12 @@ public sealed class BatchCompletionWorkbenchTests
         Assert.False(secondTerminal.IsRunning);
         Assert.Equal(2, secondTerminal.CompletedCount);
         Assert.Equal("cancelled.png", Assert.Single(client.LastRequest!.Items).DisplayName);
-        Assert.True(publication.IsCancellationRequested);
-        Assert.False(enriched.Task.IsCompleted);
+        Assert.False(publication.IsCancellationRequested);
+        Assert.Equal(completedWithResource.Items[0].StructuredResult, secondTerminal.Items![0].StructuredResult);
       }
 
       asset.TrySetResult(InferenceClientStub.TestPng);
-      BatchWorkbenchState completedWithResource = await enriched.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
-      Assert.False(completedWithResource.IsTerminal);
-      Assert.False(completedWithResource.IsRunning);
-      using JsonDocument json = JsonDocument.Parse(
-        await harness.ReadResourceAsync(completedWithResource.Items![0].StructuredResult!, ct));
-      Assert.Equal("image", json.RootElement[0].GetProperty("type").GetString());
-      Assert.True(json.RootElement[0].GetProperty("image").TryGetProperty("resource", out _));
+      Assert.Equal(InferenceClientStub.TestPng, await pendingImage.WaitAsync(TimeSpan.FromSeconds(5), ct));
       Assert.Equal(initialResources + 2, harness.ActiveResourceCount);
       await ClearAsync();
       Assert.Equal(initialResources, harness.ActiveResourceCount);
@@ -330,12 +342,12 @@ public sealed class BatchCompletionWorkbenchTests
   }
 
   [Fact]
-  public async Task RemovingVisibleBatchItemPublishesNewlyVisibleResultDuringAssetFetch()
+  public async Task TurningBatchWindowRevokesOldPreviewAndPublishesNewRowsDuringAssetFetch()
   {
     CancellationToken ct = TestContext.Current.CancellationToken;
-    var firstFetch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var firstFetch = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
     var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    var visibleResult = new TaskCompletionSource<BatchWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var firstWindow = new TaskCompletionSource<BatchWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
     var client = new BatchRunClient
     {
       StructuredOrdinals = new HashSet<int> { 0, 40 },
@@ -343,8 +355,8 @@ public sealed class BatchCompletionWorkbenchTests
       {
         if (itemId == "it-0")
         {
-          firstFetch.TrySetResult();
-          await releaseFirst.Task.WaitAsync(token);
+          firstFetch.TrySetResult(token);
+          await releaseFirst.Task;
         }
         else Assert.Equal("it-40", itemId);
         return InferenceClientStub.TestPng;
@@ -355,8 +367,8 @@ public sealed class BatchCompletionWorkbenchTests
     void OnStateChanged(WorkbenchState state)
     {
       if (state is BatchWorkbenchState batch &&
-        batch.Items?.Any(item => item.Name == "page-41.png" && item.StructuredResult is not null) == true)
-        visibleResult.TrySetResult(batch);
+        batch.Items?.Any(item => item.Name == "page-01.png" && item.StructuredResult is not null) == true)
+        firstWindow.TrySetResult(batch);
     }
     harness.Handler.StateChanged += OnStateChanged;
     try
@@ -366,21 +378,30 @@ public sealed class BatchCompletionWorkbenchTests
         new WorkbenchCommandEnvelope(Guid.NewGuid(), new AddDroppedBatchFilesCommand(paths)), ct)).Ok);
       Assert.True((await harness.StartAsync(ct)).Ok);
       BatchWorkbenchState terminal = await counter.FirstTerminal.WaitAsync(TimeSpan.FromSeconds(5), ct);
-      await firstFetch.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
       Assert.Equal(40, terminal.Items!.Count);
       Assert.DoesNotContain(terminal.Items, item => item.Name == "page-41.png");
+      BatchWorkbenchState initial = await firstWindow.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      WorkbenchResourceReference oldImage = await harness.PreviewReferenceAsync(initial.Items![0].StructuredResult!, ct);
+      Task<byte[]> oldRead = harness.ReadResourceAsync(oldImage, ct);
+      CancellationToken oldFetch = await firstFetch.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
 
       Assert.True((await harness.Application.ExecuteAsync(
-        new WorkbenchCommandEnvelope(Guid.NewGuid(), new RemoveBatchItemCommand(terminal.Items[1].Id)), ct)).Ok);
+        new WorkbenchCommandEnvelope(Guid.NewGuid(), new SetBatchWindowCommand(40)), ct)).Ok);
       BatchWorkbenchState current = Assert.IsType<BatchWorkbenchState>(
         Assert.Single((await harness.Application.BootstrapAsync(ct)).States, state => state.Scope == "batch").State);
-      Assert.Equal(terminal.WindowStart, current.WindowStart);
-      Assert.Null(Assert.Single(current.Items!, item => item.Name == "page-41.png").StructuredResult);
+      Assert.Equal(40, current.WindowStart);
+      Assert.Equal(41, current.CompletedCount);
+      BatchWorkbenchItem next = Assert.Single(current.Items!);
+      Assert.Equal("page-41.png", next.Name);
+      Assert.True(oldFetch.IsCancellationRequested);
+      WorkbenchResourceReference newImage = await harness.PreviewReferenceAsync(next.StructuredResult!, ct);
+      Assert.Equal(InferenceClientStub.TestPng, await harness.ReadResourceAsync(newImage, ct));
+      Assert.False(oldRead.IsCompleted);
 
       releaseFirst.TrySetResult();
-      BatchWorkbenchState enriched = await visibleResult.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
-      Assert.False(enriched.IsRunning);
-      Assert.False(enriched.IsTerminal);
+      await Assert.ThrowsAsync<WorkbenchResourceAccessException>(() => oldRead);
+      Assert.False(current.IsRunning);
+      Assert.False(current.IsTerminal);
       Assert.Equal(1, counter.Count);
     }
     finally
@@ -834,6 +855,13 @@ public sealed class BatchCompletionWorkbenchTests
       return output.ToArray();
     }
 
+
+    public async Task<WorkbenchResourceReference> PreviewReferenceAsync(WorkbenchResourceReference structured, CancellationToken token)
+    {
+      using JsonDocument json = JsonDocument.Parse(await ReadResourceAsync(structured, token));
+      JsonElement resource = json.RootElement[0].GetProperty("image").GetProperty("resource");
+      return new WorkbenchResourceReference(resource.GetProperty("url").GetString()!, "image/png", 0);
+    }
 
     public static async Task<CompletionHarness> CreateAsync(
       BatchRunClient client,

@@ -750,6 +750,28 @@ function LinesBlock({
   );
 }
 
+function DeferredResultImage({ src }: { readonly src: string }) {
+  const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
+  return (
+    <>
+      {state === "loading" && <p className="form-note">正在加载图片…</p>}
+      {state === "failed" && (
+        <p className="form-note">图片不可用：无法读取或超出预览预算</p>
+      )}
+      {state !== "failed" && (
+        <img
+          className="structured-image"
+          hidden={state === "loading"}
+          src={src}
+          alt="文档图像区块"
+          onLoad={() => setState("ready")}
+          onError={() => setState("failed")}
+        />
+      )}
+    </>
+  );
+}
+
 /**
  * 阅读顺序统一渲染：按宿主原始 blocks 顺序展示实际文本/公式/表格/
  * 图片/行列表内容，专属剪贴板动作在块旁；全局复制/导出与排版模式
@@ -920,7 +942,12 @@ export function StructuredResult({
               : undefined;
           return (
             <section key={index} className="structured-block">
-              {block.image?.resource ? (
+              {block.image?.resource?.byteLength === 0 ? (
+                <DeferredResultImage
+                  key={block.image.resource.url}
+                  src={block.image.resource.url}
+                />
+              ) : block.image?.resource ? (
                 <img
                   className="structured-image"
                   src={block.image.resource.url}

@@ -378,7 +378,7 @@ public sealed class ExifResultImageWorkbenchTests
   }
 
   [Fact]
-  public async Task UndecodableRecognitionInputKeepsTextResultWithoutResultImage()
+  public async Task UndecodableRecognitionInputKeepsTextResultWhenReferencePreviewFails()
   {
     string root = Path.Combine(Path.GetTempPath(), $"vibeocr-broken-result-{Guid.NewGuid():N}");
     Directory.CreateDirectory(root);
@@ -404,8 +404,10 @@ public sealed class ExifResultImageWorkbenchTests
         completed = await published.Task;
       }
 
-      // 方向不可确认：不发布参考图（null），但文本结果与输入/会话基准照常。
-      Assert.Null(completed.ResultImage);
+      // 方向不可确认：单独的图像请求失败，文本结果与输入/会话基准照常。
+      Assert.NotNull(completed.ResultImage);
+      await Assert.ThrowsAsync<WorkbenchResourceAccessException>(
+        () => ReadResourceAsync(broker, completed.ResultImage.Url));
       Assert.NotNull(completed.Result);
       Assert.Equal("exif text", System.Text.Encoding.UTF8.GetString(
         await ReadResourceAsync(broker, completed.Result!.Url)));

@@ -64,6 +64,7 @@ export function ResultImageTextOverlay({
   const stageRef = useRef<HTMLDivElement>(null);
   const [stage, setStage] = useState<Stage | undefined>();
   const [editing, setEditing] = useState<number | undefined>(undefined);
+  const [failedUrl, setFailedUrl] = useState<string>();
 
   const applyStage = (
     image: HTMLImageElement,
@@ -128,25 +129,33 @@ export function ResultImageTextOverlay({
             : undefined
         }
       >
-        <img
-          ref={imageRef}
-          src={imageUrl}
-          alt={lines.length ? "识别结果参考图" : "图片预览"}
-          onLoad={(event) => {
-            setAspectRatio(
-              event.currentTarget.naturalWidth /
-                event.currentTarget.naturalHeight,
-            );
-            applyStage(
-              event.currentTarget,
-              event.currentTarget.parentElement?.clientWidth ||
-                event.currentTarget.naturalWidth,
-              event.currentTarget.parentElement?.clientHeight ||
-                event.currentTarget.naturalHeight,
-            );
-          }}
-          style={{ width: "100%" }}
-        />
+        {failedUrl === imageUrl ? (
+          <p className="form-note">参考图不可用</p>
+        ) : (
+          <img
+            ref={imageRef}
+            src={imageUrl}
+            alt={lines.length ? "识别结果参考图" : "图片预览"}
+            onError={() => {
+              setStage(undefined);
+              setFailedUrl(imageUrl);
+            }}
+            onLoad={(event) => {
+              setAspectRatio(
+                event.currentTarget.naturalWidth /
+                  event.currentTarget.naturalHeight,
+              );
+              applyStage(
+                event.currentTarget,
+                event.currentTarget.parentElement?.clientWidth ||
+                  event.currentTarget.naturalWidth,
+                event.currentTarget.parentElement?.clientHeight ||
+                  event.currentTarget.naturalHeight,
+              );
+            }}
+            style={{ width: "100%" }}
+          />
+        )}
         {decoded &&
           lines.map(({ line, index }) => {
             if (!line.bbox) return null;

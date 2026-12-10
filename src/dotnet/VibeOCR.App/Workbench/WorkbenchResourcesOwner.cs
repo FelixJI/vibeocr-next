@@ -4,17 +4,36 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using VibeOCR.App.Features.Recognition;
 using VibeOCR.App.Inference;
+using VibeOCR.App.Services;
 using VibeOCR.App.Web;
 using VibeOCR.Contracts.HttpV2;
 using VibeOCR.Platform.Inference;
 
 namespace VibeOCR.App.Workbench;
 
-internal sealed class WorkbenchResourcesOwner(WorkbenchResourceBroker resourceBroker, string resourceRoot)
+internal sealed class WorkbenchResourcesOwner(
+  WorkbenchResourceBroker resourceBroker, string resourceRoot, WorkbenchOperations operations,
+  Action<string, CancellationTokenSource>? startPreviewTimeout = null)
 {
   private readonly object gate = new();
   private readonly List<string> generatedFiles = [];
   private readonly Dictionary<string, string> resourceFiles = new(StringComparer.Ordinal);
+  private const int MaxPreviewImageBytes = 8 * 1024 * 1024;
+  private const long MaxPreviewBytes = 256L * 1024 * 1024;
+  private static readonly TimeSpan PreviewLifetime = TimeSpan.FromHours(1);
+  private readonly SemaphoreSlim previewSlots = new(3);
+  private readonly Dictionary<string, DeferredImage> deferredImages = new(StringComparer.Ordinal);
+  private long previewBytes;
+
+  private sealed class DeferredImage(string path)
+  {
+    internal string Path { get; } = path;
+    internal CancellationTokenSource Cancellation { get; } = new();
+    internal string Url { get; set; } = "";
+    internal long OwnedBytes;
+    internal bool Writing;
+  }
+
   private sealed class StructuredAssets(IReadOnlyList<WorkbenchResourceReference> children)
   {
     internal IReadOnlyList<WorkbenchResourceReference> Children { get; } = children;
@@ -42,7 +61,8 @@ internal sealed class WorkbenchResourcesOwner(WorkbenchResourceBroker resourceBr
   internal Task<WorkbenchResourceReference?> PublishStructuredResultAsync(
     RecognizeResponse? result,
     Func<string, string, string, CancellationToken, Task<byte[]>> fetchAsset,
-    CancellationToken cancellationToken)
+    CancellationToken cancellationToken,
+    bool deferImages = false)
   {
     // 纯文本 OCR 无 content_list：用权威 text_blocks 合成 lines 区块
     // （modes 为展示/复制的拼接权威），供结果面板的排版模式、低置信度
@@ -59,7 +79,8 @@ internal sealed class WorkbenchResourcesOwner(WorkbenchResourceBroker resourceBr
     return PublishStructuredResultAsync(
       result?.ContentBlocks,
       fetchAsset,
-      cancellationToken);
+      cancellationToken,
+      deferImages);
   }
 
   internal async Task<WorkbenchResourceReference?> PublishEditedTableAsync(
@@ -114,9 +135,10 @@ internal sealed class WorkbenchResourcesOwner(WorkbenchResourceBroker resourceBr
   /// 重读权威内容。
   /// </summary>
   internal async Task<WorkbenchResourceReference?> PublishStructuredResultAsync(
-    System.Text.Json.JsonElement[]? blocks,
+    JsonElement[]? blocks,
     Func<string, string, string, CancellationToken, Task<byte[]>>? fetchAsset,
-    CancellationToken cancellationToken)
+    CancellationToken cancellationToken,
+    bool deferImages = false)
   {
     if (blocks is not { Length: > 0 } content) return null;
     List<WorkbenchResourceReference> children = [];
@@ -127,6 +149,7 @@ internal sealed class WorkbenchResourcesOwner(WorkbenchResourceBroker resourceBr
       int imageCount = 0;
       foreach (JsonElement block in content)
       {
+        cancellationToken.ThrowIfCancellationRequested();
         JsonNode? node = JsonNode.Parse(block.GetRawText());
         if (node is not JsonObject item)
         {
@@ -159,10 +182,10 @@ internal sealed class WorkbenchResourcesOwner(WorkbenchResourceBroker resourceBr
           {
             try
             {
-              byte[] bytes = await fetchAsset(
-                jobId!, itemId!, assetId!, cancellationToken);
-              WorkbenchResourceReference reference = await PublishBytesAsync(
-                bytes, "image/png", ".png", cancellationToken);
+              WorkbenchResourceReference reference = deferImages
+                ? LeasePreviewImage(token => fetchAsset(jobId!, itemId!, assetId!, token), "image/png")
+                : await PublishBytesAsync(await fetchAsset(jobId!, itemId!, assetId!, cancellationToken),
+                    "image/png", ".png", cancellationToken);
               children.Add(reference);
               asset["resource"] = JsonSerializer.SerializeToNode(new
               {
@@ -200,6 +223,99 @@ internal sealed class WorkbenchResourcesOwner(WorkbenchResourceBroker resourceBr
     finally { if (!adopted) foreach (WorkbenchResourceReference child in children) ReleaseResource(child); }
   }
 
+  // The installed Runtime retains terminal job assets for one hour. Preview GETs
+  // started inside that window share one local acquisition per URI. Downloads
+  // finish or fail within a finite deadline and never keep a Runtime job alive.
+  internal WorkbenchResourceReference LeasePreviewImage(
+    Func<CancellationToken, Task<byte[]>> fetch, string mediaType, bool fromRuntime = true)
+  {
+    string relative = Path.Combine("session", $"{Guid.NewGuid():N}{ExtensionForMediaType(mediaType)}");
+    var image = new DeferredImage(Path.Combine(resourceRoot, relative));
+    Directory.CreateDirectory(Path.GetDirectoryName(image.Path)!);
+    CancellationToken owner = image.Cancellation.Token;
+    lock (gate)
+    {
+      try
+      {
+        WorkbenchResourceLease lease = resourceBroker.LeaseDeferred(relative, mediaType, PreviewLifetime,
+          () => PreparePreviewImageAsync(
+            image, fetch, fromRuntime ? MaxPreviewImageBytes : MaxPreviewBytes, owner));
+        image.Url = lease.Uri.AbsoluteUri;
+        deferredImages.Add(image.Url, image);
+        // The file length is known only when the GET prepares the preview.
+        return new WorkbenchResourceReference(lease.Uri.AbsoluteUri, mediaType, 0);
+      }
+      catch
+      {
+        image.Cancellation.Dispose();
+        throw;
+      }
+    }
+  }
+
+  private async Task PreparePreviewImageAsync(
+    DeferredImage image, Func<CancellationToken, Task<byte[]>> fetch, long maxImageBytes, CancellationToken owner)
+  {
+    // Enroll before writing. The GET owns per-image failures, while shutdown awaits settlement.
+    var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    operations.Track(settled.Task);
+    try
+    {
+      using var deadline = CancellationTokenSource.CreateLinkedTokenSource(owner, operations.Token);
+      CancellationToken token = deadline.Token;
+      await previewSlots.WaitAsync(token);
+      try
+      {
+        // Counting queue time would let unrelated slow images time out this fetch.
+        if (startPreviewTimeout is null) deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        else startPreviewTimeout(image.Path, deadline);
+        byte[] bytes = await fetch(token);
+        lock (gate)
+        {
+          token.ThrowIfCancellationRequested();
+          if (bytes.Length < 1 || bytes.Length > maxImageBytes || previewBytes + bytes.Length > MaxPreviewBytes)
+            throw new IOException("结果图片超过预览字节上限。");
+          image.OwnedBytes = bytes.Length;
+          image.Writing = true;
+          previewBytes += image.OwnedBytes;
+        }
+        bool adopted = false;
+        try
+        {
+          await File.WriteAllBytesAsync(image.Path, bytes, token);
+          token.ThrowIfCancellationRequested();
+          adopted = true;
+        }
+        finally
+        {
+          lock (gate)
+          {
+            image.Writing = false;
+            bool revoked = image.Cancellation.IsCancellationRequested;
+            if (!adopted || revoked) DeletePreviewFile(image);
+            if (revoked) ForgetPreview(image);
+          }
+        }
+      }
+      finally { previewSlots.Release(); }
+    }
+    finally { settled.SetResult(); }
+  }
+
+  private void DeletePreviewFile(DeferredImage image)
+  {
+    if (image.OwnedBytes == 0) return;
+    File.Delete(image.Path);
+    previewBytes -= image.OwnedBytes;
+    image.OwnedBytes = 0;
+  }
+
+  private void ForgetPreview(DeferredImage image)
+  {
+    deferredImages.Remove(image.Url);
+    image.Cancellation.Dispose();
+  }
+
   internal bool TryGetStructuredFile(string resourceUri, [NotNullWhen(true)] out string? path)
   {
     lock (gate) return structuredResourceFiles.TryGetValue(resourceUri, out path);
@@ -223,6 +339,22 @@ internal sealed class WorkbenchResourcesOwner(WorkbenchResourceBroker resourceBr
         foreach (WorkbenchResourceReference child in assets.Children) ReleaseResource(child);
       if (!Uri.TryCreate(resource.Url, UriKind.Absolute, out Uri? uri)) return false;
       resourceBroker.Revoke(new WorkbenchResourceLease(uri, DateTimeOffset.MaxValue));
+      if (deferredImages.TryGetValue(resource.Url, out var image))
+      {
+        image.Cancellation.Cancel();
+        if (image.Writing) return false;
+        try
+        {
+          DeletePreviewFile(image);
+          ForgetPreview(image);
+          return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+          AppLog.Warn($"结果预览文件回收失败：{error.Message}");
+          return false;
+        }
+      }
       // Published input files belong to the app and are retained only while leased.
       if (resourceFiles.TryGetValue(resource.Url, out string? path))
       {
@@ -287,6 +419,8 @@ internal sealed class WorkbenchResourcesOwner(WorkbenchResourceBroker resourceBr
   {
     lock (gate)
     {
+      foreach (string url in deferredImages.Keys.ToArray())
+        TryReleaseResource(new WorkbenchResourceReference(url, "image/png", 0));
       foreach (string file in generatedFiles)
       {
         try { File.Delete(file); }

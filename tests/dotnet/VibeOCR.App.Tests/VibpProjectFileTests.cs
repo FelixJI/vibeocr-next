@@ -2327,7 +2327,7 @@ public sealed class VibpProjectFileTests
     try
     {
       using var broker = new WorkbenchResourceBroker(directory);
-      var resources = new WorkbenchResourcesOwner(broker, directory);
+      var resources = new WorkbenchResourcesOwner(broker, directory, new WorkbenchOperations());
       byte[] source = PngBytes(6, 4);
       byte[] asset = PngBytes(2, 2);
       byte[] patch1 = PngBytes(3, 1);

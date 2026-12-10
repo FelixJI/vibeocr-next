@@ -59,7 +59,14 @@ public sealed class WorkbenchResourceBroker : IDisposable
   public WorkbenchResourceLease Lease(
     string relativePath,
     string contentType,
-    TimeSpan lifetime)
+    TimeSpan lifetime) => Register(relativePath, contentType, lifetime, null);
+
+  internal WorkbenchResourceLease LeaseDeferred(
+    string relativePath, string contentType, TimeSpan lifetime, Func<Task> prepare) =>
+    Register(relativePath, contentType, lifetime, new Lazy<Task>(prepare));
+
+  private WorkbenchResourceLease Register(
+    string relativePath, string contentType, TimeSpan lifetime, Lazy<Task>? preparation)
   {
     ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
     ArgumentException.ThrowIfNullOrWhiteSpace(contentType);
@@ -77,10 +84,10 @@ public sealed class WorkbenchResourceBroker : IDisposable
         "Resource lease lifetime must be positive.");
     }
 
-    string sourcePath = ResolveSourcePath(relativePath);
+    string sourcePath = ResolveSourcePath(relativePath, preparation is null);
     DateTimeOffset expiresAt = timeProvider.GetUtcNow() + lifetime;
     string token = Guid.NewGuid().ToString("N");
-    ResourceEntry entry = new(sourcePath, contentType, expiresAt);
+    ResourceEntry entry = new(sourcePath, contentType, expiresAt, preparation);
 
     lock (gate)
     {
@@ -130,45 +137,61 @@ public sealed class WorkbenchResourceBroker : IDisposable
     cancellationToken.ThrowIfCancellationRequested();
     string token = ParseToken(requestUri);
 
+    ResourceEntry entry;
     lock (gate)
     {
-      ThrowIfDisposed();
-      if (!entries.TryGetValue(token, out ResourceEntry? entry))
-      {
-        throw new WorkbenchResourceAccessException(
-          "Workbench resource lease is unknown or revoked.");
-      }
-      if (entry.ExpiresAt <= timeProvider.GetUtcNow())
-      {
-        entries.Remove(token);
-        throw new WorkbenchResourceAccessException(
-          "Workbench resource lease has expired.");
-      }
+      entry = GetActiveEntry(token);
+      if (entry.Preparation is null) return ValueTask.FromResult(OpenFile(entry));
+    }
+    return OpenPreparedAsync(token, entry.Preparation, cancellationToken);
+  }
 
-      try
-      {
-        EnsureContainedPath(entry.SourcePath);
-        EnsureNoReparsePoints(entry.SourcePath);
-        FileStream file = new(
-          entry.SourcePath,
-          FileMode.Open,
-          FileAccess.Read,
-          FileShare.Read | FileShare.Delete,
-          bufferSize: 64 * 1024,
-          FileOptions.Asynchronous | FileOptions.SequentialScan);
-        WorkbenchResourceResponse response = new(
-          entry.ContentType,
-          file.Length,
-          new ReadOnlyResourceStream(file));
-        return ValueTask.FromResult(response);
-      }
-      catch (Exception error) when (
-        error is IOException or UnauthorizedAccessException)
-      {
-        throw new WorkbenchResourceAccessException(
-          "Workbench resource cannot be opened for reading.",
-          error);
-      }
+  private async ValueTask<WorkbenchResourceResponse> OpenPreparedAsync(
+    string token, Lazy<Task> preparation, CancellationToken cancellationToken)
+  {
+    // A document may stop waiting without revoking the shared result lease.
+    try { await preparation.Value.WaitAsync(cancellationToken); }
+    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+    catch (Exception error)
+    {
+      throw new WorkbenchResourceAccessException("Workbench preview image is unavailable.", error);
+    }
+    lock (gate) return OpenFile(GetActiveEntry(token));
+  }
+
+  private ResourceEntry GetActiveEntry(string token)
+  {
+    ThrowIfDisposed();
+    if (!entries.TryGetValue(token, out ResourceEntry? entry))
+      throw new WorkbenchResourceAccessException("Workbench resource lease is unknown or revoked.");
+    if (entry.ExpiresAt <= timeProvider.GetUtcNow())
+    {
+      entries.Remove(token);
+      throw new WorkbenchResourceAccessException("Workbench resource lease has expired.");
+    }
+    return entry;
+  }
+
+  private WorkbenchResourceResponse OpenFile(ResourceEntry entry)
+  {
+    try
+    {
+      EnsureContainedPath(entry.SourcePath);
+      EnsureNoReparsePoints(entry.SourcePath);
+      FileStream file = new(
+        entry.SourcePath,
+        FileMode.Open,
+        FileAccess.Read,
+        FileShare.Read | FileShare.Delete,
+        bufferSize: 64 * 1024,
+        FileOptions.Asynchronous | FileOptions.SequentialScan);
+      return new WorkbenchResourceResponse(entry.ContentType, file.Length, new ReadOnlyResourceStream(file));
+    }
+    catch (Exception error) when (
+      error is IOException or UnauthorizedAccessException)
+    {
+      throw new WorkbenchResourceAccessException(
+        "Workbench resource cannot be opened for reading.", error);
     }
   }
 
@@ -197,7 +220,7 @@ public sealed class WorkbenchResourceBroker : IDisposable
     }
   }
 
-  private string ResolveSourcePath(string relativePath)
+  private string ResolveSourcePath(string relativePath, bool exists)
   {
     if (Path.IsPathRooted(relativePath))
     {
@@ -219,13 +242,13 @@ public sealed class WorkbenchResourceBroker : IDisposable
     }
 
     EnsureContainedPath(sourcePath);
-    if (!File.Exists(sourcePath))
+    if (exists && !File.Exists(sourcePath))
     {
       throw new FileNotFoundException(
         "Workbench resource file does not exist.",
         sourcePath);
     }
-    EnsureNoReparsePoints(sourcePath);
+    EnsureNoReparsePoints(exists ? sourcePath : Path.GetDirectoryName(sourcePath)!);
     return sourcePath;
   }
 
@@ -297,7 +320,8 @@ public sealed class WorkbenchResourceBroker : IDisposable
   private sealed record ResourceEntry(
     string SourcePath,
     string ContentType,
-    DateTimeOffset ExpiresAt);
+    DateTimeOffset ExpiresAt,
+    Lazy<Task>? Preparation);
 
   private sealed class ReadOnlyResourceStream(Stream inner) : Stream
   {

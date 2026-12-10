@@ -3013,11 +3013,11 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
           "text/plain; charset=utf-8", ".txt", cancellationToken);
       structured = latestStructuredResult is not null && ReferenceEquals(latestStructuredResponse, response)
         ? latestStructuredResult
-        : await resources.PublishStructuredResultAsync(response, viewModel.FetchResultAssetAsync, cancellationToken);
+        : await resources.PublishStructuredResultAsync(response, viewModel.FetchResultAssetAsync, cancellationToken, deferImages: true);
       image = resultImage is not null && ReferenceEquals(resultImageResponse, response) &&
         ReferenceEquals(resultImageInput, source)
           ? resultImage
-          : await TryPublishReferenceImageAsync(response, source, viewModel.FetchResultAssetAsync, cancellationToken);
+          : LeaseReferenceImage(response, source, viewModel.FetchResultAssetAsync);
       return (result, structured, image);
     }
     catch
@@ -3036,11 +3036,10 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   /// 字段缺省时仅 preproc_angle 为 0/null 且 lines 投影含有效行框才用
   /// EXIF 规范化原图；content_list（表格/公式/MinerU）与无框结果不发布。
   /// </summary>
-  private async Task<WorkbenchResourceReference?> TryPublishReferenceImageAsync(
+  private WorkbenchResourceReference? LeaseReferenceImage(
     RecognizeResponse response,
     RecognitionInput? source,
-    Func<string, string, string, CancellationToken, Task<byte[]>> fetchAsset,
-    CancellationToken cancellationToken)
+    Func<string, string, string, CancellationToken, Task<byte[]>> fetchAsset)
   {
     // 门控：无有效行框投影（content_list/表格/MinerU/无框纯文本）不发布
     // 任何参考图，显式资产也不例。
@@ -3059,30 +3058,18 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         string mediaType = reference.TryGetProperty("media_type", out JsonElement media) &&
           media.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(media.GetString())
             ? media.GetString()! : "image/png";
-        try
-        {
-          byte[] bytes = await fetchAsset(
-            job.GetString()!, item.GetString()!, identity.GetString()!, cancellationToken);
-          return await resources.PublishBytesAsync(bytes, mediaType,
-            WorkbenchResourcesOwner.ExtensionForMediaType(mediaType), cancellationToken);
-        }
-        catch (Exception error) when (error is not OperationCanceledException ||
-          (error is OperationCanceledException { InnerException: TimeoutException } &&
-            !cancellationToken.IsCancellationRequested))
-        {
-          // HttpClient 超时按参考图降级；调用方取消仍向上传播。
-          AppLog.Warn($"结果参考图资产拉取失败，跳过参考图发布：{error.Message}");
-          return null;
-        }
+        return resources.LeasePreviewImage(
+          token => fetchAsset(job.GetString()!, item.GetString()!, identity.GetString()!, token),
+          mediaType);
       }
       return null;
     }
     if (source is null || response.PreprocAngle is not (null or 0)) return null;
     // 参考图统一重编码为无方向 PNG，与引擎存储像素坐标系一致；失败不发布。
-    return await WorkbenchResultReferenceImage.NormalizeAsync(source.Data, cancellationToken) is { } normalized
-      ? await resources.PublishBytesAsync(normalized.Data, normalized.MediaType,
-        WorkbenchResourcesOwner.ExtensionForMediaType(normalized.MediaType), cancellationToken)
-      : null;
+    return resources.LeasePreviewImage(async token =>
+      (await WorkbenchResultReferenceImage.NormalizeAsync(source.Data, token))?.Data ??
+        throw new IOException("结果参考图不可解码。"),
+      "image/png", fromRuntime: false);
   }
 
   /// <summary>结构化 lines 投影（与前端同源 RecognitionLinesBlock.Build）含有效行框才可投影。</summary>

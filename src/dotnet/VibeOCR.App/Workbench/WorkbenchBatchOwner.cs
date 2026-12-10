@@ -147,7 +147,8 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
       {
         windowStart = batchWindowStart;
         visibleResultsRevision = Volatile.Read(ref batchVisibleResultsRevision);
-        bool published = await PublishVisibleStructuredResultsAsync(viewModel, token, generation);
+        bool published = await PublishVisibleStructuredResultsAsync(
+          viewModel, token, generation, visibleResultsRevision);
         if (token.IsCancellationRequested || generation != Volatile.Read(ref batchGeneration)) return;
         if (published) operations.Publish(BatchState(viewModel));
       }
@@ -353,20 +354,31 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
     CancellationToken cancellationToken)
   {
     // A removal or reorder can change the visible rows without moving the window.
-    Interlocked.Increment(ref batchVisibleResultsRevision);
+    long revision = Interlocked.Increment(ref batchVisibleResultsRevision);
+    RemoveOffscreenResults(viewModel);
     if (batchResultPublication is null)
-      await PublishVisibleStructuredResultsAsync(viewModel, cancellationToken, Volatile.Read(ref batchGeneration));
+      await PublishVisibleStructuredResultsAsync(
+        viewModel, cancellationToken, Volatile.Read(ref batchGeneration), revision);
     return BatchState(viewModel);
   }
 
-  private async Task<bool> PublishVisibleStructuredResultsAsync(
-    BatchViewModel viewModel, CancellationToken cancellationToken, long generation)
+  private void RemoveOffscreenResults(BatchViewModel viewModel)
   {
-    bool published = false;
     batchWindowStart = DesktopWorkbenchCommandHandler.ClampWindowStart(batchWindowStart, viewModel.Items.Count, 40);
+    HashSet<Guid> visible = viewModel.Items.Skip(batchWindowStart).Take(40).Select(item => item.Id).ToHashSet();
+    foreach (Guid id in batchStructured.Keys.Where(id => !visible.Contains(id)).ToArray())
+      RemoveStructuredResult(id);
+  }
+
+  private async Task<bool> PublishVisibleStructuredResultsAsync(
+    BatchViewModel viewModel, CancellationToken cancellationToken, long generation, long revision)
+  {
+    bool CurrentWindow() => generation == Volatile.Read(ref batchGeneration) &&
+      revision == Volatile.Read(ref batchVisibleResultsRevision);
+    bool published = false;
     foreach (BatchItemViewModel item in viewModel.Items.Skip(batchWindowStart).Take(40).ToArray())
     {
-      if (generation != Volatile.Read(ref batchGeneration)) break;
+      if (!CurrentWindow()) break;
       if (item.State != BatchItemState.Completed || item.Result is not { ContentBlocks.Length: > 0 } result)
       {
         RemoveStructuredResult(item.Id);
@@ -380,8 +392,9 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
       WorkbenchResourceReference? reference = await resources.PublishStructuredResultAsync(
         result.ContentBlocks,
         viewModel.FetchResultAssetAsync,
-        cancellationToken);
-      if (generation != Volatile.Read(ref batchGeneration) || cancellationToken.IsCancellationRequested ||
+        cancellationToken,
+        deferImages: true);
+      if (!CurrentWindow() || cancellationToken.IsCancellationRequested ||
         item.State != BatchItemState.Completed || !ReferenceEquals(item.Result, result) || !viewModel.Items.Contains(item))
       {
         if (reference is not null) resources.ReleaseResource(reference);
