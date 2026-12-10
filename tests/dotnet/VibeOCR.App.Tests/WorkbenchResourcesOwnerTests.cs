@@ -14,7 +14,7 @@ public sealed class WorkbenchResourcesOwnerTests
     try
     {
       using var broker = new WorkbenchResourceBroker(root);
-      var owner = new WorkbenchResourcesOwner(broker, root);
+      var owner = new WorkbenchResourcesOwner(broker, root, new WorkbenchOperations());
       byte[] bytes = [1, 2, 3, 4];
       var previous = new List<WorkbenchResourceReference>();
       for (int i = 0; i < 16; i++)

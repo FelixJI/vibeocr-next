@@ -350,11 +350,17 @@ public sealed class ResultReferenceImageWorkbenchTests
         // 显式 unavailable / 存在但 null 或畸形 / content_list 无行框投影
         //（含显式资产也不取）/ 缺省且 angle 非 0：不发布参考图也不回退
         // 原图，文本保留。
-        Assert.Null(completed.ResultImage);
         Assert.NotNull(completed.Result);
         Assert.NotNull(completed.StructuredResult);
-        // 无行框不取图；读取失败或超时只降级参考图。
-        Assert.Equal(mode is "io" or "timeout" ? 1 : 0, client.FetchCalls);
+        Assert.Equal(0, client.FetchCalls);
+        if (mode is "io" or "timeout")
+        {
+          Assert.NotNull(completed.ResultImage);
+          await Assert.ThrowsAsync<WorkbenchResourceAccessException>(
+            () => ReadResourceAsync(broker, completed.ResultImage.Url));
+          Assert.Equal(1, client.FetchCalls);
+        }
+        else Assert.Null(completed.ResultImage);
       }
       finally
       {
@@ -385,6 +391,7 @@ public sealed class ResultReferenceImageWorkbenchTests
       try
       {
         string referenceUrl = completed.ResultImage!.Url;
+        Assert.Equal(asset, await ReadResourceAsync(broker, referenceUrl));
         // 行编辑不改变几何：参考图 URL 承接不变，后续 copy/export 不重新取资产。
         WorkbenchCommandOutcome edit = await handler.ExecuteAsync(
           new UpdateRecognitionLineCommand(completed.StructuredResult!.Url, 0, "行一", "编辑后"),

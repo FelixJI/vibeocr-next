@@ -620,8 +620,15 @@ public sealed class StructuredResultWorkbenchTests
       table = new { schema_version = 1, row_count = 2, column_count = 1,
         cells = new[] { new { row = 0, column = 0, rowspan = 2, colspan = 1, is_header = true, text = value } } },
     });
+    var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var releaseImage = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
     var client = new PlainLinesInferenceClient
     {
+      ReadFigure = token =>
+      {
+        reading.TrySetResult();
+        return releaseImage.Task.WaitAsync(token);
+      },
       ContentBlocks = [prose, Table("旧"), JsonSerializer.SerializeToElement(new {
         type = "image", image = new { job_id = "job-lines", item_id = "it-0", asset_id = "figure" },
       })],
@@ -644,6 +651,14 @@ public sealed class StructuredResultWorkbenchTests
     Assert.Equal(supported, fixture.Completed.CanEditTableCells);
     Assert.False(fixture.Completed.CanEditTableRanges);
     string imageUri = await fixture.GetPublishedImageUriAsync(uri, 2, ct);
+    Assert.Equal(0, client.FigureReads);
+    using var firstDocument = CancellationTokenSource.CreateLinkedTokenSource(ct);
+    Task<WorkbenchResourceResponse>? pending = null;
+    if (supported)
+    {
+      pending = fixture.OpenAsync(imageUri, firstDocument.Token).AsTask();
+      await reading.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    }
     WorkbenchCommandOutcome covered = await fixture.Handler.ExecuteAsync(
       new UpdateRecognitionTableCellCommand(uri, 1, 1, 0, "旧", "新"), ct);
     WorkbenchCommandOutcome drift = await fixture.Handler.ExecuteAsync(
@@ -661,6 +676,10 @@ public sealed class StructuredResultWorkbenchTests
     var state = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(edited.States));
     Assert.NotEqual(uri, state.StructuredResult!.Url);
     Assert.Equal(imageUri, await fixture.GetPublishedImageUriAsync(state.StructuredResult.Url, 2, ct));
+    Assert.False(pending!.IsCompleted);
+    await firstDocument.CancelAsync();
+    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+    releaseImage.SetResult(RecognitionPng);
     await using (WorkbenchResourceResponse image = await fixture.OpenAsync(imageUri, ct))
     {
       using var bytes = new MemoryStream();
@@ -909,9 +928,10 @@ public sealed class StructuredResultWorkbenchTests
     public override Task<Wire.TableCellEditResponse> EditTableCellsAsync(Wire.TableRangeEditRequest request, CancellationToken cancellationToken) =>
       Task.FromResult(TableRangeEditor!(request));
     public int FigureReads { get; private set; }
+    public Func<CancellationToken, Task<byte[]>>? ReadFigure { get; init; }
 
     public override Task<byte[]> FetchResultAssetAsync(string jobId, string itemId, string assetId, CancellationToken ct) =>
-      assetId == "figure" && ++FigureReads == 1 ? Task.FromResult(RecognitionPng)
+      assetId == "figure" && ++FigureReads == 1 ? ReadFigure?.Invoke(ct) ?? Task.FromResult(RecognitionPng)
         : throw new IOException("The source job is no longer available.");
 
     public override Task<Wire.TableCellEditResponse> EditTableCellAsync(Wire.TableCellEditRequest request, CancellationToken cancellationToken) =>
@@ -1049,8 +1069,8 @@ public sealed class StructuredResultWorkbenchTests
         .StructuredResult;
       Assert.NotNull(structured);
       Assert.Equal("application/json; charset=utf-8", structured.MediaType);
-      // 授权图片资产经 FetchResultAssetAsync 取回并发布。
-      Assert.Equal(1, client.AssetFetches);
+      // 查看结果与复制表格/公式均无需读取图片。
+      Assert.Equal(0, client.AssetFetches);
 
       WorkbenchCommandOutcome tableCopy = await handler.ExecuteAsync(
         new CopyStructuredResultCommand(structured!.Url, 0, "table"),
@@ -1239,17 +1259,15 @@ public sealed class StructuredResultWorkbenchTests
         Assert.IsType<BatchWorkbenchState>(Assert.Single(outcome.States)).Items!)
         .StructuredResult;
       Assert.NotNull(structured);
-      // 五个故障 id + 一个成功 id；缺 asset id 不发起取回。
-      Assert.Equal(6, client.AssetFetches);
+      Assert.Equal(0, client.AssetFetches);
 
       using JsonDocument document = await ReadStructuredJsonAsync(broker, structured!.Url);
       JsonElement root = document.RootElement;
       foreach (int index in new[] { 0, 1, 2, 3, 4 })
       {
-        JsonElement image = root[index].GetProperty("image");
-        Assert.False(image.GetProperty("available").GetBoolean());
-        Assert.Equal("结果图片已失效或无法读取", image.GetProperty("reason").GetString());
-        Assert.False(image.TryGetProperty("resource", out _), $"block {index} keeps a resource");
+        string failed = root[index].GetProperty("image").GetProperty("resource").GetProperty("url").GetString()!;
+        await Assert.ThrowsAsync<WorkbenchResourceAccessException>(async () =>
+          await broker.OpenAsync(new Uri(failed), TestContext.Current.CancellationToken));
       }
       // 缺 asset id：wire 原样携带的不可信 resource 不得透传。
       JsonElement unbound = root[5].GetProperty("image");
@@ -1263,6 +1281,9 @@ public sealed class StructuredResultWorkbenchTests
       Assert.Equal("app.vibeocr", uri.Host);
       Assert.StartsWith("/__resource/", uri.AbsolutePath);
       Assert.NotEqual(LeakUrl, url);
+      await using WorkbenchResourceResponse loaded = await broker.OpenAsync(uri, TestContext.Current.CancellationToken);
+      Assert.Equal(AssetPng.Length, loaded.ContentLength);
+      Assert.Equal(6, client.AssetFetches);
     }
     finally
     {
@@ -1294,10 +1315,20 @@ public sealed class StructuredResultWorkbenchTests
       await using var handler = CreateBatchStructuredHandler(
         () => batch, resourceRoot, broker, annotationStore);
 
-      // 逐图降级不得吞取消：取消仍从命令边界原样透出（ExecuteAsync 为 ValueTask）。
-      await Assert.ThrowsAsync<OperationCanceledException>(async () => await handler.ExecuteAsync(
-        new SetBatchWindowCommand(0),
-        TestContext.Current.CancellationToken));
+      // 预览失败不改变任务完成状态，已撤销的文档请求仍传播取消。
+      CancellationToken ct = TestContext.Current.CancellationToken;
+      var window = Assert.IsType<BatchWorkbenchState>(Assert.Single(
+        (await handler.ExecuteAsync(new SetBatchWindowCommand(0), ct)).States));
+      using JsonDocument json = await ReadStructuredJsonAsync(broker, window.Items![0].StructuredResult!.Url);
+      string url = json.RootElement[0].GetProperty("image").GetProperty("resource").GetProperty("url").GetString()!;
+      await Assert.ThrowsAsync<WorkbenchResourceAccessException>(async () =>
+        await broker.OpenAsync(new Uri(url), ct));
+      using var document = CancellationTokenSource.CreateLinkedTokenSource(ct);
+      await document.CancelAsync();
+      await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        await broker.OpenAsync(new Uri(url), document.Token));
+      Assert.False(window.IsRunning);
+      Assert.Equal(1, window.CompletedCount);
     }
     finally
     {
