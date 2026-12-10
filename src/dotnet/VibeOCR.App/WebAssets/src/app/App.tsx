@@ -178,6 +178,11 @@ const featurePages = {
 
 // 原生选区已确定打开编辑器，在宿主握手期间并行读取同一份页面模块。
 if (window.location.hash === "#/imageEdit?scene=1") {
+  const backdrop = document.createElement("link");
+  backdrop.rel = "preload";
+  backdrop.as = "image";
+  backdrop.href = "/__capture_background";
+  document.head.append(backdrop);
   void featurePages.ImageEditPage.preload().catch(() => undefined);
 }
 

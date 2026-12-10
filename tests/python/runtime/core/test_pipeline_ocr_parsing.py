@@ -1,9 +1,9 @@
 """pipeline_ocr.py 数据处理纯函数测试。
 
-pipeline_ocr.py 仅 17% 覆盖——现有 test_pipelines.py 只测元数据，
-完全没覆盖 _extract_bbox / _extract_polygon / _parse_single_result /
-_extract_preproc_info / _build_ocr_result / _consume_generator_safely
-这些 PaddleOCR 结果解析逻辑。本文件补齐这些函数的全分支。
+覆盖 _extract_bbox / _extract_polygon / _parse_single_result /
+_extract_preproc_info 与 _recognize_ocr(_batch) 的 PaddleOCR 结果解析逻辑；
+与 PP-StructureV3 共享的 consume_generator_safely / build_ocr_result 由
+paddle_output 模块提供，契约测试见 test_paddle_output.py。
 """
 
 from __future__ import annotations
@@ -13,9 +13,11 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from vibeocr.runtime.recognition.core.pipelines.paddle_output import (
+    build_ocr_result,
+    consume_generator_safely,
+)
 from vibeocr.runtime.recognition.core.pipelines.pipeline_ocr import (
-    _build_ocr_result,
-    _consume_generator_safely,
     _extract_bbox,
     _extract_orientation_angle,
     _extract_polygon,
@@ -110,7 +112,7 @@ class TestExtractPolygon:
 
 
 class TestConsumeGeneratorSafely:
-    """_consume_generator_safely：禁用 GC 消费 generator。"""
+    """consume_generator_safely：禁用 GC 消费 generator。"""
 
     def test_normal_generator_consumed(self):
         def gen():
@@ -118,10 +120,10 @@ class TestConsumeGeneratorSafely:
             yield 2
             yield 3
 
-        assert _consume_generator_safely(gen()) == [1, 2, 3]
+        assert consume_generator_safely(gen()) == [1, 2, 3]
 
     def test_list_input(self):
-        assert _consume_generator_safely([10, 20]) == [10, 20]
+        assert consume_generator_safely([10, 20]) == [10, 20]
 
     def test_exception_is_propagated(self):
         def bad_gen():
@@ -129,12 +131,12 @@ class TestConsumeGeneratorSafely:
             raise RuntimeError("boom")
 
         with pytest.raises(RuntimeError, match="boom"):
-            _consume_generator_safely(bad_gen())
+            consume_generator_safely(bad_gen())
 
     def test_gc_reenabled_after_consumption(self):
         """消费完成后 GC 应恢复原状态。"""
         gc.enable()
-        _consume_generator_safely(iter([1, 2, 3]))
+        consume_generator_safely(iter([1, 2, 3]))
         assert gc.isenabled()
 
     def test_gc_reenabled_even_on_exception(self):
@@ -145,15 +147,15 @@ class TestConsumeGeneratorSafely:
             raise RuntimeError("boom")
 
         with pytest.raises(RuntimeError, match="boom"):
-            _consume_generator_safely(bad_gen())
+            consume_generator_safely(bad_gen())
         assert gc.isenabled()
 
 
 class TestBuildOcrResult:
-    """_build_ocr_result：构建 OCRResult 对象。"""
+    """build_ocr_result（OCR 管线调用形态）。"""
 
     def test_minimal_raw_text_only(self):
-        result = _build_ocr_result("hello")
+        result = build_ocr_result("hello", pipeline_type="OCR")
         assert result.raw_text == "hello"
         assert result.markdown_text == "hello"
         assert result.html_text == "hello"
@@ -161,19 +163,25 @@ class TestBuildOcrResult:
         assert result.text_with_scores == []
 
     def test_with_scores_computes_avg(self):
-        result = _build_ocr_result("a b", text_with_scores=[("a", 0.9), ("b", 0.7)])
+        result = build_ocr_result(
+            "a b", pipeline_type="OCR", text_with_scores=[("a", 0.9), ("b", 0.7)]
+        )
         assert result.avg_score == pytest.approx(0.8)
         assert len(result.text_with_scores) == 2
 
     def test_low_confidence_items_collected(self):
-        result = _build_ocr_result(
-            "x", text_with_scores=[("good", 0.95), ("bad", 0.5), ("ok", 0.85)]
+        result = build_ocr_result(
+            "x",
+            pipeline_type="OCR",
+            text_with_scores=[("good", 0.95), ("bad", 0.5), ("ok", 0.85)],
         )
         assert len(result.low_confidence_items) == 1
         assert result.low_confidence_items[0] == ("bad", 0.5)
 
     def test_explicit_markdown_html(self):
-        result = _build_ocr_result("raw", markdown_text="# md", html_text="<p>html</p>")
+        result = build_ocr_result(
+            "raw", pipeline_type="OCR", markdown_text="# md", html_text="<p>html</p>"
+        )
         assert result.markdown_text == "# md"
         assert result.html_text == "<p>html</p>"
 
@@ -229,10 +237,11 @@ class TestParseSingleResult:
         assert blocks[0].bbox == (1.0, 2.0, 3.0, 4.0)
 
     def test_dict_without_scores(self):
-        """dict 形态，无 rec_scores → score 默认 1.0"""
+        """dict 形态，无 rec_scores → score 默认 1.0，无 rec_boxes → bbox None"""
         res = {"rec_texts": ["x", "y"]}
-        tws, _blocks = _parse_single_result(res)
+        tws, blocks = _parse_single_result(res)
         assert tws == [("x", 1.0), ("y", 1.0)]
+        assert all(b.bbox is None for b in blocks)
 
     def test_empty_texts_skipped(self):
         """空文本被跳过"""
@@ -247,6 +256,16 @@ class TestParseSingleResult:
         tws, blocks = _parse_single_result(None)
         assert tws == []
         assert blocks == []
+
+    def test_raising_item_is_isolated_from_following_items(self):
+        """某个结果项读取时抛错只影响该项，后续项照常解析（批量路径逐项调用）。"""
+
+        class _Bad:
+            rec_texts = property(lambda self: (_ for _ in ()).throw(RuntimeError("x")))
+
+        results = [_parse_single_result(res) for res in (_Bad(), {"rec_texts": ["ok"]})]
+        assert results[0] == ([], [])
+        assert results[1][0] == [("ok", 1.0)]
 
 
 class TestExtractPreprocInfo:
@@ -301,13 +320,13 @@ class TestExtractPreprocInfo:
 
 
 class _FakeOcrPipeline:
-    """模拟 PaddleOCR pipeline.predict 返回合成 dict 输出。"""
+    """模拟 PaddleOCR pipeline.predict：与真实管道一样返回 generator。"""
 
     def __init__(self, output_list):
         self._output = output_list
 
     def predict(self, input, **kwargs):  # noqa: A002
-        return list(self._output)
+        return iter(list(self._output))
 
 
 class _FakeOcrService:
@@ -337,6 +356,7 @@ class TestRecognizeOcr:
         ]
         service = _FakeOcrService(output)
         result = _recognize_ocr(service, image=None, options=OCROptions())
+        assert result.pipeline_type == "OCR"
         assert result.raw_text == "hello\nworld"
         assert len(result.text_blocks) == 2
 
@@ -389,6 +409,7 @@ class TestRecognizeOcrBatch:
             service, images=[None, None], options=OCROptions()
         )
         assert len(results) == 2
+        assert [r.pipeline_type for r in results] == ["OCR", "OCR"]
         assert results[0].raw_text == "a"
         assert results[1].raw_text == "b\nc"
 
@@ -401,6 +422,7 @@ class TestRecognizeOcrBatch:
             service, images=[None, None, None], options=OCROptions()
         )
         assert len(results) == 3  # 补齐到 3
+        assert all(r.pipeline_type == "OCR" for r in results)
         assert results[0].raw_text == "only-one"
         assert results[1].raw_text == ""
         assert results[2].raw_text == ""

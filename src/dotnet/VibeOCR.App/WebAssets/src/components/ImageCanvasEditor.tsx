@@ -100,6 +100,7 @@ import {
   markOffscreen,
   marksContainedInRect,
   mirrorMarkIds,
+  moveMark,
   moveMarkIds,
   reorderMarkIds,
   rotateMarkIds,
@@ -1608,16 +1609,11 @@ export function ImageCanvasEditor({
     | undefined
   >(undefined);
   // 对象拖拽预览覆盖：按 id 覆盖拖动中的对象（缩放/端点/整选区平移共用），
-  // 记录开始修订，提交前校验防止串入过期状态。
-  const objectDraftRef = useRef<
-    | { readonly byId: ReadonlyMap<string, Mark>; readonly revision: number }
-    | undefined
-  >(undefined);
-  function setObjectDraft(
-    value:
-      | { readonly byId: ReadonlyMap<string, Mark>; readonly revision: number }
-      | undefined,
-  ) {
+  // 手势本身持有提交校验用的修订。
+  const objectDraftRef = useRef<ReadonlyMap<string, Mark> | undefined>(
+    undefined,
+  );
+  function setObjectDraft(value: ReadonlyMap<string, Mark> | undefined) {
     objectDraftRef.current = value;
     scheduleDraw();
   }
@@ -2018,7 +2014,7 @@ export function ImageCanvasEditor({
         const renderedState = crop === state.crop ? state : { ...state, crop };
         // Only the unchanged prefix is cached: moving a mark must also recompute
         // all later mosaic/blur marks that sample its pixels. Never cache exports.
-        const draftIds = objectDraftRef.current?.byId.keys() ?? [];
+        const draftIds = objectDraftRef.current?.keys() ?? [];
         // 擦除草稿会改变数组索引，不能复用包含待删除对象的缓存前缀。
         let markCount = objectEraserHits.current?.size ? 0 : state.marks.length;
         for (const id of [...selectedIds, ...draftIds]) {
@@ -2113,7 +2109,7 @@ export function ImageCanvasEditor({
               : state.marks;
             if (objectDraftRef.current)
               return base.map(
-                (mark) => objectDraftRef.current!.byId.get(mark.id) ?? mark,
+                (mark) => objectDraftRef.current!.get(mark.id) ?? mark,
               );
             if (textEdit)
               return base.map((mark) =>
@@ -2182,8 +2178,7 @@ export function ImageCanvasEditor({
         }
       } catch (error) {
         previewCache.current = undefined;
-        if (presentation.current) presentation.current.fail("draw");
-        else
+        if (!presentation.current?.fail("draw"))
           setOperationMessage(
             error instanceof Error
               ? error.message
@@ -4114,7 +4109,7 @@ export function ImageCanvasEditor({
           selected &&
           selectionRef.current.ids.size === 1 &&
           isBoxResizableMark(selected)
-            ? rectResizeHandle(selected, at)
+            ? markResizeHandle(selected, at)
             : undefined;
         const endpoint =
           !handle &&
@@ -4202,10 +4197,7 @@ export function ImageCanvasEditor({
                 delta,
                 event.shiftKey,
               );
-      setObjectDraft({
-        byId: new Map([[drag.id, next]]),
-        revision: drag.revision,
-      });
+      setObjectDraft(new Map([[drag.id, next]]));
       return;
     }
     if (cropResizeRef.current) {
@@ -4244,7 +4236,7 @@ export function ImageCanvasEditor({
         for (const origin of drag.origins) {
           byId.set(origin.id, moveMark(origin, delta));
         }
-        setObjectDraft({ byId, revision: drag.revision });
+        setObjectDraft(byId);
       }
       return;
     }
@@ -4330,7 +4322,7 @@ export function ImageCanvasEditor({
           : undefined;
       const handle =
         !region && single && !single.locked && isBoxResizableMark(single)
-          ? rectResizeHandle(single, start)
+          ? markResizeHandle(single, start)
           : undefined;
       const endpoint =
         !handle && single && !single.locked && isEndpointMark(single)
@@ -4529,8 +4521,7 @@ export function ImageCanvasEditor({
   }
 
   function pointerUp(event: React.PointerEvent<HTMLCanvasElement>) {
-    if (!dragStart.current) return;
-    if (tool === "textSelect" || tool === "hand" || spaceHeld) return;
+    if (!dragStart.current || tool === "hand" || tool === "textSelect") return;
     const end = point(event);
     const start = dragStart.current;
     const draft = draftMark.current;
@@ -8942,37 +8933,6 @@ function textLayerStatusLabel(
   }
 }
 
-/** 旧 markBounds 局部实现由 annotationObjects.markBoundsOf 取代（旋转感知）。 */
-
-function moveMark(mark: Mark, delta: Point): Mark {
-  const move = (at: Point) => ({ x: at.x + delta.x, y: at.y + delta.y });
-  // 聚光灯区域随同一增量映射：拖拽预览与 moveMarkIds 提交同几何，
-  // 松开不跳变（H1）。
-  return {
-    ...mark,
-    start: move(mark.start),
-    end: move(mark.end),
-    ...(mark.points ? { points: mark.points.map(move) } : {}),
-    ...(mark.regions
-      ? {
-          regions: mark.regions.map((region) => {
-            const cornerA = move({ x: region.x, y: region.y });
-            const cornerB = move({
-              x: region.x + region.width,
-              y: region.y + region.height,
-            });
-            return {
-              x: Math.min(cornerA.x, cornerB.x),
-              y: Math.min(cornerA.y, cornerB.y),
-              width: Math.abs(cornerB.x - cornerA.x),
-              height: Math.abs(cornerB.y - cornerA.y),
-            };
-          }),
-        }
-      : {}),
-  };
-}
-
 function drawCropPreview(
   canvas: HTMLCanvasElement,
   crop: NonNullable<EditorState["crop"]>,
@@ -9707,6 +9667,22 @@ function rectResizeHandle(
     }
   }
   return best;
+}
+
+/** 小对象的手柄热区可能覆盖整个中心。中心比手柄更近时保留平移入口。 */
+function markResizeHandle(
+  mark: Mark,
+  at: Point,
+): ExclusionResizeHandle | undefined {
+  const handle = rectResizeHandle(mark, at);
+  if (!handle) return undefined;
+  const area = normalizedRect(mark);
+  const center = { x: area.x + area.width / 2, y: area.y + area.height / 2 };
+  const grip = exclusionHandlePoint(area, handle);
+  return Math.hypot(at.x - center.x, at.y - center.y) <
+    Math.hypot(at.x - grip.x, at.y - grip.y)
+    ? undefined
+    : handle;
 }
 
 /** 拖动 start/end 矩形的边/角：反向拖拽自动翻转，不产生负尺寸。 */

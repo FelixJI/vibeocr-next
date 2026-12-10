@@ -237,6 +237,20 @@ function revisions(actions: { run: ReturnType<typeof vi.fn> }): number[] {
 }
 
 describe("AC1 矩形/椭圆八点缩放与拖拽约束", () => {
+  it("选择模式从窄框中心平移，预览和提交均保持原宽度", async () => {
+    stubCanvasStack();
+    const harness = stubAnimationFrames();
+    await renderEditor();
+    const canvas = getEditorCanvas();
+    mockCanvasBox(canvas, 900, 600);
+    fireEvent.click(screen.getByRole("button", { name: "矩形" }));
+    await dragDraw(canvas, harness, { x: 100, y: 100 }, { x: 120, y: 180 });
+    await clickSelect(canvas, harness, { x: 110, y: 140 });
+    clearCalls();
+    await dragDraw(canvas, harness, { x: 110, y: 140 }, { x: 90, y: 140 });
+    expect(drawnRects()).not.toContainEqual([100, 100, 0, 80]);
+    expect(drawnRects()).toContainEqual([80, 100, 20, 80]);
+  });
   it("选中矩形后拖角手柄缩放：一次拖动恰好一条历史，几何更新", async () => {
     stubCanvasStack();
     const harness = stubAnimationFrames();
