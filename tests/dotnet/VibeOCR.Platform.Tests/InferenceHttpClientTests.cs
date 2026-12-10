@@ -730,8 +730,10 @@ public sealed class InferenceHttpClientTests
         Assert.Equal(HttpV2ErrorCode.ResourceNotFound, error.Code);
     }
 
-    [Fact]
-    public async Task RotateReadsAuthoritativeModelWhenAPageIsMissingFromDiff()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RotateReadsAuthoritativeModelForIncompleteDiff(bool missingPage)
     {
         var handler = new FakeHandler(
         [
@@ -741,11 +743,12 @@ public sealed class InferenceHttpClientTests
         await using var client = new InferenceHttpClient(Base, "tok", handler);
 
         PdfMutateResult result = await client.RotatePdfPagesAsync(
-            "pdf-1", [0, 1], 90, TestContext.Current.CancellationToken);
+            "pdf-1", missingPage ? [0, 1] : [0], 90, TestContext.Current.CancellationToken);
 
         Assert.Equal("/v2/pdf/sessions/pdf-1/model", handler.LastPath);
         Assert.Equal(2, result.RequirePageCount());
         Assert.NotNull(result.Diff?.FullModel);
+        Assert.Null(result.Diff.ReplacedPages);
     }
 
     [Fact]
@@ -759,7 +762,7 @@ public sealed class InferenceHttpClientTests
         var handler = new FakeHandler(
         [
             """{"schema_version":2,"instance_id":"sup-1","session_id":"pdf-1","model":{"file_path":"C:/in.pdf","pages":[{"page_index":0},{"page_index":1},{"page_index":2}]}}""",
-            """{"schema_version":2,"instance_id":"sup-1","diff":{"structural_change":false,"replaced_pages":[{"page_index":0,"rotation":90},{"page_index":2,"rotation":90}],"invalidated_thumbnails":[0,2],"modified_flag":true},"extra":null}""",
+            """{"schema_version":2,"instance_id":"sup-1","diff":{"structural_change":false,"replaced_pages":[{"page_index":0,"rotation":90,"rect":[0,0,792,612],"has_text_layer":false,"has_ocr_text_layer":false},{"page_index":2,"rotation":90,"rect":[0,0,792,612],"has_text_layer":true,"has_ocr_text_layer":true}],"invalidated_thumbnails":[0,2],"modified_flag":true},"extra":null}""",
             """{"schema_version":2,"instance_id":"sup-1","diff":{"structural_change":true},"extra":null}""",
             """{"schema_version":2,"instance_id":"sup-1","file_path":"C:/in.pdf","pages":[{"page_index":0},{"page_index":2}]}""",
             """{"schema_version":2,"instance_id":"sup-1","path":"C:/out.pdf","diff":{"replaced_pages":[]}}""",
