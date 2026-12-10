@@ -1670,6 +1670,123 @@ public sealed class PdfDemandCoordinatorTests
   });
 
   [Fact]
+  public Task SelectDuringSavePublishesNewCurrentPageAfterSaveSettles() => OnDispatcherAsync(async () =>
+  {
+    var saveEntered = NewGate();
+    var finishSave = NewGate();
+    var client = new Client(2)
+    {
+      IncludeStructuredResults = true,
+      OnSave = _ => { saveEntered.TrySetResult(); return finishSave.Task; },
+    };
+    await using var fixture = new Fixture(client);
+    await fixture.OpenAsync("select-during-save.pdf");
+    PdfViewModel model = Assert.Single(fixture.Handler.PdfDocuments).Model;
+    await model.RotateAsync([0], 90, Ct);
+    Assert.True(model.IsModified);
+    Assert.False(model.ProcessingSettings.CleanOnSave);
+
+    using var firstReady = new StateObserver(fixture.Handler, state =>
+      state.SelectedPage == 0 && state.Pages?[0].StructuredResult is not null);
+    await model.StartOcrAsync([0, 1], false, Ct);
+    if ((await fixture.SelectAsync(0)).Pages?[0].StructuredResult is null)
+      await firstReady.Next.WaitAsync(Timeout, Ct);
+    // Both results are already in the model. Page 0 has finished publishing, and
+    // no remaining job read keeps its demand alive as the save begins.
+    Assert.All(model.Pages, page => Assert.NotNull(page.Result));
+    await Task.Yield();
+
+    try
+    {
+      Task<PdfWorkbenchState> save = fixture.StateAsync(new SavePdfCommand());
+      await saveEntered.Task.WaitAsync(Timeout, Ct);
+      using var nextReady = new StateObserver(fixture.Handler, state =>
+        state.SelectedPage == 1 && state.Pages?[1].StructuredResult is not null);
+      PdfWorkbenchState duringSave = await fixture.SelectAsync(1);
+      Assert.True(duringSave.IsBusy);
+      Assert.Null(duringSave.Pages![1].StructuredResult);
+      await fixture.CommandAsync(new SetPdfDemandCommand(1, (int[])[1], 160, 1600));
+      Assert.False(nextReady.Next.IsCompleted);
+
+      finishSave.TrySetResult();
+      PdfWorkbenchState saved = await save;
+      Assert.False(saved.IsModified);
+      Assert.Equal(duringSave.Revision, saved.Revision);
+      Assert.Equal(1, saved.SelectedPage);
+      PdfWorkbenchState ready = await nextReady.Next.WaitAsync(Timeout, Ct);
+      WorkbenchResourceReference result = ready.Pages![1].StructuredResult!;
+      await using WorkbenchResourceResponse payload = await fixture.Broker.OpenAsync(new Uri(result.Url), Ct);
+      using var json = await JsonDocument.ParseAsync(payload.Content, cancellationToken: Ct);
+      Assert.Equal("page-1", json.RootElement[0].GetProperty("text").GetString());
+    }
+    finally { finishSave.TrySetResult(); }
+  });
+
+  [Fact]
+  public Task ExitCanceledByAnotherDocumentRestoresInFlightActivePage() => OnDispatcherAsync(async () =>
+  {
+    var confirmEntered = NewGate<string>();
+    var cancelExit = NewGate();
+    var client = new Client(68) { IncludeStructuredResults = true };
+    await using var fixture = new Fixture(client, async entry =>
+    {
+      confirmEntered.TrySetResult(entry.Model.SessionId!);
+      await cancelExit.Task;
+      return PdfCloseDecision.Cancel;
+    });
+    PdfWorkbenchState clean = await fixture.OpenAsync("clean.pdf");
+    PdfWorkbenchState dirty = await fixture.OpenAsync("dirty.pdf");
+    PdfViewModel dirtyModel = fixture.Handler.PdfDocuments[1].Model;
+    await dirtyModel.RotateAsync([0], 90, Ct);
+    Assert.True(dirtyModel.IsModified);
+    PdfWorkbenchState active = await fixture.OpenAsync("active.pdf");
+    PdfViewModel model = fixture.Handler.PdfDocuments[2].Model;
+    await model.StartOcrAsync(Enumerable.Range(0, 68).ToArray(), false, Ct);
+    await fixture.SelectAsync(67);
+    await fixture.StateAsync(new SetPdfWindowCommand(64));
+    PdfPageViewModel requested = model.Pages[0];
+    Assert.Null(requested.Result);
+    string jobId = requested.ResultReference!.JobId;
+
+    var firstRead = NewGate();
+    var returnRead = NewGate();
+    int reads = 0;
+    client.BeforeObserve = (job, _) =>
+    {
+      if (job != jobId || ++reads != 1) return Task.CompletedTask;
+      firstRead.TrySetResult();
+      return returnRead.Task;
+    };
+
+    try
+    {
+      using var ready = new StateObserver(fixture.Handler, state =>
+        state.SessionId == active.SessionId && state.SelectedPage == 0 && state.CurrentPage?.StructuredResult is not null);
+      await fixture.SelectAsync(0);
+      await firstRead.Task.WaitAsync(Timeout, Ct);
+      Task<bool> exit = fixture.Handler.RequestCloseAllPdfAsync();
+      Assert.Equal(dirty.SessionId, await confirmEntered.Task.WaitAsync(Timeout, Ct));
+      Assert.Equal(clean.SessionId, Assert.Single(client.Closed));
+
+      returnRead.TrySetResult();
+      await Task.Yield();
+      Assert.False(ready.Next.IsCompleted);
+      cancelExit.TrySetResult();
+      Assert.False(await exit.WaitAsync(Timeout, Ct));
+
+      PdfWorkbenchState restored = await ready.Next.WaitAsync(Timeout, Ct);
+      Assert.Equal(requested.PageKey, restored.CurrentPage!.PageKey);
+      Assert.Equal(2, reads);
+      Assert.Equal(2, fixture.Handler.PdfDocuments.Count);
+    }
+    finally
+    {
+      cancelExit.TrySetResult();
+      returnRead.TrySetResult();
+    }
+  });
+
+  [Fact]
   public Task ExplicitSelectionRetriesFailedReadAndPublishesReplacingResult() => OnDispatcherAsync(async () =>
   {
     var client = new Client(1) { IncludeStructuredResults = true };
