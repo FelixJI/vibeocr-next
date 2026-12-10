@@ -19,6 +19,7 @@ namespace VibeOCR.App.Workbench;
 
 internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annotatedImagePlatform, WorkbenchAnnotationStore annotationStore, Func<CancellationToken, Task>? ensureRuntimeReady, Func<bool>? inferenceAttached, PortableLayout? optionsLayout, Action<WorkbenchAnnotationFile, Guid, long, RecognitionTextLayerState?, IReadOnlyList<WorkbenchExclusionBox>>? pinScreenshot, Func<RecognitionViewModel> recognitionFactory, WorkbenchResourceBroker resourceBroker, ShellActionDispatcher? shellActions, IStructuredClipboardPlatform structuredClipboard, Func<string?> supervisorInstanceId, Func<RecognitionViewModel> textLayerRecognitionFactory, IResultActionPlatform resultActionPlatform, WorkbenchSettingsOwner settingsOwner, WorkbenchResourcesOwner resources, WorkbenchSelectionOwner selectionPolicy, WorkbenchOperations operations, Action synchronizeBatchMode, ISystemImportReader? systemImportReader, WorkbenchProjectStore? projectStore = null, Func<CancellationToken, Task<string?>>? projectSavePicker = null, Func<CancellationToken, Task<string?>>? projectOpenPicker = null, IPinSnapshotWriter? pinSnapshotWriter = null, IPinHistoryRecorder? pinHistory = null)
 {
+  internal CapturePreparationMeasurement? CapturePreparationProbe { get; set; }
   internal event Action? ScreenshotSelectionSettingsRequested;
   internal event Action? ScreenshotSelectionRecognized;
   internal event Action<Guid>? ScreenshotSceneRecognitionHandoff;
@@ -1339,11 +1340,20 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
           // 捕获被接受即冻结历史录入决定（PublishBytesAsync/编码 await 期间
           // 开关变化不追溯）：同一 key 贯穿本次录入与后续输出消费。
           bool historyAllowed = pinHistory?.IsEnabled == true;
+          CapturePreparationMeasurement? measurement = CapturePreparationProbe;
+          if (measurement is not null)
+          {
+            measurement.HistoryEnabled = historyAllowed;
+            measurement.InputBytes = captured.Data.LongLength;
+            measurement.InputPublishStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+          }
           WorkbenchResourceReference input = await resources.PublishBytesAsync(
             captured.Data,
             captured.MediaType,
             WorkbenchResourcesOwner.ExtensionForMediaType(captured.MediaType),
             cancellationToken);
+          if (measurement is not null)
+            measurement.InputPublished = System.Diagnostics.Stopwatch.GetTimestamp();
           // PublishBytesAsync 期间取消/新截图会推进 generation：
           // 旧捕获完成不得复活已被取代的会话。
           if (generation != Volatile.Read(ref recognitionChannel.Generation))
@@ -1355,7 +1365,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
           Guid captureSession = Guid.NewGuid();
           string? frozenHistoryKey = historyAllowed ? captureSession.ToString("N") : null;
           if (frozenHistoryKey is not null &&
-            !await RecordCapturedHistoryAsync(frozenHistoryKey, captured, generation, cancellationToken))
+            !await RecordCapturedHistoryAsync(frozenHistoryKey, captured, generation, cancellationToken, measurement))
           {
             resources.ReleaseResource(input);
             return;
