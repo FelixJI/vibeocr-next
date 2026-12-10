@@ -26,6 +26,12 @@ Desktop facade 只组合依赖、分派到功能 owner 并统一映射错误；o
 
 图像编辑预览由 `ImageCanvasEditor` 按动画帧合并绘制最新草稿；换图、换会话和卸载取消旧帧与拖拽。已提交文档仍是撤销、重做和全尺寸导出的共同来源；交互绘制不编码、不传输整图，只有明确输出或按需检查才编码。
 
+编辑路由消费会话对应的图片、截图、钉图和编辑设置快照，主壳继续读取全局诊断。画布只为当前源图、标注、裁剪、旋转、选区、修补和输出底色等像素依赖合成。手势草稿直接请求下一帧。布局和 DPI 改变实际背板尺寸时重新绘制。换源后只绘制与当前源匹配的解码对象。
+
+结构化结果在当前文本内容上共享只读投影，保留宿主原始区块和行下标。表格网格、列宽和公式输出复用自身输入，悬停与选区更新对应高亮。打开编辑草稿时保留对应结果投影，提交仍由宿主校验旧值和资源身份。文本桥接资源以不可变 URL 为读取身份。到期、撤销和切页继续走现有结果失效路径。
+
+全尺寸导出和自动取字共享同一绘制入口。裁剪范围完整且像素尺寸一致时直接编码现有合成画布，尺寸变化仍走明确的复制阶段。PNG 保留 alpha，JPEG 合成白底，识别副本按现有规则写入排除区。
+
 ## 协议不变量
 
 - bridge protocol 与 Desktop↔Runtime 内部 HTTP wire（`contracts/runtime` 的唯一 v2 契约）
@@ -62,6 +68,8 @@ main、截图和钉图窗口的 bootstrap 直接读取原生快照。Runtime 已
 目录繁忙测量使用同一入口的 `--catalog-busy before` 或 `--catalog-busy after`，在独立 App/UDF 中各保留一轮冷、热编辑器。准备随包 Supervisor 和读取权威快照发生在计时前。每轮先暂停真实 Settings 目录单飞门，再用同一合成图和像素握手采集首帧。旧候选在 bootstrap 收到后约四秒放行，再记录原生揭示；after 只在两轮均于放行前完成原生揭示时通过。该证据另存 `catalog416-*`，不纳入 22 行零 Runtime 预算。
 
 ## WebView2 与恢复
+
+`e2e/render-dependencies.spec.ts` 用生产 WebAssets 和受控宿主事件对比画布调用、结果解析与全尺寸 PNG 拷贝，证据由 Playwright 附件输出。原生测量使用 `node scripts/smoke_workbench_delivery.mjs --candidate <目录> --work <目录> --mode baseline|after --isolated-render-work`。同一宿主与 Runtime 的两个隔离便携副本分别装载基线及实现后的 WebAssets。记录现场在真实后台操作前后的被动绘制计数、可用的长任务与 JS 堆、受监控进程工作集和 opaque GET。后台操作区间同时包含原生窗口、二维码、PDF 和主题交互。该区间数据不单独归因到 Canvas 或 OCR。精确的表格/公式/导出阶段计数来自显式安装的 Web 探针。
 
 主窗口持有一个 WebView2，截图编辑器按需创建且最多一个；共享应用、资源 broker 与 WebView2 UDF，不池化或预热。替换、会话 detach、识别交接、用户 Closed 和 shutdown 都进入同一个退休屏障：旧 host 订阅与事件 drain、WebView Close 完成后才创建下一窗口。等待后再次验证截图会话与请求 generation，过期/取消的待用 scene 转移或执行一次 owner 恢复并关闭；旧 Closed 不关闭新会话。主窗关闭共享 ShutdownCompletion，App 退出须等待它，失败保留日志并非零退出。独立 `capture-replacement-e2e` 使用真实 WebView disposal gate 验证连续替换、待建取消和 shutdown，并实际 Reload 主窗/editor；该入口不诱发 ProcessFailed，不能替代 renderer crash 实测。主窗口和独立 scene 各持有自己的 WebView2 host。静态资产映射到 `https://app.vibeocr/`，顶层导航限制在产品入口与 hash route；外部导航被拒绝。renderer/browser 故障每个 episode 最多自动恢复一次，连续失败显示原生恢复页，提供重载、导出脱敏诊断和退出。
 

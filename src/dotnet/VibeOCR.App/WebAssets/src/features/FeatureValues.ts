@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import type { AppActions, AppViewState } from "../app/types";
 
@@ -162,11 +162,16 @@ export function useResourceText(
 ): string {
   // 文本与来源 URL 绑定：A→B/undefined 替换后的首帧即返回空串，
   // 迟到/逆序响应只写入匹配自身 URL 的槽位，不覆写新资源。
-  const [entry, setEntry] = useState<{ url: string; text: string }>();
+  const url = reference?.url;
+  const resource = useMemo(() => (url ? { url } : undefined), [url]);
+  const [entry, setEntry] = useState<{
+    resource: { url: string };
+    text: string;
+  }>();
   useEffect(() => {
-    if (!reference) return undefined;
+    if (!resource) return undefined;
     const cancellation = new AbortController();
-    void fetch(reference.url, {
+    void fetch(resource.url, {
       cache: "no-store",
       credentials: "omit",
       signal: cancellation.signal,
@@ -176,19 +181,18 @@ export function useResourceText(
         return response.text();
       })
       .then((text) => {
-        if (!cancellation.signal.aborted)
-          setEntry({ url: reference.url, text });
+        if (!cancellation.signal.aborted) setEntry({ resource, text });
       })
       .catch((error: unknown) => {
         if (error instanceof DOMException && error.name === "AbortError")
           return;
         if (!cancellation.signal.aborted)
           setEntry({
-            url: reference.url,
+            resource,
             text: "结果资源已失效，请重新识别。",
           });
       });
     return () => cancellation.abort();
-  }, [reference]);
-  return entry && reference && entry.url === reference.url ? entry.text : "";
+  }, [resource]);
+  return entry && entry.resource === resource ? entry.text : "";
 }

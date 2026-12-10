@@ -212,6 +212,43 @@ function allCalls(): RecordedCall[] {
 }
 
 describe("截图现场工具栏与裁剪交互", () => {
+  it("redraws when DPI changes the backing pixels without changing logical canvas size", async () => {
+    stubCanvasStack();
+    const frames = stubAnimationFrames();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    vi.stubGlobal("devicePixelRatio", 1);
+    await renderEditor({ autoText: false });
+    const canvas = getEditorCanvas();
+    mockCanvasBox(canvas, 900, 600);
+    fireEvent.resize(window);
+    frames.flush();
+    expect(canvas.width).toBe(900);
+    expect(canvas.height).toBe(600);
+    const display = state.canvases.find(({ element }) => element === canvas)!;
+    const clears = () =>
+      display.calls.filter(({ op }) => op === "clearRect").length;
+    const before = clears();
+    vi.stubGlobal("devicePixelRatio", 2);
+    fireEvent.resize(window);
+    frames.flush();
+    expect(canvas.width).toBe(1800);
+    expect(canvas.height).toBe(1200);
+    expect(clears()).toBe(before + 1);
+    expect(display.calls).toContainEqual({
+      op: "setTransform",
+      args: [2, 0, 0, 2, 0, 0],
+    });
+    fireEvent.resize(window);
+    frames.flush();
+    expect(clears()).toBe(before + 1);
+  });
+
   it("文字层就绪后键盘全选和对象列表取消会刷新可见八点手柄", async () => {
     stubCanvasStack();
     const harness = stubAnimationFrames();

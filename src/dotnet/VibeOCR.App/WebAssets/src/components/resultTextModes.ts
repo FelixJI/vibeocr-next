@@ -166,33 +166,3 @@ export function mapModeTextLineSegments(
   });
   return result;
 }
-
-/** lines 区块存在性、宿主可用模式与行数据的一次性解析。 */
-export function linesInfoFromSource(source: string): {
-  hasLines: boolean;
-  modes: ResultTextModes;
-  lines: readonly ResultTextLine[];
-} {
-  try {
-    const parsed: unknown = JSON.parse(source);
-    if (!Array.isArray(parsed))
-      return { hasLines: false, modes: {}, lines: [] };
-    for (const item of parsed) {
-      if (
-        item !== null &&
-        typeof item === "object" &&
-        (item as { type?: unknown }).type === "lines" &&
-        Array.isArray((item as { lines?: unknown }).lines)
-      ) {
-        return {
-          hasLines: true,
-          modes: parseResultModes((item as { modes?: unknown }).modes),
-          lines: parseResultLines((item as { lines?: unknown }).lines),
-        };
-      }
-    }
-    return { hasLines: false, modes: {}, lines: [] };
-  } catch {
-    return { hasLines: false, modes: {}, lines: [] };
-  }
-}
