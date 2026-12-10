@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import gc
 import html
 import io
 import logging
@@ -26,64 +25,13 @@ from vibeocr.runtime.documents.tables.projections import (
 from vibeocr.runtime.documents.tables.reducer import rebuild_result_projections
 from vibeocr.runtime.documents.utils.html_tables import extract_table_html
 from vibeocr.runtime.recognition.core.pipelines.base_options import BasePipelineOptions
+from vibeocr.runtime.recognition.core.pipelines.paddle_output import (
+    build_ocr_result,
+    consume_generator_safely,
+)
 from vibeocr.runtime.recognition.core.pipelines.registry import PipelineSpec
 
 _logger = logging.getLogger(__name__)
-
-
-def _consume_generator_safely(output) -> list:
-    """Consume model output while restoring the caller's GC state."""
-    gc_was_enabled = gc.isenabled()
-    gc.disable()
-    try:
-        return list(output)
-    finally:
-        if gc_was_enabled:
-            gc.enable()
-
-
-def _build_ocr_result(
-    raw_text: str,
-    markdown_text: str = "",
-    html_text: str = "",
-    text_with_scores: list[tuple[str, float]] | None = None,
-    pipeline_type: str = "PP-StructureV3",
-    images: dict[str, Any] | None = None,
-    text_blocks: list | None = None,
-    content_list: list[dict[str, Any]] | None = None,
-) -> Any:
-    """构建 OCRResult 对象"""
-    from vibeocr.runtime.recognition.models.ocr_result import OCRResult
-
-    if text_with_scores is None:
-        text_with_scores = []
-
-    # 上游无置信度（None）不参与均值/低置信度统计，也不伪造数值。
-    known_scores = [s for _, s in text_with_scores if s is not None]
-    avg_score = 0.0
-    if known_scores:
-        avg_score = sum(known_scores) / len(known_scores)
-
-    low_confidence_items = [
-        (text, score)
-        for text, score in text_with_scores
-        if score is not None and score < 0.80
-    ]
-
-    final_html = html_text or raw_text
-
-    return OCRResult(
-        raw_text=raw_text,
-        markdown_text=markdown_text or raw_text,
-        html_text=final_html,
-        text_with_scores=text_with_scores,
-        avg_score=avg_score,
-        low_confidence_items=low_confidence_items,
-        pipeline_type=pipeline_type,
-        images=images or {},
-        text_blocks=text_blocks or [],
-        content_list=content_list or [],
-    )
 
 
 @dataclass
@@ -159,8 +107,7 @@ def _recognize_pp_structure(
 ) -> Any:
     """PP-StructureV3 文档结构分析
 
-    从 OCRService._recognize_structure 迁移而来。构造与 predict 均消费
-    同一组模块开关：构造期决定子模块初始化，predict 期按请求覆盖。
+    构造与 predict 均消费同一组模块开关：构造期决定子模块初始化，predict 期按请求覆盖。
     块级图像（image/chart）经 asset_sink 写入 job 受控目录，
     content_list 携带 opaque 资产引用（不含本地路径）。
     """
@@ -182,7 +129,7 @@ def _recognize_pp_structure(
         use_seal_recognition=False,
         use_chart_recognition=False,
     )
-    output_list = _consume_generator_safely(output)
+    output_list = consume_generator_safely(output)
     _logger.info(
         "[Paddle consumed] predict PP-StructureV3 use_seal_recognition=%s use_chart_recognition=%s",
         options.use_seal_recognition,
@@ -381,7 +328,7 @@ def _recognize_pp_structure(
         for block in content_list
     ]
 
-    result = _build_ocr_result(
+    result = build_ocr_result(
         raw_text=raw_text,
         markdown_text=markdown_text,
         html_text="\n".join(part for part in html_parts if part),
