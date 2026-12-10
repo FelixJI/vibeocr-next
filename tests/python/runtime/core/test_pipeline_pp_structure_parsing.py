@@ -6,38 +6,44 @@ import gc
 from types import SimpleNamespace
 
 import pytest
+from vibeocr.runtime.recognition.core.pipelines.paddle_output import (
+    build_ocr_result,
+    consume_generator_safely,
+)
 from vibeocr.runtime.recognition.core.pipelines.pipeline_pp_structure import (
     PPStructureV3Options,
-    _build_ocr_result,
-    _consume_generator_safely,
     _recognize_pp_structure,
 )
 
 
 class TestBuildOcrResult:
-    """_build_ocr_result（PP-Structure 版）。"""
+    """build_ocr_result（PP-StructureV3 管线调用形态）。"""
 
     def test_minimal(self):
-        result = _build_ocr_result("text")
+        result = build_ocr_result("text", pipeline_type="PP-StructureV3")
         assert result.raw_text == "text"
         assert result.pipeline_type == "PP-StructureV3"
         assert result.avg_score == 0.0
 
     def test_with_scores_and_low_confidence(self):
-        result = _build_ocr_result("t", text_with_scores=[("ok", 0.9), ("low", 0.3)])
+        result = build_ocr_result(
+            "t",
+            pipeline_type="PP-StructureV3",
+            text_with_scores=[("ok", 0.9), ("low", 0.3)],
+        )
         assert result.avg_score == pytest.approx(0.6)
         assert len(result.low_confidence_items) == 1
 
 
 class TestConsumeGeneratorSafely:
-    """_consume_generator_safely（PP-Structure 版，逻辑同 pipeline_ocr）。"""
+    """consume_generator_safely（PP-Structure 与 OCR 共用同一实现）。"""
 
     def test_consumes_generator(self):
         def gen():
             yield 1
             yield 2
 
-        assert _consume_generator_safely(gen()) == [1, 2]
+        assert consume_generator_safely(gen()) == [1, 2]
 
     def test_exception_is_propagated(self):
         gc.enable()
@@ -47,12 +53,12 @@ class TestConsumeGeneratorSafely:
             raise ValueError("err")
 
         with pytest.raises(ValueError, match="err"):
-            _consume_generator_safely(bad_gen())
+            consume_generator_safely(bad_gen())
         assert gc.isenabled()
 
     def test_gc_reenabled(self):
         gc.enable()
-        _consume_generator_safely(iter([1]))
+        consume_generator_safely(iter([1]))
         assert gc.isenabled()
 
 
@@ -92,6 +98,9 @@ def test_pp_structure_emits_canonical_table_and_keeps_content_index():
         Service(), image=None, options=PPStructureV3Options()
     )
 
+    assert result.pipeline_type == "PP-StructureV3"
+    assert result.avg_score == 0.0  # 结构块无置信度：unknown 不伪造
+    assert result.low_confidence_items == []
     table_block = result.content_list[0]
     assert table_block["table"]["table_id"] == table_block["block_id"]
     assert (
