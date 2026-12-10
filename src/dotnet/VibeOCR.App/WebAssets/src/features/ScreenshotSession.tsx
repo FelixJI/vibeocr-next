@@ -1,5 +1,10 @@
 import type { ScreenshotTextLayerState } from "../components/ImageCanvasEditor";
-import type { EditorImportDescriptor } from "../components/ImageCanvasEditor";
+import type {
+  EditorImportDescriptor,
+  EditorImportHandoff,
+  EditorImportItem,
+  EditorImportRejection,
+} from "../components/ImageCanvasEditor";
 
 import { resource } from "./FeatureValues";
 
@@ -112,10 +117,12 @@ export function screenshotSession(
     : undefined;
 }
 
-// 宿主回发的 #232 对象导入批次；字段不完整时按无导入处理。
+// 宿主回发的 #232 对象导入批次。项目字段不完整时不能只挑合法项提交再
+// 全量 ack：可定位（请求/会话/修订齐全）的坏批次整批转为拒收，由宿主回收
+// 全部暂存资源；连定位键都缺失的信封无法回报宿主，按无导入处理。
 export function imageEditImport(
   value: unknown,
-): EditorImportDescriptor | undefined {
+): EditorImportHandoff | undefined {
   if (value === null || typeof value !== "object" || Array.isArray(value))
     return undefined;
   const candidate = value as Partial<EditorImportDescriptor>;
@@ -123,41 +130,45 @@ export function imageEditImport(
     typeof candidate.requestId !== "string" ||
     candidate.requestId.length === 0 ||
     typeof candidate.sessionId !== "string" ||
+    candidate.sessionId.length === 0 ||
     typeof candidate.revision !== "number" ||
-    !Array.isArray(candidate.items) ||
-    candidate.items.length === 0 ||
-    candidate.items.length > 16
+    !Number.isSafeInteger(candidate.revision) ||
+    candidate.revision < 0
   )
     return undefined;
-  const items = candidate.items.filter(
-    (
-      item,
-    ): item is {
-      kind: "image" | "text";
-      assetId: string;
-      resourceUri: string;
-      byteLength: number;
-      pixelWidth?: number;
-      pixelHeight?: number;
-    } =>
-      typeof item === "object" &&
-      item !== null &&
-      (item.kind === "image" || item.kind === "text") &&
-      typeof item.assetId === "string" &&
-      item.assetId.length > 0 &&
-      typeof item.resourceUri === "string" &&
-      item.resourceUri.startsWith("https://app.vibeocr/__resource/") &&
-      typeof item.byteLength === "number" &&
-      Number.isFinite(item.byteLength) &&
-      item.byteLength >= 0,
-  );
-  if (items.length === 0) return undefined;
-  return {
-    requestId: candidate.requestId,
-    sessionId: candidate.sessionId,
-    revision: candidate.revision,
-    items,
+  const { requestId, sessionId, revision } = candidate;
+  const rejected: EditorImportRejection = {
+    requestId,
+    sessionId,
+    revision,
+    rejected: "malformed",
   };
+  const items = candidate.items;
+  // 任一项目非法即整批不可导入（与宿主 MaximumImportItems 对齐）：不得提交
+  // 部分对象后按请求全量确认。every 不复制，合法时直接沿用宿主数组。
+  if (
+    !Array.isArray(items) ||
+    items.length === 0 ||
+    items.length > 16 ||
+    !items.every(isImportItem)
+  )
+    return rejected;
+  return { requestId, sessionId, revision, items };
+}
+
+function isImportItem(item: unknown): item is EditorImportItem {
+  if (typeof item !== "object" || item === null) return false;
+  const entry = item as Partial<EditorImportItem>;
+  return (
+    (entry.kind === "image" || entry.kind === "text") &&
+    typeof entry.assetId === "string" &&
+    entry.assetId.length > 0 &&
+    typeof entry.resourceUri === "string" &&
+    entry.resourceUri.startsWith("https://app.vibeocr/__resource/") &&
+    typeof entry.byteLength === "number" &&
+    Number.isFinite(entry.byteLength) &&
+    entry.byteLength >= 0
+  );
 }
 
 export interface TextLayerLineState {

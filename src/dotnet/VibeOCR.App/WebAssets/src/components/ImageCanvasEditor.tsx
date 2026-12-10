@@ -543,6 +543,21 @@ export interface EditorImportDescriptor {
   readonly items: readonly EditorImportItem[];
 }
 
+/**
+ * 宿主回发但不可整批导入的批次（项目字段不完整或无可导入对象）：只携带
+ * 定位键。编辑器必须按定位键整批拒收一次让宿主回收暂存，不得提交部分对象
+ * 后再全量 ack。
+ */
+export interface EditorImportRejection {
+  readonly requestId: string;
+  readonly sessionId: string;
+  readonly revision: number;
+  readonly rejected: "malformed";
+}
+
+export type EditorImportHandoff =
+  EditorImportDescriptor | EditorImportRejection;
+
 /** #233 恢复安装包：宿主 ack 切换成功后由页面交付；全部为已 decode 强
  * 引用（位图/画布），安装后不重 fetch 任何已释放 URL。 */
 export interface EditorProjectInstall {
@@ -721,8 +736,9 @@ interface ImageCanvasEditorProps {
   readonly sourceByteLength?: number;
   readonly session?: ScreenshotSessionHandle;
   readonly textLayer?: ScreenshotTextLayerState;
-  /** #232 宿主系统内容导入描述符：全部解码成功后一次 commit 追加对象。 */
-  readonly systemImport?: EditorImportDescriptor;
+  /** #232 宿主系统内容导入描述符：全部解码成功后一次 commit 追加对象；
+   * 字段不完整的批次只携带定位键，整批拒收一次。 */
+  readonly systemImport?: EditorImportHandoff;
   /** #233 工程恢复安装包：宿主 ack 成功切换后安装已准备数据。 */
   readonly projectInstall?: EditorProjectInstall;
   readonly installProject?: (token: string, install: () => void) => boolean;
@@ -2257,9 +2273,16 @@ export function ImageCanvasEditor({
   const importAssetUrlsRef = useRef(new Map<string, string>());
   const importInFlightRef = useRef(false);
   const consumedImportRequestsRef = useRef<ReadonlySet<string>>(new Set());
-  const pendingImportRef = useRef<EditorImportDescriptor | undefined>(
-    undefined,
-  );
+  // 在途批次的唯一拒收入口：rejectOnce 捕获发起时的 commands（scope），
+  // 会话/路由切换后迟到的拒收仍发回原通道，且同一批次只发一次；
+  // retireImports 与异步解码路径共用，不依赖 latest ref 或宿主幂等兜底。
+  const pendingImportRef = useRef<
+    | {
+        readonly descriptor: EditorImportDescriptor;
+        readonly rejectOnce: () => void;
+      }
+    | undefined
+  >(undefined);
   const retireImportsRef = useRef(retireImports);
   // latest-ref：commit/cancelDrawing 是渲染期函数，直接列入导入 effect 依赖
   // 会每帧重跑；经 ref 取最新渲染实现，async 回调始终拿到当前 historyIndex，
@@ -2275,13 +2298,7 @@ export function ImageCanvasEditor({
   function retireImports(): void {
     const pending = pendingImportRef.current;
     pendingImportRef.current = undefined;
-    if (pending)
-      void actions.run({
-        type: commands.rejectImport,
-        sessionId: pending.sessionId,
-        revision: pending.revision,
-        requestId: pending.requestId,
-      });
+    if (pending) pending.rejectOnce();
     const resourceUris = [...importAssetUrlsRef.current.values()];
     importAssetUrlsRef.current.clear();
     importAssetsRef.current.clear();
@@ -2322,25 +2339,36 @@ export function ImageCanvasEditor({
 
   // 宿主导入批次：会话/修订绑定校验 → 全部真实解码 → 一次 commit 追加
   // 对象并选中；迟到/取消/解码失败/存在未完成草稿时拒收，旧画布不变。
+  // 字段不完整或无可导入对象的批次按定位键整批拒收一次，不提交部分对象。
   useEffect(() => {
-    const descriptor = systemImport;
-    if (!descriptor || descriptor.items.length === 0) return;
-    // 重放幂等：同一请求只消费一次（撤销后也不重复追加）。
-    if (consumedImportRequestsRef.current.has(descriptor.requestId)) return;
+    const handoff = systemImport;
+    if (!handoff) return;
+    // 重放幂等：同一请求只消费一次（含整批拒收；撤销后也不重复追加）。
+    if (consumedImportRequestsRef.current.has(handoff.requestId)) return;
     consumedImportRequestsRef.current = new Set([
       ...consumedImportRequestsRef.current,
-      descriptor.requestId,
+      handoff.requestId,
     ]);
+    let rejected = false;
+    const rejectImport = () => {
+      if (rejected) return;
+      rejected = true;
+      void actions.run({
+        type: commands.rejectImport,
+        sessionId: handoff.sessionId,
+        revision: handoff.revision,
+        requestId: handoff.requestId,
+      });
+    };
+    // 与迟到拒收同样静默：坏批次不可定位到具体对象，只整批拒收一次让宿主回收。
+    if ("rejected" in handoff || handoff.items.length === 0) {
+      rejectImport();
+      return;
+    }
+    const descriptor = handoff;
     const acknowledge = () =>
       actions.run({
         type: commands.ackImport,
-        sessionId: descriptor.sessionId,
-        revision: descriptor.revision,
-        requestId: descriptor.requestId,
-      });
-    const rejectImport = () =>
-      void actions.run({
-        type: commands.rejectImport,
         sessionId: descriptor.sessionId,
         revision: descriptor.revision,
         requestId: descriptor.requestId,
@@ -2355,7 +2383,7 @@ export function ImageCanvasEditor({
       return;
     }
     importInFlightRef.current = true;
-    pendingImportRef.current = descriptor;
+    pendingImportRef.current = { descriptor, rejectOnce: rejectImport };
     const generation = importGenerationRef.current;
     void (async () => {
       try {
@@ -2516,14 +2544,25 @@ export function ImageCanvasEditor({
               sessionId: descriptor.sessionId,
               resourceUris,
             });
+          if (
+            importMountedRef.current &&
+            generation === importGenerationRef.current
+          )
+            setOperationMessage(
+              `已导入 ${imported.length} 个对象；可撤销，其余画布内容不变。`,
+            );
+        } else {
+          // 宿主回执拒绝/运行时重启：对象已在本地历史，但宿主未采纳，暂存批次
+          // 仍占着单飞位；拒收一次让宿主回收，且不能用成功反馈覆盖。
+          rejectImport();
+          if (
+            importMountedRef.current &&
+            generation === importGenerationRef.current
+          )
+            setOperationMessage(
+              "宿主未确认本批导入；对象已加入当前画布，暂存资源已请求回收。",
+            );
         }
-        if (
-          importMountedRef.current &&
-          generation === importGenerationRef.current
-        )
-          setOperationMessage(
-            `已导入 ${imported.length} 个对象；可撤销，其余画布内容不变。`,
-          );
       } catch {
         rejectImport();
         if (
@@ -2532,7 +2571,10 @@ export function ImageCanvasEditor({
         )
           setOperationMessage("导入内容解码失败；本批未导入，画布保持原状。");
       } finally {
-        if (pendingImportRef.current?.requestId === descriptor.requestId)
+        if (
+          pendingImportRef.current?.descriptor.requestId ===
+          descriptor.requestId
+        )
           pendingImportRef.current = undefined;
         if (generation === importGenerationRef.current)
           importInFlightRef.current = false;
