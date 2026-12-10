@@ -1128,15 +1128,21 @@ public sealed class StructuredResultWorkbenchTests
         annotationStore,
         structuredClipboard: clipboard);
 
+      var ready = new TaskCompletionSource<PdfWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+      handler.StateChanged += state =>
+      {
+        if (state is PdfWorkbenchState pdfState && pdfState.Pages?.Single().StructuredResult is not null)
+          ready.TrySetResult(pdfState);
+      };
       WorkbenchCommandOutcome outcome = await handler.ExecuteAsync(
-        new SetPdfWindowCommand(0),
+        new SetCurrentPdfPageCommand(0),
         TestContext.Current.CancellationToken);
+      Assert.Null(outcome.Error);
 
-      PdfWorkbenchState state = Assert.IsType<PdfWorkbenchState>(
-        Assert.Single(outcome.States));
-      WorkbenchResourceReference? structured = Assert.Single(state.Pages!)
-        .StructuredResult;
+      PdfWorkbenchState state = await ready.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+      WorkbenchResourceReference? structured = Assert.Single(state.Pages!).StructuredResult;
       Assert.NotNull(structured);
+      Assert.Equal(0, client.AssetFetches);
 
       WorkbenchCommandOutcome latexCopy = await handler.ExecuteAsync(
         new CopyStructuredResultCommand(structured!.Url, 1, "latex"),
