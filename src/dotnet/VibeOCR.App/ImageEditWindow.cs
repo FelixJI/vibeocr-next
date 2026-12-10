@@ -77,7 +77,8 @@ internal sealed class ImageEditWindow : IAsyncDisposable
     string assetFolder,
     PhysicalRectangle? captureBounds,
     ScreenshotCaptureScene? captureScene = null,
-    VibeOCR.App.Web.WorkbenchProjectStore? projectStore = null)
+    VibeOCR.App.Web.WorkbenchProjectStore? projectStore = null,
+    bool measureCaptureResources = false)
   {
     SessionId = sessionId;
     this.application = application;
@@ -90,6 +91,7 @@ internal sealed class ImageEditWindow : IAsyncDisposable
     host = new WebWorkbenchHost(application, broker, annotations,
       applicationOwner: false, fixedRoute: WorkbenchRoute.ImageEdit,
       projectStore: projectStore);
+    if (measureCaptureResources) host.CaptureResourceTimings = [];
     host.CaptureBackground = captureScene?.TakeBackground();
     if (captureScene is { } geometry)
       host.CaptureScene = new(Guid.NewGuid(), sessionId, geometry.Bounds.X - geometry.Desktop.X,

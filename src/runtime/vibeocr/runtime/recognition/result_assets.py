@@ -125,13 +125,38 @@ class ResultAssetSink:
         ``{item_id, asset_id, media_type, width, height, size_bytes, name}``
         失败形状：``{available: false, reason}``。
         """
-        if self._dir is None:
-            return unavailable_asset(REASON_STORE_UNAVAILABLE)
-        if self._written >= self._max_images_per_item:
-            return unavailable_asset(REASON_ITEM_LIMIT)
+        if reason := self._unavailable_reason():
+            return unavailable_asset(reason)
         encoded, width, height = _encode_png(image)
         if encoded is None:
             return unavailable_asset(REASON_ENCODE_FAILED)
+        return self._write_png(encoded, width, height)
+
+    def save_preprocessed_png(self, encoded: bytes) -> dict[str, Any]:
+        """保存 Paddle 预处理器已编码的内部 PNG，尺寸取自实际 PNG。"""
+        if reason := self._unavailable_reason():
+            return unavailable_asset(reason)
+        if len(encoded) > self._max_image_bytes:
+            return unavailable_asset(REASON_TOO_LARGE)
+        from PIL import Image as PILImage
+
+        try:
+            with PILImage.open(io.BytesIO(encoded), formats=("PNG",)) as image:
+                width, height = image.size
+                image.verify()
+        except Exception:  # Pillow 插件解析失败时，保留已识别文字。
+            return unavailable_asset(REASON_ENCODE_FAILED)
+        return self._write_png(encoded, width, height)
+
+    def _unavailable_reason(self) -> str | None:
+        if self._dir is None:
+            return REASON_STORE_UNAVAILABLE
+        if self._written >= self._max_images_per_item:
+            return REASON_ITEM_LIMIT
+        return None
+
+    def _write_png(self, encoded: bytes, width: int, height: int) -> dict[str, Any]:
+        assert self._dir is not None
         if len(encoded) > self._max_image_bytes:
             return unavailable_asset(REASON_TOO_LARGE)
         if self._budget is not None and not self._budget.try_reserve(len(encoded)):

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +14,15 @@ const exec = promisify(execFile);
 const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const lines = (file) => fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean).map(JSON.parse);
 const mib = 1024 * 1024;
+const fullCycles = [20, 1, 1];
+const historyPairs = [['off', 'on'], ['on', 'off'], ['on', 'off'], ['off', 'on']];
+const timingProtocol = {
+  start: 'Synthetic capture started.',
+  end: 'Host accepted capture-pixel-ready and the native editor set WebView opacity to 1 (presented).',
+  cold: 'First editor after main bridge-ready, with a fresh App process and WebView2 user data folder.',
+  warm: 'A new editor WebView in the same main App process and user data folder.',
+  statistics: 'Median averages the two middle values for even samples. P95 is nearest rank.',
+};
 
 export function statistics(values) {
   assert(values.length > 0, 'Measurement samples are missing.');
@@ -73,43 +83,9 @@ export function attachWorkingSets(health, samples, appPid, supervisorPid = null)
 
 export function summarize(batches) {
   assert.equal(batches.length, 3, 'Expected exactly 3 cold batches.');
-  const expectedCycles = [20, 1, 1];
-  for (const [index, batch] of batches.entries()) {
-    assert.equal(batch.health.schema_version, 1);
-    assert.equal(batch.state, 'passed', batch.error ?? batch.cleanup_error ?? batch.evidence_error ?? 'Invalid batch evidence.');
-    assert.equal(batch.health.state, 'passed', batch.health.error ?? 'Native measurement failed.');
-    assert.equal(batch.health.rows.length, expectedCycles[index]);
-    assert.equal(batch.health.callbacks_after_stop, 0);
-    assert.equal(batch.health.submit_attempts, 0);
-    assert.equal(batch.health.startup_ensure_attempts, 0);
-    assert.equal(batch.zero_evidence.root_pid_seen, true);
-    assert.equal(batch.zero_evidence.applog_non_empty, true);
-    assert.deepEqual(batch.zero_evidence.applog_forbidden_hits, []);
-    assert.equal(batch.health.inference_attached, false);
-    assert.equal(batch.zero_evidence.violations.length, 0, JSON.stringify(batch.zero_evidence.violations));
-    for (const [cycle, row] of batch.health.rows.entries()) {
-      assert.equal(row.cycle, cycle + 1);
-      assert.equal(row.temperature, cycle === 0 ? 'cold' : 'warm');
-      assert.deepEqual(row.before, batch.health.baseline);
-      assert.deepEqual(row.closed, batch.health.baseline);
-      assert.equal(row.ready.Subscriptions, row.before.Subscriptions + 1);
-      assert.equal(row.ready.EditorWebViews, 1);
-      assert.equal(row.ready.TotalWebViews, 2);
-      assert.equal(row.ready.Resources, row.before.Resources + 1);
-      assert(row.dispose_ms <= 5000, 'Dispose exceeded 5s.');
-      assert(row.capture.Width > 0 && row.capture.Height > 0 &&
-        row.capture.WhitePixels >= 10000 && row.capture.DarkPixels >= 100);
-      assert(row.dispatch_lag_ms.length, 'UI dispatch samples are missing.');
-      for (const metric of ['capture_to_presented_ms', 'capture_complete_to_presented_ms',
-        'editor_to_presented_ms', 'command_to_presented_ms', 'dispose_ms']) statistics([row[metric]]);
-      assert(Number.isFinite(row.working_set?.app_closed_median_bytes) &&
-        Number.isFinite(row.working_set?.webview_closed_median_bytes), 'Working set evidence missing.');
-    }
-  }
+  for (const [index, batch] of batches.entries()) validateBatch(batch, fullCycles[index]);
   const rows = batches.flatMap((batch) => batch.health.rows);
-  const firstCapture = rows[0].capture;
-  assert(rows.every((row) => row.capture.Width === firstCapture.Width && row.capture.Height === firstCapture.Height),
-    'Capture dimensions changed between inputs.');
+  assertSameDimensions(rows);
   const cold = statistics(rows.filter((row) => row.temperature === 'cold').map((row) => row.capture_to_presented_ms));
   const warm = statistics(rows.filter((row) => row.temperature === 'warm').map((row) => row.capture_to_presented_ms));
   const dispatch = statistics([...rows.flatMap((row) => row.dispatch_lag_ms),
@@ -136,6 +112,80 @@ export function summarize(batches) {
     frozen_after_budgets: { cold_median_ms: cold.median * 1.1 + 16,
       warm_p95_ms: warm.p95 * 1.1 + 16, ui_dispatch_p95_ms: Math.max(dispatch.p95 * 1.1 + 16, 32) },
   };
+}
+
+function validateBatch(batch, cycles) {
+  assert.equal(batch.state, 'passed', batch.error ?? batch.cleanup_error ?? batch.evidence_error ?? 'Invalid batch evidence.');
+  assert.equal(batch.health.schema_version, 1);
+  assert.equal(batch.health.state, 'passed', batch.health.error ?? 'Native measurement failed.');
+  assert.equal(batch.health.rows.length, cycles);
+  assert.equal(batch.health.callbacks_after_stop, 0);
+  assert.equal(batch.health.submit_attempts, 0);
+  assert.equal(batch.health.startup_ensure_attempts, 0);
+  assert.equal(batch.zero_evidence.root_pid_seen, true);
+  assert.equal(batch.zero_evidence.applog_non_empty, true);
+  assert.deepEqual(batch.zero_evidence.applog_forbidden_hits, []);
+  assert.equal(batch.health.inference_attached, false);
+  assert.equal(batch.zero_evidence.violations.length, 0, JSON.stringify(batch.zero_evidence.violations));
+  for (const [cycle, row] of batch.health.rows.entries()) {
+    assert.equal(row.cycle, cycle + 1);
+    assert.equal(row.temperature, cycle === 0 ? 'cold' : 'warm');
+    assert.deepEqual(row.before, batch.health.baseline);
+    assert.deepEqual(row.closed, batch.health.baseline);
+    assert.equal(row.ready.Subscriptions, row.before.Subscriptions + 1);
+    assert.equal(row.ready.EditorWebViews, 1);
+    assert.equal(row.ready.TotalWebViews, 2);
+    assert.equal(row.ready.Resources, row.before.Resources + 1);
+    assert(row.dispose_ms <= 5000, 'Dispose exceeded 5s.');
+    assert(row.capture.Width > 0 && row.capture.Height > 0 &&
+      row.capture.WhitePixels >= 10000 && row.capture.DarkPixels >= 100);
+    assert(row.dispatch_lag_ms.length, 'UI dispatch samples are missing.');
+    for (const metric of ['capture_to_presented_ms', 'capture_complete_to_presented_ms',
+      'editor_to_presented_ms', 'command_to_presented_ms', 'dispose_ms']) statistics([row[metric]]);
+    assert(Number.isFinite(row.working_set?.app_closed_median_bytes) &&
+      Number.isFinite(row.working_set?.webview_closed_median_bytes), 'Working set evidence missing.');
+  }
+}
+
+function assertSameDimensions(rows) {
+  const firstCapture = rows[0].capture;
+  assert(rows.every((row) => row.capture.Width === firstCapture.Width && row.capture.Height === firstCapture.Height),
+    'Capture dimensions changed between inputs.');
+}
+
+export function validateHistoryBatch(batch, history) {
+  validateBatch(batch, 1);
+  const [row] = batch.health.rows;
+  const observed = batch.health.diagnostic;
+  assert(observed, 'Cold history diagnostic is missing.');
+  const enabled = history === 'on';
+  assert.equal(observed.requested_history, history);
+  assert.equal(observed.history_at_startup, enabled);
+  assert.equal(observed.history_enabled, enabled);
+  assert.equal(observed.history_entries, enabled ? 1 : 0);
+  assert(enabled ? observed.history_png_bytes > 0 : observed.history_png_bytes === 0, 'Missing persisted history evidence.');
+  assert(typeof observed.webview_version === 'string' && observed.webview_version.length);
+  const ordered = (times) => {
+    statistics(times);
+    assert(times.every((time, index) => index === 0 || time >= times[index - 1]), 'Diagnostic timestamps are out of order.');
+  };
+  const create = row.capture_complete_to_presented_ms - row.editor_to_presented_ms;
+  const stages = row.editor_stages_from_create_ms;
+  ordered([observed.input_publish_started_ms, observed.input_published_ms, create]);
+  statistics([observed.capture_pixel_ready_ms]);
+  ordered([stages.loaded, stages.webview_initialized, stages.bootstrap_received,
+    stages.bridge_ready, observed.capture_pixel_ready_ms - create, row.editor_to_presented_ms]);
+  if (enabled) ordered([observed.input_published_ms, observed.history_started_ms,
+    observed.history_encoded_ms, observed.history_recorded_ms, create]);
+  else for (const field of ['history_started_ms', 'history_encoded_ms', 'history_recorded_ms'])
+    assert.equal(observed[field], null, 'History work occurred with history disabled.');
+  const { selected_input: selected, capture_background: background, javascript, css } = observed.resources;
+  assert(selected.bytes > 0 && selected.bytes === observed.selected_input_bytes * selected.responses,
+    'Selected input response size differs from published input.');
+  assert(background.bytes > 0, 'Missing frozen background response.');
+  assert(javascript.bytes > 0 && css.bytes > 0, 'Missing packaged JS/CSS responses.');
+  for (const resource of Object.values(observed.resources))
+    ordered([resource.first_request_ms, resource.last_response_ms, observed.capture_pixel_ready_ms]);
 }
 
 function frozenBudgets(summary) {
@@ -185,7 +235,7 @@ function option(name, required = true) {
   return fs.realpathSync(process.argv[index + 1]);
 }
 
-async function batchRun(candidate, root, cycleCount, helpers, { replacement = false, catalogMode = null } = {}) {
+async function batchRun(candidate, root, cycleCount, helpers, { replacement = false, catalogMode = null, history = null } = {}) {
   fs.mkdirSync(root);
   // capture-first-frame 握手（非 replacement）：marker 让采样器在 root 登记后
   // 发出首样本回执；App 端经 VIBEOCR_CAPTURE_FIRST_FRAME_MONITOR 有界等待，
@@ -200,6 +250,11 @@ async function batchRun(candidate, root, cycleCount, helpers, { replacement = fa
       if (!Number.isInteger(error.code) || error.code < 1 || error.code > 7) throw error;
     });
     assert(!fs.existsSync(path.join(copy, 'state')), 'Copied candidate has prior state.');
+    if (history === 'on') {
+      const fixture = path.join(copy, 'state', 'screenshots');
+      fs.mkdirSync(fixture, { recursive: true });
+      fs.writeFileSync(path.join(fixture, 'index.json'), JSON.stringify({ enabled: true, lastKey: null, entries: [] }));
+    }
     watch = await helpers.monitor(root);
     const env = { ...process.env };
     for (const key of Object.keys(env))
@@ -212,6 +267,7 @@ async function batchRun(candidate, root, cycleCount, helpers, { replacement = fa
       VIBEOCR_CAPTURE_FIRST_FRAME_MONITOR: root,
       WEBVIEW2_USER_DATA_FOLDER: path.join(root, 'webview') });
     if (catalogMode) env.VIBEOCR_CAPTURE_FIRST_FRAME_CATALOG_BUSY = '1';
+    if (history) env.VIBEOCR_CAPTURE_FIRST_FRAME_HISTORY = history;
     if (replacement) {
       delete env.VIBEOCR_CAPTURE_FIRST_FRAME_CYCLES;
       delete env.VIBEOCR_CAPTURE_FIRST_FRAME_HEALTH;
@@ -234,7 +290,8 @@ async function batchRun(candidate, root, cycleCount, helpers, { replacement = fa
     assert.equal(child.exitCode, 0, 'App exit failed.');
     record.health = read(path.join(root, replacement ? 'capture-replacement-health.json' : 'capture-first-frame-health.json'));
     assert.equal(record.health.state, 'passed', record.health.error ?? 'Native capture failed.');
-    if (!replacement) assert(fs.statSync(path.join(root, 'capture-first-frame-preview.png')).size > 100, 'Real WebView preview missing.');
+    if (!replacement && !history)
+      assert(fs.statSync(path.join(root, 'capture-first-frame-preview.png')).size > 100, 'Real WebView preview missing.');
   } catch (error) { record.error = error.stack ?? String(error); }
   finally {
     clearTimeout(deadline);
@@ -270,6 +327,43 @@ async function batchRun(candidate, root, cycleCount, helpers, { replacement = fa
     } catch (error) { record.evidence_error = error.stack ?? String(error); }
     fs.writeFileSync(path.join(root, 'result.json'), JSON.stringify(record, null, 2));
   }
+  return record;
+}
+
+async function recordHistoryPairs(candidate, work, helpers) {
+  const root = path.join(work, `capture429-${randomUUID().replaceAll('-', '')}`);
+  fs.mkdirSync(root);
+  const record = { schema_version: 1, issue: 429, state: 'failed', root, timing_protocol: timingProtocol,
+    source_identity: read(path.join(candidate, 'app/metadata/component-identities.json')).project,
+    environment: { os: os.release(), architecture: os.arch(), cpu: os.cpus()[0]?.model,
+      total_memory_bytes: os.totalmem(), node: process.version },
+    planned_pairs: historyPairs, cold_per_arm: 4, warm_count: 0,
+    stopping_rule: 'One attempt per entry in order. Preserve failures and stop early if owned cleanup is unverified.',
+    samples: [] };
+  const save = () => fs.writeFileSync(path.join(root, 'result.json'), JSON.stringify(record, null, 2));
+  save();
+  try {
+    for (const [index, history] of historyPairs.flat().entries()) {
+      const batch = await batchRun(candidate, path.join(root, `sample-${index + 1}-${history}`), 1, helpers, { history });
+      const sample = { pair: Math.floor(index / 2) + 1, history, batch, valid: false };
+      record.samples.push(sample);
+      try {
+        validateHistoryBatch(batch, history);
+        sample.valid = true;
+      } catch (error) { sample.error = error.message; }
+      save();
+      assert(!batch.cleanup_error, batch.cleanup_error);
+    }
+    const valid = record.samples.filter(sample => sample.valid);
+    assert.equal(valid.length, historyPairs.flat().length, 'One or more cold observations failed.');
+    assertSameDimensions(valid.flatMap(sample => sample.batch.health.rows));
+    for (const field of ['dpi', 'diagnostic.webview_version']) {
+      const values = valid.map(({ batch }) => field.split('.').reduce((value, key) => value[key], batch.health));
+      assert(values.every(value => value === values[0]), `Paired environment changed: ${field}.`);
+    }
+    record.state = 'passed';
+  } catch (error) { record.error = error.message; }
+  save();
   return record;
 }
 
@@ -331,17 +425,26 @@ async function main() {
   assert.equal(process.platform, 'win32', 'Real Windows desktop required.');
   const candidate = option('--candidate'), work = option('--work');
   const baselinePath = option('--baseline', false);
+  const historyDiagnostic = process.argv.includes('--diagnose-history');
   const catalogIndex = process.argv.indexOf('--catalog-busy');
   const catalogMode = catalogIndex < 0 ? null : process.argv[catalogIndex + 1];
   assert(catalogMode === null || catalogMode === 'before' || catalogMode === 'after',
     'Expected --catalog-busy before or --catalog-busy after.');
   assert(!catalogMode || !baselinePath, 'Catalog-busy evidence is independent of the frozen zero-Runtime baseline.');
+  assert(!historyDiagnostic || (!catalogMode && !baselinePath), 'History diagnosis is independent of the frozen 22-row gate.');
   assert(!contained(candidate, work) && !contained(work, candidate), 'Candidate/Work must not nest.');
   for (const marker of ['app/VibeOCR.WinUI.exe', 'app/metadata/product-layout.json',
     'runtime/backend/runtime-manifest.json', 'runtime/env/runtime-env/python.exe'])
     assert(fs.statSync(path.join(candidate, marker)).isFile(), `Candidate marker missing: ${marker}`);
   assert(!fs.existsSync(path.join(candidate, 'state')), 'Source candidate must have no state.');
   const helpers = await import('./smoke_runtime_demand_tools.mjs');
+  if (historyDiagnostic) {
+    const record = await recordHistoryPairs(candidate, work, helpers);
+    console.log(JSON.stringify({ state: record.state, root: record.root,
+      valid_samples: record.samples.filter(sample => sample.valid).length, error: record.error }));
+    process.exitCode = record.state === 'passed' ? 0 : 1;
+    return;
+  }
   if (catalogMode) {
     const root = path.join(work, `catalog416-${catalogMode}-${randomUUID().replaceAll('-', '')}`);
     const batch = await batchRun(candidate, root, 2, helpers, { catalogMode });
@@ -362,13 +465,14 @@ async function main() {
   fs.mkdirSync(root);
   const record = { schema_version: 1, issue: 216, state: 'failed', measurement_complete: false, root,
     source_identity: read(path.join(candidate, 'app/metadata/component-identities.json')).project,
+    timing_protocol: { ...timingProtocol, cycles: fullCycles, cold_count: 3, warm_count: 19 },
     batches: [], coverage_gaps: ['Only this physical monitor/DPI; mixed DPI and negative-coordinate secondary displays UNVERIFIED.'],
     limitations: ['CIM ownership discovery includes query time and can miss short-lived processes; independent working-set reads record their full start/end interval.',
       'WebView working set sums include shared pages counted by multiple processes.',
       'Cold n=3; max/median only. Warm n=19; nearest-rank p95 and complete raw rows.',
       'UI max dispatch lag is reported for investigation; it is not attributed to a function.'] };
   try {
-    for (const [index, cycles] of [20, 1, 1].entries()) {
+    for (const [index, cycles] of fullCycles.entries()) {
       const batch = await batchRun(candidate, path.join(root, `batch-${index + 1}`), cycles, helpers);
       record.batches.push(batch);
       assert.equal(batch.state, 'passed', batch.error ?? batch.cleanup_error ?? batch.evidence_error);

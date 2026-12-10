@@ -487,7 +487,7 @@ public sealed partial class MainWindow : Window
       pending.DetachClosed = null;
       var editor = new ImageEditWindow(pending.SessionId, application, resourceBroker, annotationStore,
         layout.WebAssetsRoot, pending.Bounds, pending.Scene,
-        projectStore: projectStore);
+        projectStore: projectStore, measureCaptureResources: commandHandler.Image.CapturePreparationProbe is not null);
       claimed = true;
       pendingImageEditor = null;
       imageEditor = editor;
