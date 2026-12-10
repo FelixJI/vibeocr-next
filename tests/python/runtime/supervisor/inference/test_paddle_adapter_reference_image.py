@@ -29,7 +29,7 @@ def _png(color: tuple[int, int, int], size: tuple[int, int] = (6, 3)) -> bytes:
 
 def _encode(image: Image.Image) -> bytes:
     buf = io.BytesIO()
-    image.save(buf, format="PNG")
+    image.save(buf, format="PNG", compress_level=0)
     return buf.getvalue()
 
 
@@ -155,7 +155,10 @@ def _delivered_reference(
     files = list(results_dir.iterdir())
     assert len(files) == 1
     assert files[0].name == f"it-0000-{reference['asset_id']}.png"
-    delivered = _pixels(files[0].read_bytes())
+    stored = files[0].read_bytes()
+    assert stored == result.preprocessed_image
+    assert reference["size_bytes"] == len(stored)
+    delivered = _pixels(stored)
     assert delivered == (preprocessed_image.size, preprocessed_image.tobytes())
     assert delivered != (source.size, source.tobytes())
     return reference
