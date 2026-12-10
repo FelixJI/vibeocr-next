@@ -1590,6 +1590,85 @@ public sealed class PdfDemandCoordinatorTests
     finally { release.TrySetResult(); }
   });
 
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public Task SamePageStructuredReadResumesAfterSaveOrCanceledClose(bool cancelClose) => OnDispatcherAsync(async () =>
+  {
+    var actionEntered = NewGate();
+    var finishAction = NewGate();
+    async Task HoldActionAsync()
+    {
+      actionEntered.TrySetResult();
+      await finishAction.Task;
+    }
+
+    var client = new Client(1) { IncludeStructuredResults = true, OnSave = _ => HoldActionAsync() };
+    await using var fixture = new Fixture(client, async _ =>
+    {
+      await HoldActionAsync();
+      return PdfCloseDecision.Cancel;
+    });
+    await fixture.OpenAsync("resume-structure.pdf");
+    PdfViewModel model = Assert.Single(fixture.Handler.PdfDocuments).Model;
+    await model.StartOcrAsync([0], false, Ct);
+    await model.RotateAsync([0], 90, Ct);
+    Assert.True(model.IsModified);
+    Assert.False(model.ProcessingSettings.CleanOnSave);
+    string? session = model.SessionId;
+    long revision = model.Revision;
+    model.TrimResultCache(0, 0);
+
+    var firstRead = NewGate();
+    var returnFirstRead = NewGate();
+    int reads = 0;
+    client.BeforeObserve = (_, _) =>
+    {
+      if (++reads != 1) return Task.CompletedTask;
+      firstRead.TrySetResult();
+      return returnFirstRead.Task;
+    };
+
+    try
+    {
+      using var ready = new StateObserver(fixture.Handler, state =>
+        state.SelectedPage == 0 && state.Pages?.Single().StructuredResult is not null);
+      await fixture.SelectAsync(0);
+      await firstRead.Task.WaitAsync(Timeout, Ct);
+      Task<PdfWorkbenchState> operation = fixture.StateAsync(cancelClose ? new ClosePdfCommand() : new SavePdfCommand());
+      await actionEntered.Task.WaitAsync(Timeout, Ct);
+      Assert.False(ready.Next.IsCompleted);
+      if (cancelClose)
+      {
+        // Deliver the stale read while the dirty-close confirmation still holds the document.
+        returnFirstRead.TrySetResult();
+        await Task.Yield();
+        Assert.False(ready.Next.IsCompleted);
+      }
+
+      finishAction.TrySetResult();
+      PdfWorkbenchState finished = await operation;
+      Assert.Equal(session, finished.SessionId);
+      Assert.Equal(revision, finished.Revision);
+      Assert.Equal(cancelClose, finished.IsModified);
+      Assert.Empty(client.Closed);
+      // No repeated UI select/demand. Save also leaves the canceled old Observe held here.
+      PdfWorkbenchState restored = await ready.Next.WaitAsync(Timeout, Ct);
+      Assert.Equal(revision, restored.Revision);
+      Assert.Equal(2, reads);
+      var result = restored.Pages!.Single().StructuredResult!;
+      await using WorkbenchResourceResponse payload = await fixture.Broker.OpenAsync(new Uri(result.Url), Ct);
+      using var json = await JsonDocument.ParseAsync(payload.Content, cancellationToken: Ct);
+      Assert.Equal("page-0", json.RootElement[0].GetProperty("text").GetString());
+      Assert.False(client.ResultAssetReads.Reader.TryRead(out _));
+    }
+    finally
+    {
+      finishAction.TrySetResult();
+      returnFirstRead.TrySetResult();
+    }
+  });
+
   [Fact]
   public Task ExplicitSelectionRetriesFailedReadAndPublishesReplacingResult() => OnDispatcherAsync(async () =>
   {
@@ -1672,7 +1751,7 @@ public sealed class PdfDemandCoordinatorTests
       return Health is { } health ? Task.FromResult(health) : base.GetHealthAsync(ct);
     }
     internal Func<string, string, int, Task<byte[]>>? OnImage;
-    internal Func<string, Task>? OnAuto, OnWrite, OnClose;
+    internal Func<string, Task>? OnAuto, OnWrite, OnClose, OnSave;
     internal Func<int, int, Task<byte[]>>? OnPreview;
     internal Func<int, Task<Wire.PageInspectResponse>>? OnInspect;
     internal Func<string, Wire.PdfReadCancelRequest, Task>? OnAck;
@@ -1859,6 +1938,12 @@ public sealed class PdfDemandCoordinatorTests
     }
     public override Task<PdfMutateResult> ReorderPdfAsync(string session, int[] newOrder, CancellationToken ct) =>
       Task.FromResult(new PdfMutateResult(pages, new Wire.ModelDiff { ModifiedFlag = true }));
+    public override async Task<string> SavePdfAsync(string session, string outputPath, CancellationToken ct)
+    {
+      if (OnSave is { } gate) await gate(session);
+      return outputPath;
+    }
+
     public override Task ClosePdfSessionAsync(string session, CancellationToken ct)
     {
       Closed.Enqueue(session); return OnClose?.Invoke(session) ?? Task.CompletedTask;

@@ -189,7 +189,11 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
   {
     if (args.PropertyName is not null || sender is not PdfViewModel model) return;
     if (model.CanDemandPages) pdfDemand?.ModelChanged(model);
-    if (ReferenceEquals(ActivePdf, model) && model.IsSettling) CancelPdfDemandResults();
+    if (ReferenceEquals(ActivePdf, model))
+    {
+      if (model.IsSettling) SuspendPdfDemandResults(model);
+      else ResumePdfDemandResults(model);
+    }
     if (ActivePdf is { } active) operations.Publish(PdfState(active));
   }
   private PdfWorkbenchState? SetPdfProcessingSettings(SetPdfProcessingSettingsCommand command)
@@ -372,6 +376,7 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
   {
     if (pdfWorkspace.Documents.Any(item => item.Closing) || pdfWorkspace.Exporting) return false;
     entry.Closing = true;
+    if (ReferenceEquals(pdfWorkspace.Active, entry)) SuspendPdfDemandResults(entry.Model);
     PdfPreviewPosition? discardedDraft = null;
     bool closed = false;
     try
@@ -419,6 +424,7 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
       // 取消后续模型确认或远端关闭失败时保留草稿；仅关闭成功才真正丢弃。
       if (!closed && !entry.Model.HasPendingResultCleanup && discardedDraft is not null) entry.Preview = discardedDraft;
       entry.Closing = false;
+      if (!closed && ReferenceEquals(pdfWorkspace.Active, entry)) ResumePdfDemandResults(entry.Model);
       if (ActivePdf is { } active) operations.Publish(PdfState(active));
     }
   }
@@ -1075,10 +1081,28 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
   private PdfResultDemand? pdfUnavailableResult;
   private CancellationTokenSource? pdfDemandResultCancellation;
   private bool pdfCurrentResultFailed;
+  private bool pdfDemandResultsSuspended;
+
+  // A save or close confirmation can dismiss a read without changing its page identity.
+  // Resume it at the host boundary rather than waiting for a duplicate Web demand.
+  private void SuspendPdfDemandResults(PdfViewModel model)
+  {
+    if (pdfDemandResultsSuspended || !ReferenceEquals(pdfDemandResults?.Window.Model, model) ||
+        pdfDemandResultCancellation is not { } cancellation) return;
+    pdfDemandResultsSuspended = true;
+    cancellation.Cancel();
+  }
+
+  private void ResumePdfDemandResults(PdfViewModel model)
+  {
+    if (pdfDemandResultsSuspended && ReferenceEquals(pdfDemandResults?.Window.Model, model))
+      QueuePdfDemandResults(model);
+  }
 
   private void CancelPdfDemandResults()
   {
     pdfDemandResults = null;
+    pdfDemandResultsSuspended = false;
     pdfUnavailableResult = null;
     pdfCurrentResultFailed = false;
     pdfDemandResultCancellation?.Cancel();
@@ -1100,7 +1124,8 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
     var window = new PdfResultWindow(model, session, model.Revision, Volatile.Read(ref pdfGeneration), start, end, outside);
     var demand = new PdfResultDemand(window, page, page?.PageKey ?? 0, page?.ContentGeneration ?? 0, page?.ResultReference);
     bool expired = pdfStructured.TryGetValue(selected, out var cached) && !resources.IsResourceActive(cached.Reference);
-    if (pdfDemandResults == demand && !(retryFailedCurrent && pdfCurrentResultFailed) && !expired) return;
+    if (pdfDemandResults == demand && !pdfDemandResultsSuspended &&
+        !(retryFailedCurrent && pdfCurrentResultFailed) && !expired) return;
     // Drop the expired lease before scheduling so further projections share this renewal.
     if (expired) RemovePdfStructured(selected);
     if (pdfDemandResults?.Window != window)
@@ -1121,7 +1146,7 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
     PdfResultWindow window = demand.Window;
     PdfViewModel model = window.Model;
     PdfPageViewModel? page = demand.Page;
-    return ReferenceEquals(pdfDemandResults, demand) &&
+    return !pdfDemandResultsSuspended && ReferenceEquals(pdfDemandResults, demand) &&
       pdfWorkspace.Active is { Closing: false } active && ReferenceEquals(active.Model, model) &&
       model.SessionId == window.Session && model.Revision == window.Revision && !model.IsSettling &&
       window.Generation == Volatile.Read(ref pdfGeneration) && model.SelectedPage == (page?.Index ?? -1) &&
