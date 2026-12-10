@@ -33,10 +33,11 @@ export class CapturePixelPresentation {
     }
   }
 
-  fail(reason: CapturePixelFailure): void {
-    if (this.stopped) return;
+  fail(reason: CapturePixelFailure): boolean {
+    if (this.stopped) return false;
     this.stop();
     this.report(reason);
+    return true;
   }
 
   dispose(): void {
