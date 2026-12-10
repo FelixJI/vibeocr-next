@@ -351,16 +351,63 @@ public sealed class CaptureUiSmokeTests : IDisposable
     finally { await release; }
   }
 
-  public void Dispose()
+  [Fact]
+  public void UiSmokeCleanupWaitsForTemporaryProfileAccessDenial()
   {
-    // The real WebView smoke observed profile handles closing 5–7 seconds after App exit.
-    var elapsed = Stopwatch.StartNew();
-    while (Directory.Exists(_root))
+    string file = CreateBlockedProfileFile();
+    try
     {
-      try { Directory.Delete(_root, recursive: true); }
-      catch (IOException error) when (
-          (error.HResult & 0xFFFF) is 32 or 33 && elapsed.Elapsed < TimeSpan.FromSeconds(10))
+      // A real recursive delete raises the same UnauthorizedAccessException as the CI teardown.
+      // Release the obstacle only once the cleanup loop observes it.
+      DeleteOwnedRoot(_root, TimeSpan.FromSeconds(2), () => File.SetAttributes(file, FileAttributes.Normal));
+      Assert.False(Directory.Exists(_root));
+    }
+    finally
+    {
+      if (File.Exists(file)) File.SetAttributes(file, FileAttributes.Normal);
+    }
+  }
+
+  [Fact]
+  public void UiSmokeCleanupPreservesPersistentProfileAccessDenial()
+  {
+    string file = CreateBlockedProfileFile();
+    try
+    {
+      var error = Assert.Throws<UnauthorizedAccessException>(() =>
+          DeleteOwnedRoot(_root, TimeSpan.FromMilliseconds(100)));
+      Assert.Contains(Path.GetFileName(file), error.Message, StringComparison.OrdinalIgnoreCase);
+      Assert.True(File.Exists(file));
+    }
+    finally { File.SetAttributes(file, FileAttributes.Normal); }
+  }
+
+  private string CreateBlockedProfileFile()
+  {
+    string profile = Path.Combine(_root, "state", "webview2");
+    Directory.CreateDirectory(profile);
+    string file = Path.Combine(profile, $"{Guid.NewGuid():D}.tmp");
+    File.WriteAllText(file, "owned smoke fixture");
+    File.SetAttributes(file, FileAttributes.ReadOnly);
+    return file;
+  }
+
+  public void Dispose() => DeleteOwnedRoot(_root, TimeSpan.FromSeconds(10));
+
+  private static void DeleteOwnedRoot(string root, TimeSpan retryLimit, Action? retrying = null)
+  {
+    // The isolated test tree can still be busy during process teardown. Persistent
+    // access denial must surface with the original path and exception type.
+    var elapsed = Stopwatch.StartNew();
+    while (true)
+    {
+      try { Directory.Delete(root, recursive: true); return; }
+      catch (DirectoryNotFoundException) { return; }
+      catch (Exception error) when (elapsed.Elapsed < retryLimit &&
+          (error is IOException && (error.HResult & 0xFFFF) is 32 or 33 ||
+           error is UnauthorizedAccessException && error.HResult == unchecked((int)0x80070005)))
       {
+        retrying?.Invoke();
         Thread.Sleep(50);
       }
     }
