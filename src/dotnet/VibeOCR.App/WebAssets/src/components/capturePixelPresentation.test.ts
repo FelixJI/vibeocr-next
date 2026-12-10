@@ -56,6 +56,7 @@ describe("capture pixel presentation", () => {
     harness.flush();
     expect(report).toHaveBeenCalledTimes(1);
     expect(report).toHaveBeenCalledWith();
+    expect(attempt.fail("draw")).toBe(false);
   });
 
   it("cancels queued frames and late decode completions when its source/document retires", async () => {

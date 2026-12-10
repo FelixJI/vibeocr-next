@@ -10,6 +10,14 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
+test("截图现场在编辑器模块就绪前开始读取冻结背景", async ({ page }) => {
+  await page.route("**/ImageEditPage-*.js", (route) => route.abort());
+  const background = page.waitForRequest("**/__capture_background", {
+    timeout: 4000,
+  });
+  await Promise.all([background, page.goto("/#/imageEdit?scene=1")]);
+});
+
 interface DecodedImage {
   width: number;
   height: number;
@@ -60,10 +68,16 @@ test("框选覆盖层在原位置编辑并保留保存和识别能力", async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 720 });
+  let backgroundRequests = 0;
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/__capture_background")
+      backgroundRequests++;
+  });
   const uploads = await recordAnnotationUploads(page);
   await page.route("**/__capture_background", (route) =>
     route.fulfill({
       contentType: "image/svg+xml",
+      headers: { "Cache-Control": "no-store" },
       body: '<svg xmlns="http://www.w3.org/2000/svg" width="2560" height="1440"><rect width="2560" height="1440" fill="#e9eef4"/><text x="80" y="120" font-size="40" fill="#303a44">冻结桌面 · 编辑时保持可见</text></svg>',
     }),
   );
@@ -136,6 +150,7 @@ test("框选覆盖层在原位置编辑并保留保存和识别能力", async ({
       }),
     )
     .toEqual([{ type: "capture.pixelReady", inputUrl: "/capture-scene.svg" }]);
+  expect(backgroundRequests).toBe(1);
   const canvas = page.getByLabel("图片检查画布");
   await expect(canvas).toBeVisible();
   // 固定自动准备先完成，显式保存不能依赖恰好早于400ms防抖。
@@ -306,6 +321,7 @@ async function mountSceneForExport(page: Page, svg: string) {
   await page.route("**/__capture_background", (route) =>
     route.fulfill({
       contentType: "image/svg+xml",
+      headers: { "Cache-Control": "no-store" },
       body: '<svg xmlns="http://www.w3.org/2000/svg" width="2560" height="1440"><rect width="2560" height="1440" fill="#e9eef4"/></svg>',
     }),
   );
@@ -386,6 +402,54 @@ async function mountSceneForExport(page: Page, svg: string) {
     .toEqual({ x: 150, y: 100, width: 450, height: 200 });
   return { canvas, uploads };
 }
+
+test("矩形平移后原位置无红边，中途按空格也能结束本次手势", async ({ page }) => {
+  const { uploads, canvas } = await mountSceneForExport(
+    page,
+    '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="400"><rect width="900" height="400" fill="white"/></svg>',
+  );
+  await activateToolbarTool(page, "矩形");
+  await page.mouse.move(250, 150);
+  await page.mouse.down();
+  await page.mouse.move(260, 220);
+  await page.mouse.up();
+  await activateToolbarTool(page, "选择");
+  await page.mouse.click(255, 185);
+  await page.mouse.down();
+  for (const x of [250, 245, 235, 225]) {
+    await page.mouse.move(x, 185);
+    const left = (x - 155) * 2;
+    // 选在角点与边中点之间，逐帧读取整行，检查两条红边及其间、边外的旧像素。
+    await expect
+      .poll(() =>
+        canvas.evaluate((c: HTMLCanvasElement, edge) => {
+          const row = c.getContext("2d")!.getImageData(0, 146, c.width, 1).data;
+          const red = (x: number) =>
+            row[x * 4] === 224 && row[x * 4 + 1] === 32;
+          for (let i = 0; i < c.width; i++) {
+            if (
+              red(i) &&
+              Math.min(Math.abs(i - edge), Math.abs(i - edge - 20)) > 2
+            )
+              return false;
+          }
+          return red(edge) && red(edge + 20);
+        }, left),
+      )
+      .toBe(true);
+  }
+  await page.keyboard.down("Space");
+  await page.mouse.up();
+  await page.keyboard.up("Space");
+  await page.mouse.move(380, 190);
+  await clickToolbarAction(page, "保存标注图");
+  const image = await decodeUpload(
+    page,
+    (await uploads.submitted("saveScreenshotImage")).body,
+  );
+  expect(pixelAt(image, 200, 180)).toEqual([255, 255, 255]);
+  expect(pixelAt(image, 140, 180)).toEqual([224, 32, 32]);
+});
 
 test("拖动选区边角调整裁剪并写入真实导出", async ({ page }) => {
   const { canvas, uploads } = await mountSceneForExport(
