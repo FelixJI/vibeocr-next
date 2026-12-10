@@ -7,6 +7,55 @@ namespace VibeOCR.App.Tests;
 public sealed class WorkbenchResourcesOwnerTests
 {
   [Fact]
+  public async Task AQueuedPreviewGetsItsOwnDeadlineWhenASlowFetchTimesOut()
+  {
+    string root = Path.Combine(Path.GetTempPath(), $"vibeocr-queued-previews-{Guid.NewGuid():N}");
+    Directory.CreateDirectory(root);
+    using var broker = new WorkbenchResourceBroker(root);
+    var operations = new WorkbenchOperations();
+    var deadlines = new List<CancellationTokenSource>();
+    var owner = new WorkbenchResourcesOwner(broker, root, operations, deadlines.Add);
+    CancellationToken token = TestContext.Current.CancellationToken;
+    try
+    {
+      async Task<byte[]> Slow(CancellationToken cancellationToken)
+      {
+        await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        return InferenceClientStub.TestPng;
+      }
+
+      Task<WorkbenchResourceResponse> Open(Func<CancellationToken, Task<byte[]>> fetch)
+      {
+        WorkbenchResourceReference image = owner.LeasePreviewImage(fetch, "image/png");
+        return broker.OpenAsync(new Uri(image.Url), token).AsTask();
+      }
+
+      Task<WorkbenchResourceResponse>[] slow = Enumerable.Range(0, 3).Select(_ => Open(Slow)).ToArray();
+      Task<WorkbenchResourceResponse> queued = Open(_ => Task.FromResult(InferenceClientStub.TestPng));
+      Assert.Equal(3, deadlines.Count);
+      Assert.False(queued.IsCompleted);
+      await deadlines[0].CancelAsync();
+      await Assert.ThrowsAsync<WorkbenchResourceAccessException>(() => slow[0]);
+      await using (WorkbenchResourceResponse response = await queued.WaitAsync(token))
+        Assert.Equal(InferenceClientStub.TestPng.Length, response.ContentLength);
+      Assert.Equal(4, deadlines.Count);
+
+      operations.BeginDispose();
+      await operations.DrainAsync();
+      foreach (Task<WorkbenchResourceResponse> remaining in slow.Skip(1))
+        await Assert.ThrowsAsync<WorkbenchResourceAccessException>(() => remaining);
+    }
+    finally
+    {
+      operations.BeginDispose();
+      await operations.DrainAsync();
+      owner.Release();
+      operations.Release();
+      Directory.Delete(root, recursive: true);
+    }
+  }
+
+  [Fact]
   public async Task ConcurrentRetirementAndPublishingKeepOnlySurvivingResources()
   {
     string root = Path.Combine(Path.GetTempPath(), $"vibeocr-resource-retirement-{Guid.NewGuid():N}");

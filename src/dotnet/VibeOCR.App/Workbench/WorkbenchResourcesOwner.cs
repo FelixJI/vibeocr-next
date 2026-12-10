@@ -11,7 +11,8 @@ using VibeOCR.Platform.Inference;
 namespace VibeOCR.App.Workbench;
 
 internal sealed class WorkbenchResourcesOwner(
-  WorkbenchResourceBroker resourceBroker, string resourceRoot, WorkbenchOperations operations)
+  WorkbenchResourceBroker resourceBroker, string resourceRoot, WorkbenchOperations operations,
+  Action<CancellationTokenSource>? startPreviewTimeout = null)
 {
   private readonly object gate = new();
   private readonly List<string> generatedFiles = [];
@@ -234,8 +235,8 @@ internal sealed class WorkbenchResourcesOwner(
       try
       {
         WorkbenchResourceLease lease = resourceBroker.LeaseDeferred(relative, mediaType, PreviewLifetime,
-          () => TrackPreviewImage(PreparePreviewImageAsync(
-            image, fetch, fromRuntime ? MaxPreviewImageBytes : MaxPreviewBytes, owner)));
+          () => PreparePreviewImageAsync(
+            image, fetch, fromRuntime ? MaxPreviewImageBytes : MaxPreviewBytes, owner));
         deferredImages.Add(lease.Uri.AbsoluteUri, image);
         // The file length is known only when the GET prepares the preview.
         return new WorkbenchResourceReference(lease.Uri.AbsoluteUri, mediaType, 0);
@@ -248,52 +249,53 @@ internal sealed class WorkbenchResourcesOwner(
     }
   }
 
-  private Task TrackPreviewImage(Task preview)
-  {
-    // A failed image is handled by its GET. Application shutdown only drains the writes.
-    operations.Track(preview.ContinueWith(static completed => { _ = completed.Exception; },
-      CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default));
-    return preview;
-  }
-
   private async Task PreparePreviewImageAsync(
     DeferredImage image, Func<CancellationToken, Task<byte[]>> fetch, long maxImageBytes, CancellationToken owner)
   {
-    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(owner, operations.Token);
-    deadline.CancelAfter(TimeSpan.FromSeconds(30));
-    CancellationToken token = deadline.Token;
-    await previewSlots.WaitAsync(token);
+    // Enroll before writing. The GET owns per-image failures, while shutdown awaits settlement.
+    var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    operations.Track(settled.Task);
     try
     {
-      byte[] bytes = await fetch(token);
-      lock (gate)
-      {
-        token.ThrowIfCancellationRequested();
-        if (bytes.Length < 1 || bytes.Length > maxImageBytes || previewBytes + bytes.Length > MaxPreviewBytes)
-          throw new IOException("结果图片超过预览字节上限。");
-        previewBytes += bytes.Length;
-      }
-      bool adopted = false;
+      using var deadline = CancellationTokenSource.CreateLinkedTokenSource(owner, operations.Token);
+      CancellationToken token = deadline.Token;
+      await previewSlots.WaitAsync(token);
       try
       {
-        await File.WriteAllBytesAsync(image.Path, bytes, token);
+        // Counting queue time would let unrelated slow images time out this fetch.
+        if (startPreviewTimeout is null) deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        else startPreviewTimeout(deadline);
+        byte[] bytes = await fetch(token);
         lock (gate)
         {
           token.ThrowIfCancellationRequested();
-          image.ResidentBytes = bytes.Length;
-          adopted = true;
+          if (bytes.Length < 1 || bytes.Length > maxImageBytes || previewBytes + bytes.Length > MaxPreviewBytes)
+            throw new IOException("结果图片超过预览字节上限。");
+          previewBytes += bytes.Length;
         }
-      }
-      finally
-      {
-        if (!adopted)
+        bool adopted = false;
+        try
         {
-          File.Delete(image.Path);
-          lock (gate) previewBytes -= bytes.Length;
+          await File.WriteAllBytesAsync(image.Path, bytes, token);
+          lock (gate)
+          {
+            token.ThrowIfCancellationRequested();
+            image.ResidentBytes = bytes.Length;
+            adopted = true;
+          }
+        }
+        finally
+        {
+          if (!adopted)
+          {
+            File.Delete(image.Path);
+            lock (gate) previewBytes -= bytes.Length;
+          }
         }
       }
+      finally { previewSlots.Release(); }
     }
-    finally { previewSlots.Release(); }
+    finally { settled.SetResult(); }
   }
 
   internal bool TryGetStructuredFile(string resourceUri, [NotNullWhen(true)] out string? path)
