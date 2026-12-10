@@ -73,7 +73,7 @@ public sealed class PdfSessionHttpClient : IPdfSessionClient
         using StringContent content = _runtime.CreateJsonContent(new { pages, angle });
         using HttpResponseMessage resp = await _runtime.PostAsync(
             BindSessionPath(RuntimeOperationPaths.RotatePdfPages, sessionId), content, ct);
-        return await ReadMutationPageCountAsync(sessionId, resp, "rotate", ct);
+        return await ReadMutationAsync(sessionId, resp, "rotate", ct, rotatedPages: pages);
     }
 
     public async Task<PdfMutateResult> DeletePagesAsync(string sessionId, int[] pages, CancellationToken ct)
@@ -81,7 +81,7 @@ public sealed class PdfSessionHttpClient : IPdfSessionClient
         using StringContent content = _runtime.CreateJsonContent(new { pages });
         using HttpResponseMessage resp = await _runtime.PostAsync(
             BindSessionPath(RuntimeOperationPaths.DeletePdfPages, sessionId), content, ct);
-        return await ReadMutationPageCountAsync(sessionId, resp, "delete_pages", ct);
+        return await ReadMutationAsync(sessionId, resp, "delete_pages", ct);
     }
 
     public async Task<string> SaveAsync(string sessionId, string outputPath, CancellationToken ct)
@@ -106,7 +106,7 @@ public sealed class PdfSessionHttpClient : IPdfSessionClient
         using StringContent content = _runtime.CreateJsonContent(body);
         using HttpResponseMessage response = await _runtime.PostAsync(
             $"/v2/pdf/sessions/{Uri.EscapeDataString(sessionId)}/{operation}", content, ct);
-        return await ReadMutationPageCountAsync(sessionId, response, operation, ct);
+        return await ReadMutationAsync(sessionId, response, operation, ct);
     }
 
     public async Task<Wire.PdfDocumentMirror> GetModelAsync(string sessionId, CancellationToken ct)
@@ -260,13 +260,12 @@ public sealed class PdfSessionHttpClient : IPdfSessionClient
     // ------------------------------------------------------------------
 
     /// <summary>
-    /// PdfMutationResponse carries a ModelDiff, never a page count. When the
-    /// diff includes a full_model its pages are authoritative; otherwise the
-    /// existing /model endpoint is read back — local page arithmetic is never
-    /// used to guess the new count.
+    /// A complete rotation diff updates only the requested pages. Structural
+    /// or incomplete responses still require an authoritative document model.
     /// </summary>
-    private async Task<PdfMutateResult> ReadMutationPageCountAsync(
-        string sessionId, HttpResponseMessage resp, string operation, CancellationToken ct)
+    private async Task<PdfMutateResult> ReadMutationAsync(
+        string sessionId, HttpResponseMessage resp, string operation, CancellationToken ct,
+        int[]? rotatedPages = null)
     {
         await EnsureSuccessAsync(resp, ct);
         using JsonDocument doc = await _runtime.ReadJsonDocumentAsync(resp, ct);
@@ -283,6 +282,15 @@ public sealed class PdfSessionHttpClient : IPdfSessionClient
         {
             return new PdfMutateResult(pages.GetArrayLength(), mutation.Diff);
         }
+        if (rotatedPages is { Length: > 0 } &&
+            mutation.Diff is { FullModel: null, StructuralChange: not true, ModifiedFlag: true, ReplacedPages: { } replacements } &&
+            replacements.Count == rotatedPages.Length &&
+            replacements.All(HasConfirmedRotation) &&
+            rotatedPages.ToHashSet().SetEquals(replacements.Select(page => page.PageIndex)))
+        {
+            return new PdfMutateResult(null, mutation.Diff);
+        }
+
         using HttpResponseMessage modelResp = await _runtime.PostAsync(
             BindSessionPath(RuntimeOperationPaths.GetPdfSessionModel, sessionId),
             content: null, ct);
@@ -290,7 +298,20 @@ public sealed class PdfSessionHttpClient : IPdfSessionClient
         using JsonDocument modelDoc = await _runtime.ReadJsonDocumentAsync(modelResp, ct);
         return new PdfMutateResult(
             ReadModelPageCount(modelDoc.RootElement, $"{operation} model read-back"),
-            mutation.Diff with { FullModel = modelDoc.RootElement.Deserialize<Wire.PdfDocumentMirror>() });
+            mutation.Diff with
+            {
+                FullModel = modelDoc.RootElement.Deserialize<Wire.PdfDocumentMirror>(),
+                ReplacedPages = rotatedPages is null ? mutation.Diff.ReplacedPages : null,
+            });
+    }
+
+    private static bool HasConfirmedRotation(Wire.PdfPageInfoMirror page)
+    {
+        if (page is not { Rotation: 0 or 90 or 180 or 270, Rect: { Count: 4 } rect, HasTextLayer: not null, HasOcrTextLayer: not null })
+            return false;
+        return rect.All(coordinate => coordinate.ValueKind == JsonValueKind.Number &&
+                   coordinate.TryGetDouble(out double value) && double.IsFinite(value)) &&
+               rect[2].GetDouble() > rect[0].GetDouble() && rect[3].GetDouble() > rect[1].GetDouble();
     }
 
     private static int ReadModelPageCount(JsonElement model, string operation) =>

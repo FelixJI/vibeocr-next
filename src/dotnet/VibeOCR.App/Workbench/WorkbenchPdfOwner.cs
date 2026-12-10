@@ -102,7 +102,7 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
   // Capture document ownership at command entry; the async flow retains it across pickers/awaits.
   private readonly AsyncLocal<PdfDocumentEntry?> pdfContext = new();
   private PdfDocumentEntry? PdfEntry => pdfContext.Value ?? pdfWorkspace.Active;
-  private PdfViewModel? ActivePdf => pdfWorkspace.Active?.Model;
+  internal PdfViewModel? ActivePdf => pdfWorkspace.Active?.Model;
   private readonly HashSet<int> emptyPdfSelection = [];
   private HashSet<int> selectedPdfPages => PdfEntry?.SelectedPages ?? emptyPdfSelection;
   public IReadOnlyList<PdfDocumentEntry> PdfDocuments => pdfWorkspace.Documents;
