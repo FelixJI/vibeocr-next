@@ -87,6 +87,11 @@ def test_long_input_preserves_physical_page_and_coordinates(
     assert isinstance(
         client.parse([(name, changed.getvalue())], config)[name], MineruApiError
     )
+    if not pdf:
+        renamed = [("image.pdf", source.getvalue())]
+        assert isinstance(client.parse(renamed, config)["image.pdf"], MineruDocument)
+        selection = MineruConfig(tier=MineruTier.BASIC, page_range="2")
+        assert isinstance(client.parse(renamed, selection)["image.pdf"], MineruApiError)
     if pdf:
         # 同一组分片不能回填到另一个物理页。
         other = MineruConfig(tier=MineruTier.BASIC, page_range="1")
@@ -95,7 +100,8 @@ def test_long_input_preserves_physical_page_and_coordinates(
         )
 
 
-def test_embedded_long_image_preserves_page_margins(tasks_server):
+@pytest.mark.parametrize("name", ["margin.pdf", "margin.png"])
+def test_embedded_long_image_preserves_page_margins(tasks_server, name):
     image = Image.new("RGB", (400, 5000), "white")
     draw = ImageDraw.Draw(image)
     for y in range(20, 5000, 100):
@@ -119,8 +125,8 @@ def test_embedded_long_image_preserves_page_margins(tasks_server):
         {**template, "page_idx": i} for i in range(prepared.output_page_count)
     ]
     document = MineruApiClient(tasks_server.base_url, timeout=60).parse(
-        [("margin.pdf", source.getvalue())], MineruConfig(tier=MineruTier.BASIC)
-    )["margin.pdf"]
+        [(name, source.getvalue())], MineruConfig(tier=MineruTier.BASIC)
+    )[name]
     assert isinstance(document, MineruDocument), document
     block = project_document(document).content_list[0]
     end = json.loads(prepared.plan_json)["page_mappings"][0]["source_y_range_pt"][1]

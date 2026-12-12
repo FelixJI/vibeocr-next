@@ -46,14 +46,15 @@ def page_slices(raw: str, page_range: str, path: Path) -> tuple[PageSlice, ...]:
             raise PaginationError("Pagination belongs to another input")
     data = json.loads(raw)
     if plan.kind == "image":
-        if page_range:
-            raise PaginationError("Image pagination for a PDF")
+        if page_range not in ("", "all"):
+            raise PaginationError("Page selection for a paginated image")
         cuts = data["cuts"]
         return tuple(PageSlice(0, a, b, cuts[-1]) for a, b in zip(cuts, cuts[1:]))
 
-    if not page_range or format_page_range(
-        sorted(set(plan.source_pages))
-    ) != expand_page_range(page_range, plan.source_count):
+    # SDK 按文件内容识别 PDF，非 PDF 显示名传入的空选区仍表示全文。
+    if format_page_range(sorted(set(plan.source_pages))) != expand_page_range(
+        page_range, plan.source_count
+    ):
         raise PaginationError("Pagination does not cover the requested PDF pages")
 
     import pymupdf
