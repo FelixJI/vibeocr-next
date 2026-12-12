@@ -261,6 +261,38 @@ public sealed class RuntimeSelectionServiceTests
     }
 
     [Fact]
+    public void VlDocumentModeIsNegotiatedAndSendsOnlyTheSharedDevice()
+    {
+        Wire.RecognitionModeCatalog core = RecognitionCatalog();
+        Wire.RecognitionModeDescriptor document = Mode(
+            Wire.RecognitionModeId.PaddleVlDocument, Wire.RecognitionModeFamily.Document,
+            Wire.ExecutionPipelineId.PaddleOCRVLDocument, null,
+            Wire.RecognitionModeProvisioning.AdvancedComponent,
+            Wire.RecognitionModeLifecycleKind.ProcessKeepAlive, true, false, false, true) with
+        {
+            SupportedOptions = ["local_models_only", "vl_device"],
+            VlVulkanAvailable = true,
+        };
+        Wire.RecognitionModeCatalog catalog = core with { Modes = [.. core.Modes, document] };
+        string[] capabilities = [RecognitionModesCapability, RecognitionModeCatalog.VlDocumentCapability];
+        RuntimeSelectionService legacy = new(Health([RecognitionModesCapability], recognitionModes: catalog));
+        Assert.DoesNotContain(legacy.RecognitionModes, mode => mode.Id == RecognitionModeCatalog.VlDocumentModeId);
+        Assert.Throws<InvalidDataException>(() => new RuntimeSelectionService(Health(capabilities, recognitionModes: core)));
+        Assert.Throws<InvalidDataException>(() => new RuntimeSelectionService(Health(capabilities, recognitionModes:
+            core with { Modes = [.. core.Modes, document with { SupportedOptions = ["vl_task", "vl_device", "local_models_only"] }] })));
+        RuntimeSelectionService current = new(Health(capabilities, recognitionModes: catalog));
+        RecognitionModeOption selected = current.SelectRecognitionMode(RecognitionModeCatalog.VlDocumentModeId);
+        Assert.Equal("document", selected.Family);
+        Assert.Equal(RecognitionModeCatalog.VlDocumentPipeline, selected.PipelineId);
+        Assert.Null(selected.Engine);
+        Assert.True(selected.VlVulkanAvailable);
+        var preference = new VlRegionPreference("obsolete-region-task", "vulkan");
+        Assert.Null(preference.ValidationError(selected));
+        Assert.Equal("vulkan", Assert.Single(preference.ToWire(selected)).Value.GetString());
+        Assert.Throws<RuntimeSelectionException>(() => current.SelectRecognitionMode("paddle_document_vl"));
+    }
+
+    [Fact]
     public void VlRegionSettingsPreserveTheExistingSettingsAndFreezeCpuAsDefault()
     {
         SettingsSnapshot current = new()

@@ -11,7 +11,7 @@ using Windows.Storage.Pickers;
 
 namespace VibeOCR.App.Workbench;
 
-internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDecision>> confirmPdfClose, Func<string, Task<bool>>? flushPdfPreview, PortableLayout? optionsLayout, Func<PdfViewModel> pdfFactory, Func<Task<string?>>? pickPdfFolder, Func<Task<string?>>? pickPdfSavePath, Func<nint> windowHandle, WorkbenchSettingsOwner settingsOwner, WorkbenchResourcesOwner resources, WorkbenchSelectionOwner selectionPolicy, WorkbenchOperations operations)
+internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDecision>> confirmPdfClose, Func<string, Task<bool>>? flushPdfPreview, PortableLayout? optionsLayout, Func<PdfViewModel> pdfFactory, Func<Task<string?>>? pickPdfFolder, Func<Task<string?>>? pickPdfSavePath, Func<nint> windowHandle, WorkbenchSettingsOwner settingsOwner, WorkbenchResourcesOwner resources, WorkbenchSelectionOwner selectionPolicy, WorkbenchOperations operations, IResultActionPlatform resultActionPlatform)
 {
   internal WorkbenchCommand BindCommand(WorkbenchCommand command)
   {
@@ -45,7 +45,7 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
   internal void RestoreContext(PdfDocumentEntry? previous) => pdfContext.Value = previous;
   internal WorkbenchState? NormalizeOutcome(WorkbenchState? state) => state is PdfWorkbenchState && ActivePdf is { } active && !ReferenceEquals(pdf, active) ? PdfState(active) : state;
 
-  internal bool Handles(WorkbenchCommand command) => command is SetPdfTaskEngineCommand or SetPdfTaskModelPresetCommand or ActivatePdfDocumentCommand or SavePdfAsCommand or ExportPdfDocumentsCommand or CancelPdfExportCommand or SetPdfPreviewPositionCommand or OpenPdfCommand or OpenDroppedPdfCommand or RotatePdfCommand or OrientPdfCommand or CorrectPdfOrientationCommand or InsertPdfBlankCommand or InsertPdfFromCommand or MovePdfPageCommand or ClosePdfCommand or DeletePdfPagesCommand or OcrPdfPagesCommand or AddPdfTextLayersCommand or DeletePdfTextLayersCommand or CancelPdfCommand or SetPdfProcessingSettingsCommand or SavePdfCommand or SelectPdfPagesCommand or SelectAllPdfPagesCommand or SelectPdfPageCommand or SetCurrentPdfPageCommand or SetPdfDemandCommand or UpdatePdfBlockTextCommand or RetryPdfPageInspectCommand or SetPdfWindowCommand;
+  internal bool Handles(WorkbenchCommand command) => command is SetPdfTaskEngineCommand or SetPdfTaskModelPresetCommand or ActivatePdfDocumentCommand or SavePdfAsCommand or ExportPdfDocumentsCommand or CancelPdfExportCommand or SetPdfPreviewPositionCommand or OpenPdfCommand or OpenDroppedPdfCommand or RotatePdfCommand or OrientPdfCommand or CorrectPdfOrientationCommand or InsertPdfBlankCommand or InsertPdfFromCommand or MovePdfPageCommand or ClosePdfCommand or DeletePdfPagesCommand or OcrPdfPagesCommand or AddPdfTextLayersCommand or DeletePdfTextLayersCommand or CancelPdfCommand or SetPdfProcessingSettingsCommand or SavePdfCommand or SelectPdfPagesCommand or SelectAllPdfPagesCommand or SelectPdfPageCommand or SetCurrentPdfPageCommand or SetPdfDemandCommand or UpdatePdfBlockTextCommand or EditPdfStructureTableCommand or ExportPdfStructureCommand or RetryPdfPageInspectCommand or SetPdfWindowCommand;
 
   internal async ValueTask<WorkbenchState?> ExecuteAsync(WorkbenchCommand command, CancellationToken cancellationToken) => command switch
   {
@@ -80,6 +80,8 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
     SetCurrentPdfPageCommand setCurrent => await SetCurrentPdfPageAsync(setCurrent, cancellationToken),
     SetPdfDemandCommand setDemand => SetPdfDemand(setDemand),
     UpdatePdfBlockTextCommand edit => await UpdatePdfBlockTextAsync(edit, cancellationToken),
+    EditPdfStructureTableCommand edit => await EditPdfStructureAsync(edit.Edit, cancellationToken),
+    ExportPdfStructureCommand export => await ExportPdfStructureAsync(export, cancellationToken),
     RetryPdfPageInspectCommand => await RetryPdfPageInspectAsync(cancellationToken),
     SetPdfWindowCommand window => await SetPdfWindowAsync(
       window,
@@ -144,7 +146,9 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
       ? snapshot.MineruConfigFor(mode?.Id)
       : WorkbenchSelectionOwner.TryProjectMineruConfig(snapshot, mode?.Id, out MineruConfig? projected)
         ? projected : null;
-    pdf.SetRecognitionMode(mode, selectionPolicy.GetTaskModeOptions(mode, pdfTaskModelPreset), pdfTaskEngine);
+    VlRegionPreference? vlPreference = requireUsable && mode?.Id == RecognitionModeCatalog.VlDocumentModeId
+      ? WorkbenchSelectionOwner.GetVlPreferenceForSubmit(mode, snapshot) : snapshot.VlRegion;
+    pdf.SetRecognitionMode(mode, selectionPolicy.GetTaskModeOptions(mode, pdfTaskModelPreset), pdfTaskEngine, vlPreference);
   }
 
   private PdfWorkbenchState SetPdfTaskModelPreset(SetPdfTaskModelPresetCommand command)
@@ -540,11 +544,11 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
     int[] pages = add?.Range is "all" or "unlayered"
       ? viewModel.Pages.Where(page => add.Range == "all" || !page.HasTextLayer).Select(page => page.Index).ToArray()
       : SelectedPdfPages(viewModel);
-    {
-      await viewModel.StartOcrAsync(pages, overwrite: add?.Overwrite == true, cancellationToken, addTextLayer: add is not null);
-      if (!cancellationToken.IsCancellationRequested && settingsOwner.CurrentModel is { HasMissingPaddleModels: true } settings)
-        await settings.RefreshPaddleCacheAsync(cancellationToken);
-    }
+    bool vlDocument = viewModel.UsesVlDocumentMode;
+    await viewModel.StartOcrAsync(pages, overwrite: add?.Overwrite == true, cancellationToken, addTextLayer: add is not null);
+    if (!cancellationToken.IsCancellationRequested && settingsOwner.CurrentModel is { } settings &&
+        (settings.HasMissingPaddleModels || (vlDocument && settings.PaddleModelsMissing(mode: RecognitionModeCatalog.VlDocumentModeId))))
+      await settings.RefreshPaddleCacheAsync(cancellationToken);
     return PdfState(viewModel);
   }
 
@@ -796,6 +800,8 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
       ReferenceEquals(cached.Result, page.Result) && resources.IsResourceActive(cached.Reference) ? cached.Reference : null;
     bool resultUnavailable = currentDonePage && pdfUnavailableResult is { } unavailable &&
       ReferenceEquals(unavailable.Page, page) && IsCurrentPdfResultDemand(unavailable);
+    bool vlStructure = structured is not null && page.Result?.Pipeline == RecognitionModeCatalog.VlDocumentPipeline;
+    RuntimeSelectionService? catalog = settingsOwner.CurrentModel?.RecognitionSelection?.Catalog;
     return new(index, PdfPageStatus(model, index), thumb, structured, page.Detected,
       page.HasTextLayer, page.AddedThisSession, page.Rotation, page.Width, page.Height,
       page.RecognitionRevision, page.CorrectedAfterRecognition, page.PageKey, page.ContentGeneration,
@@ -805,7 +811,11 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
         PdfDetectionState.Detecting => "detecting",
         PdfDetectionState.Failed => "failed",
         _ => "unknown",
-      }, StructuredResultUnavailable: resultUnavailable);
+      }, StructuredResultUnavailable: resultUnavailable,
+      CanExportStructure: vlStructure,
+      CanEditStructureCells: vlStructure && catalog?.SupportsTableCellEdit is true,
+      CanEditStructureRanges: vlStructure && catalog?.SupportsTableRangeEdit is true,
+      StructureEdited: page.StructureEdited);
   }
 
   /// <summary>
@@ -848,6 +858,82 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
     $"{viewModel.SessionId}:{viewModel.Revision}:{viewModel.SelectedPage}:{viewModel.ProcessingSettings.RenderDpi}:{viewModel.ProcessingSettings.MaxPixels}";
 
   /// <summary>释放当前页检查/高清预览资源（revoke + 删除发布文件），不触碰 160px 缩略图缓存。</summary>
+  private (PdfViewModel Model, PdfPageViewModel Page, RecognizeResponse Result) CurrentVlStructure(string resourceUri)
+  {
+    if (pdf is not { IsBusy: false, IsSettling: false } model || !ReferenceEquals(ActivePdf, model) ||
+        model.SelectedPage < 0 || model.SelectedPage >= model.Pages.Count)
+      throw new InvalidOperationException("该页识别结果已变化，请刷新后重试。");
+    PdfPageViewModel page = model.Pages[model.SelectedPage];
+    if (page.State != PdfPageState.Done || page.Result is not { Pipeline: RecognitionModeCatalog.VlDocumentPipeline } result ||
+        !pdfStructured.TryGetValue(page.Index, out var cached) || !ReferenceEquals(cached.Result, result) ||
+        !string.Equals(cached.Reference.Url, resourceUri, StringComparison.Ordinal) ||
+        !resources.IsResourceActive(cached.Reference))
+      throw new InvalidOperationException("该页识别结果已变化，请刷新后重试。");
+    return (model, page, result);
+  }
+
+  private bool IsCurrentVlStructure(string uri, PdfViewModel model, PdfPageViewModel page,
+    RecognizeResponse result, string? session, long revision)
+  {
+    if (model.SessionId != session || model.Revision != revision) return false;
+    try
+    {
+      var current = CurrentVlStructure(uri);
+      return ReferenceEquals(current.Model, model) && ReferenceEquals(current.Page, page) && ReferenceEquals(current.Result, result);
+    }
+    catch (InvalidOperationException) { return false; }
+  }
+
+  private async Task<PdfWorkbenchState> EditPdfStructureAsync(EditRecognitionTableCommand command, CancellationToken ct)
+  {
+    var (model, page, result) = CurrentVlStructure(command.ResourceUri);
+    string? session = model.SessionId;
+    long revision = model.Revision;
+    RuntimeSelectionService? catalog = settingsOwner.CurrentModel?.RecognitionSelection?.Catalog;
+    IReadOnlyList<VibeOCR.Runtime.Contracts.Generated.Wire.TableCellChange> edits = command switch
+    {
+      UpdateRecognitionTableCellCommand cell when catalog?.SupportsTableCellEdit is true =>
+        new[] { new VibeOCR.Runtime.Contracts.Generated.Wire.TableCellChange {
+          Row = cell.Row, Column = cell.Column, ExpectedOldText = cell.ExpectedOldText, NewText = cell.NewText,
+        } },
+      UpdateRecognitionTableCellsCommand cells when catalog?.SupportsTableRangeEdit is true => cells.Edits,
+      _ => throw new InvalidOperationException("当前运行时不支持表格编辑。"),
+    };
+    bool StillCurrent() => IsCurrentVlStructure(command.ResourceUri, model, page, result, session, revision);
+    RecognizeResponse updated = await model.PrepareStructureEditAsync(result, command.BlockIndex, edits,
+      command is UpdateRecognitionTableCellsCommand, ct);
+    if (!StillCurrent()) throw new InvalidOperationException("该页识别结果已变化，请刷新后重试。");
+    WorkbenchResourceReference candidate = await resources.PublishEditedTableAsync(
+      command.ResourceUri, command.BlockIndex, updated.ContentBlocks![command.BlockIndex], ct)
+      ?? throw new InvalidOperationException("无法发布编辑后的表格。");
+    if (ct.IsCancellationRequested || !StillCurrent())
+    {
+      resources.ReleaseResource(candidate);
+      ct.ThrowIfCancellationRequested();
+      throw new InvalidOperationException("该页识别结果已变化，请刷新后重试。");
+    }
+    page.Result = updated;
+    page.OcrText = updated.Text;
+    page.StructureEdited = true;
+    RemovePdfStructured(page.Index);
+    pdfStructured[page.Index] = (updated, candidate);
+    return PdfState(model);
+  }
+
+  private async Task<PdfWorkbenchState> ExportPdfStructureAsync(ExportPdfStructureCommand command, CancellationToken ct)
+  {
+    var (model, page, result) = CurrentVlStructure(command.ResourceUri);
+    string? session = model.SessionId;
+    long revision = model.Revision;
+    ExportResult? export = await model.CreateStructureExport(result, resultActionPlatform).ExportAsync(command.Format, ct,
+      stillCurrent: () => IsCurrentVlStructure(command.ResourceUri, model, page, result, session, revision));
+    return PdfState(model) with
+    {
+      StatusCode = export is null ? "pdf.structureExportCancelled"
+        : export.Incomplete ? "pdf.structureExportIncomplete" : "pdf.structureExported",
+    };
+  }
+
   private void RemovePdfStructured(int index)
   { if (pdfStructured.Remove(index, out var cached)) resources.ReleaseResource(cached.Reference); }
   private void ReleasePdfWindowResources(bool force = false)

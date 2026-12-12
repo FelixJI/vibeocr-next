@@ -55,6 +55,16 @@
       "canPrepare": false,
       "canRelease": true,
       "isPreparing": false
+    },
+    "vlDocument": {
+      "device": "vulkan",
+      "supportsVulkan": false,
+      "availability": "ready",
+      "reasonCode": null,
+      "modelsMissing": true,
+      "canPrepare": false,
+      "canRelease": true,
+      "isPreparing": false
     }
   },
   "initial": {

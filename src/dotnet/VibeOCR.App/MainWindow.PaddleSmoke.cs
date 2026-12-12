@@ -270,6 +270,31 @@ public sealed partial class MainWindow
     int timeoutMinutes = ParsePaddleSmokeMinutes("VIBEOCR_PADDLE_SMOKE_TIMEOUT_MINUTES", 40);
 
     ProductRuntimeSession session = await SelectPaddleSmokeDeviceAsync();
+    if (mode == RecognitionModeCatalog.VlDocumentModeId)
+    {
+      RecordPaddleSmokeStage("select shared VL document device");
+      const string deviceSelector = "#settings-vl-document-vl_device";
+      await WaitForSmokeDomAsync($"!!document.querySelector('{deviceSelector}')", TimeSpan.FromSeconds(30));
+      await SelectSmokeValueAsync(deviceSelector, optionValue);
+      await ClickWorkbenchSmokeButtonAsync("保存 VL 文档设备");
+      using var deviceTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+      while (true)
+      {
+        SettingsSnapshot settings = await session.Client.GetSettingsAsync(deviceTimeout.Token);
+        if (settings.Extra.TryGetValue(VlRegionPreference.DeviceKey, out JsonElement device) &&
+            device.ValueKind == JsonValueKind.String && device.GetString() == optionValue)
+          break;
+        await Task.Delay(100, deviceTimeout.Token);
+      }
+      await NavigateSmokeAsync("单次识别", "button");
+      await WaitForPaddleModeAsync("#recognition-task-engine", mode);
+      await SelectSmokeValueAsync("#recognition-task-engine", mode);
+      return inputs
+        ? await RunPaddleSmokeInputsAsync(mode, expectedPipeline, fixture, optionName, optionValue,
+          "ready", tokens, exportButtons, session, timeoutMinutes)
+        : await RunPaddleFileInputAsync(mode, expectedPipeline, fixture, optionName, optionValue,
+          "ready", tokens, exportButtons, session, timeoutMinutes);
+    }
     await NavigateSmokeAsync("单次识别", "button");
     if (IsPdfPipelinePreparation)
     {
@@ -506,10 +531,9 @@ public sealed partial class MainWindow
       throw new InvalidOperationException("Completed batch queue is absent from public UI.");
     bool inspected = await InspectPaddleStructuredItemAsync(
       $"查看 {Path.GetFileName(fixture)} 的结构化结果", mode);
-    if (!inspected && mode is ("paddle_table" or
-        "paddle_structure"))
+    if (!inspected && mode is ("paddle_table" or "paddle_structure" or RecognitionModeCatalog.VlDocumentModeId))
       throw new InvalidOperationException($"Batch {mode} has no inspectable structured result.");
-    Dictionary<string, object?> copies = inspected
+    Dictionary<string, object?> copies = inspected && mode != RecognitionModeCatalog.VlDocumentModeId
       ? await ClickPaddleCopyButtonsAsync([]) : new();
     if (mode == "paddle_table" && !copies.ContainsKey("复制表格 HTML / TSV"))
       throw new InvalidOperationException("Batch table copy control is unavailable.");
@@ -547,7 +571,8 @@ public sealed partial class MainWindow
     RecordPaddleSmokeStage($"pdf select mode {mode}");
     await WaitForPaddleModeAsync("#pdf-task-engine", mode);
     await SelectSmokeValueAsync("#pdf-task-engine", mode);
-    bool structurePages = mode is "paddle_table" or "paddle_structure";
+    bool vlDocument = mode == RecognitionModeCatalog.VlDocumentModeId;
+    bool structurePages = vlDocument || mode is "paddle_table" or "paddle_structure";
     int[] pageIndexes = structurePages ? [0, 1] : [0];
     if (structurePages)
     {
@@ -582,6 +607,14 @@ public sealed partial class MainWindow
     int before = smokeSubmitAttempts!();
     bool textLayer = PaddleSmokeEnv("VIBEOCR_PADDLE_SMOKE_PDF_TEXT_LAYER") == "1";
     if (textLayer && pipeline != "OCR") throw new InvalidOperationException("PDF text layer smoke requires the coordinate-preserving OCR pipeline.");
+    if (vlDocument)
+    {
+      if (opened.CanAddTextLayer)
+        throw new InvalidOperationException("VL document PDF incorrectly allows writing a text layer.");
+      await WaitForSmokeDomAsync(
+        "[...document.querySelectorAll('button:disabled')].some(b => b.textContent?.trim() === '添加选中页文字层')",
+        TimeSpan.FromSeconds(15));
+    }
     RecordPaddleSmokeStage($"pdf recognize selected pages {mode}");
     await ClickWorkbenchSmokeButtonAsync(textLayer ? "添加选中页文字层" : "识别选中页内容");
     RecordPaddleSmokeStage("PDF operation click returned");
@@ -636,7 +669,7 @@ public sealed partial class MainWindow
       throw new InvalidOperationException("PDF text layer was not committed as an unsaved current-session layer.");
     if (!textLayer && !structurePages) await OpenPdfDetailSmokeAsync(0);
     bool inspected = !textLayer && await InspectPaddlePdfStructureAsync(mode);
-    var copies = await ClickPaddleCopyButtonsAsync([]);
+    var copies = vlDocument ? new Dictionary<string, object?>() : await ClickPaddleCopyButtonsAsync([]);
     paddleSmokePartialEvidence = new
     {
       input_kind = "pdf", mode, job,
@@ -655,6 +688,21 @@ public sealed partial class MainWindow
       object editing = await RunPaddlePdfEditingAsync(terminal);
       paddleSmokeOutcome = "passed";
       return new { input_kind = "pdf_editing", mode, fixture_path = fixture, job, editing };
+    }
+    if (vlDocument)
+    {
+      if (terminal.IsModified || terminal.AddedCount != 0 || terminal.Revision != opened.Revision)
+        throw new InvalidOperationException("VL document extraction changed the source PDF.");
+      await OpenPdfDetailSmokeAsync(0);
+      await InspectPaddlePdfStructureAsync(mode);
+      object edited = await EditAndExportVlDocumentAsync(pdfStructure: true);
+      paddleSmokeOutcome = "passed";
+      return new
+      {
+        input_kind = "pdf", mode, fixture_path = fixture, job, pages = pageEvidence,
+        pdf = new { opened.PageCount, terminal.SelectedPages, terminal.Pages, terminal.Revision },
+        structured_inspected = inspected, text_layer = false, edited,
+      };
     }
     object saved = await RunPaddlePdfSaveAsync();
     paddleSmokeOutcome = "passed";
@@ -1250,6 +1298,7 @@ public sealed partial class MainWindow
         snapshot.Summary.Failed != 0)
       throw new InvalidOperationException(
         $"Input job mode/options/environment/items mismatch: {JsonSerializer.Serialize(snapshot)}");
+    if (pipeline == RecognitionModeCatalog.VlDocumentPipeline) AssertVlDocumentJob(observed, optionValue);
     return new
     {
       task_id = jobId, snapshot.State, snapshot.Pipeline,
@@ -1262,9 +1311,34 @@ public sealed partial class MainWindow
     };
   }
 
+  private static void AssertVlDocumentJob(JobUpdate job, string device)
+  {
+    var snapshots = job.Events.Where(item => item.Stage == "vl_snapshot").Select(item => item.Detail).ToArray();
+    if (snapshots.Length == 0 || snapshots.Any(snapshot => snapshot is null ||
+        snapshot["pipeline_id"].GetString() != RecognitionModeCatalog.VlDocumentPipeline ||
+        snapshot["source"].GetString() is not ("modelscope" or "huggingface") ||
+        snapshot["device"].GetString() != device ||
+        snapshot["layout"].GetProperty("device").GetString() != PaddleSmokeDevice ||
+        snapshot["models"].EnumerateObject().Count() != 2 ||
+        string.IsNullOrWhiteSpace(snapshot["models"].GetProperty("PP-DocLayoutV4_onnx").GetString()) ||
+        string.IsNullOrWhiteSpace(snapshot["models"].GetProperty("PaddleOCR-VL-1.8-GGUF").GetString())))
+      throw new InvalidOperationException("VL document job did not record its layout provider and the two frozen model revisions.");
+    if (job.Snapshot.Pipeline?.Options?.ContainsKey(VlRegionPreference.TaskKey) == true)
+      throw new InvalidOperationException("VL document unexpectedly submitted a region task.");
+    foreach (ItemOutcome outcome in job.Outcomes)
+    {
+      if (outcome.Payload is not { } payload || payload["content_list"].GetArrayLength() == 0)
+        throw new InvalidOperationException("VL document job has no structured regions.");
+      foreach (JsonElement line in payload["text_blocks"].EnumerateArray())
+        foreach (string field in new[] { "bbox", "polygon", "score" })
+          if (line.TryGetProperty(field, out JsonElement value) && value.ValueKind != JsonValueKind.Null)
+            throw new InvalidOperationException($"VL document output has an unexpected trusted line field: {field}.");
+    }
+  }
+
   private async Task<bool> InspectPaddleStructuredItemAsync(string label, string mode)
   {
-    if (mode is "paddle_table" or "paddle_structure")
+    if (mode is "paddle_table" or "paddle_structure" or RecognitionModeCatalog.VlDocumentModeId)
       await WaitForSmokeDomAsync(
         "!!document.querySelector('button[aria-label=" +
         JsonSerializer.Serialize(label) + "]')",
@@ -1277,9 +1351,9 @@ public sealed partial class MainWindow
     await WaitForSmokeDomAsync(
       "!!document.querySelector('.structured-result > .structured-block, .structured-result > .structured-text')",
       TimeSpan.FromSeconds(30));
-    if (mode is "paddle_table" or "paddle_structure")
+    if (mode is "paddle_table" or "paddle_structure" or RecognitionModeCatalog.VlDocumentModeId)
     {
-      string predicate = mode == "paddle_table"
+      string predicate = mode is "paddle_table" or RecognitionModeCatalog.VlDocumentModeId
         ? "!!document.querySelector('.structured-result table td, .structured-result table th')"
         : "document.querySelectorAll('.structured-result > .structured-block, .structured-result > .structured-text').length > 0";
       if (!await PaddleSmokeDomBoolAsync(predicate))
@@ -1368,6 +1442,7 @@ public sealed partial class MainWindow
       if (!optionConsumed)
         throw new InvalidOperationException(
           $"Non-default option was not recorded on the job for {mode}: {optionName}={optionValue}.");
+      if (mode == RecognitionModeCatalog.VlDocumentModeId) AssertVlDocumentJob(observed, optionValue);
       if (mode == "paddle_region_vl")
       {
         var snapshot = observed.Events.Single(e => e.Stage == "vl_snapshot").Detail
@@ -1455,7 +1530,8 @@ public sealed partial class MainWindow
       string selector = mode switch
       {
         "paddle_table" or "paddle_region_vl" => ".structured-result table td, .structured-result table th",
-        "paddle_structure" => ".structured-result > .structured-block, .structured-result > .structured-text",
+        "paddle_structure" or RecognitionModeCatalog.VlDocumentModeId =>
+          ".structured-result > .structured-block, .structured-result > .structured-text",
         _ => ".result-document",
       };
       await WaitForSmokeDomAsync(
@@ -1504,7 +1580,7 @@ public sealed partial class MainWindow
       ui["structured_blocks_count"] = int.Parse(
         blocksCount, System.Globalization.CultureInfo.InvariantCulture);
       await AssertPaddleStructureEvidenceAsync(mode, ui);
-      if (mode != "paddle_region_vl")
+      if (mode is not ("paddle_region_vl" or RecognitionModeCatalog.VlDocumentModeId))
         ui["copies"] = await ClickPaddleCopyButtonsAsync(tokens);
       paddleSmokePartialEvidence = new { job = jobEvidence, capture, ui };
       if (mode is "mineru_document")
@@ -1543,9 +1619,12 @@ public sealed partial class MainWindow
       var exports = new List<object?>();
       // 先挂引用再逐项导出：中途失败时已完成项保留，成功值不变。
       ui["exports"] = exports;
+      if (mode == RecognitionModeCatalog.VlDocumentModeId)
+        ui["edited"] = await EditAndExportVlDocumentAsync(pdfStructure: false);
       foreach (string label in exportButtons)
       {
-        exports.Add(await RunPaddleUiExportAsync(label));
+        if (mode != RecognitionModeCatalog.VlDocumentModeId || label != "导出 Markdown")
+          exports.Add(await RunPaddleUiExportAsync(label));
       }
     }
 
@@ -1603,6 +1682,12 @@ public sealed partial class MainWindow
               "document.querySelectorAll('.structured-result .structured-table-scroll table td, " +
               ".structured-result .structured-table-scroll table th').length > 0"))
           throw new InvalidOperationException("paddle_table table preview has no cells.");
+        break;
+      case RecognitionModeCatalog.VlDocumentModeId:
+        if (ui.GetValueOrDefault("structured_table_present") is not true ||
+            ui.GetValueOrDefault("formula_latex_present") is not true ||
+            ui.GetValueOrDefault("image_block_present") is not true)
+          throw new InvalidOperationException("VL document fixture lost a table, formula or picture.");
         break;
       case "paddle_structure":
         if (ui.GetValueOrDefault("structured_blocks_count") is not int count || count < 1)
@@ -1904,7 +1989,31 @@ public sealed partial class MainWindow
   /// 即停止。定向设置原生文件名控件并点击确认；确认后再出现意外
   /// 弹窗定向取消并记失败。不新增生产任意路径入口。
   /// </summary>
-  private async Task<object> RunPaddleUiExportAsync(string buttonLabel)
+  private async Task<object> EditAndExportVlDocumentAsync(bool pdfStructure)
+  {
+    const string marker = "VIBE OCR VL DOCUMENT VERIFIED";
+    const string formulaSelector = ".structured-result .structured-formula code";
+    await WaitForSmokeDomAsync($"!!document.querySelector('{formulaSelector}')?.textContent?.trim()",
+      TimeSpan.FromSeconds(30));
+    string latex = (await PaddleSmokeDomTextAsync(formulaSelector))!.Trim();
+    await WaitForSmokeDomAsync(
+      "(() => { const cell = document.querySelector('.structured-result table :is(th,td)[tabindex]'); " +
+      "if (!cell) return false; cell.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); return true; })()",
+      TimeSpan.FromSeconds(30));
+    const string input = ".structured-result textarea";
+    await WaitForSmokeDomAsync($"!!document.querySelector('{input}')", TimeSpan.FromSeconds(15));
+    await EnterSmokeTextAsync(input, marker);
+    await ClickWorkbenchSmokeButtonAsync("保存", ".structured-result button");
+    await WaitForSmokeDomAsync(
+      "[...document.querySelectorAll('.structured-result table :is(th,td)')]" +
+      $".some(cell => cell.textContent?.trim() === {JsonSerializer.Serialize(marker)})",
+      TimeSpan.FromSeconds(30));
+    var exported = await RunPaddleUiExportAsync("导出 Markdown", pdfStructure, marker, latex);
+    return new { marker, latex, exported };
+  }
+
+  private async Task<object> RunPaddleUiExportAsync(
+    string buttonLabel, bool pdfStructure = false, string? expectedText = null, string? expectedFormula = null)
   {
     string mode = RequiredPaddleSmokeEnv("VIBEOCR_PADDLE_SMOKE_MODE");
     string? exportDir = PaddleSmokeEnv("VIBEOCR_PADDLE_SMOKE_EXPORT_DIR");
@@ -1919,13 +2028,19 @@ public sealed partial class MainWindow
       "导出 Excel" => ".xlsx",
       _ => throw new InvalidOperationException($"Unknown export label: {buttonLabel}"),
     };
-    string fileName = $"paddle-{mode}-ui-export{extension}";
+    string fileName = $"paddle-{mode}-{(pdfStructure ? "pdf-page-1" : "ui")}-export{extension}";
     string target = Path.Combine(exportDir, fileName);
     if (File.Exists(target))
       throw new InvalidOperationException($"Export target must be a fresh file: {target}");
 
     RecordPaddleSmokeStage($"ui export {buttonLabel}");
-    await ClickPaddleExportMenuAsync("导出", buttonLabel["导出 ".Length..]);
+    if (pdfStructure)
+    {
+      await WorkbenchWebView.CoreWebView2.ExecuteScriptAsync(
+        "[...document.querySelectorAll('summary')].find(e => e.textContent?.trim() === '导出页面结构')?.click()");
+      await ClickWorkbenchSmokeButtonAsync(buttonLabel);
+    }
+    else await ClickPaddleExportMenuAsync("导出", buttonLabel["导出 ".Length..]);
     nint dialog = await WaitForPaddleSaveDialogAsync(TimeSpan.FromSeconds(30));
     Exception? dialogError = null;
     try
@@ -1961,6 +2076,13 @@ public sealed partial class MainWindow
     catch (TimeoutException)
     {
       throw new InvalidOperationException($"Export via public UI did not produce {target}.");
+    }
+    if (expectedText is not null && expectedFormula is not null)
+    {
+      string markdown = await File.ReadAllTextAsync(target);
+      if (!markdown.Contains(expectedText, StringComparison.Ordinal) ||
+          !markdown.Contains(expectedFormula, StringComparison.Ordinal))
+        throw new InvalidOperationException("Exported document lost the edited cell or recognized formula.");
     }
     return new
     {

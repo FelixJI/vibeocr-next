@@ -28,6 +28,7 @@ public sealed class BatchViewModel(
     private string? _taskModeId;
     private PaddleModeOptions? _options;
     private bool _mineruFlashTierAvailable;
+    private VlRegionPreference? _vlDocumentPreference;
 
     private sealed record BatchRun(CancellationTokenSource Cancellation)
     {
@@ -67,13 +68,14 @@ public sealed class BatchViewModel(
         MineruConfig? mineruConfig = null,
         PaddleModeOptions? options = null,
         string? taskModeId = null,
-        bool mineruFlashTierAvailable = false)
+        bool mineruFlashTierAvailable = false, VlRegionPreference? vlDocumentPreference = null)
     {
         _options = mode is null ? null : options;
         _recognitionMode = mode;
         _mineruConfig = mode is null ? null : mineruConfig;
         _taskModeId = taskModeId;
         _mineruFlashTierAvailable = mode is null ? false : mineruFlashTierAvailable;
+        _vlDocumentPreference = mode?.Id == RecognitionModeCatalog.VlDocumentModeId ? vlDocumentPreference ?? new() : null;
     }
 
     public void AddFiles(IEnumerable<string> paths)
@@ -130,7 +132,7 @@ public sealed class BatchViewModel(
         IReadOnlyDictionary<string, JsonElement>? options;
         try
         {
-            options = _options?.ToWire(mode!);
+            options = _vlDocumentPreference?.ToWire(mode!) ?? _options?.ToWire(mode!);
         }
         catch (ArgumentException error)
         {
@@ -227,6 +229,9 @@ public sealed class BatchViewModel(
                 if (inputs.Count == 0) continue;
 
                 var outcomes = new Dictionary<string, ItemOutcome>(StringComparer.Ordinal);
+                var byPageKey = inputPages.SelectMany(entry => entry.Value.Select(page => (Page: page, ItemId: entry.Key)))
+                    .ToDictionary(entry => entry.Page.Key, entry => entry.ItemId, StringComparer.Ordinal);
+                var byItemId = group.ToDictionary(input => input.Item.Id, input => input.Item);
                 InferenceJobRun job;
                 run.AwaitingJob = true;
                 try
@@ -240,18 +245,20 @@ public sealed class BatchViewModel(
                                 RecognitionOutcomeMapper.ModelProgress(snapshot) is { } message)
                                 ModelProgress?.Invoke(message);
                         },
-                        outcomeObserved: (key, outcome) => outcomes[key] = outcome);
+                        outcomeObserved: (key, outcome) =>
+                        {
+                            if (!IsCurrentRun()) return;
+                            outcomes[key] = outcome;
+                            Guid id = byPageKey[key];
+                            BatchItemViewModel item = byItemId[id];
+                            if (item.State == BatchItemState.Running &&
+                                inputPages[id].All(page => outcomes.ContainsKey(page.Key)))
+                                ApplyFileOutcomes(item, inputPages[id], outcomes, pipeline);
+                        });
                 }
                 finally
                 {
                     run.AwaitingJob = false;
-                    foreach (var input in group)
-                    {
-                        if (!IsCurrentRun()) break;
-                        if (inputPages.TryGetValue(input.Item.Id, out var pages) &&
-                            pages.All(page => outcomes.ContainsKey(page.Key)))
-                            ApplyFileOutcomes(input.Item, pages, outcomes, pipeline);
-                    }
                 }
                 if (!IsCurrentRun()) return;
                 if (job.Snapshot.State is JobState.Cancelled)
@@ -449,7 +456,8 @@ public sealed class BatchViewModel(
     {
         BatchItemViewModel item = Items.Single(entry => entry.Id == id);
         if (item.Result is null) throw new InvalidOperationException("The batch item has no result.");
-        return await inference.ExportAsync(new ExportRequest(item.Result.RawText ?? item.Result.Text, item.Result.MarkdownText ?? item.Result.Text, item.Result.HtmlText ?? item.Result.Text, outputPath, format, overwrite, item.Result.ContentBlocks), ct);
+        return await inference.ExportAsync(new ExportRequest(item.Result.RawText ?? item.Result.Text, item.Result.MarkdownText ?? item.Result.Text, item.Result.HtmlText ?? item.Result.Text, outputPath, format, overwrite, item.Result.ContentBlocks,
+            item.Result.Pipeline == RecognitionModeCatalog.VlDocumentPipeline ? item.Result.Pipeline : null), ct);
     }
 
     public async Task<IReadOnlyList<ExportResult>> ExportAllAsync(string directory, string format, CancellationToken ct)

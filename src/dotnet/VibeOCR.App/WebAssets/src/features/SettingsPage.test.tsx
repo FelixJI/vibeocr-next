@@ -84,6 +84,40 @@ describe("SettingsPage 识别设置", () => {
     });
   });
 
+  it("negotiates document settings and saves the shared device without a region task", async () => {
+    const actions = buildActions();
+    const { rerender } = render(
+      <SettingsPage viewState={buildViewState({})} actions={actions} />,
+    );
+    expect(screen.queryByLabelText("VL 文档计算设备")).toBeNull();
+    rerender(
+      <SettingsPage
+        viewState={buildViewState({
+          vlDocument: {
+            device: "vulkan",
+            supportsVulkan: false,
+            availability: "ready",
+            modelsMissing: true,
+          },
+        })}
+        actions={actions}
+      />,
+    );
+    expect(screen.queryByLabelText("区域类型")).toBeNull();
+    expect(screen.getByText(/布局或 VL 模型尚未准备/)).toBeVisible();
+    const submit = screen.getByRole("button", { name: "保存 VL 文档设备" });
+    expect(submit).toBeDisabled();
+    await userEvent.selectOptions(
+      screen.getByLabelText("VL 文档计算设备"),
+      "cpu",
+    );
+    await userEvent.click(submit);
+    expect(actions.run).toHaveBeenCalledWith({
+      type: "settings.setVlDevice",
+      device: "cpu",
+    });
+  });
+
   it("can cancel a VL preparation while other settings are busy", async () => {
     const actions = buildActions();
     render(

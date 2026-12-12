@@ -59,8 +59,10 @@ export function TaskEngineSelector<Scope extends TaskScope>({
       }）`
     : "跟随默认（未读取）";
   const activeIsVlRegion = active?.engine === "paddle_region_vl";
+  const activeIsVlDocument = active?.engine === "paddle_vl_document";
   const activeIsPaddle =
     !activeIsVlRegion &&
+    !activeIsVlDocument &&
     (active?.engine.startsWith("paddle_") ?? false) &&
     Array.isArray(active?.supportedOptions);
   // 本次模式是任务提交入口，常驻可见；引擎参数/档位/默认入口与环境、
@@ -87,7 +89,7 @@ export function TaskEngineSelector<Scope extends TaskScope>({
             [
               ["文字", ["paddle_text"]],
               ["表格", ["paddle_table"]],
-              ["文档结构", ["paddle_structure"]],
+              ["文档结构", ["paddle_structure", "paddle_vl_document"]],
               ["区域", ["paddle_region_vl"]],
               ["其他引擎", []],
             ] as const
@@ -98,6 +100,7 @@ export function TaskEngineSelector<Scope extends TaskScope>({
                     "paddle_text",
                     "paddle_table",
                     "paddle_structure",
+                    "paddle_vl_document",
                     "paddle_region_vl",
                   ].includes(engine.engine)
                 : (ids as readonly string[]).includes(engine.engine),
@@ -121,7 +124,7 @@ export function TaskEngineSelector<Scope extends TaskScope>({
           })}
         </Select>
       </div>
-      {activeIsPaddle && active?.requiresDownload && (
+      {(activeIsPaddle || activeIsVlDocument) && active?.requiresDownload && (
         <p className="form-note">
           当前模式所需的模型未准备，首次使用需要联网下载。
         </p>
@@ -172,20 +175,41 @@ export function TaskEngineSelector<Scope extends TaskScope>({
           />
         </details>
       )}
-      {!activeIsPaddle && !activeIsVlRegion && active && (
-        // 非 Paddle 模式的参数由运行环境或服务端管理：同一“识别参数”折叠
-        // 区只承载环境与生命周期提示，保持单一折叠语义。
+      {activeIsVlDocument && active && (
         <details className="recognition-options">
           <summary>识别参数</summary>
-          <p className="form-note">该模式的参数由运行环境或服务端管理。</p>
-          {active.reasonCode ? (
-            <p className="form-note">当前环境：{active.reasonCode}</p>
-          ) : null}
-          {lifecycleHint(active) ? (
-            <p className="form-note">{lifecycleHint(active)}</p>
-          ) : null}
+          <p className="form-note">
+            VL 计算设备：
+            {(active.options as { vl_device?: unknown } | undefined)
+              ?.vl_device === "vulkan"
+              ? "Vulkan"
+              : "CPU"}
+            。 与 VL 区域识别共享设备，可在设置中调整。
+          </p>
+          {scope === "pdf" && (
+            <p className="form-note">
+              支持提取页面结构与导出内容。添加文字层时，请选择文字识别模式。
+            </p>
+          )}
         </details>
       )}
+      {!activeIsPaddle &&
+        !activeIsVlRegion &&
+        !activeIsVlDocument &&
+        active && (
+          // 非 Paddle 模式的参数由运行环境或服务端管理：同一“识别参数”折叠
+          // 区只承载环境与生命周期提示，保持单一折叠语义。
+          <details className="recognition-options">
+            <summary>识别参数</summary>
+            <p className="form-note">该模式的参数由运行环境或服务端管理。</p>
+            {active.reasonCode ? (
+              <p className="form-note">当前环境：{active.reasonCode}</p>
+            ) : null}
+            {lifecycleHint(active) ? (
+              <p className="form-note">{lifecycleHint(active)}</p>
+            ) : null}
+          </details>
+        )}
     </div>
   );
 }

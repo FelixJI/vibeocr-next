@@ -21,7 +21,8 @@ Paddle ORT 与可选 VL 区域模式的隔离候选实机冒烟。
 隔离工作根（不得与 ProductRoot 相互嵌套）。
 
 .PARAMETER Modes
-默认三种 Paddle ORT 模式。显式 -Modes paddle_region_vl 用 CPU 识别单张合成表格，Provider 只控制普通 OCR。
+默认三种 Paddle ORT 模式。显式 -Modes paddle_region_vl 用 CPU 识别单张合成表格。
+显式 -Modes paddle_vl_document 走合成单图、表格校对和结构导出。新增 -InputKinds batch,pdf 同时检查批量和两页 PDF；Provider 控制其布局模型，VL 使用 CPU。
 
 .PARAMETER InputKinds
 额外真实输入入口：file/batch 使用表格模式，pdf 按 Modes 中的表格/文档结构模式分别验证两页（包括 ORT）；无匹配模式时沿用文档结构默认。
@@ -56,7 +57,7 @@ param(
     # 显式新尝试保留旧 health/导出；仅复用已验证目标设备的合成候选。
     [ValidatePattern("^[a-zA-Z0-9][a-zA-Z0-9-]{0,31}$")]
     [string]$Attempt,
-    [ValidateSet("paddle_text", "paddle_table", "paddle_structure", "paddle_region_vl")]
+    [ValidateSet("paddle_text", "paddle_table", "paddle_structure", "paddle_region_vl", "paddle_vl_document")]
     [string[]]$Modes = @(
         'paddle_text', 'paddle_table', 'paddle_structure'
     ),
@@ -159,6 +160,11 @@ $modeSpec = @{
         Fixture = 'table_merged_zh_en.png'; Pipeline = 'PaddleOCR-VL-Region'
         Option = 'vl_task'; Value = 'table'; Kind = 'enum'
         Tokens = 'GOAL103|1120'; Export = '导出 Excel|导出 Markdown'
+    }
+    'paddle_vl_document' = @{
+        Fixture = 'document_mixed.png'; Pipeline = 'PaddleOCR-VL-Document'
+        Option = 'vl_device'; Value = 'cpu'; Kind = 'enum'
+        Tokens = 'GOAL103|1120|2244'; Export = '导出 Markdown|导出 Excel'
     }
     'paddle_table' = @{
         Fixture = 'table_merged_zh_en.png'; Pipeline = 'TABLE_RECOGNITION'
@@ -373,12 +379,20 @@ try {
         }
     }
     foreach ($inputKind in $InputKinds) {
-        $inputModes = if ($inputKind -eq 'pdf') { @($Modes | Where-Object { $_ -in @('paddle_table', 'paddle_structure') }) } elseif ($inputKind -in @('pdf_text_layer', 'pdf_operations', 'pdf_editing', 'pdf_workspace')) { @('paddle_text') } else { @('paddle_table') }
+        $inputModes = if ($inputKind -eq 'pdf') {
+            @($Modes | Where-Object { $_ -in @('paddle_table', 'paddle_structure', 'paddle_vl_document') })
+        } elseif ($inputKind -in @('pdf_text_layer', 'pdf_operations', 'pdf_editing', 'pdf_workspace')) {
+            @('paddle_text')
+        } elseif ($Modes -contains 'paddle_vl_document') {
+            @($Modes | Where-Object { $_ -in @('paddle_table', 'paddle_vl_document') })
+        } else {
+            @('paddle_table')
+        }
         if ($inputKind -eq 'pdf' -and $inputModes.Count -eq 0) { $inputModes = @('paddle_structure') }
         foreach ($inputMode in $inputModes) {
             $spec = $modeSpec[$inputMode]
             $fixtureName = if ($inputKind -eq 'pdf_workspace') { 'workspace-a/same.pdf' } elseif ($inputKind -eq 'pdf_operations') { 'document_orientation.pdf' } elseif ($inputKind -in @('pdf_text_layer', 'pdf_editing', 'pdf_workspace')) { 'document_scan.pdf' } elseif ($inputKind -eq 'pdf') { if ($inputMode -eq 'paddle_table') { 'document_table_pages.pdf' } else { 'document_structure_pages.pdf' } } else { $spec.Fixture }
-            $inputSuffix = if ($inputKind -eq 'pdf') { "-$inputMode" } else { '' }
+            $inputSuffix = if ($inputKind -eq 'pdf' -or $inputMode -eq 'paddle_vl_document') { "-$inputMode" } else { '' }
             $phaseName = "paddle-input-$inputKind$inputSuffix$attemptSuffix"
             $healthPath = Join-Path $smokeRoot "$phaseName.json"
             if (Test-Path -LiteralPath $healthPath -PathType Leaf) {
@@ -434,7 +448,7 @@ try {
                 } finally { Pop-Location }
                 Write-Host "VERIFIED paddle-input-$inputKind export (pymupdf final verification)"
             }
-            if ($inputKind -eq 'pdf' -and $health.state -eq 'passed') {
+            if ($inputKind -eq 'pdf' -and $inputMode -ne 'paddle_vl_document' -and $health.state -eq 'passed') {
                 Push-Location $repoRoot
                 try {
                     uv run --frozen python (Join-Path $repoRoot 'scripts/verify_paddle_pdf_structure.py') --root $smokeRoot --health $healthPath

@@ -621,6 +621,8 @@ public sealed record SetPdfDemandCommand(
   int? ThumbnailSize,
   int? PreviewMaxEdge) : WorkbenchCommand;
 public sealed record UpdatePdfBlockTextCommand(int Page, int BlockIndex, string NewText, string ExpectedOldText, long Revision, string SessionId) : WorkbenchCommand;
+public sealed record EditPdfStructureTableCommand(EditRecognitionTableCommand Edit) : WorkbenchCommand;
+public sealed record ExportPdfStructureCommand(string ResourceUri, ResultExportFormat Format) : WorkbenchCommand;
 public sealed record RetryPdfPageInspectCommand : WorkbenchCommand;
 
 public sealed record SetPdfWindowCommand(int Start) : WorkbenchCommand;
@@ -747,6 +749,10 @@ public sealed record SetVlRegionCommand(VlRegionPreference Preference) : Workben
 public sealed record PrepareVlRegionCommand : WorkbenchCommand;
 public sealed record CancelVlRegionCommand : WorkbenchCommand;
 public sealed record ReleaseVlRegionCommand : WorkbenchCommand;
+public sealed record SetVlDeviceCommand(string Device) : WorkbenchCommand;
+public sealed record PrepareVlDocumentCommand : WorkbenchCommand;
+public sealed record CancelVlDocumentCommand : WorkbenchCommand;
+public sealed record ReleaseVlDocumentCommand : WorkbenchCommand;
 
 /// <summary>
 /// Persist the global MinerU recognition preference in Backend settings
@@ -1038,7 +1044,9 @@ public sealed record PdfWorkbenchPage(
   int Rotation = 0, double Width = 0, double Height = 0,
   long? RecognitionRevision = null, bool CorrectedAfterRecognition = false,
   long PageKey = 0, long ContentGeneration = 0,
-  string DetectionState = "unknown", bool StructuredResultUnavailable = false);
+  string DetectionState = "unknown", bool StructuredResultUnavailable = false,
+  bool CanExportStructure = false, bool CanEditStructureCells = false, bool CanEditStructureRanges = false,
+  bool StructureEdited = false);
 
 public sealed record QrCodeWorkbenchState(
   bool IsBusy,
@@ -1081,13 +1089,18 @@ public sealed record SettingsWorkbenchState(
   int? PaddleIdleSeconds = null, int? MineruIdleSeconds = null,
   IReadOnlyList<VibeOCR.Contracts.HttpV2.ResidencyEntry>? Workers = null,
   string WorkerSettingsWarning = "", bool CanPreparePaddleText = false, bool IsPreparingPaddleText = false, bool DefaultTextModelsMissing = false,
-  SettingsVlRegionState? VlRegion = null) : WorkbenchState
+  SettingsVlRegionState? VlRegion = null,
+  SettingsVlDocumentState? VlDocument = null) : WorkbenchState
 {
   public override string Scope => "settings";
 }
 
 public sealed record SettingsVlRegionState(
   string Task, string Device, bool SupportsVulkan, string Availability, string? ReasonCode,
+  bool ModelsMissing, bool CanPrepare, bool CanRelease, bool IsPreparing);
+
+public sealed record SettingsVlDocumentState(
+  string Device, bool SupportsVulkan, string Availability, string? ReasonCode,
   bool ModelsMissing, bool CanPrepare, bool CanRelease, bool IsPreparing);
 
 public sealed record SettingsHotkeyActionState(
