@@ -92,7 +92,7 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
         VlRegionPreference? vlPreference = null)
     {
         _taskOptions = taskMode is null ? null : options;
-        _taskVlPreference = taskMode?.Id == RecognitionModeCatalog.VlRegionModeId ? vlPreference : null;
+        _taskVlPreference = RecognitionModeCatalog.UsesVlDevice(taskMode?.Id) ? vlPreference ?? new() : null;
         _taskRecognitionMode = taskMode;
         _taskMineruConfig = taskMode is null ? null : mineruConfig;
     }
@@ -122,7 +122,8 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
     public ResultActions CreateResultActions(IResultActionPlatform platform)
     {
         var actions = new ResultActions(_inference, platform);
-        if (_result is not null) actions.SetResult(_result);
+        if (_result is { } result)
+            actions.SetResult(result, result.Pipeline == RecognitionModeCatalog.VlDocumentPipeline ? result.Pipeline : null);
         return actions;
     }
 
@@ -306,8 +307,13 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
         return true;
     }
 
-    internal async Task<RecognizeResponse> PrepareTableEditAsync(
+    internal Task<RecognizeResponse> PrepareTableEditAsync(
         RecognizeResponse expected, int blockIndex, IReadOnlyList<Wire.TableCellChange> edits,
+        bool range, CancellationToken cancellationToken) =>
+        PrepareTableEditAsync(_inference, expected, blockIndex, edits, range, cancellationToken);
+
+    internal static async Task<RecognizeResponse> PrepareTableEditAsync(
+        IInferenceClient inference, RecognizeResponse expected, int blockIndex, IReadOnlyList<Wire.TableCellChange> edits,
         bool range, CancellationToken cancellationToken)
     {
         if (expected.ContentBlocks is not { } blocks || (uint)blockIndex >= blocks.Length ||
@@ -326,12 +332,12 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
 
         var first = edits[0];
         Wire.TableCellEditResponse edit = range
-            ? await _inference.EditTableCellsAsync(new Wire.TableRangeEditRequest
+            ? await inference.EditTableCellsAsync(new Wire.TableRangeEditRequest
             {
                 PipelineType = expected.Pipeline, ContentList = blocks, TextBlocks = expected.RawBlocks ?? [],
                 BlockIndex = blockIndex, Edits = edits,
             }, cancellationToken)
-            : await _inference.EditTableCellAsync(new Wire.TableCellEditRequest
+            : await inference.EditTableCellAsync(new Wire.TableCellEditRequest
             {
                 PipelineType = expected.Pipeline, ContentList = blocks, TextBlocks = expected.RawBlocks ?? [],
                 BlockIndex = blockIndex, Row = first.Row, Column = first.Column,
@@ -425,7 +431,7 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
         // 仍提交（#110 AC2）。状态展示过滤走 ProjectWire，与此分开。
         IReadOnlyDictionary<string, System.Text.Json.JsonElement>? options = frozenSelection is not null
             ? frozenSelection.Options
-            : recognize ? _taskVlPreference?.ToWire() : null;
+            : recognize ? _taskVlPreference?.ToWire(_taskRecognitionMode!) : null;
         if (frozenSelection is null && recognize && !deferFreeze && _taskOptions is not null)
         {
             try

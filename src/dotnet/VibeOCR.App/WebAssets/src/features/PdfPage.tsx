@@ -95,6 +95,10 @@ interface PdfPageState {
   readonly thumbnail?: ResourceReference | null;
   readonly structuredResult?: ResourceReference | null;
   readonly structuredResultUnavailable?: boolean;
+  readonly canExportStructure?: boolean;
+  readonly canEditStructureCells?: boolean;
+  readonly canEditStructureRanges?: boolean;
+  readonly structureEdited?: boolean;
 }
 
 function pdfPages(value: unknown): readonly PdfPageState[] {
@@ -1298,23 +1302,64 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
                   {!activeStructured &&
                     activePage?.structuredResultUnavailable === true && (
                       <p className="form-note" role="status">
-                        原始识别结果不可用，运行时记录可能已过期。
+                        {activePage?.structureEdited
+                          ? "已校对的页面结构"
+                          : activePage?.canExportStructure
+                            ? "页面结构"
+                            : "原始识别结果"}
+                        不可用，运行时记录可能已过期。
                       </p>
                     )}
                   {activeStructured && (
                     <>
                       <p>
-                        原始识别结果
+                        {activePage?.structureEdited
+                          ? "已校对的页面结构"
+                          : activePage?.canExportStructure
+                            ? "页面结构"
+                            : "原始识别结果"}
                         {typeof activePage?.recognitionRevision === "number"
                           ? `（修订 ${activePage.recognitionRevision}）`
                           : ""}
-                        {activePage?.correctedAfterRecognition === true
-                          ? " · 校正前，复制内容保留原始识别文本"
-                          : " · 复制内容保留原始识别文本"}
+                        {activePage?.canExportStructure !== true &&
+                          (activePage?.correctedAfterRecognition === true
+                            ? " · 校正前，复制内容保留原始识别文本"
+                            : " · 复制内容保留原始识别文本")}
                       </p>
                       <StructuredResult
                         key={activeStructured.url}
                         source={activeStructuredText}
+                        onUpdateTableCell={
+                          !busy && activePage?.canEditStructureCells === true
+                            ? (
+                                blockIndex,
+                                row,
+                                column,
+                                expectedOldText,
+                                newText,
+                              ) =>
+                                actions.run({
+                                  type: "pdf.updateStructureCell",
+                                  resourceUri: activeStructured.url,
+                                  blockIndex,
+                                  row,
+                                  column,
+                                  expectedOldText,
+                                  newText,
+                                })
+                            : undefined
+                        }
+                        onUpdateTableCells={
+                          !busy && activePage?.canEditStructureRanges === true
+                            ? (blockIndex, edits) =>
+                                actions.run({
+                                  type: "pdf.updateStructureCells",
+                                  resourceUri: activeStructured.url,
+                                  blockIndex,
+                                  edits,
+                                })
+                            : undefined
+                        }
                         onCopy={(blockIndex, format) =>
                           actions.run({
                             type: "recognition.copyStructured",
@@ -1324,6 +1369,36 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
                           })
                         }
                       />
+                      {activePage?.canExportStructure === true && (
+                        <details>
+                          <summary>导出页面结构</summary>
+                          <div className="button-row">
+                            {(
+                              [
+                                ["markdown", "Markdown"],
+                                ["html", "HTML"],
+                                ["docx", "Word"],
+                                ["xlsx", "Excel"],
+                                ["text", "纯文本"],
+                              ] as const
+                            ).map(([format, label]) => (
+                              <Button
+                                key={format}
+                                disabled={busy}
+                                onClick={() =>
+                                  void actions.run({
+                                    type: "pdf.exportStructure",
+                                    resourceUri: activeStructured.url,
+                                    format,
+                                  })
+                                }
+                              >
+                                导出 {label}
+                              </Button>
+                            ))}
+                          </div>
+                        </details>
+                      )}
                     </>
                   )}
                 </Panel>

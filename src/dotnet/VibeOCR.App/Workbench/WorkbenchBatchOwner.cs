@@ -121,10 +121,22 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
         batchModelProgress = message;
         operations.Publish(BatchState(model));
       }
+      void PublishProgress(object? sender, System.ComponentModel.PropertyChangedEventArgs change)
+      {
+        if (change.PropertyName == nameof(BatchViewModel.Progress) && !cancellationToken.IsCancellationRequested &&
+            generation == Volatile.Read(ref batchGeneration))
+          operations.Publish(BatchState(model));
+      }
       model.ModelProgress += Publish;
+      model.PropertyChanged += PublishProgress;
       try { await model.StartAsync(cancellationToken); }
-      finally { model.ModelProgress -= Publish; }
-      if (!cancellationToken.IsCancellationRequested && settingsOwner.CurrentModel is { HasMissingPaddleModels: true } settings)
+      finally
+      {
+        model.PropertyChanged -= PublishProgress;
+        model.ModelProgress -= Publish;
+      }
+      if (!cancellationToken.IsCancellationRequested && settingsOwner.CurrentModel is { } settings &&
+          (settings.HasMissingPaddleModels || batchModelProgress is not null))
         await settings.RefreshPaddleCacheAsync(cancellationToken);
     }
     catch (OperationCanceledException) { return; }
@@ -298,7 +310,10 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
     // 原生 Office 仅 flash 档可整篇解析：flash 可用性随配置一起冻结给
     // 批量任务，提交时按原生格式分组，不改 PDF/图片默认档。
     bool mineruFlashUsable = mode is not null && selection.IsMineruTierUsable(MineruTier.Flash);
-    batch.SetRecognitionMode(mode, config, selectionPolicy.GetTaskModeOptions(mode, batchTaskModelPreset), batchTaskEngine, mineruFlashUsable);
+    VlRegionPreference? vlPreference = requireUsable && mode?.Id == RecognitionModeCatalog.VlDocumentModeId
+      ? WorkbenchSelectionOwner.GetVlPreferenceForSubmit(mode, snapshot) : snapshot.VlRegion;
+    batch.SetRecognitionMode(mode, config, selectionPolicy.GetTaskModeOptions(mode, batchTaskModelPreset),
+      batchTaskEngine, mineruFlashUsable, vlPreference);
   }
 
   /// <summary>

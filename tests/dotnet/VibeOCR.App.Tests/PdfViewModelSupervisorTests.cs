@@ -259,6 +259,42 @@ public sealed class PdfViewModelSupervisorTests
   }
 
   [Fact]
+  public async Task VlDocumentPdfKeepsItsPhysicalPageAndCannotWriteTextLayer()
+  {
+    var gate = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var fake = new FakePdfInference { PendingRender = gate.Task };
+    var viewModel = new PdfViewModel(fake, new StubPdfSource());
+    var mode = new RecognitionModeOption(RecognitionModeCatalog.VlDocumentModeId, "document",
+      RecognitionModeCatalog.VlDocumentPipeline, null, "advanced_component", "ready", null, null,
+      new[] { "vl_device", "local_models_only" }, "process_keep_alive", true, false, false, true, true);
+    CancellationToken token = TestContext.Current.CancellationToken;
+    await viewModel.OpenPathAsync("test.pdf", token);
+    viewModel.SetRecognitionMode(mode, vlDocumentPreference: new("formula", "vulkan"));
+    Assert.False(viewModel.CanAddTextLayer);
+    await viewModel.StartOcrAsync([1], true, token, addTextLayer: true);
+    Assert.Equal(0, fake.RenderCalls);
+    Assert.Equal(0, fake.SubmitCalls);
+
+    Task running = viewModel.StartOcrAsync([1], false, token);
+    Assert.Equal(1, fake.RenderCalls);
+    viewModel.SetRecognitionMode(mode, vlDocumentPreference: new("text", "cpu"));
+    gate.SetResult(InferenceClientStub.TestPng);
+    await running;
+
+    SubmitRequest request = Assert.IsType<SubmitRequest>(fake.LastRequest);
+    Assert.Equal(RecognitionModeCatalog.VlDocumentPipeline, request.Pipeline.PipelineId);
+    Assert.Equal("page-1", Assert.Single(request.Items).ClientItemKey);
+    Assert.Equal("vulkan", request.Pipeline.Options["vl_device"].GetString());
+    Assert.False(request.Pipeline.Options.ContainsKey("vl_task"));
+    Assert.Null(viewModel.Pages[0].Result);
+    Assert.Equal("ocr-page-1", viewModel.Pages[1].OcrText);
+    Assert.Equal("pdf-item-0", viewModel.Pages[1].ResultReference?.ItemId);
+    Assert.False(viewModel.IsModified);
+    viewModel.SetRecognitionMode(null);
+    Assert.True(viewModel.CanAddTextLayer);
+  }
+
+  [Fact]
   public async Task PaddleOnnxPdfPresetAndProviderFreezeBeforeRendering()
   {
     var gate = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);

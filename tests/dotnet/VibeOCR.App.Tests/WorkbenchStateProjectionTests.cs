@@ -42,9 +42,12 @@ public sealed class WorkbenchStateProjectionTests
         Guid.Empty, new(1, settings.Scope, WorkbenchStateChange.Replace, settings)));
       Assert.Equal(JsonValueKind.Null, legacy.RootElement.GetProperty("payload").GetProperty("state")
         .GetProperty("vlRegion").ValueKind);
+      Assert.Equal(JsonValueKind.Null, legacy.RootElement.GetProperty("payload").GetProperty("state")
+        .GetProperty("vlDocument").ValueKind);
       AssertMatchesFixture("settings", settings with
       {
         VlRegion = new("table", "vulkan", false, "ready", null, true, false, true, false),
+        VlDocument = new("vulkan", false, "ready", null, true, false, true, false),
       });
     }
     finally

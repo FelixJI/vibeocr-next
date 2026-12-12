@@ -9,6 +9,98 @@ import {
   snapshot,
 } from "./workbench-host";
 
+test("VL document PDF result opens canonical table editing and structure export", async ({
+  page,
+}) => {
+  const structureUrl = "/vl-document-page-2.json";
+  await page.route("**" + structureUrl, (route) =>
+    route.fulfill({
+      json: [
+        { type: "title", text: "合成物理第 2 页" },
+        {
+          type: "table",
+          table: {
+            schema_version: 1,
+            row_count: 1,
+            column_count: 1,
+            cells: [
+              { row: 0, column: 0, rowspan: 1, colspan: 1, text: "旧值" },
+            ],
+          },
+        },
+        { type: "formula", text: "x^2" },
+      ],
+    }),
+  );
+  const documentId = "abcdef0123456789abcdef0123456789";
+  const documentRevision = 9;
+  await mountHost(page, {
+    ...snapshot,
+    route: "pdf",
+    features: {
+      pdf: {
+        documentId,
+        sessionId: "vl-document-session",
+        revision: documentRevision,
+        pageCount: 2,
+        selectedPage: 1,
+        selectedPages: [1],
+        canAddTextLayer: false,
+        pages: [
+          {
+            index: 1,
+            statusCode: "pdf.page.done",
+            detected: true,
+            structuredResult: {
+              url: structureUrl,
+              mediaType: "application/json",
+              byteLength: 300,
+            },
+            canExportStructure: true,
+            canEditStructureCells: true,
+          },
+        ],
+      },
+    },
+  });
+  await expect(
+    page.getByRole("button", { name: "添加选中页文字层" }),
+  ).toBeDisabled();
+  await openPdfDetail(page, 1);
+  await expect(page.getByText("合成物理第 2 页")).toBeVisible();
+  await expect(page.getByRole("region", { name: "公式" })).toBeVisible();
+  await page.getByRole("cell", { name: "旧值" }).dblclick();
+  const editor = page.getByRole("textbox", { name: "编辑第 1 行第 1 列" });
+  await editor.fill("校对值");
+  await editor.press("Control+Enter");
+  await expectCommand(page, {
+    scope: "pdf",
+    action: "updateStructureCell",
+    arguments: {
+      documentId,
+      documentRevision,
+      resourceUri: structureUrl,
+      blockIndex: 1,
+      row: 0,
+      column: 0,
+      expectedOldText: "旧值",
+      newText: "校对值",
+    },
+  });
+  await page.getByText("导出页面结构").click();
+  await page.getByRole("button", { name: "导出 HTML" }).click();
+  await expectCommand(page, {
+    scope: "pdf",
+    action: "exportStructure",
+    arguments: {
+      documentId,
+      documentRevision,
+      resourceUri: structureUrl,
+      format: "html",
+    },
+  });
+});
+
 test("PDF HD inspection and correction remain reachable at 640px", async ({
   page,
 }, testInfo) => {

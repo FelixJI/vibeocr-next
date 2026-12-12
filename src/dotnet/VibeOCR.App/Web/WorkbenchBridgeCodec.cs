@@ -130,6 +130,7 @@ public static class WorkbenchBridgeCodec
     ["resourceUri", "mode"];
   private static readonly HashSet<string> CellsCopyArgumentFields =
     ["resourceUri", "blockIndex", "rowStart", "rowEnd", "columnStart", "columnEnd"];
+  private static readonly HashSet<string> PdfStructureExportArgumentFields = ["resourceUri", "format"];
   private static readonly HashSet<string> TableRangeEditArgumentFields = ["resourceUri", "blockIndex", "edits"];
   private static readonly HashSet<string> TableCellChangeFields = ["row", "column", "expectedOldText", "newText"];
   private static readonly HashSet<string> TableCellEditArgumentFields =
@@ -779,6 +780,7 @@ public static class WorkbenchBridgeCodec
           columnStart,
           columnEnd);
       }
+      case ("pdf", "updateStructureCells"):
       case ("recognition", "updateTableCells"):
       {
         EnsureObjectWithFields(arguments, TableRangeEditArgumentFields, "command arguments");
@@ -797,8 +799,10 @@ public static class WorkbenchBridgeCodec
             throw new WorkbenchBridgeProtocolException("Workbench table range contains duplicate anchors.");
           edits.Add(edit);
         }
-        return new UpdateRecognitionTableCellsCommand(ParseStructuredResourceUri(arguments), blockIndex, edits);
+        var command = new UpdateRecognitionTableCellsCommand(ParseStructuredResourceUri(arguments), blockIndex, edits);
+        return scope == "pdf" ? new EditPdfStructureTableCommand(command) : command;
       }
+      case ("pdf", "updateStructureCell"):
       case ("recognition", "updateTableCell"):
       {
         EnsureObjectWithFields(arguments, TableCellEditArgumentFields, "command arguments");
@@ -806,8 +810,21 @@ public static class WorkbenchBridgeCodec
         if (blockIndex is < 0 or > 4095)
           throw new WorkbenchBridgeProtocolException("Workbench structured block index is invalid.");
         var edit = ParseTableCellChange(arguments);
-        return new UpdateRecognitionTableCellCommand(
+        var command = new UpdateRecognitionTableCellCommand(
           ParseStructuredResourceUri(arguments), blockIndex, edit.Row, edit.Column, edit.ExpectedOldText, edit.NewText);
+        return scope == "pdf" ? new EditPdfStructureTableCommand(command) : command;
+      }
+      case ("pdf", "exportStructure"):
+      {
+        string structureFormat = ParseFormat(arguments, ["text", "markdown", "html", "docx", "xlsx"], PdfStructureExportArgumentFields);
+        return new ExportPdfStructureCommand(ParseStructuredResourceUri(arguments), structureFormat switch
+        {
+          "docx" => ResultExportFormat.Docx,
+          "html" => ResultExportFormat.Html,
+          "markdown" => ResultExportFormat.Markdown,
+          "xlsx" => ResultExportFormat.Xlsx,
+          _ => ResultExportFormat.Text,
+        });
       }
       case ("recognition", "updateLine"):
       {
@@ -1208,6 +1225,21 @@ public static class WorkbenchBridgeCodec
         return ParseDefaultRecognitionMode(arguments);
       case ("settings", "setVlRegion"):
         return ParseVlRegion(arguments);
+      case ("settings", "setVlDevice"):
+        EnsureObjectWithFields(arguments, VlDeviceFields, "command arguments");
+        if (!arguments.TryGetProperty("device", out JsonElement vlDevice) ||
+            vlDevice.ValueKind != JsonValueKind.String || vlDevice.GetString() is not ("cpu" or "vulkan"))
+          throw new WorkbenchBridgeProtocolException("VL 计算设备无效。");
+        return new SetVlDeviceCommand(vlDevice.GetString()!);
+      case ("settings", "prepareVlDocument"):
+        EnsureObjectWithFields(arguments, EmptyFields, "command arguments");
+        return new PrepareVlDocumentCommand();
+      case ("settings", "cancelVlDocument"):
+        EnsureObjectWithFields(arguments, EmptyFields, "command arguments");
+        return new CancelVlDocumentCommand();
+      case ("settings", "releaseVlDocument"):
+        EnsureObjectWithFields(arguments, EmptyFields, "command arguments");
+        return new ReleaseVlDocumentCommand();
       case ("settings", "prepareVlRegion"):
         EnsureObjectWithFields(arguments, EmptyFields, "command arguments");
         return new PrepareVlRegionCommand();
@@ -1580,6 +1612,8 @@ public static class WorkbenchBridgeCodec
       !string.IsNullOrWhiteSpace(mode)) return mode;
     throw new WorkbenchBridgeProtocolException("Workbench image recognition mode is invalid.");
   }
+
+  private static readonly HashSet<string> VlDeviceFields = new(StringComparer.Ordinal) { "device" };
 
   private static readonly HashSet<string> VlRegionFields = new(StringComparer.Ordinal) { "task", "device" };
 
@@ -2009,6 +2043,7 @@ public static class WorkbenchBridgeCodec
       },
       recognitionModes = settings.RecognitionModes ?? [],
       settings.VlRegion,
+      settings.VlDocument,
     },
     UpdateWorkbenchState update => new
     {

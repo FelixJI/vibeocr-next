@@ -103,10 +103,10 @@ internal sealed class WorkbenchSelectionOwner(Func<CancellationToken, Task>? ens
     RecognitionModeOption? mode, RecognitionSelectionSnapshot? snapshot = null)
   {
     if (mode is null) return null;
-    if (mode.Id == RecognitionModeCatalog.VlRegionModeId)
+    if (RecognitionModeCatalog.UsesVlDevice(mode.Id))
     {
-      if (snapshot is null) throw new InvalidOperationException("缺少 VL 区域设置快照。");
-      return GetVlPreferenceForSubmit(mode, snapshot).ToWire();
+      if (snapshot is null) throw new InvalidOperationException("缺少 VL 设备设置快照。");
+      return GetVlPreferenceForSubmit(mode, snapshot).ToWire(mode);
     }
     IReadOnlyDictionary<string, System.Text.Json.JsonElement>? paddle = GetTaskModeOptions(mode, TaskModelPreset)?.ToWire(mode);
     return paddle is not null && paddle.Count > 0 ? paddle : null;
@@ -117,7 +117,7 @@ internal sealed class WorkbenchSelectionOwner(Func<CancellationToken, Task>? ens
   {
     VlRegionPreference preference = snapshot.VlRegion ?? new();
     if (preference.ValidationError(mode) is { } error)
-      throw new RecognitionModeUnavailableException(error, reasonCode: "vl_region_preference_invalid");
+      throw new RecognitionModeUnavailableException(error, reasonCode: mode.Id == RecognitionModeCatalog.VlDocumentModeId ? "vl_document_preference_invalid" : "vl_region_preference_invalid");
     return preference;
   }
 
@@ -132,8 +132,8 @@ internal sealed class WorkbenchSelectionOwner(Func<CancellationToken, Task>? ens
     RecognitionModeOption? mode)
   {
     if (mode is null) return null;
-    if (mode.Id == RecognitionModeCatalog.VlRegionModeId)
-      return settingsOwner.CurrentModel?.RecognitionSelection?.VlRegion?.ToWire();
+    if (RecognitionModeCatalog.UsesVlDevice(mode.Id))
+      return settingsOwner.CurrentModel?.RecognitionSelection?.VlRegion?.ToWire(mode);
     IReadOnlyDictionary<string, System.Text.Json.JsonElement>? paddle = GetModeOptions(mode)?.ProjectWire(mode);
     return paddle is not null && paddle.Count > 0 ? paddle : null;
   }
@@ -141,7 +141,7 @@ internal sealed class WorkbenchSelectionOwner(Func<CancellationToken, Task>? ens
   internal PaddleModeOptions? GetModeOptions(RecognitionModeOption? mode)
   {
     if (mode?.Id.StartsWith("paddle_", StringComparison.Ordinal) is not true ||
-        mode.Id == RecognitionModeCatalog.VlRegionModeId) return null;
+        RecognitionModeCatalog.UsesVlDevice(mode.Id)) return null;
     if (!modeOptions.TryGetValue(mode.Id, out PaddleModeOptions? options))
     {
       options = optionsLayout is null ? new() : PaddleModeOptions.Load(optionsLayout, mode.Id);

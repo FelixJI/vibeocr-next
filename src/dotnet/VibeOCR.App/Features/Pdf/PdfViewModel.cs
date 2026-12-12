@@ -112,6 +112,7 @@ public sealed class PdfViewModel(
     if (!HasSession) CanDemandPages = capabilities.Contains(VibeOCR.Runtime.Contracts.Generated.RuntimeProtocol.PDF_DEMAND_V1);
     CanPrefetchPresence = capabilities.Contains(VibeOCR.Runtime.Contracts.Generated.RuntimeProtocol.PDF_PREFETCH_PRESENCE_V1);
   }
+  internal bool UsesVlDocumentMode => _recognitionMode?.Id == RecognitionModeCatalog.VlDocumentModeId;
   public bool CanAddTextLayer => (_recognitionMode?.PipelineId ?? "OCR") == "OCR" && _options?.UseDocUnwarping != true;
   public void SetProcessingSettings(PdfProcessingSettings settings) { settings.Validate(); ProcessingSettings = settings; Changed(); }
 
@@ -123,6 +124,7 @@ public sealed class PdfViewModel(
   private RecognitionModeOption? _recognitionMode;
   private string? _taskModeId;
   private PaddleModeOptions? _options;
+  private VlRegionPreference? _vlDocumentPreference;
   private PdfIssueKind? _issue;
 
   public event PropertyChangedEventHandler? PropertyChanged;
@@ -153,11 +155,12 @@ public sealed class PdfViewModel(
   public void SetRecognitionMode(
       RecognitionModeOption? mode,
       PaddleModeOptions? options = null,
-      string? taskModeId = null)
+      string? taskModeId = null, VlRegionPreference? vlDocumentPreference = null)
   {
     _options = mode is null ? null : options;
     _recognitionMode = mode;
     _taskModeId = taskModeId;
+    _vlDocumentPreference = mode?.Id == RecognitionModeCatalog.VlDocumentModeId ? vlDocumentPreference ?? new() : null;
   }
 
   public Task<string?> PickFileAsync(CancellationToken ct) => files.PickFileAsync(ct);
@@ -460,6 +463,24 @@ public sealed class PdfViewModel(
     }
   }
 
+  internal ResultActions CreateStructureExport(RecognizeResponse result, IResultActionPlatform platform)
+  {
+    var actions = new ResultActions(inference, platform);
+    actions.SetResult(result, result.Pipeline);
+    return actions;
+  }
+
+  internal async Task<RecognizeResponse> PrepareStructureEditAsync(RecognizeResponse expected,
+    int blockIndex, IReadOnlyList<Wire.TableCellChange> edits, bool range, CancellationToken ct)
+  {
+    BeginOcrUse();
+    try
+    {
+      return await RecognitionViewModel.PrepareTableEditAsync(inference, expected, blockIndex, edits, range, ct);
+    }
+    finally { EndOcrUse(); }
+  }
+
   /// <summary>授权取回某页识别结果的图片资产（与单次/批量同一接缝）。</summary>
   public async Task<byte[]> FetchResultAssetAsync(
       string jobId, string itemId, string assetId, CancellationToken ct)
@@ -739,7 +760,7 @@ public sealed class PdfViewModel(
       var merged = new Dictionary<string, System.Text.Json.JsonElement>(StringComparer.Ordinal);
       if (_options is not null)
         foreach (var pair in _options.ToWire(_recognitionMode!)) merged.Add(pair.Key, pair.Value);
-      options = merged.Count == 0 ? null : merged;
+      options = _vlDocumentPreference?.ToWire(_recognitionMode!) ?? (merged.Count == 0 ? null : merged);
     }
     catch (ArgumentException error)
     {
@@ -853,6 +874,7 @@ public sealed class PdfViewModel(
             Pages[idx].Result = result; Pages[idx].OcrText = result.Text;
             Pages[idx].RecognitionRevision = Revision;
             Pages[idx].CorrectedAfterRecognition = false;
+            Pages[idx].StructureEdited = false;
             Pages[idx].ResultReference = new PdfResultReference(job.Snapshot.JobId, outcome.ItemId, pipeline);
             if (!addTextLayer) { Pages[idx].State = PdfPageState.Done; s++; }
             else if (result.PreprocAngle is 0 or 90 or 180 or 270 && HasValidBlocks(result.RawBlocks))
@@ -1319,7 +1341,7 @@ public sealed class PdfViewModel(
       Pages.Add(new PdfPageViewModel
       {
         Index = index,
-        State = source.State, OcrText = source.OcrText, Result = source.Result,
+        State = source.State, OcrText = source.OcrText, Result = source.Result, StructureEdited = source.StructureEdited,
         RecognitionRevision = source.RecognitionRevision, CorrectedAfterRecognition = source.CorrectedAfterRecognition,
         ResultReference = source.ResultReference, HasTextLayer = source.HasTextLayer, Detected = source.Detected,
         Width = source.Width, Height = source.Height, Rotation = source.Rotation,
@@ -1357,7 +1379,7 @@ public sealed class PdfViewModel(
       {
         PdfPageViewModel page = Pages[index];
         CountPage(page, -1);
-        page.AddedThisSession = false; page.Result = null; page.ResultReference = null;
+        page.AddedThisSession = false; page.Result = null; page.ResultReference = null; page.StructureEdited = false;
         page.OcrText = ""; page.State = PdfPageState.None;
         CountPage(page, 1);
       }
@@ -1596,7 +1618,12 @@ public sealed class PdfViewModel(
     // 淘汰窗口或切走文档时，使等待 supervisor 回读的旧窗口先于回填失效。
     Interlocked.Increment(ref _resultCacheGeneration);
     foreach (PdfPageViewModel page in Pages)
-      if (page.Index != additionalPage && (page.Index < start || page.Index >= start + count)) { page.Result = null; page.OcrText = ""; }
+      // Edited structure exists only in the desktop session; unedited pages can be recovered from their jobs.
+      if (!page.StructureEdited && page.Index != additionalPage && (page.Index < start || page.Index >= start + count))
+      {
+        page.Result = null;
+        page.OcrText = "";
+      }
   }
 
   private async Task SignalCancelAsync(string session, long generation)
@@ -1641,7 +1668,7 @@ public sealed class PdfViewModel(
     PdfPageViewModel target = Pages[page.PageIndex];
     CountPage(target, -1);
     target.AddedThisSession = page.HasOcrTextLayer == true || page.OcrTextBlocks is { Count: > 0 };
-    if (target.HasTextLayer && page.HasTextLayer != true) { target.Result = null; target.ResultReference = null; target.OcrText = ""; target.State = PdfPageState.None; }
+    if (target.HasTextLayer && page.HasTextLayer != true) { target.Result = null; target.ResultReference = null; target.StructureEdited = false; target.OcrText = ""; target.State = PdfPageState.None; }
     target.Detected = detected; target.HasTextLayer = detected && page.HasTextLayer == true;
     if (detected) target.DetectionState = PdfDetectionState.Known;
     if (page.Rect is { Count: 4 } rect)
@@ -1973,6 +2000,7 @@ public sealed class PdfPageViewModel : INotifyPropertyChanged
   public RecognizeResponse? Result { get; internal set; }
   public long? RecognitionRevision { get; set; }
   public bool CorrectedAfterRecognition { get; set; }
+  internal bool StructureEdited { get; set; }
   internal PdfResultReference? ResultReference { get; set; }
   public PdfPageState State { get => _state; set { if (_state != value) { _state = value; PropertyChanged?.Invoke(this, new(nameof(State))); } } }
   public string OcrText { get => _ocrText; set { if (_ocrText != value) { _ocrText = value; PropertyChanged?.Invoke(this, new(nameof(OcrText))); } } }
