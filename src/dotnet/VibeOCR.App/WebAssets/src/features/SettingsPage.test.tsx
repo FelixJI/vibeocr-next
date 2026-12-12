@@ -84,6 +84,35 @@ describe("SettingsPage 识别设置", () => {
     });
   });
 
+  it("can cancel a VL preparation while other settings are busy", async () => {
+    const actions = buildActions();
+    render(
+      <SettingsPage
+        viewState={buildViewState({
+          isBusy: true,
+          vlRegion: {
+            task: "text",
+            device: "cpu",
+            availability: "ready",
+            modelsMissing: true,
+            canPrepare: true,
+            canRelease: true,
+            isPreparing: true,
+          },
+        })}
+        actions={actions}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "准备 VL 模型" })).toBeNull();
+    expect(screen.getByRole("button", { name: "释放 VL 进程" })).toBeDisabled();
+    const cancel = screen.getByRole("button", { name: "取消 VL 模型准备" });
+    expect(cancel).toBeEnabled();
+    await userEvent.click(cancel);
+    expect(actions.run).toHaveBeenCalledExactlyOnceWith({
+      type: "settings.cancelVlRegion",
+    });
+  });
+
   it("应用开关显示宿主状态并发送托盘设置，旧宿主禁用新能力", async () => {
     const user = userEvent.setup();
     const actions = buildActions();

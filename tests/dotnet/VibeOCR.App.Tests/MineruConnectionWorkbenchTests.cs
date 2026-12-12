@@ -527,6 +527,10 @@ public sealed class MineruConnectionWorkbenchTests
       WorkbenchBridgeCodec.ParseCommand(Command("preparePaddleText", "{}"), sessionId).Command);
     Assert.IsType<CancelPaddleTextCommand>(
       WorkbenchBridgeCodec.ParseCommand(Command("cancelPaddleText", "{}"), sessionId).Command);
+    Assert.IsType<CancelVlRegionCommand>(
+      WorkbenchBridgeCodec.ParseCommand(Command("cancelVlRegion", "{}"), sessionId).Command);
+    Assert.Throws<WorkbenchBridgeProtocolException>(() =>
+      WorkbenchBridgeCodec.ParseCommand(Command("cancelVlRegion", """{"mode":"paddle_text"}"""), sessionId));
     Assert.IsType<PrepareMineruConnectionCommand>(
       WorkbenchBridgeCodec.ParseCommand(
         Command("prepareMineruConnection", "{}"), sessionId).Command);
@@ -1141,6 +1145,86 @@ public sealed class MineruConnectionWorkbenchTests
     Assert.Contains("已准备好", model.Status);
   }
 
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task ModelPreparationCancellationTargetsOnlyTheRequestedMode(bool vlRegion)
+  {
+    var completion = new TaskCompletionSource<ResidencyStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var fake = new MineruInferenceClient { Health = VlRegionHealth(), PreloadTask = completion.Task };
+    var model = new SettingsViewModel(fake);
+    CancellationToken token = TestContext.Current.CancellationToken;
+    await model.LoadSnapshotAsync(token);
+
+    Task preparing = vlRegion ? model.ChangeVlRegionResidencyAsync(prepare: true, token) : model.PreparePaddleTextAsync(token);
+    Assert.Equal(vlRegion, model.IsPreparingVlRegion);
+    Assert.Equal(!vlRegion, model.IsPreparingPaddleText);
+    if (vlRegion) model.CancelPaddleText();
+    else model.CancelVlRegion();
+    Assert.False(fake.PreloadCancellation.IsCancellationRequested);
+    if (vlRegion) model.CancelVlRegion();
+    else model.CancelPaddleText();
+    Assert.True(fake.PreloadCancellation.IsCancellationRequested);
+
+    await preparing.WaitAsync(TimeSpan.FromSeconds(5), token);
+    Assert.False(model.IsPreparingVlRegion);
+    Assert.False(model.IsPreparingPaddleText);
+    Assert.False(model.IsBusy);
+    Assert.Contains("已取消准备", model.Status);
+    Assert.Equal(vlRegion ? Wire.RecognitionModeId.PaddleRegionVl : Wire.RecognitionModeId.PaddleText,
+      Assert.Single(fake.LastPreload!.RecognitionModes!));
+  }
+
+  [Fact]
+  public async Task VlPreloadReportsVulkanReprobeFailure()
+  {
+    var details = new Dictionary<string, JsonElement>
+    {
+      ["reason"] = JsonSerializer.SerializeToElement("vl_vulkan_unavailable"),
+    };
+    var fake = new MineruInferenceClient
+    {
+      Health = VlRegionHealth(),
+      Settings = new VlRegionPreference("table", "vulkan").Apply(new SettingsSnapshot()),
+      PreloadTask = Task.FromException<ResidencyStatus>(
+        new InferenceClientException(HttpV2ErrorCode.ValidationError, "Validation error", false, details)),
+    };
+    var model = new SettingsViewModel(fake);
+    CancellationToken token = TestContext.Current.CancellationToken;
+    await model.LoadSnapshotAsync(token);
+    await model.ChangeVlRegionResidencyAsync(prepare: true, token);
+
+    Assert.Equal(1, fake.PreloadCalls);
+    Assert.Contains("Vulkan0", model.Status);
+    Assert.Contains("CPU", model.Status);
+    Assert.False(model.IsPreparingVlRegion);
+  }
+
+  private static Wire.Health VlRegionHealth()
+  {
+    Wire.Health health = MineruModeHealth(ready: true);
+    Wire.CapabilityDescriptor descriptor = Assert.Single(health.CapabilityDescriptors!);
+    Wire.RecognitionModeCatalog catalog = descriptor.RecognitionModeCatalog!;
+    Wire.RecognitionModeDescriptor vl = Mode(Wire.RecognitionModeId.PaddleTable, ready: true);
+    return health with
+    {
+      Capabilities = (string[])[.. health.Capabilities, RecognitionModeCatalog.VlRegionCapability],
+      CapabilityDescriptors = (Wire.CapabilityDescriptor[])[descriptor with
+      {
+        RecognitionModeCatalog = catalog with
+        {
+          Modes = (Wire.RecognitionModeDescriptor[])[.. catalog.Modes, vl with
+          {
+            Id = Wire.RecognitionModeId.PaddleRegionVl,
+            PipelineId = Wire.ExecutionPipelineId.PaddleOCRVLRegion,
+            SupportedOptions = (string[])["vl_device", "vl_task", "local_models_only"],
+            Lifecycle = vl.Lifecycle with { SupportsPreload = true, SupportsRelease = true },
+          }],
+        },
+      }],
+    };
+  }
+
   private static void AssertMineruMode(
     WorkbenchState state, string availability, bool requiresDownload)
   {
@@ -1295,6 +1379,7 @@ public sealed class MineruConnectionWorkbenchTests
 
     public int PreloadCalls { get; private set; }
     public Wire.RuntimePreloadRequest? LastPreload { get; private set; }
+    public CancellationToken PreloadCancellation { get; private set; }
 
     public Task<ResidencyStatus>? PreloadTask { get; init; }
 
@@ -1410,6 +1495,7 @@ public sealed class MineruConnectionWorkbenchTests
       CancellationToken cancellationToken)
     {
       LastPreload = request;
+      PreloadCancellation = cancellationToken;
       PreloadCalls++;
       if (HealthAfterPreload is not null) Health = HealthAfterPreload;
       return PreloadTask?.WaitAsync(cancellationToken) ?? Task.FromResult(new ResidencyStatus());

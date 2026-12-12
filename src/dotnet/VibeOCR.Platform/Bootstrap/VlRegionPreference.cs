@@ -7,6 +7,7 @@ public sealed record VlRegionPreference(string Task = "text", string Device = "c
 {
     public const string TaskKey = "vl_task";
     public const string DeviceKey = "vl_device";
+    public const string VulkanUnavailableMessage = "当前运行环境未检测到 Vulkan0，请在设置中为 VL 区域识别选择 CPU。";
 
     public static VlRegionPreference Read(SettingsSnapshot snapshot) => new(
         ReadValue(snapshot.Extra, TaskKey, "text"),
@@ -17,7 +18,7 @@ public sealed record VlRegionPreference(string Task = "text", string Device = "c
         if (Task is not ("text" or "table" or "formula") || Device is not ("cpu" or "vulkan"))
             return "VL 区域类型或设备无效，请在设置中重新选择。";
         if (Device == "vulkan" && !SupportsVulkan(mode))
-            return "当前运行环境未检测到 Vulkan0，请在设置中为 VL 区域识别选择 CPU。";
+            return VulkanUnavailableMessage;
         return null;
     }
 

@@ -232,7 +232,7 @@ type NonDocumentAction =
   | Action<`qrcode.${"copyImage" | "decode" | "decodeClipboard" | "cancel" | "clear" | "save"}`>
   | Action<"qrcode.openUrl", { url: string }>
   | Action<"about.openProject">
-  | Action<`settings.${"pickImageOutputDirectory" | "refreshRuntime" | "showFloatingToolbar" | "hideFloatingToolbar" | "prepareMineruConnection" | "preparePaddleText" | "cancelPaddleText" | "prepareVlRegion" | "releaseVlRegion"}`>
+  | Action<`settings.${"pickImageOutputDirectory" | "refreshRuntime" | "showFloatingToolbar" | "hideFloatingToolbar" | "prepareMineruConnection" | "preparePaddleText" | "cancelPaddleText" | "prepareVlRegion" | "cancelVlRegion" | "releaseVlRegion"}`>
   | Action<"settings.setEditorPreferences", { preferences: EditorPreferences }>
   | Action<"settings.setSelectionToolbar", { tools: readonly string[] }>
   | Action<

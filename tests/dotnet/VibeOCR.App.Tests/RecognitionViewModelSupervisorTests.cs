@@ -184,6 +184,29 @@ public sealed class RecognitionViewModelSupervisorTests
   }
 
   [Fact]
+  public async Task VlVulkanReprobeFailureGuidesRecognitionBackToCpu()
+  {
+    var detail = new Dictionary<string, JsonElement>
+    {
+      ["reason"] = JsonSerializer.SerializeToElement("vl_vulkan_unavailable"),
+    };
+    var inference = new FakeInferenceClient("", submitThrows: new InferenceClientException(
+      HttpV2ErrorCode.ValidationError, "Validation error", false, detail));
+    var inputs = new StubInputService();
+    var viewModel = new RecognitionViewModel(inference, inputs);
+    var selection = new RecognitionSubmitSelection(RecognitionModeCatalog.VlRegionPipeline, null, null,
+      new VlRegionPreference("table", "vulkan").ToWire());
+
+    RecognitionInput input = (await inputs.PickFileAsync(TestContext.Current.CancellationToken))!;
+    await viewModel.RecognizeCapturedInputAsync(input, TestContext.Current.CancellationToken, selection);
+
+    Assert.Equal(JobState.Failed, viewModel.TerminalState);
+    Assert.Contains("Vulkan0", viewModel.ModelPreparationFailure);
+    Assert.Contains("CPU", viewModel.Status);
+    Assert.DoesNotContain("图片", viewModel.Status);
+  }
+
+  [Fact]
   public void PaddleOnnxSavedDefaultsSurviveRestartWhileTransientPresetDoesNot()
   {
     string root = Path.Combine(Path.GetTempPath(), $"vibeocr-ort-options-{Guid.NewGuid():N}");
