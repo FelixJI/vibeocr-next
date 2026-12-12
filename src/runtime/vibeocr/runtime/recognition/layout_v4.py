@@ -67,7 +67,8 @@ def _group_columns(blocks: list[Any]) -> None:
         sides = [item.bbox[0] > middle for item in run]
         if sum(x != y for x, y in zip(sides, sides[1:])) < 2:
             continue
-        blocks[i - len(run) : i] = lhs + rhs
+        # Follow the model’s first column, including right-to-left pages.
+        blocks[i - len(run) : i] = rhs + lhs if sides[0] else lhs + rhs
         for item in run:
             item.order_source = "pp_doclayout_v4_column_guarded"
 

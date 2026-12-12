@@ -88,7 +88,7 @@ C# `PaddleModeOptions` 是权威设置，TS 只展示 Runtime `supported_options
 
 默认无线结果采用官方 `use_wireless_table_cells_trans_to_html=False`、`use_e2e_wireless_table_rec_model=False`：结构模型生成 HTML，RT-DETR 单元格框与 OCR 经官方匹配流程形成可编辑网格。无线结构与单元格检测模型均实际消费，逐角色要求目标 EP 执行证据；条件触发的嵌套 OCR 需要旋转表格输入覆盖。E2E/cellHTML 是内部 PaddleX 参数，当前公开 wire/UI 不暴露；验收脚本的 `--wireless-e2e` 仅用于内部路线诊断。
 
-独立 table_v2 未透传布局 NMS 配置，适配在该 layout 实例使用 V4 的 25 类合框策略。V4 中 `footer` 的编号是 8，`table` 是 21。按标签定位表格，避免误用旧清单编号。两模式均先运行原布局后处理；原结果已有 table 时整页保持。仅零 table 时从同一次模型预测提取 table 类，按 .1 阈值、官方 NMS 和仅 table 集合的 large 包含过滤补救，非 table 输出保持。若同一个原始框有分数更高的非表格分类，补漏时排除该表格候选，避免将正文整段当作表格。
+独立 table_v2 未透传布局 NMS 配置，适配在该 layout 实例使用 V4 的 25 类合框策略。V4 中 `footer` 的编号是 8，`table` 是 21。按标签定位表格，避免误用旧清单编号。两模式均先运行原布局后处理；原结果已有 table 时整页保持。仅零 table 时从同一次模型预测提取 table 类，按 .1 阈值、官方 NMS 和仅 table 集合的 large 包含过滤补救，非 table 输出保持。若同一个 V4 查询有分数更高的非表格分类，补漏时排除该表格候选，避免将正文整段当作表格。
 
 结构结果的 `v4_order_rank` 是官方后处理输出中的从零开始的位置，包含页眉、页脚等未编号块。只有连续的双栏正文出现来回交错时才按栏调整，保留各栏内部顺序并标记 `pp_doclayout_v4_column_guarded`。缺少顺序的块按所属区域的 XY-cut 位置插入，无法取得完整排列时按纵横坐标稳定排序。四边形和外接框共用纠正图坐标系，沿用现有角度和尺寸映射回原页。
 

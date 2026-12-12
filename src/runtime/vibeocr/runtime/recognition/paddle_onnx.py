@@ -503,12 +503,17 @@ class _MissingTableLayoutPostprocess:
                     mask = raw_boxes[:, 0] == table_cls_id
                     # V4 emits multiple labels for one box. Filtering to tables
                     # before NMS must not resurrect a losing class on prose.
+                    proposals = output.get("qi")
+                    if proposals is None:
+                        proposals = output.get("quad")
+                    if proposals is None:
+                        proposals = raw_boxes[:, 2:6]
+                    proposals = np.asarray(proposals).reshape(len(raw_boxes), -1)
+                    non_tables = ~mask
                     for index in np.flatnonzero(mask):
-                        candidate = raw_boxes[index]
-                        stronger = (~mask) & (raw_boxes[:, 1] > candidate[1])
-                        if np.any(
-                            np.all(raw_boxes[stronger, 2:6] == candidate[2:6], axis=1)
-                        ):
+                        same = np.all(proposals == proposals[index], axis=1)
+                        stronger = raw_boxes[:, 1] > raw_boxes[index, 1]
+                        if np.any(non_tables & same & stronger):
                             mask[index] = False
                 else:
                     mask = np.zeros(len(raw_boxes), dtype=bool)

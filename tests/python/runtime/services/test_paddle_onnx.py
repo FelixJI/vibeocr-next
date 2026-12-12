@@ -856,7 +856,8 @@ def test_missing_table_layout_preserves_non_table_and_only_uses_v4_table_candida
         [
             [8, 0.85, 0, 90, 100, 100],
             [22, 0.6, 0, 0, 10, 10],
-            [21, 0.15, 5, 20, 80, 70],
+            # Different query and quad, despite sharing the text AABB.
+            [21, 0.15, 0, 0, 10, 10],
             # Same proposal as the stronger text prediction, as on text_no_table.png.
             [21, 0.1212, 0, 0, 10, 10],
         ],
@@ -864,6 +865,8 @@ def test_missing_table_layout_preserves_non_table_and_only_uses_v4_table_candida
     )
     quad = np.arange(4 * 8, dtype=np.float32).reshape(4, 8)
     qi = np.array([0, 1, 2, 1], dtype=np.int64)
+    quad[1] = quad[3] = [0, 0, 10, 9, 10, 10, 0, 1]
+    quad[2] = [0, 9, 10, 0, 10, 1, 0, 10]
     saved_raw = raw.copy()
     saved_quad = quad.copy()
     saved_qi = qi.copy()
@@ -1694,6 +1697,14 @@ def test_v4_two_column_guard_prevents_ping_pong_interleaving_without_hurting_sin
     )
     assert [b.name for b in split_ordered] == ["title", "L1", "L2", "R1", "R2"]
     assert split_ordered[1].order_source == "pp_doclayout_v4_column_guarded"
+
+    # Some books start on the right. Keep that direction when V4 interleaves.
+    for region, rank in zip(split_regions, (0, 2, 1, 4, 3), strict=True):
+        region.block_map[0].v4_order_rank = rank
+    right_first = root.sort_layout_parsing_blocks(
+        FakeLayoutRegion([0, 0, 1700, 2200], split_regions)
+    )
+    assert [b.name for b in right_first] == ["title", "R1", "R2", "L1", "L2"]
 
     # 2) 真实单栏图文+公式+公式编号样本：绝不触发双栏保护，100% 保持 V4 顺序
     single_blocks = [
