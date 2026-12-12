@@ -221,12 +221,13 @@ class PaddleProcessAdapter:
             raise
         deadline = time.monotonic() + timeout
         frame = None
+        publishing = False
         try:
             while True:
                 if not is_ort_environment():
                     line = responses.get(timeout=timeout)
                     break
-                if cancelled():
+                if not publishing and cancelled():
                     self._stop()
                     raise PaddleOnnxCancelled("Paddle ONNX task cancelled")
                 remaining = deadline - time.monotonic()
@@ -274,12 +275,22 @@ class PaddleProcessAdapter:
                     try:
                         process.stdin.write("commit\n")
                         process.stdin.flush()
+                        # Publication now owns the atomic switch. A later cancellation
+                        # stops inference but retains the completed cache for retry.
+                        publishing = True
                     except (OSError, ValueError) as exc:
                         self._stop()
                         raise PaddleOnnxError(
                             "Model publication handshake failed"
                         ) from exc
                 else:
+                    if publishing:
+                        publishing = False
+                        if cancelled():
+                            self._stop()
+                            raise PaddleOnnxCancelled(
+                                "Cancelled after model publication"
+                            )
                     report_model_progress(frame["model_progress"], name)
         except queue.Empty as exc:
             self._stop()

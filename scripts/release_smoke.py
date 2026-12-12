@@ -367,7 +367,15 @@ def verify(artifacts: Path, version: str) -> None:
             # 预构建树冷启动（解释器树首启 + WebView2 初始化）实测可超
             # 120s。WebView 启动预算与上面的模型准备预算独立。
             timeout=300,
-            env=os.environ | {"TEMP": temp_parent, "TMP": temp_parent},
+            env=os.environ
+            | {
+                "TEMP": temp_parent,
+                "TMP": temp_parent,
+                "HTTP_PROXY": "http://127.0.0.1:1",
+                "HTTPS_PROXY": "http://127.0.0.1:1",
+                "NO_PROXY": "localhost,127.0.0.1,::1",
+                "HF_HUB_OFFLINE": "1",
+            },
         )
 
 

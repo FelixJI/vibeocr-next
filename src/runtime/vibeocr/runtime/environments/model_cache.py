@@ -639,6 +639,34 @@ def prepare_models(
         return PreparedModels(candidate, reused, None if downloaded else 0)
 
 
+def missing_text_presets(source: str) -> tuple[str, ...]:
+    """Negative cache hints only. Positive readiness requires real preparation."""
+    shared = os.environ.get(_SHARED_ENV)
+    if not shared or source not in {"modelscope", "huggingface"}:
+        return ()
+    catalog = _paddle_onnx_catalog()
+
+    def missing(name: str) -> bool:
+        if name not in catalog:
+            return True
+        model = catalog[name]
+        asset = ModelAsset(_PADDLE_ONNX_NAMESPACE, source, model["repo_id"])
+        payload = _asset_root(Path(shared), asset) / "payload"
+        try:
+            return any(
+                (payload / entry["path"]).stat().st_size != entry["size"]
+                for entry in model["sources"][source]["files"]
+            )
+        except OSError:
+            return True
+
+    return tuple(
+        preset
+        for preset in ("tiny", "small", "medium")
+        if any(missing(f"PP-OCRv6_{preset}_{role}") for role in ("det", "rec"))
+    )
+
+
 def paddle_text_models_prepared(cache_home: Path) -> bool:
     """Inspect committed local views without downloading, loading sessions or rehashing.
 

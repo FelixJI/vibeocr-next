@@ -1948,6 +1948,7 @@ public static class WorkbenchBridgeCodec
       workers = settings.Workers ?? [],
       settings.WorkerSettingsWarning,
       settings.CanPreparePaddleText,
+      settings.DefaultTextModelsMissing,
       settings.IsPreparingPaddleText,
       settings.ServiceStatus,
       settings.RecognitionDevice,

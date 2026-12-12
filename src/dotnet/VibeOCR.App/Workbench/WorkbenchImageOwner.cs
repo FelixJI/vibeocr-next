@@ -3663,6 +3663,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     void Publish(string message)
     {
       if (generation != Volatile.Read(ref recognitionChannel.Generation) || token.IsCancellationRequested) return;
+      settingsOwner.CurrentModel?.InvalidateTextCache();
       operations.Publish(ScreenshotCaptureState(true, "recognition.running") with { StatusMessage = message });
     }
 

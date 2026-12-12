@@ -73,6 +73,32 @@ def test_cancel_between_progress_poll_and_publication_withholds_commit(
     assert adapter._process is None
 
 
+def test_cancellation_after_ack_waits_for_publication_and_suppresses_ready(monkeypatch):
+    from vibeocr.runtime.environments.model_cache import model_progress
+    from vibeocr.runtime.recognition.paddle_onnx import (
+        PaddleOnnxCancelled,
+        request_snapshot,
+    )
+
+    monkeypatch.setenv("VIBEOCR_PRODUCT_RUNTIME", "1")
+    adapter = PaddleProcessAdapter(Path(sys.executable))
+    process = MagicMock()
+    adapter._process = process
+    replies = adapter._responses
+    replies.put('{"model_progress":"committing","model":"det"}')
+    replies.put('{"model_progress":"ready","model":"det"}')
+    with (
+        request_snapshot(None, cancelled=lambda: process.stdin.write.call_count > 1),
+        model_progress(lambda *_: pytest.fail("late ready")),
+        pytest.raises(PaddleOnnxCancelled, match="after model publication"),
+    ):
+        adapter._exchange(
+            {"operation": "recognize", "snapshot": {"models": {"det": {}}}}
+        )
+    process.stdin.write.assert_called_with("commit\n")
+    assert replies.empty()
+
+
 def test_worker_exit_is_failure_not_replayed():
     adapter = PaddleProcessAdapter(Path(sys.executable))
     process = MagicMock()

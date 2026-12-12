@@ -240,6 +240,7 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
       command.Kind,
       command.SourceId,
       cancellationToken);
+    await RefreshRecognitionCatalogStatesAsync(cancellationToken);
     return SettingsState(settings);
   }
 
@@ -320,6 +321,7 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
   {
     settings ??= CreateSettings();
     await settings.PreparePaddleTextAsync(cancellationToken);
+    await RefreshRecognitionCatalogStatesAsync(cancellationToken);
     return SettingsState(settings);
   }
 
@@ -540,6 +542,7 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
           mode.ReasonCode))]
       : null,
     CanPreparePaddleText: viewModel.CanPreparePaddleText,
+    DefaultTextModelsMissing: viewModel.TextModelsMissing("small"),
     IsPreparingPaddleText: viewModel.IsPreparingPaddleText,
     RecognitionDevice: viewModel.RecognitionDevice);
 

@@ -232,6 +232,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                 DefaultTtlSeconds = status.DefaultTtlSeconds;
                 VramTotalMb = status.VramTotalMb;
                 VramUsedMb = status.VramUsedMb;
+                _textCache = status.Entries;
                 ResidencyEntries.Clear(); foreach (var e in status.Entries) ResidencyEntries.Add(e);
                 ResidencyPipelines.Clear(); foreach (var p in status.Pipelines) ResidencyPipelines.Add(p);
                 PropertyChanged?.Invoke(this, new(nameof(DefaultTtlSeconds)));
@@ -360,6 +361,10 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                     cancellationToken);
                 _selectedSourceIds = updated.DownloadSourceIds ?? [];
                 Sources = ProjectSources(_selection, _selectedSourceIds);
+                InvalidateTextCache();
+                if (CanPreparePaddleText && _selection.Health.Capabilities.Contains(
+                    VibeOCR.Runtime.Contracts.Generated.RuntimeProtocol.RUNTIME_SETTINGS_V2, StringComparer.Ordinal))
+                    await RefreshTextCacheAsync(cancellationToken);
                 Status = "已保存下载源偏好";
             }
             finally { _settingsGate.Release(); }
@@ -597,6 +602,24 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     private CancellationTokenSource? _textPreparation;
     public bool IsPreparingPaddleText => _textPreparation is not null;
     public void CancelPaddleText() => _textPreparation?.Cancel();
+    private IReadOnlyList<ResidencyEntry> _textCache = [];
+    internal bool TextModelsMissing(string? preset) => _textCache.Any(
+        e => e.ResourceId == $"paddle_text_{preset ?? "small"}" && e.ModelsPrepared == false);
+    internal void InvalidateTextCache() => _textCache = [];
+
+    private async Task RefreshTextCacheAsync(CancellationToken token)
+    {
+        long generation = Volatile.Read(ref _selectionGeneration);
+        try
+        {
+            var status = await _inference.GetResidencyAsync(token);
+            if (generation == Volatile.Read(ref _selectionGeneration)) _textCache = status.Entries;
+        }
+        catch (Exception error) when (error is NotSupportedException or InferenceClientException)
+        {
+            AppLog.Warn($"Model availability unavailable: {error.GetType().Name}");
+        }
+    }
 
     public bool CanPreparePaddleText => Selection?.SupportsRecognitionModes is true &&
         Selection.RecognitionModes.Any(mode => mode.Id == "paddle_text" &&
@@ -651,13 +674,17 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                 }
             }
             await loading;
+            InvalidateTextCache();
             preparation.Token.ThrowIfCancellationRequested();
             if (generation == Volatile.Read(ref _generation))
                 Status = "Paddle 默认文字模型已准备好。";
         }
         catch (OperationCanceledException)
         {
-            if (generation == Volatile.Read(ref _generation)) Status = "已取消";
+            if (generation == Volatile.Read(ref _generation))
+                Status = preparation.IsCancellationRequested
+                    ? "已取消准备，已完成的模型文件会保留。"
+                    : "文字模型准备超时，请检查网络后重试。";
         }
         catch (InferenceClientException)
         {
@@ -776,7 +803,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         return LocalizeV2(error);
     }
 
-    public void Cancel() { }
+    public void Cancel() => CancelPaddleText();
 
     // 仅隔离首帧 smoke 设置。回调进入时，真实 Settings 单飞门已经占用。
     internal Func<CancellationToken, Task>? SmokeBeforeSelectionRead { get; set; }
@@ -802,7 +829,18 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             }
             if (forceReload) ClearSelection();
             if (SmokeBeforeSelectionRead is { } beforeRead) await beforeRead(cancellationToken);
-            return await LoadSelectionCoreAsync(cancellationToken);
+            bool loaded = await LoadSelectionCoreAsync(cancellationToken);
+            if (loaded && snapshotGeneration is null && CanPreparePaddleText &&
+                Selection?.Health.Capabilities.Contains(
+                    VibeOCR.Runtime.Contracts.Generated.RuntimeProtocol.RUNTIME_SETTINGS_V2,
+                    StringComparer.Ordinal) == true)
+            {
+                long beforeReadGeneration = Volatile.Read(ref _selectionGeneration);
+                InvalidateTextCache();
+                await RefreshTextCacheAsync(cancellationToken);
+                return beforeReadGeneration == Volatile.Read(ref _selectionGeneration);
+            }
+            return loaded;
         }
         finally
         {

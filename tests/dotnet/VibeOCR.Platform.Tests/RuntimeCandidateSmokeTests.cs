@@ -126,6 +126,38 @@ public sealed class RuntimeCandidateSmokeTests
         using CancellationTokenSource recognition = CancellationTokenSource
             .CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         recognition.CancelAfter(RecognitionTimeout);
+        var preload = new Wire.RuntimePreloadRequest
+        {
+            Pipelines = (string[])["OCR"],
+            RecognitionModes = (Wire.RecognitionModeId[])[Wire.RecognitionModeId.PaddleText],
+        };
+        if (scenario == Scenario.EmptyOffline)
+        {
+            _ = await inference.GetSettingsAsync(recognition.Token);
+            var qr = await session.QrClient.GenerateAsync("VibeOCR 123", "qr", recognition.Token);
+            Assert.NotEmpty(Convert.FromBase64String(qr.Base64Png));
+            var cold = await inference.GetResidencyAsync(recognition.Token);
+            Assert.Contains(cold.Entries, entry => entry.ResourceId == "paddle_text_small" &&
+                entry.ModelsPrepared is false);
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(recognition.Token);
+            var preparing = inference.PreloadRuntimeAsync(preload, cancel.Token);
+            while (true)
+            {
+                if (preparing.IsCompleted)
+                {
+                    await preparing;
+                    throw new InvalidOperationException("空缓存离线准备意外成功。");
+                }
+                var status = await inference.GetResidencyAsync(recognition.Token);
+                if (status.Entries.Any(entry =>
+                    entry.Worker?.TryGetValue("model_stage", out var stage) == true &&
+                    stage.GetString() == "downloading")) break;
+                await Task.Delay(ObservePollInterval, recognition.Token);
+            }
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => preparing);
+        }
+
         byte[] imageBytes = await File.ReadAllBytesAsync(imagePath, recognition.Token);
         var request = new SubmitRequest
         {
@@ -185,11 +217,13 @@ public sealed class RuntimeCandidateSmokeTests
         if (scenario == Scenario.CachedOffline)
         {
             Assert.DoesNotContain(events, e => e.Stage == "model_downloading");
-            await inference.PreloadRuntimeAsync(new Wire.RuntimePreloadRequest
-            {
-                Pipelines = (string[])["OCR"],
-                RecognitionModes = (Wire.RecognitionModeId[])[Wire.RecognitionModeId.PaddleText],
-            }, recognition.Token);
+        }
+        if (scenario is Scenario.FirstDownload or Scenario.CachedOffline)
+        {
+            await inference.PreloadRuntimeAsync(preload, recognition.Token);
+            var cached = await inference.GetResidencyAsync(recognition.Token);
+            Assert.DoesNotContain(cached.Entries, entry => entry.ResourceId == "paddle_text_small" &&
+                entry.ModelsPrepared is false);
         }
         IDictionary<string, JsonElement>? payloadValue = outcome.Payload;
         Assert.NotNull(payloadValue);

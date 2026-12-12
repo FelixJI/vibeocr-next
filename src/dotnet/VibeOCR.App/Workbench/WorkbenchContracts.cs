@@ -1073,7 +1073,7 @@ public sealed record SettingsWorkbenchState(
   // null 表示尚未从真实设置读取；不得当作 600 占位编辑。
   int? PaddleIdleSeconds = null, int? MineruIdleSeconds = null,
   IReadOnlyList<VibeOCR.Contracts.HttpV2.ResidencyEntry>? Workers = null,
-  string WorkerSettingsWarning = "", bool CanPreparePaddleText = false, bool IsPreparingPaddleText = false) : WorkbenchState
+  string WorkerSettingsWarning = "", bool CanPreparePaddleText = false, bool IsPreparingPaddleText = false, bool DefaultTextModelsMissing = false) : WorkbenchState
 {
   public override string Scope => "settings";
 }

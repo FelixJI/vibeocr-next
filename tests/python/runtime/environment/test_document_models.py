@@ -94,6 +94,24 @@ def test_missing_projector_cancel_and_concurrent_retry(tmp_path, monkeypatch):
     assert not calls
 
 
+def test_missing_text_presets_do_not_borrow_other_sources_or_sizes(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("VIBEOCR_SHARED_MODEL_CACHE", str(tmp_path))
+    catalog = cache._paddle_onnx_catalog()
+    assert "small" in cache.missing_text_presets("modelscope")
+    for role in ("det", "rec"):
+        item = catalog[f"PP-OCRv6_small_{role}"]
+        asset = cache.ModelAsset("paddlex-onnx-3.7.2", "modelscope", item["repo_id"])
+        payload = cache._asset_root(tmp_path, asset) / "payload"
+        payload.mkdir(parents=True)
+        for entry in item["sources"]["modelscope"]["files"]:
+            with (payload / entry["path"]).open("wb") as stream:
+                stream.truncate(entry["size"])
+    assert cache.missing_text_presets("modelscope") == ("tiny", "medium")
+    assert "small" in cache.missing_text_presets("huggingface")
+
+
 def test_local_only_never_looks_up_remote_metadata(tmp_path, monkeypatch):
     monkeypatch.setattr(
         cache, "_remote_manifest", lambda _: pytest.fail("offline request")

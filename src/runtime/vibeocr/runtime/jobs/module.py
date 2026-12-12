@@ -858,9 +858,25 @@ class SupervisorModule:
 
     def residency_payload(self) -> dict[str, Any]:
         """返回带 Recognition Mode/物理资源身份的兼容 residency payload。"""
-        return self.recognition_mode_registry.annotate_residency_payload(
+        payload = self.recognition_mode_registry.annotate_residency_payload(
             self.residency().to_payload()
         )
+        if os.environ.get("VIBEOCR_PRODUCT_RUNTIME") == "1":
+            from vibeocr.runtime.environments.model_cache import missing_text_presets
+
+            source = model_source_environment(self.settings().download_source_ids)
+            for preset in missing_text_presets(source["PADDLE_PDX_MODEL_SOURCE"]):
+                payload["entries"].append(
+                    ResidencyEntry(
+                        pipeline="OCR",
+                        recognition_mode="paddle_text",
+                        resource_id=f"paddle_text_{preset}",
+                        resource_kind=RecognitionResourceKind.MODEL,
+                        kind=ResidencyKind.EVICTED,
+                        models_prepared=False,
+                    ).to_payload()
+                )
+        return payload
 
     def settings(self) -> SettingsSnapshot:
         # A writer replaces this snapshot only after its durable commit. Readers

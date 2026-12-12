@@ -939,12 +939,22 @@ public sealed class MineruConnectionWorkbenchTests
     {
       Health = MineruModeHealth(ready: true),
       Settings = RemoteConnectionSnapshot(),
+      ResidencyTask = Task.FromResult(new ResidencyStatus
+      {
+        Entries = (ResidencyEntry[])[new ResidencyEntry
+        {
+          Pipeline = "OCR", ResourceId = "paddle_text_small", Kind = ResidencyKind.Evicted,
+          ModelsPrepared = false,
+        }],
+      }),
       PreloadTask = fail ? Task.FromException<ResidencyStatus>(new InferenceClientException(
         HttpV2ErrorCode.BackendUnavailable, "offline", retryable: true)) : null,
     };
     var viewModel = new SettingsViewModel(fake);
     await viewModel.LoadSnapshotAsync(TestContext.Current.CancellationToken);
     Assert.True(viewModel.CanPreparePaddleText);
+    Assert.True(viewModel.TextModelsMissing("small"));
+    Assert.False(viewModel.TextModelsMissing("medium"));
     Assert.Equal(0, fake.PreloadCalls);
     await viewModel.PreparePaddleTextAsync(TestContext.Current.CancellationToken);
     Assert.False(viewModel.IsBusy);
@@ -1049,7 +1059,8 @@ public sealed class MineruConnectionWorkbenchTests
     await first.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
     Assert.False(model.IsBusy);
     Assert.False(model.IsPreparingPaddleText);
-    Assert.Equal("已取消", model.Status);
+    Assert.Contains("已取消", model.Status);
+    Assert.Contains("保留", model.Status);
     preload.SetResult(new ResidencyStatus());
     await model.PreparePaddleTextAsync(TestContext.Current.CancellationToken);
     Assert.Equal(2, fake.PreloadCalls);

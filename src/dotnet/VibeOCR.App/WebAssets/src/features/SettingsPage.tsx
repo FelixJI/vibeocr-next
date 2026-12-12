@@ -565,6 +565,12 @@ export function SettingsPage({ viewState, actions }: FeatureProps) {
             />
           </Panel>
           <Panel title="模型来源" className="settings-download-panel">
+            {booleanValue(state.defaultTextModelsMissing) &&
+              !booleanValue(state.isPreparingPaddleText) && (
+                <p className="form-note">
+                  当前来源的默认文字模型尚未准备，首次识别需要联网下载。
+                </p>
+              )}
             {booleanValue(state.isPreparingPaddleText) ? (
               <Button
                 onClick={() =>
