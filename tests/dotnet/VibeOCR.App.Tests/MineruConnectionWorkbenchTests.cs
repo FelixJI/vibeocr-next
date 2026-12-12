@@ -953,8 +953,8 @@ public sealed class MineruConnectionWorkbenchTests
     var viewModel = new SettingsViewModel(fake);
     await viewModel.LoadSnapshotAsync(TestContext.Current.CancellationToken);
     Assert.True(viewModel.CanPreparePaddleText);
-    Assert.True(viewModel.TextModelsMissing("small"));
-    Assert.False(viewModel.TextModelsMissing("medium"));
+    Assert.True(viewModel.TextModelsMissing());
+    Assert.False(viewModel.TextModelsMissing(new() { ModelPreset = "medium" }));
     Assert.Equal(0, fake.PreloadCalls);
     await viewModel.PreparePaddleTextAsync(TestContext.Current.CancellationToken);
     Assert.False(viewModel.IsBusy);
@@ -963,6 +963,38 @@ public sealed class MineruConnectionWorkbenchTests
     Assert.Equal("OCR", Assert.Single(fake.LastPreload.Pipelines));
     Assert.Equal(Wire.RecognitionModeId.PaddleText, Assert.Single(fake.LastPreload.RecognitionModes!));
     Assert.Contains(fail ? "准备失败" : "已准备好", viewModel.Status);
+  }
+
+  [Fact]
+  public async Task ProgressTimeoutLeavesPreloadCancellableAndPreservesMissingRoles()
+  {
+    var preload = new TaskCompletionSource<ResidencyStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var fake = new MineruInferenceClient
+    {
+      Health = MineruModeHealth(ready: true),
+      Settings = RemoteConnectionSnapshot(),
+      PreloadTask = preload.Task,
+      ResidencyTask = Task.FromResult(new ResidencyStatus
+      {
+        Entries = (ResidencyEntry[])[new ResidencyEntry
+        {
+          Pipeline = "OCR", ResourceId = "paddle_text_doc_orientation", Kind = ResidencyKind.Evicted,
+          ModelsPrepared = false,
+        }],
+      }),
+    };
+    var model = new SettingsViewModel(fake);
+    await model.LoadSnapshotAsync(TestContext.Current.CancellationToken);
+    Assert.True(model.TextModelsMissing());
+    Assert.False(model.TextModelsMissing(new() { UseDocOrientationClassify = false }));
+    fake.ResidencyTask = Task.FromException<ResidencyStatus>(new TaskCanceledException());
+    var preparing = model.PreparePaddleTextAsync(TestContext.Current.CancellationToken);
+    await fake.ProgressRequested.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+    Assert.True(model.IsPreparingPaddleText);
+    model.CancelPaddleText();
+    await preparing;
+    Assert.Contains("已取消", model.Status);
+    Assert.True(model.TextModelsMissing());
   }
 
   [Theory]
@@ -1225,6 +1257,7 @@ public sealed class MineruConnectionWorkbenchTests
     public Task<ResidencyStatus>? PreloadTask { get; init; }
 
     public Task<ResidencyStatus>? ResidencyTask { get; set; }
+    public TaskCompletionSource ProgressRequested { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public override Task<JobRef> SubmitAsync(
       SubmitRequest request,
@@ -1300,7 +1333,11 @@ public sealed class MineruConnectionWorkbenchTests
       });
 
     public override Task<ResidencyStatus> GetResidencyAsync(
-      CancellationToken cancellationToken) => ResidencyTask ?? Task.FromResult(new ResidencyStatus());
+      CancellationToken cancellationToken)
+    {
+      if (PreloadCalls > 0) ProgressRequested.TrySetResult();
+      return ResidencyTask ?? Task.FromResult(new ResidencyStatus());
+    }
 
     public override Task<Wire.Health> GetHealthAsync(CancellationToken cancellationToken)
     {

@@ -108,7 +108,13 @@ def test_missing_text_presets_do_not_borrow_other_sources_or_sizes(
         for entry in item["sources"]["modelscope"]["files"]:
             with (payload / entry["path"]).open("wb") as stream:
                 stream.truncate(entry["size"])
-    assert cache.missing_text_presets("modelscope") == ("tiny", "medium")
+    assert cache.missing_text_presets("modelscope") == (
+        "tiny",
+        "medium",
+        "doc_orientation",
+        "doc_unwarping",
+        "textline_orientation",
+    )
     assert "small" in cache.missing_text_presets("huggingface")
 
 

@@ -36,6 +36,9 @@
       }
     ],
     "workerSettingsWarning": "",
+    "canPreparePaddleText": false,
+    "defaultTextModelsMissing": false,
+    "isPreparingPaddleText": false,
     "serviceStatus": "",
     "recognitionDevice": null,
     "mineruConnection": null,

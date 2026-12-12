@@ -8,6 +8,8 @@
 // closed on timeout, non-success terminal state, or an empty recognition
 // result. Nothing under the smoke root is deleted: the isolated state is the
 // acceptance evidence.
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using VibeOCR.Contracts.HttpV2;
 using VibeOCR.Platform.Bootstrap;
@@ -77,22 +79,28 @@ public sealed class RuntimeCandidateSmokeTests
             await RunSessionAsync(layout, imagePath, Scenario.EmptyOffline);
         await RunSessionAsync(layout, imagePath, onDemand ? Scenario.FirstDownload : Scenario.Legacy);
         if (onDemand)
+        {
             await RunSessionAsync(layout, imagePath, Scenario.CachedOffline);
+            // Retain the OCR evidence and give explicit preparation its own cold state.
+            Directory.Move(layout.StateRoot, Path.Combine(productRoot, "ocr-evidence"));
+            layout.EnsurePortableState();
+            await VerifyExplicitPreparationAsync(layout);
+        }
     }
 
     private enum Scenario { Legacy, EmptyOffline, FirstDownload, CachedOffline }
 
     // This smoke runs alone in a dedicated testhost. Only the launched process
     // inherits the blocked endpoints, and loopback Supervisor traffic stays local.
-    private static async Task<ProductRuntimeSession> StartSessionAsync(PortableLayout layout, bool offline)
+    private static async Task<ProductRuntimeSession> StartSessionAsync(PortableLayout layout, bool offline, string? proxy = null)
     {
         if (!offline) return await ProductRuntimeSession.StartAsync(layout, TestContext.Current.CancellationToken);
         var overrides = new Dictionary<string, string>
         {
-            ["HTTP_PROXY"] = "http://127.0.0.1:1",
-            ["HTTPS_PROXY"] = "http://127.0.0.1:1",
+            ["HTTP_PROXY"] = proxy ?? "http://127.0.0.1:1",
+            ["HTTPS_PROXY"] = proxy ?? "http://127.0.0.1:1",
             ["NO_PROXY"] = "localhost,127.0.0.1,::1",
-            ["HF_HUB_OFFLINE"] = "1",
+            ["HF_HUB_OFFLINE"] = proxy is null ? "1" : "0",
         };
         var original = overrides.Keys.ToDictionary(name => name, name => Environment.GetEnvironmentVariable(name));
         try
@@ -104,6 +112,60 @@ public sealed class RuntimeCandidateSmokeTests
         {
             foreach (var pair in original) Environment.SetEnvironmentVariable(pair.Key, pair.Value);
         }
+    }
+
+    private static async Task VerifyExplicitPreparationAsync(PortableLayout layout)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(RecognitionTimeout);
+        var token = timeout.Token;
+        var preload = new Wire.RuntimePreloadRequest
+        {
+            Pipelines = (string[])["OCR"],
+            RecognitionModes = (Wire.RecognitionModeId[])[Wire.RecognitionModeId.PaddleText],
+        };
+        // Keep the connection open without forwarding any traffic. The worker
+        // must release its lease while the upstream is still blocked.
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        await using (var session = await StartSessionAsync(layout, true, $"http://{listener.LocalEndpoint}"))
+        {
+            var client = session.Client;
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var preparing = client.PreloadRuntimeAsync(preload, cancel.Token);
+            var accepted = listener.AcceptTcpClientAsync(token).AsTask();
+            if (await Task.WhenAny(preparing, accepted) == preparing)
+            {
+                await preparing;
+                throw new InvalidOperationException("冷缓存未进入下载。");
+            }
+            using var blocked = await accepted;
+            var busy = await client.GetResidencyAsync(token);
+            Assert.Contains(busy.Entries, entry =>
+                entry.Worker?.TryGetValue("model_stage", out var stage) == true &&
+                stage.GetString() == "downloading");
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => preparing);
+            using var release = CancellationTokenSource.CreateLinkedTokenSource(token);
+            release.CancelAfter(TimeSpan.FromSeconds(15));
+            while (true)
+            {
+                var status = await client.GetResidencyAsync(release.Token);
+                if (!status.Entries.Any(entry => entry.ResourceId == "paddle" &&
+                    (entry.ActiveLeases > 0 || entry.Worker?.ContainsKey("model_stage") == true)))
+                {
+                    Assert.Contains(status.Entries, e => e.ResourceId == "paddle_text_small" && e.ModelsPrepared is false);
+                    break;
+                }
+                await Task.Delay(ObservePollInterval, release.Token);
+            }
+        }
+        await using var retry = await StartSessionAsync(layout, false);
+        await retry.Client.PreloadRuntimeAsync(preload, token);
+        var ready = await retry.Client.GetResidencyAsync(token);
+        Assert.DoesNotContain(ready.Entries, e => e.ResourceId is "paddle_text_small" or "paddle_text_doc_orientation"
+            && e.ModelsPrepared is false);
+        Assert.Contains(ready.Entries, e => e.ResourceId == "paddle_text_medium" && e.ModelsPrepared is false);
     }
 
     private static async Task RunSessionAsync(PortableLayout layout, string imagePath, Scenario scenario)
@@ -139,23 +201,7 @@ public sealed class RuntimeCandidateSmokeTests
             var cold = await inference.GetResidencyAsync(recognition.Token);
             Assert.Contains(cold.Entries, entry => entry.ResourceId == "paddle_text_small" &&
                 entry.ModelsPrepared is false);
-            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(recognition.Token);
-            var preparing = inference.PreloadRuntimeAsync(preload, cancel.Token);
-            while (true)
-            {
-                if (preparing.IsCompleted)
-                {
-                    await preparing;
-                    throw new InvalidOperationException("空缓存离线准备意外成功。");
-                }
-                var status = await inference.GetResidencyAsync(recognition.Token);
-                if (status.Entries.Any(entry =>
-                    entry.Worker?.TryGetValue("model_stage", out var stage) == true &&
-                    stage.GetString() == "downloading")) break;
-                await Task.Delay(ObservePollInterval, recognition.Token);
-            }
-            cancel.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => preparing);
+
         }
 
         byte[] imageBytes = await File.ReadAllBytesAsync(imagePath, recognition.Token);

@@ -660,11 +660,16 @@ def missing_text_presets(source: str) -> tuple[str, ...]:
         except OSError:
             return True
 
+    auxiliary = {
+        "doc_orientation": "PP-LCNet_x1_0_doc_ori",
+        "doc_unwarping": "UVDoc",
+        "textline_orientation": "PP-LCNet_x0_25_textline_ori",
+    }
     return tuple(
         preset
         for preset in ("tiny", "small", "medium")
         if any(missing(f"PP-OCRv6_{preset}_{role}") for role in ("det", "rec"))
-    )
+    ) + tuple(role for role, name in auxiliary.items() if missing(name))
 
 
 def paddle_text_models_prepared(cache_home: Path) -> bool:

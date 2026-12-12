@@ -68,7 +68,7 @@ internal sealed class WorkbenchSelectionOwner(Func<CancellationToken, Task>? ens
         TryProjectMineruConfig(engineSnapshot, mode.Id, out _) ? mode.Availability : "unavailable",
         mode.Availability == "preparation_required" && mode.RequiredComponent is not null ||
           mode.Id == "paddle_text" && settingsOwner.CurrentModel?.TextModelsMissing(
-            GetTaskModeOptions(mode, taskModelPreset)?.ModelPreset) == true,
+            GetTaskModeOptions(mode, taskModelPreset)) == true,
         mode.LifecycleKind,
         mode.SupportsPreload, mode.SupportsTtl, mode.SupportsPinning, mode.SupportsRelease, mode.Family, mode.SupportedOptions, GetProjectedOptions(mode), mode.ReasonCode,
         IsDefault: mode.Id == defaultId,

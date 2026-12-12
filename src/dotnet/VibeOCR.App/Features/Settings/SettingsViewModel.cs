@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using VibeOCR.App.ViewModels;
+using VibeOCR.App.Features.Recognition;
 using VibeOCR.App.Services;
 using VibeOCR.Contracts.HttpV2;
 using VibeOCR.Platform.Bootstrap;
@@ -603,19 +604,28 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     public bool IsPreparingPaddleText => _textPreparation is not null;
     public void CancelPaddleText() => _textPreparation?.Cancel();
     private IReadOnlyList<ResidencyEntry> _textCache = [];
-    internal bool TextModelsMissing(string? preset) => _textCache.Any(
-        e => e.ResourceId == $"paddle_text_{preset ?? "small"}" && e.ModelsPrepared == false);
+    internal bool TextModelsMissing(PaddleModeOptions? options = null)
+    {
+        bool Missing(string role) => _textCache.Any(
+            e => e.ResourceId == $"paddle_text_{role}" && e.ModelsPrepared == false);
+        return Missing(options?.ModelPreset ?? "small")
+            || (options?.UseDocOrientationClassify ?? true) && Missing("doc_orientation")
+            || options?.UseDocUnwarping is true && Missing("doc_unwarping")
+            || options?.UseTextlineOrientation is true && Missing("textline_orientation");
+    }
     internal void InvalidateTextCache() => _textCache = [];
 
-    private async Task RefreshTextCacheAsync(CancellationToken token)
+    internal async Task RefreshTextCacheAsync(CancellationToken token)
     {
+        if (!CanPreparePaddleText) return;
         long generation = Volatile.Read(ref _selectionGeneration);
         try
         {
             var status = await _inference.GetResidencyAsync(token);
             if (generation == Volatile.Read(ref _selectionGeneration)) _textCache = status.Entries;
         }
-        catch (Exception error) when (error is NotSupportedException or InferenceClientException)
+        catch (Exception error) when (error is NotSupportedException or InferenceClientException ||
+            error is OperationCanceledException && !token.IsCancellationRequested)
         {
             AppLog.Warn($"Model availability unavailable: {error.GetType().Name}");
         }
@@ -667,14 +677,14 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                     }
                 }
                 catch (OperationCanceledException) when (preparation.IsCancellationRequested) { break; }
-                catch (Exception error) when (error is InferenceClientException or NotSupportedException)
+                catch (Exception error) when (error is InferenceClientException or NotSupportedException or OperationCanceledException)
                 {
                     AppLog.Warn($"Model progress unavailable: {error.GetType().Name}");
                     break;
                 }
             }
             await loading;
-            InvalidateTextCache();
+            await RefreshTextCacheAsync(preparation.Token);
             preparation.Token.ThrowIfCancellationRequested();
             if (generation == Volatile.Read(ref _generation))
                 Status = "Paddle 默认文字模型已准备好。";

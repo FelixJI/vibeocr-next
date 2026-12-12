@@ -3660,16 +3660,20 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   private async Task WithModelProgressAsync(
     RecognitionViewModel model, long generation, CancellationToken token, Func<Task> action)
   {
+    bool receivedProgress = false;
     void Publish(string message)
     {
       if (generation != Volatile.Read(ref recognitionChannel.Generation) || token.IsCancellationRequested) return;
-      settingsOwner.CurrentModel?.InvalidateTextCache();
+      receivedProgress = true;
       operations.Publish(ScreenshotCaptureState(true, "recognition.running") with { StatusMessage = message });
     }
 
     model.ModelProgress += Publish;
     try { await action(); }
     finally { model.ModelProgress -= Publish; }
+    if (receivedProgress && generation == Volatile.Read(ref recognitionChannel.Generation)
+      && !token.IsCancellationRequested && settingsOwner.CurrentModel is { } settings)
+      await settings.RefreshTextCacheAsync(token);
   }
 
   private string RecognitionStatusCode(
