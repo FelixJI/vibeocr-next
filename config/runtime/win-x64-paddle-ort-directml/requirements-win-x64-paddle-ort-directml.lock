@@ -1844,7 +1844,9 @@ mineru-llama-cpp==0.2.3 \
     --hash=sha256:78adc79a5d82aada539e98ae124567905a969d9a447a699656e23d570fe4328b \
     --hash=sha256:b4c1b80b983904d519dc47edb529745f5daaa745e559fd0964eddef59cbe4734 \
     --hash=sha256:fc7f7c55dab6c12fd0eec6c4fd76d309286e1480c5333b170b969448c2785f7e
-    # via mineru
+    # via
+    #   -r config/runtime/win-x64-paddle-ort-directml/requirements.in
+    #   mineru
 mineru-magika==1.0.3 \
     --hash=sha256:1b67e05769f48c28d4d5dda0869ece4f4acce769ec7ab6ed169ed34ee5b58343 \
     --hash=sha256:228351299e8a8c3f8523e58a8d4c3726f176be906420a5598bf791929f66860e

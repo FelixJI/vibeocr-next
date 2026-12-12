@@ -716,7 +716,19 @@ def missing_paddle_models(source: str) -> tuple[tuple[str, str, str], ...]:
             for entry in model["sources"][source]["files"]
         )
 
+    from vibeocr.runtime.environments.document_models import document_models
+
     hints = []
+    (vl,) = document_models("region", source)
+    payload = _asset_root(Path(shared), vl) / "payload"
+    try:
+        missing_vl = any(
+            (payload / entry.path).stat().st_size != entry.size for entry in vl.files
+        )
+    except OSError:
+        missing_vl = True
+    if missing_vl:
+        hints.append(("paddle_region_vl", "PaddleOCR-VL-Region", "vl"))
     for mode, pipeline in (
         ("paddle_text", "OCR"),
         ("paddle_table", "TABLE_RECOGNITION"),

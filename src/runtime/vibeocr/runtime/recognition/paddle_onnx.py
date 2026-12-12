@@ -57,6 +57,10 @@ class PaddleOnnxCancelled(PaddleOnnxError):
     """The owning worker was stopped for an acknowledged task cancellation."""
 
 
+def cancellation_callback() -> Callable[[], bool]:
+    return _CANCELLED.get()
+
+
 def cancelled() -> bool:
     return _CANCELLED.get()()
 

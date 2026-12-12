@@ -21,6 +21,8 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from typing import Any
 
 from vibeocr.runtime.recognition.ocr_engines import OCR_PIPELINE_ID, OcrEngineResolver
+from vibeocr.runtime.recognition.vl_adapter import VLAdapter
+from vibeocr.runtime.recognition.vl_region import PIPELINE as VL_REGION
 from vibeocr.runtime_contracts import PipelineSelection, ResidencyStatus
 
 logger = logging.getLogger(__name__)
@@ -40,7 +42,17 @@ class OcrEngineRoutingAdapter:
         self._fallback_lock = threading.Lock()
         self.resolver = resolver
         self._settings = None
+        self._vl: VLAdapter | None = None
         self.reservation_uses_options = True
+
+    @property
+    def vl(self) -> VLAdapter:
+        with self._fallback_lock:
+            if self._vl is None:
+                self._vl = VLAdapter()
+                if self._settings is not None:
+                    self._vl.configure_settings(self._settings)
+            return self._vl
 
     @property
     def fallback(self) -> Any:
@@ -78,6 +90,8 @@ class OcrEngineRoutingAdapter:
 
     def reserve(self, options: Any | None = None):
         pipeline_id, _ = self._selection_parts(options)
+        if pipeline_id == VL_REGION:
+            return self.vl.reserve()
         target = (
             self._engine_for(options)
             if pipeline_id == OCR_PIPELINE_ID
@@ -90,6 +104,8 @@ class OcrEngineRoutingAdapter:
         pipeline_id, _ = self._selection_parts(options)
         if pipeline_id == OCR_PIPELINE_ID:
             return self._engine_for(options).capabilities(options)
+        if pipeline_id == VL_REGION:
+            return self.vl.capabilities()
         return self.fallback.capabilities(options)
 
     def recognize_many(
@@ -110,6 +126,8 @@ class OcrEngineRoutingAdapter:
             return engine.recognize_many(
                 items, options=options, compute_batch=compute_batch
             )
+        if pipeline_id == VL_REGION:
+            return self.vl.recognize_many(items)
         return self.fallback.recognize_many(
             items, options=options, compute_batch=compute_batch
         )
@@ -120,9 +138,13 @@ class OcrEngineRoutingAdapter:
 
     def preload(self, pipelines: tuple[str, ...]) -> ResidencyStatus:
         """拆分预加载：OCR 走默认引擎，其余 Paddle 管道走 fallback。"""
+        if VL_REGION in pipelines:
+            self.vl.preload()
         wants_ocr = OCR_PIPELINE_ID in pipelines
         others = tuple(
-            name for name in pipelines if name not in {OCR_PIPELINE_ID, "MinerU"}
+            name
+            for name in pipelines
+            if name not in {OCR_PIPELINE_ID, "MinerU", VL_REGION}
         )
         if others:
             self.fallback.preload(others)
@@ -140,9 +162,16 @@ class OcrEngineRoutingAdapter:
         if self._fallback is not None:
             for entry in self._fallback.residency_status().entries:
                 entries[entry.resource_id or entry.pipeline] = entry
+        if self._vl is not None:
+            for entry in self._vl.residency_status().entries:
+                entries[entry.resource_id] = entry
         return ResidencyStatus(entries=tuple(entries.values()))
 
     def release_idle(self, pipeline: str | None = None) -> ResidencyStatus:
+        if pipeline in (None, VL_REGION) and self._vl is not None:
+            self._vl.release_idle()
+        if pipeline == VL_REGION:
+            return self.residency_status()
         for engine in self.resolver.registry.engines():
             engine.release_idle(pipeline)
         if self._fallback is not None and self._fallback not in (
@@ -161,10 +190,14 @@ class OcrEngineRoutingAdapter:
             if self._fallback is not None:
                 guard = getattr(self._fallback, "settings_guard", nullcontext)
                 stack.enter_context(guard())
+            if self._vl is not None:
+                stack.enter_context(self._vl.settings_guard())
             yield
 
     def configure_settings(self, snapshot: Any) -> None:
         self._settings = snapshot
+        if self._vl is not None:
+            self._vl.configure_settings(snapshot)
         for engine in self.resolver.registry.engines():
             engine.configure_settings(snapshot)
         if self._fallback is not None and self._fallback not in (
@@ -173,6 +206,8 @@ class OcrEngineRoutingAdapter:
             self._fallback.configure_settings(snapshot)
 
     def close(self) -> None:
+        if self._vl is not None:
+            self._vl.close()
         for engine in self.resolver.registry.engines():
             try:
                 engine.close()

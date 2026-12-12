@@ -75,7 +75,7 @@ C# `PaddleModeOptions` 是权威设置，TS 只展示 Runtime `supported_options
 
 主无辅助合成文本须完整返回 `VibeOCR 12345 TEST`。公开 smoke 保留 `paddle_smoke_fixtures.py` 的 `GOAL103|1120|2244`（既有 `Any`/`some`：命中任一配置 token）/ `1120` token 与 score、bbox/polygon、方向合同；8 页 `document_orientation.pdf` 按既有 `expected_rotate` 判断。启用 UVDoc 的简单合成行已观察到首字偏差，不能据此声称全文无误，辅助路径必须用既有文档 token 和有效几何另行验收。
 
-候选 UI 复用 `scripts/smoke_paddle_modes.ps1 -Provider cpu|directml -ModelPreset tiny|small|medium`，ORT 阶段支持三个保留模式；`-InputKinds @('file','batch','pdf','pdf_text_layer')` 分别覆盖表格文件/批量、结构 PDF 和文字层入口。smoke 优先复用当前兼容环境；公共后端按钮显式切换设备，并等待设备对应的就绪投影，不把同 id 当作切换已完成。默认 `-Provider cpu`，仅允许三个保留模式，不再安装或运行原生 Paddle/公式/VL。最终仍须完整质量入口、真实候选 build/release_smoke、两源/离线/失败恢复与独立 R2 审阅，不以 import 或 provider 列表代替推理。
+候选 UI 复用 `scripts/smoke_paddle_modes.ps1 -Provider cpu|directml -ModelPreset tiny|small|medium`，ORT 阶段支持三个保留模式；`-InputKinds @('file','batch','pdf','pdf_text_layer')` 分别覆盖表格文件/批量、结构 PDF 和文字层入口。smoke 优先复用当前兼容环境；公共后端按钮显式切换设备，并等待设备对应的就绪投影，不把同 id 当作切换已完成。默认 `-Provider cpu`。另可用 `-Modes paddle_region_vl` 显式验证区域 VL 的合成表格、预览与导出，Provider 参数只控制普通 ORT 路径。最终仍须完整质量入口、真实候选 build/release_smoke、两源/离线/失败恢复与独立 R2 审阅，不以 import 或 provider 列表代替推理。
 
 单次识别、批量和 PDF 的“本次模型档位”分别继承已保存默认，或临时选择 tiny/small/medium。临时选择不落盘，重启后恢复继承；PDF 沿每个文档已有 TaskEngine 范围隔离。截图与选字沿单次识别的有效设置。提交前冻结有效档位，批量整批沿同一快照；后续切换只影响新的提交。
 

@@ -12,8 +12,6 @@ public enum ExecutionPipelineId
     OCR,
     [JsonStringEnumMemberName("PP-StructureV3")]
     PPStructureV3,
-    [JsonStringEnumMemberName("PaddleOCR-VL-Region")]
-    PaddleOCRVLRegion,
     [JsonStringEnumMemberName("MinerU")]
     MinerU,
     [JsonStringEnumMemberName("PaddleOCR-VL")]
@@ -23,7 +21,9 @@ public enum ExecutionPipelineId
     [JsonStringEnumMemberName("FORMULA_RECOGNITION")]
     FORMULARECOGNITION,
     [JsonStringEnumMemberName("RAPID_TABLE")]
-    RAPIDTABLE
+    RAPIDTABLE,
+    [JsonStringEnumMemberName("PaddleOCR-VL-Region")]
+    PaddleOCRVLRegion
 }
 
 public sealed class ExecutionPipelineIdJsonConverter : JsonStringEnumConverter<ExecutionPipelineId>
@@ -285,8 +285,6 @@ public enum RecognitionModeId
     PaddleText,
     [JsonStringEnumMemberName("paddle_structure")]
     PaddleStructure,
-    [JsonStringEnumMemberName("paddle_region_vl")]
-    PaddleRegionVl,
     [JsonStringEnumMemberName("paddle_document_vl")]
     PaddleDocumentVl,
     [JsonStringEnumMemberName("mineru_document")]
@@ -296,7 +294,9 @@ public enum RecognitionModeId
     [JsonStringEnumMemberName("paddle_formula")]
     PaddleFormula,
     [JsonStringEnumMemberName("rapid_table")]
-    RapidTable
+    RapidTable,
+    [JsonStringEnumMemberName("paddle_region_vl")]
+    PaddleRegionVl
 }
 
 public sealed class RecognitionModeIdJsonConverter : JsonStringEnumConverter<RecognitionModeId>

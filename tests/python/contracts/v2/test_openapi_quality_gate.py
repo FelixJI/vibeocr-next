@@ -116,12 +116,12 @@ def test_cli_without_paths_lints_the_formal_protocol() -> None:
 
 def test_formal_openapi_has_only_reviewed_release_baseline_delta() -> None:
     # 语义审阅依据：docs/rapid-parallel-rapidtable-interface.md。
-    # 保留历史基线和比较器；仅批准这个候选请求值，不放行其他差异。
+    # #449 新的区域模式仅在 ocr.vl-region.v1 协商后发送。保留历史基线和比较器。
     baseline = load_document(RELEASE_BASELINE)
     current = load_document(FORMAL_OPENAPI)
     assert detect_breaking_changes(baseline, current) == [
         "POST /v2/jobs request multipart/form-data.manifest.pipeline.pipeline_id: "
-        "request enum added values ['RAPID_TABLE']"
+        "request enum added values ['RAPID_TABLE', 'PaddleOCR-VL-Region']"
     ]
     old_values = baseline["components"]["schemas"]["PipelineSelection"]["properties"][
         "pipeline_id"
@@ -129,6 +129,7 @@ def test_formal_openapi_has_only_reviewed_release_baseline_delta() -> None:
     assert current["components"]["schemas"]["ExecutionPipelineId"]["enum"] == [
         *old_values,
         "RAPID_TABLE",
+        "PaddleOCR-VL-Region",
     ]
 
 

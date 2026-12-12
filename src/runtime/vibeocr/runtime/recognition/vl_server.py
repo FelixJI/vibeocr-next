@@ -68,6 +68,7 @@ class _NativeProcess:
     def __init__(self) -> None:
         self.guard = JobObjectGuard(allow_breakaway=False)
         self.process: subprocess.Popen[bytes] | None = None
+        self._assigned = False
 
     def start(
         self,
@@ -90,17 +91,22 @@ class _NativeProcess:
             raise RuntimeError(
                 "PaddleOCR-VL process ownership could not be established"
             )
+        self._assigned = True
         return self.process
 
     def stop(self) -> None:
         deadline = time.monotonic() + _STOP_TIMEOUT
         process = self.process
         if process is not None:
-            # The root may still be suspended outside the Job if assignment failed.
-            if process.poll() is None:
+            # Capture the waitable handles before termination. Killing the
+            # root separately can race Job accounting and leave descendants
+            # running while the root consumes the entire shutdown budget.
+            if self._assigned:
+                self.guard.terminate_and_wait(timeout=_STOP_TIMEOUT)
+            elif process.poll() is None:
+                # Assignment failed with the root still suspended.
                 process.kill()
-            process.wait(timeout=_STOP_TIMEOUT)
-            self.guard.terminate_and_wait(timeout=max(0.0, deadline - time.monotonic()))
+            process.wait(timeout=max(0.0, deadline - time.monotonic()))
             if process.stdout is not None:
                 process.stdout.close()
         self.guard.close()
@@ -470,6 +476,8 @@ class VLServer:
         if self._native is not None:
             try:
                 self._native.stop()
-            except (OSError, subprocess.SubprocessError):
-                raise RuntimeError("PaddleOCR-VL process did not stop") from None
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise RuntimeError(
+                    f"PaddleOCR-VL process did not stop ({type(exc).__name__})"
+                ) from exc
             self._native = None

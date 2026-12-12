@@ -239,6 +239,7 @@ class PaddleProcessAdapter:
                 if line is None or request.get("operation") not in {
                     "recognize",
                     "preload",
+                    "prepare_vl",
                 }:
                     break
                 try:
@@ -355,6 +356,18 @@ class PaddleProcessAdapter:
                     raise
         finally:
             release()
+
+    def prepare_vl(self, snapshot: dict) -> Path:
+        model = self._request("prepare_vl", snapshot=snapshot)
+        if not isinstance(model, str) or not Path(model).is_dir():
+            raise PaddleModelPreparationError("Invalid VL model directory")
+        return Path(model)
+
+    def vl_table_html(self, otsl: str) -> str:
+        html = self._request("vl_table_html", otsl=otsl)
+        if not isinstance(html, str) or not html:
+            raise PaddleOnnxError("VL 未返回有效表格")
+        return html
 
     def capabilities(
         self, options: PipelineSelection | None = None

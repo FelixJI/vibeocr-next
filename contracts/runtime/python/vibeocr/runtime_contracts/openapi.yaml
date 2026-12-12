@@ -3123,12 +3123,12 @@
         "enum": [
           "OCR",
           "PP-StructureV3",
-          "PaddleOCR-VL-Region",
           "MinerU",
           "PaddleOCR-VL",
           "TABLE_RECOGNITION",
           "FORMULA_RECOGNITION",
-          "RAPID_TABLE"
+          "RAPID_TABLE",
+          "PaddleOCR-VL-Region"
         ]
       },
       "RecognitionModeAvailability": {
@@ -3155,12 +3155,12 @@
           "windows_text",
           "paddle_text",
           "paddle_structure",
-          "paddle_region_vl",
           "paddle_document_vl",
           "mineru_document",
           "paddle_table",
           "paddle_formula",
-          "rapid_table"
+          "rapid_table",
+          "paddle_region_vl"
         ]
       },
       "RecognitionModeLifecycleKind": {

@@ -1,0 +1,145 @@
+"""VL leases, task snapshots and projections without downloading inference assets."""
+
+from __future__ import annotations
+
+import io
+import threading
+from unittest.mock import Mock
+
+import pytest
+from PIL import Image
+from vibeocr.runtime.jobs.budgets import InputItem
+from vibeocr.runtime.recognition import vl_server
+from vibeocr.runtime.recognition.ocr_engine_router import OcrEngineRoutingAdapter
+from vibeocr.runtime.recognition.paddle_onnx import (
+    PaddleOnnxCancelled,
+    PaddleOnnxError,
+    UnsupportedPaddleSource,
+    request_snapshot,
+)
+from vibeocr.runtime.recognition.vl_adapter import freeze_region
+from vibeocr.runtime.recognition.vl_region import (
+    MAX_PIXELS,
+    PIPELINE,
+    region_png,
+    region_result,
+)
+from vibeocr.runtime.recognition.worker_idle import WorkerBusyError
+from vibeocr.runtime_contracts import PipelineSelection, SettingsSnapshot
+
+
+def test_region_snapshot_uses_paddle_source_and_independent_device(monkeypatch):
+    monkeypatch.setenv("VIBEOCR_PRODUCT_RUNTIME", "1")
+    monkeypatch.setattr(vl_server, "vulkan_available", lambda: False)
+    settings = SettingsSnapshot(
+        download_source_ids=("mineru-modelscope", "paddleocr-huggingface"),
+        recognition_device="directml",
+        extra={"vl_task": "formula"},
+    )
+    frozen = freeze_region({}, settings)
+    assert (frozen["source"], frozen["device"], frozen["task"]) == (
+        "huggingface",
+        "cpu",
+        "formula",
+    )
+    assert set(frozen["models"]) == {"PaddleOCR-VL-1.8-GGUF"}
+    with pytest.raises(PaddleOnnxError, match="Vulkan"):
+        freeze_region({"vl_device": "vulkan"}, settings)
+    with pytest.raises(UnsupportedPaddleSource):
+        freeze_region({}, SettingsSnapshot(download_source_ids=("paddleocr-bos",)))
+
+
+def test_region_pixels_and_unknown_location():
+    buf = io.BytesIO()
+    Image.new("RGBA", (1700, 1400)).save(buf, "PNG")
+    png, size = region_png(buf.getvalue())
+    with Image.open(io.BytesIO(png)) as decoded:
+        assert decoded.width * decoded.height <= MAX_PIXELS
+        assert decoded.getpixel((0, 0)) == (255, 255, 255)
+    assert size == (1700, 1400)
+    formula = region_result("formula", r"\[x^{2}\]", size)
+    assert formula.markdown_text == "$$x^{2}$$"
+    assert formula.text_blocks[0].bbox is None
+    assert formula.text_blocks[0].score is None
+    assert formula.text_with_scores == []
+
+
+def test_region_table_uses_canonical_editable_cells():
+    from vibeocr.runtime.documents.tables.blocks import table_model_from_block
+
+    result = region_result(
+        "table", "<table><tr><td>产品</td><td>数量</td></tr></table>", (640, 480)
+    )
+    (block,) = result.content_list
+    assert table_model_from_block(block).table_id == result.text_blocks[0].content_id
+    assert "产品\t数量" in result.raw_text and "| 产品 | 数量 |" in result.markdown_text
+
+
+def test_region_cancel_preserves_queued_consumer_and_retires_last(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("VIBEOCR_PRODUCT_RUNTIME", "1")
+    fallback = Mock()
+    router = OcrEngineRoutingAdapter(fallback_factory=fallback, resolver=Mock())
+    router.resolver.registry.engines.return_value = ()
+    selection = PipelineSelection(PIPELINE)
+    server = Mock(running=False)
+    server.start.side_effect = lambda *_: setattr(server, "running", True)
+    server.stop.side_effect = lambda: setattr(server, "running", False)
+    monkeypatch.setattr(vl_server, "VLServer", lambda: server)
+    worker = Mock()
+    worker.prepare_vl.return_value = tmp_path
+    monkeypatch.setattr(router.vl, "_worker", worker)
+    image = io.BytesIO()
+    Image.new("RGB", (60, 90)).save(image, "PNG")
+    item = InputItem("item", len(image.getvalue()), 5400, data=image.getvalue())
+    snapshot = freeze_region(
+        {}, SettingsSnapshot(download_source_ids=("paddleocr-modelscope",))
+    )
+    signal = threading.Event()
+
+    def interrupted(_png, _prompt, _budget, cancelled):
+        signal.set()
+        assert cancelled()
+        raise InterruptedError
+
+    try:
+        release = router.reserve(selection)
+        queued = router.reserve(selection)
+        with pytest.raises(WorkerBusyError):
+            router.release_idle(PIPELINE)
+        server.recognize.side_effect = interrupted
+        with (
+            request_snapshot(snapshot, cancelled=signal.is_set),
+            pytest.raises(PaddleOnnxCancelled),
+        ):
+            router.recognize_many([item], options=selection)
+        release()
+        router.vl._owner.check_idle()
+        assert server.running
+        router.configure_settings(
+            SettingsSnapshot(download_source_ids=("paddleocr-huggingface",))
+        )
+        server.recognize.side_effect = None
+        server.recognize.return_value = "原始任务"
+        with request_snapshot(snapshot):
+            (result,) = router.recognize_many([item], options=selection)
+        assert result["raw_text"] == "原始任务"
+        assert result["text_blocks"][0]["score"] is None
+        queued()
+        server.start.assert_called_once()
+        worker.prepare_vl.assert_called_once_with(snapshot)
+        release = router.reserve(selection)
+        signal.clear()
+        server.recognize.side_effect = interrupted
+        with (
+            request_snapshot(snapshot, cancelled=signal.is_set),
+            pytest.raises(PaddleOnnxCancelled),
+        ):
+            router.recognize_many([item], options=selection)
+        release()
+        router.vl._owner.check_idle()
+        assert not server.running
+        fallback.assert_not_called()
+    finally:
+        router.close()

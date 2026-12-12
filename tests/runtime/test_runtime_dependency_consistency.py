@@ -40,6 +40,7 @@ _DIRECTML_APPEND_NAMES = {
     "modelscope-hub",
     "onnxruntime-directml",
     "mineru",
+    "mineru-llama-cpp",
 }
 
 
