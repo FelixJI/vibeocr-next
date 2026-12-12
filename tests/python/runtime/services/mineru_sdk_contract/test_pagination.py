@@ -100,8 +100,11 @@ def test_long_input_preserves_physical_page_and_coordinates(
         )
 
 
-@pytest.mark.parametrize("name", ["margin.pdf", "margin.png"])
-def test_embedded_long_image_preserves_page_margins(tasks_server, name):
+@pytest.mark.parametrize(
+    ("name", "origin", "offset"),
+    [("margin.pdf", 0, 50), ("margin.png", 23000.0004, 50.0008)],
+)
+def test_embedded_long_image_preserves_page_margins(tasks_server, name, origin, offset):
     image = Image.new("RGB", (400, 5000), "white")
     draw = ImageDraw.Draw(image)
     for y in range(20, 5000, 100):
@@ -110,8 +113,11 @@ def test_embedded_long_image_preserves_page_margins(tasks_server, name):
     image.save(full, "PDF", resolution=72)
     writer = PdfWriter()
     page = writer.add_page(PdfReader(full).pages[0])
-    page.add_transformation(Transformation().scale(0.16).translate(100, 50))
-    page.mediabox.upper_right = (600, 900)
+    page.add_transformation(
+        Transformation().scale(0.16).translate(100, origin + offset)
+    )
+    page.mediabox.lower_left = (0, origin)
+    page.mediabox.upper_right = (600, origin + 900)
     source = BytesIO()
     writer.write(source)
     prepared = prepare_pdf_for_mineru(source.getvalue())
@@ -129,9 +135,9 @@ def test_embedded_long_image_preserves_page_margins(tasks_server, name):
     )[name]
     assert isinstance(document, MineruDocument), document
     block = project_document(document).content_list[0]
-    end = json.loads(prepared.plan_json)["page_mappings"][0]["source_y_range_pt"][1]
+    start, end = json.loads(prepared.plan_json)["page_mappings"][0]["source_y_range_pt"]
     assert block["bbox"][0] == pytest.approx((100 + 0.1 * 64) / 600 * 1000)
-    assert block["bbox"][1] == pytest.approx((50 + 0.1 * (end - 50)) / 900 * 1000)
+    assert block["bbox"][1] == pytest.approx((start + 0.1 * (end - start)) / 900 * 1000)
 
 
 def test_mixed_pdf_keeps_passthrough_coordinates_despite_user_unit_rounding(tmp_path):

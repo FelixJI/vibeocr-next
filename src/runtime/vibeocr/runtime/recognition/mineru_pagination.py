@@ -81,7 +81,13 @@ def page_slices(raw: str, page_range: str, path: Path) -> tuple[PageSlice, ...]:
                 bounds = (
                     pymupdf.Rect(images[0]["bbox"]) * original.rotation_matrix
                 ) & frame
-            expected = bounds.y0
+            # 两个解析器的单精度坐标在平移、缩放后有舍入差异。
+            # 仅跨解析器核对外边界时，按原始坐标量级预留四倍单精度误差。
+            scale = max(frame.width, frame.height, *map(abs, original.mediabox))
+            edge_tolerance = max(0.001, scale * 2**-21)
+            if bounds.is_empty or frame.is_empty:
+                raise PaginationError(f"Empty PDF bounds on page {page + 1}")
+            expected = None
             for mapping in mappings:
                 interval = mapping.get("source_y_range_pt")
                 if (
@@ -95,19 +101,20 @@ def page_slices(raw: str, page_range: str, path: Path) -> tuple[PageSlice, ...]:
                 ):
                     raise PaginationError(f"Invalid PDF slice on page {page + 1}")
                 top, bottom = interval
-                if not math.isclose(top, expected, abs_tol=0.001) or bottom <= top:
+                # 相邻分片共用附件内同一个切点，不涉及 PDF 坐标重算。
+                if bottom <= top or (
+                    abs(top - bounds.y0) > edge_tolerance
+                    if expected is None
+                    else top != expected
+                ):
                     raise PaginationError(
                         f"Discontinuous PDF slices on page {page + 1}"
                     )
+                expected = bottom
                 if strategy == "passthrough":
-                    # PDFium 与 MuPDF 在缩放 UserUnit 时各自舍入为单精度。
-                    # 直通页没有分片变换，核对整页后保留原归一化坐标。
-                    if len(mappings) != 1 or not math.isclose(
-                        bottom, frame.height, rel_tol=1e-6, abs_tol=0.001
-                    ):
+                    if len(mappings) != 1:
                         raise PaginationError(f"Invalid passthrough page {page + 1}")
                     slices.append(PageSlice(page, 0, 1, 1))
-                    expected = frame.height
                     continue
                 slices.append(
                     PageSlice(
@@ -119,7 +126,6 @@ def page_slices(raw: str, page_range: str, path: Path) -> tuple[PageSlice, ...]:
                         bounds.width / frame.width,
                     )
                 )
-                expected = bottom
-            if not math.isclose(expected, bounds.y1, abs_tol=0.001):
+            if expected is None or abs(expected - bounds.y1) > edge_tolerance:
                 raise PaginationError(f"Incomplete PDF page {page + 1}")
     return tuple(slices)
