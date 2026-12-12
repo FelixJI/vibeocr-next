@@ -1461,8 +1461,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     RecognitionSelectionSnapshot? selection = settingsOwner.CurrentModel?.RecognitionSelection;
     return selection is null && inferenceAttached?.Invoke() is false && ensureRuntimeReady is not null
       ? BuildSelectionModeEntries(null).Select((entry, index) => entry with
-      { Intent = (ScreenshotRecognitionIntent)index, Hint = "点击后启动识别服务" }).ToArray()
-      : BuildSelectionModeEntries(selection);
+      { Intent = (ScreenshotRecognitionIntent)index, Hint = "点击后启动识别服务，缺少模型时需联网下载" }).ToArray()
+      : BuildSelectionModeEntries(selection, NeedsModelDownload);
   }
 
   private ScreenshotSelectionActions BuildSelectionActions()
@@ -1474,8 +1474,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     return new ScreenshotSelectionActions(
       selection is null && ensureRuntimeReady is not null
         ? BuildSelectionModeEntries(null).Select((entry, index) => entry with
-        { Intent = (ScreenshotRecognitionIntent)index, Hint = "点击后准备运行环境并识别" }).ToArray()
-        : BuildSelectionModeEntries(selection),
+        { Intent = (ScreenshotRecognitionIntent)index, Hint = "点击后准备运行环境并识别，缺少模型时需联网下载" }).ToArray()
+        : BuildSelectionModeEntries(selection, NeedsModelDownload),
       settingsOwner.Theme,
       settingsOwner.SelectionToolbarTools);
   }
@@ -1491,7 +1491,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   /// 前两个条目与冷启动分类意图对应；当次选项显式携带所选模式 id。
   /// </summary>
   internal static IReadOnlyList<ScreenshotRecognitionModeEntry> BuildSelectionModeEntries(
-    RecognitionSelectionSnapshot? selection)
+    RecognitionSelectionSnapshot? selection, Func<RecognitionModeOption, bool>? needsDownload = null)
   {
     RuntimeSelectionService? catalog = selection?.Catalog;
     string? defaultModeId = WorkbenchSelectionOwner.EffectiveModeIdOrDefault(
@@ -1559,8 +1559,20 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         .Where(mode => mode.Availability == "ready" && mode.Family is "text" or "document")
         .Select(mode => new ScreenshotRecognitionModeEntry(
           mode.Id, $"本次 · {SettingsViewModel.DisplayName(mode.Id)}", mode.Availability, IconKey: "textRecognition")));
+    if (needsDownload is not null)
+    {
+      for (int index = 0; index < entries.Count; index++)
+      {
+        var entry = entries[index];
+        if (entry.Availability == "ready" && FindMode(entry.ModeId) is { } mode && needsDownload(mode))
+          entries[index] = entry with { Hint = $"{entry.Hint ?? entry.DisplayName}，模型未准备，首次使用需要联网下载。" };
+      }
+    }
     return entries;
   }
+
+  private bool NeedsModelDownload(RecognitionModeOption mode) =>
+    selectionPolicy.NeedsModelDownload(mode, selectionPolicy.TaskModelPreset);
 
   /// <summary>
   /// 普通截图动作栏显式识别：携带唯一 typed 意图，提交前经

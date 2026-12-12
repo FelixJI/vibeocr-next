@@ -67,8 +67,7 @@ internal sealed class WorkbenchSelectionOwner(Func<CancellationToken, Task>? ens
         task == mode.Id || (task is null && mode.Id == defaultId), task == mode.Id,
         TryProjectMineruConfig(engineSnapshot, mode.Id, out _) ? mode.Availability : "unavailable",
         mode.Availability == "preparation_required" && mode.RequiredComponent is not null ||
-          mode.Id is "paddle_text" or "paddle_table" or "paddle_structure" &&
-          settingsOwner.CurrentModel?.PaddleModelsMissing(GetTaskModeOptions(mode, taskModelPreset), mode.Id) == true,
+          NeedsModelDownload(mode, taskModelPreset),
         mode.LifecycleKind,
         mode.SupportsPreload, mode.SupportsTtl, mode.SupportsPinning, mode.SupportsRelease, mode.Family, mode.SupportedOptions, GetProjectedOptions(mode), mode.ReasonCode,
         IsDefault: mode.Id == defaultId,
@@ -86,6 +85,10 @@ internal sealed class WorkbenchSelectionOwner(Func<CancellationToken, Task>? ens
       option.Availability.ToString().ToLowerInvariant(),
       !option.IncludedInBase))];
   }
+
+  internal bool NeedsModelDownload(RecognitionModeOption mode, string? preset) =>
+    mode.Id is "paddle_text" or "paddle_table" or "paddle_structure" &&
+    settingsOwner.CurrentModel?.PaddleModelsMissing(GetTaskModeOptions(mode, preset), mode.Id) == true;
 
   internal void SetModeOptions(string modeId, PaddleModeOptions options) => modeOptions[modeId] = options;
 

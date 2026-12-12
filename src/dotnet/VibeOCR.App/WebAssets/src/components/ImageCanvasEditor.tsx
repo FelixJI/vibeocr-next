@@ -7806,6 +7806,7 @@ export function ImageCanvasEditor({
                 .map((mode) => (
                   <MenuItem
                     key={mode.displayName}
+                    title={recognizeModeTitle(mode)}
                     disabled={recognizeModeDisabled(mode)}
                     onClick={() =>
                       void recognizeCurrentImage(

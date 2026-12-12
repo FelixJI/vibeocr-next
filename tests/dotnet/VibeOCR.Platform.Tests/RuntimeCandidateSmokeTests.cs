@@ -140,10 +140,21 @@ public sealed class RuntimeCandidateSmokeTests
                 throw new InvalidOperationException("冷缓存未进入下载。");
             }
             using var blocked = await accepted;
-            var busy = await client.GetResidencyAsync(token);
-            Assert.Contains(busy.Entries, entry =>
-                entry.Worker?.TryGetValue("model_stage", out var stage) == true &&
-                stage.GetString() == "downloading");
+            using var progress = CancellationTokenSource.CreateLinkedTokenSource(token);
+            progress.CancelAfter(TimeSpan.FromSeconds(15));
+            while (true)
+            {
+                var busy = await client.GetResidencyAsync(progress.Token);
+                if (busy.Entries.Any(entry =>
+                    entry.Worker?.TryGetValue("model_stage", out var stage) == true &&
+                    stage.GetString() == "downloading")) break;
+                if (preparing.IsCompleted)
+                {
+                    await preparing;
+                    throw new InvalidOperationException("挂起的下载意外结束。");
+                }
+                await Task.Delay(ObservePollInterval, progress.Token);
+            }
             cancel.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => preparing);
             using var release = CancellationTokenSource.CreateLinkedTokenSource(token);

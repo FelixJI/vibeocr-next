@@ -1022,6 +1022,11 @@ public sealed class MineruConnectionWorkbenchTests
     Assert.True(model.PaddleModelsMissing());
     Assert.False(model.PaddleModelsMissing(new() { UseDocOrientationClassify = false }));
     Assert.True(model.PaddleModelsMissing(mode: "paddle_structure"));
+    var actions = WorkbenchImageOwner.BuildSelectionModeEntries(model.RecognitionSelection,
+      mode => mode.Id == "paddle_table");
+    var table = Assert.Single(actions, entry => entry.ModeId == "paddle_table");
+    Assert.Equal("ready", table.Availability);
+    Assert.Contains("需要联网下载", table.Hint);
     Assert.False(model.PaddleModelsMissing(new() { UseTableRecognition = false }, "paddle_structure"));
     Assert.False(model.PaddleModelsMissing(mode: "paddle_table"));
     fake.ResidencyTask = Task.FromException<ResidencyStatus>(new TaskCanceledException());
