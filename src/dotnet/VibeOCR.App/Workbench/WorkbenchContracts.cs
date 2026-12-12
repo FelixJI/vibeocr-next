@@ -745,6 +745,7 @@ public sealed record CancelPaddleTextCommand : WorkbenchCommand;
 public sealed record PreparePaddleTextCommand : WorkbenchCommand;
 public sealed record SetVlRegionCommand(VlRegionPreference Preference) : WorkbenchCommand;
 public sealed record PrepareVlRegionCommand : WorkbenchCommand;
+public sealed record CancelVlRegionCommand : WorkbenchCommand;
 public sealed record ReleaseVlRegionCommand : WorkbenchCommand;
 
 /// <summary>
@@ -1086,7 +1087,7 @@ public sealed record SettingsWorkbenchState(
 
 public sealed record SettingsVlRegionState(
   string Task, string Device, bool SupportsVulkan, string Availability, string? ReasonCode,
-  bool ModelsMissing, bool CanPrepare, bool CanRelease);
+  bool ModelsMissing, bool CanPrepare, bool CanRelease, bool IsPreparing);
 
 public sealed record SettingsHotkeyActionState(
   string ActionId,

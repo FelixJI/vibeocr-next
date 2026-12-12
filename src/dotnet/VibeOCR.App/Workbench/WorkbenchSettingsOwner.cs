@@ -15,7 +15,7 @@ namespace VibeOCR.App.Workbench;
 internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensureRuntimeReady, Func<bool>? inferenceAttached, Func<SettingsViewModel> settingsFactory, RecoverableLazy<ShellViewModel> shell, ShellActionDispatcher? shellActions, Func<string?> supervisorInstanceId, WorkbenchOperations operations, Func<CancellationToken, Task> refreshFeatureStates, PortableLayout? optionsLayout = null, Func<nint>? windowHandle = null)
 {
   public event Action? PinnedTextEnvironmentChanged;
-  internal bool Handles(WorkbenchCommand command) => command is SetWorkerIdleCommand or SetEditorPreferencesCommand or SetSelectionToolbarCommand or PickImageOutputDirectoryCommand or RefreshRuntimeCommand or SetRecognitionDeviceCommand or SetThemeCommand or SetStartupCommand or SetMinimizeToTrayCommand or BeginHotkeyRecordingCommand or EndHotkeyRecordingCommand or SetActionHotkeyCommand or ResetActionHotkeyCommand or SetFloatingToolbarEnabledCommand or SetFloatingToolbarLayoutCommand or SetFloatingToolbarPreferencesCommand or ShowFloatingToolbarCommand or HideFloatingToolbarCommand or SetDownloadSourceCommand or SetMineruConnectionCommand or SetMineruRecognitionCommand or SetDefaultRecognitionModeCommand or PrepareMineruConnectionCommand or PreparePaddleTextCommand or CancelPaddleTextCommand or SetVlRegionCommand or PrepareVlRegionCommand or ReleaseVlRegionCommand;
+  internal bool Handles(WorkbenchCommand command) => command is SetWorkerIdleCommand or SetEditorPreferencesCommand or SetSelectionToolbarCommand or PickImageOutputDirectoryCommand or RefreshRuntimeCommand or SetRecognitionDeviceCommand or SetThemeCommand or SetStartupCommand or SetMinimizeToTrayCommand or BeginHotkeyRecordingCommand or EndHotkeyRecordingCommand or SetActionHotkeyCommand or ResetActionHotkeyCommand or SetFloatingToolbarEnabledCommand or SetFloatingToolbarLayoutCommand or SetFloatingToolbarPreferencesCommand or ShowFloatingToolbarCommand or HideFloatingToolbarCommand or SetDownloadSourceCommand or SetMineruConnectionCommand or SetMineruRecognitionCommand or SetDefaultRecognitionModeCommand or PrepareMineruConnectionCommand or PreparePaddleTextCommand or CancelPaddleTextCommand or SetVlRegionCommand or PrepareVlRegionCommand or CancelVlRegionCommand or ReleaseVlRegionCommand;
 
   internal async ValueTask<WorkbenchState?> ExecuteAsync(WorkbenchCommand command, CancellationToken cancellationToken) => command switch
   {
@@ -55,7 +55,8 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
     SetVlRegionCommand vl => await SetVlRegionAsync(vl.Preference, cancellationToken),
     PrepareVlRegionCommand => await ChangeVlRegionResidencyAsync(prepare: true, cancellationToken),
     ReleaseVlRegionCommand => await ChangeVlRegionResidencyAsync(prepare: false, cancellationToken),
-    CancelPaddleTextCommand => CancelPaddleText(),
+    CancelVlRegionCommand => CancelModelPreparation(isVlRegion: true),
+    CancelPaddleTextCommand => CancelModelPreparation(isVlRegion: false),
     PreparePaddleTextCommand => await PreparePaddleTextAsync(cancellationToken),
     PrepareMineruConnectionCommand => await PrepareMineruConnectionAsync(
       cancellationToken),
@@ -329,10 +330,11 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
     return SettingsState(model);
   }
 
-  private SettingsWorkbenchState CancelPaddleText()
+  private SettingsWorkbenchState CancelModelPreparation(bool isVlRegion)
   {
     var model = EnsureModel();
-    model.CancelPaddleText();
+    if (isVlRegion) model.CancelVlRegion();
+    else model.CancelPaddleText();
     return SettingsState(model);
   }
 
@@ -524,7 +526,8 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
       preference.Task, preference.Device, VlRegionPreference.SupportsVulkan(mode), mode.Availability, mode.ReasonCode,
       model.PaddleModelsMissing(mode: mode.Id),
       mode.Availability == "ready" && mode.SupportsPreload && preference.ValidationError(mode) is null,
-      mode.Availability == "ready" && mode.SupportsRelease);
+      mode.Availability == "ready" && mode.SupportsRelease,
+      model.IsPreparingVlRegion);
   }
 
   private SettingsWorkbenchState SettingsState(

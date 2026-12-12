@@ -619,9 +619,23 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         PublishRecognitionSelection(selection, DefaultRecognitionMode);
     }
 
-    private CancellationTokenSource? _textPreparation;
-    public bool IsPreparingPaddleText => _textPreparation is not null;
-    public void CancelPaddleText() => _textPreparation?.Cancel();
+    private sealed record ModelPreparation(Wire.RecognitionModeId Mode, CancellationTokenSource Cancellation);
+
+    private ModelPreparation? _modelPreparation;
+    public bool IsPreparingPaddleText => Volatile.Read(ref _modelPreparation)?.Mode == Wire.RecognitionModeId.PaddleText;
+    internal bool IsPreparingVlRegion => Volatile.Read(ref _modelPreparation)?.Mode == Wire.RecognitionModeId.PaddleRegionVl;
+
+    public void CancelPaddleText() => CancelModelPreparation(Wire.RecognitionModeId.PaddleText);
+    internal void CancelVlRegion() => CancelModelPreparation(Wire.RecognitionModeId.PaddleRegionVl);
+
+    private void CancelModelPreparation(Wire.RecognitionModeId mode)
+    {
+        ModelPreparation? preparation = Volatile.Read(ref _modelPreparation);
+        if (preparation?.Mode != mode) return;
+        try { preparation.Cancellation.Cancel(); }
+        catch (ObjectDisposedException) when (!ReferenceEquals(preparation, Volatile.Read(ref _modelPreparation))) { }
+    }
+
     internal async Task SetVlRegionAsync(VlRegionPreference preference, CancellationToken cancellationToken)
     {
         await _settingsGate.WaitAsync(cancellationToken);
@@ -675,25 +689,25 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             return;
         }
         if (IsBusy) return;
-        long generation = BeginBusy(prepare ? "正在准备 VL 区域识别模型。" : "正在释放 VL 区域识别进程。");
+        if (prepare)
+        {
+            await PreparePaddleModelAsync(Wire.RecognitionModeId.PaddleRegionVl, mode.PipelineId, cancellationToken);
+            return;
+        }
+
+        long generation = BeginBusy("正在释放 VL 区域识别进程。");
         try
         {
-            ResidencyStatus residency = prepare
-                ? await _inference.PreloadRuntimeAsync(new Wire.RuntimePreloadRequest
-                {
-                    Pipelines = (string[])[mode.PipelineId],
-                    RecognitionModes = (Wire.RecognitionModeId[])[Wire.RecognitionModeId.PaddleRegionVl],
-                }, cancellationToken)
-                : await _inference.ReleaseRuntimeAsync(new Wire.RuntimeReleaseRequest
-                {
-                    Pipeline = mode.PipelineId,
-                    RecognitionMode = Wire.RecognitionModeId.PaddleRegionVl,
-                }, cancellationToken);
+            ResidencyStatus residency = await _inference.ReleaseRuntimeAsync(new Wire.RuntimeReleaseRequest
+            {
+                Pipeline = mode.PipelineId,
+                RecognitionMode = Wire.RecognitionModeId.PaddleRegionVl,
+            }, cancellationToken);
             if (generation != Volatile.Read(ref _generation)) return;
             ReplaceResidencyEntries(residency);
             await RefreshPaddleCacheAsync(cancellationToken);
             if (generation == Volatile.Read(ref _generation))
-                Status = prepare ? "VL 区域识别模型已就绪。" : "已释放 VL 区域识别进程。";
+                Status = "已释放 VL 区域识别进程。";
         }
         catch (InferenceClientException error)
         {
@@ -773,16 +787,27 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             Status = "请先刷新识别服务，确认支持 Paddle 文字模型准备。";
             return;
         }
+        await PreparePaddleModelAsync(Wire.RecognitionModeId.PaddleText, "OCR", cancellationToken);
+    }
+
+    private async Task PreparePaddleModelAsync(
+        Wire.RecognitionModeId mode, string pipeline, CancellationToken cancellationToken)
+    {
         using var preparation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        if (Interlocked.CompareExchange(ref _textPreparation, preparation, null) is not null) return;
-        long generation = BeginBusy("正在准备 small 文字检测、识别和文档方向模型，首次使用需要下载。");
+        var operation = new ModelPreparation(mode, preparation);
+        if (Interlocked.CompareExchange(ref _modelPreparation, operation, null) is not null) return;
+        bool isVlRegion = mode == Wire.RecognitionModeId.PaddleRegionVl;
+        string resourceId = isVlRegion ? "paddle-vl" : "paddle";
+        long generation = BeginBusy(isVlRegion
+            ? "正在准备 VL 区域识别模型。"
+            : "正在准备 small 文字检测、识别和文档方向模型，首次使用需要下载。");
         try
         {
             Task<ResidencyStatus> loading = _inference.PreloadRuntimeAsync(
                 new Wire.RuntimePreloadRequest
                 {
-                    Pipelines = (string[])["OCR"],
-                    RecognitionModes = (Wire.RecognitionModeId[])[Wire.RecognitionModeId.PaddleText],
+                    Pipelines = (string[])[pipeline],
+                    RecognitionModes = (Wire.RecognitionModeId[])[mode],
                 }, preparation.Token);
             while (!loading.IsCompleted && !preparation.IsCancellationRequested &&
                 generation == Volatile.Read(ref _generation))
@@ -793,7 +818,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                 {
                     var snapshot = await _inference.GetResidencyAsync(preparation.Token);
                     if (loading.IsCompleted || generation != Volatile.Read(ref _generation)) break;
-                    var worker = snapshot.Entries.FirstOrDefault(e => e.ResourceId == "paddle")?.Worker;
+                    var worker = snapshot.Entries.FirstOrDefault(e => e.ResourceId == resourceId)?.Worker;
                     if (worker is not null &&
                         worker.TryGetValue("model_stage", out var stage) && stage.ValueKind == JsonValueKind.String &&
                         worker.TryGetValue("model_name", out var model) && model.ValueKind == JsonValueKind.String)
@@ -802,7 +827,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                         {
                             "downloading" => $"正在下载模型 {model.GetString()}",
                             "preparing" => $"正在准备模型 {model.GetString()}",
-                            "ready" => "模型文件已就绪，正在加载文字识别管道。",
+                            "ready" => isVlRegion ? "模型文件已就绪，正在启动 VL 区域识别。" : "模型文件已就绪，正在加载文字识别管道。",
                             _ => Status,
                         };
                     }
@@ -814,28 +839,32 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                     break;
                 }
             }
-            await loading;
+            ResidencyStatus residency = await loading;
+            preparation.Token.ThrowIfCancellationRequested();
+            if (generation != Volatile.Read(ref _generation)) return;
+            if (isVlRegion) ReplaceResidencyEntries(residency);
             await RefreshPaddleCacheAsync(preparation.Token);
             preparation.Token.ThrowIfCancellationRequested();
             if (generation == Volatile.Read(ref _generation))
-                Status = "Paddle 默认文字模型已准备好。";
+                Status = isVlRegion ? "VL 区域识别模型已就绪。" : "Paddle 默认文字模型已准备好。";
         }
         catch (OperationCanceledException)
         {
             if (generation == Volatile.Read(ref _generation))
                 Status = preparation.IsCancellationRequested
                     ? "已取消准备，已完成的模型文件会保留。"
-                    : "文字模型准备超时，请检查网络后重试。";
+                    : isVlRegion ? "VL 模型准备超时，请检查网络后重试。" : "文字模型准备超时，请检查网络后重试。";
         }
         catch (InferenceClientException error)
         {
             if (generation == Volatile.Read(ref _generation))
-                Status = RecognitionOutcomeMapper.SourceFailure(error) ??
-                    "文字模型准备失败，请检查模型来源、网络和磁盘空间后重试。";
+                Status = RecognitionOutcomeMapper.DeviceFailure(error) ?? RecognitionOutcomeMapper.SourceFailure(error) ??
+                    (isVlRegion ? "VL 模型准备失败，请检查模型来源、网络和磁盘空间后重试。"
+                        : "文字模型准备失败，请检查模型来源、网络和磁盘空间后重试。");
         }
         finally
         {
-            Interlocked.Exchange(ref _textPreparation, null);
+            Interlocked.Exchange(ref _modelPreparation, null);
             EndBusy(generation);
         }
     }

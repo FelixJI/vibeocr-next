@@ -598,7 +598,15 @@ export function SettingsPage({ viewState, actions }: FeatureProps) {
                 </p>
               )}
               <div className="button-row">
-                {booleanValue(vlRegion.canPrepare) && (
+                {booleanValue(vlRegion.isPreparing) ? (
+                  <Button
+                    onClick={() =>
+                      void actions.run({ type: "settings.cancelVlRegion" })
+                    }
+                  >
+                    取消 VL 模型准备
+                  </Button>
+                ) : booleanValue(vlRegion.canPrepare) ? (
                   <Button
                     disabled={booleanValue(state.isBusy)}
                     onClick={() =>
@@ -607,7 +615,7 @@ export function SettingsPage({ viewState, actions }: FeatureProps) {
                   >
                     准备 VL 模型
                   </Button>
-                )}
+                ) : null}
                 {booleanValue(vlRegion.canRelease) && (
                   <Button
                     disabled={booleanValue(state.isBusy)}

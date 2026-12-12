@@ -1211,6 +1211,9 @@ public static class WorkbenchBridgeCodec
       case ("settings", "prepareVlRegion"):
         EnsureObjectWithFields(arguments, EmptyFields, "command arguments");
         return new PrepareVlRegionCommand();
+      case ("settings", "cancelVlRegion"):
+        EnsureObjectWithFields(arguments, EmptyFields, "command arguments");
+        return new CancelVlRegionCommand();
       case ("settings", "releaseVlRegion"):
         EnsureObjectWithFields(arguments, EmptyFields, "command arguments");
         return new ReleaseVlRegionCommand();

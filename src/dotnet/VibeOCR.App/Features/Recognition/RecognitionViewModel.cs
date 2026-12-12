@@ -634,7 +634,7 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
             {
                 TerminalState = error.Code is HttpV2ErrorCode.Cancelled
                     ? JobState.Cancelled : JobState.Failed;
-                ModelPreparationFailure = RecognitionOutcomeMapper.SourceFailure(error);
+                ModelPreparationFailure = RecognitionOutcomeMapper.DeviceFailure(error) ?? RecognitionOutcomeMapper.SourceFailure(error);
                 Status = ModelPreparationFailure ?? LocalizeV2(error);
             }
         }

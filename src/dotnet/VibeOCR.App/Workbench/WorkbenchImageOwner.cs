@@ -1979,7 +1979,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       selection.Parameters.Options?.TryGetValue(VlRegionPreference.DeviceKey, out var device) == true &&
       device.GetString() is "vulkan" && !VlRegionPreference.SupportsVulkan(mode))
       throw new RecognitionModeUnavailableException(
-        "当前运行环境未检测到 Vulkan0，请在设置中为 VL 区域识别选择 CPU。",
+        VlRegionPreference.VulkanUnavailableMessage,
         reasonCode: "vl_region_preference_invalid");
   }
 

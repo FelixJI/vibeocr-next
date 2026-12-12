@@ -1,6 +1,7 @@
 using System.Text.Json;
 using VibeOCR.App.Services;
 using VibeOCR.Contracts.HttpV2;
+using VibeOCR.Platform.Bootstrap;
 using VibeOCR.Platform.Inference;
 
 namespace VibeOCR.App.Inference;
@@ -368,6 +369,8 @@ internal sealed class InferenceJobRunner(
 
 internal static class RecognitionOutcomeMapper
 {
+    private const string VlVulkanUnavailable = "vl_vulkan_unavailable";
+
     public static string? ModelProgress(JobSnapshot snapshot) => snapshot.Stage?.Split(':', 2) switch
     {
         ["model_preparing", string model] => $"正在准备模型 {model}",
@@ -375,6 +378,12 @@ internal static class RecognitionOutcomeMapper
         ["model_ready", _] => "模型已就绪，正在识别",
         _ => null,
     };
+
+    public static string? DeviceFailure(InferenceClientException error) =>
+        error.Code == HttpV2ErrorCode.ValidationError &&
+        (StringValue(error.Detail, "reason") == VlVulkanUnavailable || error.ReasonCode == VlVulkanUnavailable)
+            ? VlRegionPreference.VulkanUnavailableMessage
+            : null;
 
     public static string? SourceFailure(InferenceClientException error) =>
         error.ReasonCode == "paddle_model_source_unsupported"
@@ -385,6 +394,7 @@ internal static class RecognitionOutcomeMapper
         outcome.ErrorDetail?.TryGetValue("reason", out JsonElement reason) == true &&
         reason.ValueKind == JsonValueKind.String ? reason.GetString() switch
         {
+            VlVulkanUnavailable when outcome.ErrorCode == "VALIDATION_ERROR" => VlRegionPreference.VulkanUnavailableMessage,
             "model_preparation_failed" => "模型未准备好，请检查网络、模型来源和磁盘空间后重试。",
             "local_models_not_prepared" => "本地模型未准备，请先在识别页面显式运行 Paddle OCR，或在设置中准备默认文字模型。",
             _ => null,
