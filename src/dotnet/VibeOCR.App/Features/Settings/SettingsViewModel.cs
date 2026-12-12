@@ -613,6 +613,8 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             || options?.UseDocUnwarping is true && Missing("doc_unwarping")
             || options?.UseTextlineOrientation is true && Missing("textline_orientation");
     }
+    internal bool HasMissingTextModels => _textCache.Any(e => e.ModelsPrepared is false &&
+        e.ResourceId?.StartsWith("paddle_text_", StringComparison.Ordinal) == true);
     internal void InvalidateTextCache() => _textCache = [];
 
     internal async Task RefreshTextCacheAsync(CancellationToken token)

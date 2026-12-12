@@ -183,6 +183,11 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
           <p className="capability-note" id="batch-page-range-hint">
             {PAGE_RANGE_HINT}
           </p>
+          {running && stringValue(state.modelProgress) && (
+            <p role="status" className="batch-scheduling-note">
+              {stringValue(state.modelProgress)}
+            </p>
+          )}
           {inputKindNotice && (
             <p role="status" className="batch-scheduling-note">
               {inputKindNotice}

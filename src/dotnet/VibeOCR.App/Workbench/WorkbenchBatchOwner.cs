@@ -112,7 +112,20 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
       cancellationToken.ThrowIfCancellationRequested();
       if (generation != Volatile.Read(ref batchGeneration)) return;
       SynchronizeBatchMode(requireUsable: true);
-      await batch!.StartAsync(cancellationToken);
+      var model = batch!;
+      string? last = null;
+      void Publish(string message)
+      {
+        if (last == message || cancellationToken.IsCancellationRequested ||
+          generation != Volatile.Read(ref batchGeneration)) return;
+        last = message;
+        operations.Publish(BatchState(model) with { ModelProgress = message });
+      }
+      model.ModelProgress += Publish;
+      try { await model.StartAsync(cancellationToken); }
+      finally { model.ModelProgress -= Publish; }
+      if (!cancellationToken.IsCancellationRequested && settingsOwner.CurrentModel is { HasMissingTextModels: true } settings)
+        await settings.RefreshTextCacheAsync(cancellationToken);
     }
     catch (OperationCanceledException) { return; }
     catch (Exception error)

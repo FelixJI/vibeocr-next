@@ -983,7 +983,8 @@ public sealed record BatchWorkbenchState(
   IReadOnlyList<RecognitionEngineChoice>? Engines = null,
   string? TaskEngine = null,
   bool ExportIncomplete = false,
-  string? InputKindNotice = null) : WorkbenchState
+  string? InputKindNotice = null,
+  string? ModelProgress = null) : WorkbenchState
 {
   public override string Scope => "batch";
 }

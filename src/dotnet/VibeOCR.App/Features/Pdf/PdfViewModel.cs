@@ -750,6 +750,7 @@ public sealed class PdfViewModel(
     // 失败），Phase 标示当前活动阶段。渲染完成、识别条目运行中成功都不折算页数；跳过/
     // 失败页在状态落定处记满。跨批、跨阶段单调递增，正常结束时终值恰等于总数；取消/
     // 异常停留在真实完结数。
+    string? modelFailure = null;
     int total = pages.Length, finished = 0;
     _progressFrameTotal = total;
     void Progress(string phase) => SetOcrProgress(phase, finished, total);
@@ -806,6 +807,15 @@ public sealed class PdfViewModel(
         Progress("ocr");
         Task<InferenceJobRun> recognition = _jobs.RunRecognitionAsync(pipeline, JobPriority.Background, inputs,
             options: options, cancellationToken: run.Token, engine: engine, settleOnCancellation: true,
+            progress: snapshot =>
+            {
+              if (generation != Volatile.Read(ref _generation) || revision != Revision || run.IsCancellationRequested) return;
+              if (RecognitionOutcomeMapper.ModelProgress(snapshot) is { } message && Summary != message)
+              {
+                Summary = message;
+                Changed();
+              }
+            },
             submitted: submitted => RecordDocumentJob(sessionId, submitted),
             terminalObserved: snapshot => ConfirmDocumentJob(sessionId, snapshot));
         InferenceJobRun job;
@@ -847,7 +857,12 @@ public sealed class PdfViewModel(
             }
             else { Pages[idx].State = PdfPageState.Failed; f++; }
           }
-          else { Pages[idx].State = outcome.State == ItemState.Cancelled ? PdfPageState.None : PdfPageState.Failed; f++; }
+          else
+          {
+            modelFailure ??= RecognitionOutcomeMapper.ModelFailure(outcome);
+            Pages[idx].State = outcome.State == ItemState.Cancelled ? PdfPageState.None : PdfPageState.Failed;
+            f++;
+          }
         }
         run.Token.ThrowIfCancellationRequested();
         // 本批不进入写入的页（识别失败/无可逆坐标块/已取消）此刻到达终态；纯识别模式下
@@ -912,9 +927,10 @@ public sealed class PdfViewModel(
         TrimResultCache(Math.Max(0, batch[^1] - 63), 64);
       }
       Summary = addTextLayer ? $"已添加 {s} 页、跳过 {skippedExisting} 页、失败 {f} 页；{(IsModified ? "尚未保存" : "当前修订已保存")}" : $"已提取/解析 {s} 页、失败 {f} 页";
+      if (modelFailure is not null) Summary += $"；{modelFailure}";
       if (overBudget > 0) Summary += $"；{overBudget} 页达到渲染预算，请缩小选区后重试";
       Changed();
-      Status = $"OCR 完成：成功 {s} 页，失败 {f} 页";
+      Status = modelFailure ?? $"OCR 完成：成功 {s} 页，失败 {f} 页";
     }
     catch (OperationCanceledException)
     {

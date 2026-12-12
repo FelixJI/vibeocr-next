@@ -67,7 +67,11 @@ public sealed class PdfOcrProgressTests
     await model.OpenPathAsync("synthetic.pdf", Ct);
     using var frames = new FrameRecorder(model);
 
+    bool downloading = false;
+    model.PropertyChanged += (_, _) => downloading |= model.Summary.Contains("正在下载模型 PP-OCRv6_small_det");
     await model.StartOcrAsync([0, 1], false, Ct, addTextLayer: true);
+    Assert.True(downloading);
+    Assert.Contains("模型未准备好", model.Summary);
 
     // 失败页在识别终态结清（仍在“识别”标签下），成功页在写入落定后结清；两页各计一次。
     Assert.Equal(["render 0/2", "ocr 0/2", "ocr 1/2", "write 1/2", "write 2/2"], frames.Frames);
@@ -229,6 +233,10 @@ public sealed class PdfOcrProgressTests
           ItemId = item.ItemId, Attempt = 1,
           State = failed ? ItemState.Failed : ItemState.Succeeded,
           PayloadType = "ocr.v1",
+          ErrorDetail = failed ? new Dictionary<string, JsonElement>
+          {
+            ["reason"] = JsonSerializer.SerializeToElement("model_preparation_failed"),
+          } : [],
           Payload = failed ? null : Payload(item.ClientItemKey ?? ""),
         };
       }
@@ -239,6 +247,7 @@ public sealed class PdfOcrProgressTests
         Snapshot = new JobSnapshot
         {
           JobId = id, Kind = JobKind.Recognition, Priority = JobPriority.Background,
+          Stage = FailKeys.Count > 0 ? "model_downloading:PP-OCRv6_small_det" : null,
           State = split ? JobState.Running : JobState.Completed, Items = items,
         },
         ThroughSequence = sequence + 1, More = split,

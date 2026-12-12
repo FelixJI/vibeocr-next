@@ -556,15 +556,7 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
             {
                 if (update.Stage is not { } stage || stage == lastStage) return;
                 lastStage = stage;
-                string[] parts = stage.Split(':', 2);
-                if (parts.Length != 2) return;
-                string? message = parts[0] switch
-                {
-                    "model_preparing" => $"正在准备模型 {parts[1]}",
-                    "model_downloading" => $"正在下载模型 {parts[1]}",
-                    "model_ready" => "模型已就绪，正在识别",
-                    _ => null,
-                };
+                string? message = RecognitionOutcomeMapper.ModelProgress(update);
                 if (message is not null && generation == Volatile.Read(ref _generation) &&
                     IsBusy && !run.IsCancellationRequested)
                 {

@@ -368,6 +368,14 @@ internal sealed class InferenceJobRunner(
 
 internal static class RecognitionOutcomeMapper
 {
+    public static string? ModelProgress(JobSnapshot snapshot) => snapshot.Stage?.Split(':', 2) switch
+    {
+        ["model_preparing", string model] => $"正在准备模型 {model}",
+        ["model_downloading", string model] => $"正在下载模型 {model}",
+        ["model_ready", _] => "模型已就绪，正在识别",
+        _ => null,
+    };
+
     public static string? ModelFailure(ItemOutcome outcome) =>
         outcome.ErrorDetail?.TryGetValue("reason", out JsonElement reason) == true &&
         reason.ValueKind == JsonValueKind.String ? reason.GetString() switch

@@ -1873,6 +1873,7 @@ public static class WorkbenchBridgeCodec
       batch.TaskEngine,
       exportIncomplete = batch.ExportIncomplete,
       inputKindNotice = batch.InputKindNotice,
+      batch.ModelProgress,
     },
     PdfWorkbenchState pdf => new
     {

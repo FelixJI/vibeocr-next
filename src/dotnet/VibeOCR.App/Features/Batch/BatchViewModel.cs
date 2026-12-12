@@ -49,6 +49,7 @@ public sealed class BatchViewModel(
     public int CompletedCount { get => _completedCount; private set => Set(ref _completedCount, value); }
     public int FailedCount { get => _failedCount; private set => Set(ref _failedCount, value); }
     public int TotalCount => Items.Count;
+    internal event Action<string>? ModelProgress;
     public string Progress => $"{CompletedCount + FailedCount}/{TotalCount}";
 
     /// <summary>
@@ -233,6 +234,12 @@ public sealed class BatchViewModel(
                     job = await _jobs.RunRecognitionAsync(
                         pipeline, JobPriority.Background, inputs, options, token, engine,
                         mineru: pipeline == "MinerU" ? config : null,
+                        progress: snapshot =>
+                        {
+                            if (IsCurrentRun() && !token.IsCancellationRequested &&
+                                RecognitionOutcomeMapper.ModelProgress(snapshot) is { } message)
+                                ModelProgress?.Invoke(message);
+                        },
                         outcomeObserved: (key, outcome) => outcomes[key] = outcome);
                 }
                 finally
