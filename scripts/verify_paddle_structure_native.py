@@ -26,10 +26,12 @@ def _json(value):
     raise TypeError(type(value).__name__)
 
 
-def _check_visible_polygon(polygon):
+def _check_visible_polygon(polygon, bbox):
     assert polygon and 8 <= len(polygon) <= 16
     points = list(zip(polygon[::2], polygon[1::2], strict=True))
     assert len(set(points)) == len(points)
+    xs, ys = polygon[::2], polygon[1::2]
+    assert tuple(bbox) == (min(xs), min(ys), max(xs), max(ys))
     assert sum(
         points[i - 1][0] * y - points[i - 1][1] * x for i, (x, y) in enumerate(points)
     )
@@ -529,7 +531,7 @@ def main():
                     )
                     assert len(result.text_blocks) == len(ranks)
                     for block in result.text_blocks:
-                        _check_visible_polygon(block.polygon)
+                        _check_visible_polygon(block.polygon, block.bbox)
                         assert all(
                             0 <= value <= (width if i % 2 == 0 else height)
                             for i, value in enumerate(block.polygon)
@@ -538,7 +540,7 @@ def main():
                 elif args.mode == "TABLE_RECOGNITION":
                     for block in result.text_blocks:
                         if block.label == "table":
-                            _check_visible_polygon(block.polygon)
+                            _check_visible_polygon(block.polygon, block.bbox)
                             assert block.bbox is not None
                             assert all(
                                 0 <= value <= (width if i % 2 == 0 else height)

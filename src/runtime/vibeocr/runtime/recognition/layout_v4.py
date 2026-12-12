@@ -59,6 +59,16 @@ def visible_polygon(box: dict) -> tuple[float, ...] | None:
     return tuple(float(value) for point in points for value in point)
 
 
+def polygon_bounds(
+    polygon: tuple[float, ...] | None,
+) -> tuple[float, float, float, float] | None:
+    """Keep rectangular inspection highlights aligned with the visible footprint."""
+    if not polygon:
+        return None
+    xs, ys = polygon[::2], polygon[1::2]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
 def _group_columns(blocks: list[Any]) -> None:
     """Keep order within columns when V4 alternates between two parallel text runs.
 

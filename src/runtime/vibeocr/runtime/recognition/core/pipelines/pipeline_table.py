@@ -36,7 +36,7 @@ from vibeocr.runtime.documents.utils.html_tables import extract_table_html
 from vibeocr.runtime.environments.dependency_spec import OCR_CHECK_LEAF_MODULES
 from vibeocr.runtime.recognition.core.pipelines.base_options import BasePipelineOptions
 from vibeocr.runtime.recognition.core.pipelines.registry import PipelineSpec
-from vibeocr.runtime.recognition.layout_v4 import visible_polygon
+from vibeocr.runtime.recognition.layout_v4 import polygon_bounds, visible_polygon
 
 _logger = logging.getLogger(__name__)
 
@@ -423,8 +423,8 @@ def _recognize_table(
             # outline is the layout region, even when no cells were detected.
             region = regions[idx] if regions else {}
             polygon = visible_polygon(region)
-            if polygon is not None:
-                current_bbox = _parse_cell_box(region["coordinate"])
+            if region.get("quad") is not None:
+                current_bbox = polygon_bounds(polygon)
             canonical_block = canonicalize_table_block(
                 {
                     "type": "table",

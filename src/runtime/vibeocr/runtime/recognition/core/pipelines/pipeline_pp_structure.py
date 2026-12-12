@@ -111,7 +111,7 @@ def _recognize_pp_structure(
     块级图像（image/chart）经 asset_sink 写入 job 受控目录，
     content_list 携带 opaque 资产引用（不含本地路径）。
     """
-    from vibeocr.runtime.recognition.layout_v4 import flatten_quad
+    from vibeocr.runtime.recognition.layout_v4 import flatten_quad, polygon_bounds
     from vibeocr.runtime.recognition.models.ocr_result import TextBlock
     from vibeocr.runtime.recognition.paddle_onnx import normalize_layout_label
     from vibeocr.runtime.recognition.result_assets import (
@@ -214,6 +214,9 @@ def _recognize_pp_structure(
                 if bbox is not None and len(bbox) >= 4
                 else None
             )
+
+            if getattr(block, "v4_quad", None) is not None:
+                bbox_tuple = polygon_bounds(polygon_tuple)
 
             if label == "table":
                 table_html = extract_table_html(content)

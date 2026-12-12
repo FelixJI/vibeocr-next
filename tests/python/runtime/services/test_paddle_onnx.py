@@ -1863,8 +1863,9 @@ def test_pp_structure_recognize_normalizes_v4_labels_projects_quad_and_order_sou
     blocks = [
         SimpleNamespace(
             label="vertical_text",
-            bbox=np.array([10, 20, 80, 200], dtype=np.int64),
-            v4_quad=(10.0, 20.0, 80.0, 22.0, 78.0, 200.0, 12.0, 198.0),
+            bbox=np.array([0, 0, 10, 60], dtype=np.int64),
+            v4_quad=(-20.0, 10.0, -10.0, 0.0, 10.0, 40.0, 5.0, 60.0),
+            v4_polygon=(0.0, 50.0, 0.0, 20.0, 10.0, 40.0, 5.0, 60.0),
             content="竖排正文",
             order_index=1,
             order_source="pp_doclayout_v4",
@@ -1922,16 +1923,16 @@ def test_pp_structure_recognize_normalizes_v4_labels_projects_quad_and_order_sou
         "footer",
     ]
     assert [b.order for b in result.text_blocks] == [1, 2, 3, -1]
-    assert result.text_blocks[0].bbox == (10.0, 20.0, 80.0, 200.0)
+    assert result.text_blocks[0].bbox == (0.0, 20.0, 10.0, 60.0)
     assert result.text_blocks[0].polygon == (
-        10.0,
+        0.0,
+        50.0,
+        0.0,
         20.0,
-        80.0,
-        22.0,
-        78.0,
-        200.0,
-        12.0,
-        198.0,
+        10.0,
+        40.0,
+        5.0,
+        60.0,
     )
     assert result.text_blocks[1].polygon == (
         100.0,
@@ -1968,14 +1969,14 @@ def test_pp_structure_recognize_normalizes_v4_labels_projects_quad_and_order_sou
     # 确认序列化 wire 载荷无损保留 polygon 与 content_list[].order_source
     payload = ocr_result_to_payload(result)
     assert payload["text_blocks"][0]["polygon"] == [
-        10.0,
+        0.0,
+        50.0,
+        0.0,
         20.0,
-        80.0,
-        22.0,
-        78.0,
-        200.0,
-        12.0,
-        198.0,
+        10.0,
+        40.0,
+        5.0,
+        60.0,
     ]
     assert payload["content_list"][0]["order_source"] == "pp_doclayout_v4"
     assert payload["content_list"][2]["order_source"] == "xycut_fallback"

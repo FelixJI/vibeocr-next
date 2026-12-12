@@ -247,6 +247,22 @@ def test_layout_quad_locates_table_even_without_cell_boxes():
     assert result.content_list[0]["v4_order_rank"] == 1
 
 
+def test_table_highlight_tracks_visible_triangle_instead_of_unclipped_extrema():
+    page = _make_table_result()
+    region = {
+        "label": "table",
+        "coordinate": [0, 0, 6, 45],
+        "_v4_image_size": (100, 100),
+        "quad": [-20, 5, -10, 0, 6, 40, 0, 45],
+    }
+    page["layout_det_res"] = {"boxes": [region]}
+    result = _recognize_table(
+        _FakeService([page]), image=None, options=TableRecognitionOptions()
+    )
+    assert result.text_blocks[0].polygon == (0, 25, 6, 40, 0, 45, 0, 35)
+    assert result.text_blocks[0].bbox == (0, 25, 6, 45)
+
+
 def test_recognize_table_extracts_pred_html_from_table_res_list():
     """回归：表格内容在 table_res_list[].pred_html，不是 parsing_res_list。
 
