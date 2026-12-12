@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass
+from itertools import groupby
+from pathlib import Path
 
 
 class PaginationError(ValueError):
@@ -17,19 +19,21 @@ class PageSlice:
     top: float
     bottom: float
     height: float
+    left: float = 0.0
+    width: float = 1.0
 
     def restore(self, box: list[float]) -> list[float]:
         left, top, right, bottom = box
         scale = self.bottom - self.top
         return [
-            left,
+            self.left + left * self.width,
             (self.top + top * scale) / self.height,
-            right,
+            self.left + right * self.width,
             (self.top + bottom * scale) / self.height,
         ]
 
 
-def page_slices(raw: str, page_range: str) -> tuple[PageSlice, ...]:
+def page_slices(raw: str, page_range: str, path: Path) -> tuple[PageSlice, ...]:
     """SDK 校验附件及页序，产品再核对选页、分片连续性和原页高度。"""
     from mineru.parser.page_range import expand_page_range, format_page_range
     from mineru.parser.pagination import PaginationPlan
@@ -47,27 +51,59 @@ def page_slices(raw: str, page_range: str) -> tuple[PageSlice, ...]:
     ) != expand_page_range(page_range, plan.source_count):
         raise PaginationError("Pagination does not cover the requested PDF pages")
 
-    heights: dict[int, float] = {}
-    slices = []
-    for mapping in data["page_mappings"]:
-        page = mapping["source_page_index"]
-        interval = mapping.get("source_y_range_pt")
-        if mapping.get("strategy") == "broken":
-            raise PaginationError(f"Broken PDF page {page + 1}")
-        if (
-            not isinstance(interval, list)
-            or len(interval) != 2
-            or any(
-                type(value) not in (int, float) or not math.isfinite(value)
-                for value in interval
-            )
+    import pymupdf
+
+    slices: list[PageSlice] = []
+    with pymupdf.open(path) as document:
+        if document.page_count != plan.source_count:
+            raise PaginationError("Incorrect PDF source page count")
+        for page, group in groupby(
+            data["page_mappings"], key=lambda item: item["source_page_index"]
         ):
-            raise PaginationError("Invalid PDF slice interval")
-        top, bottom = interval
-        if top != heights.get(page, 0) or bottom <= top:
-            raise PaginationError("Discontinuous PDF slices")
-        heights[page] = bottom
-        slices.append((page, top, bottom))
-    return tuple(
-        PageSlice(page, top, bottom, heights[page]) for page, top, bottom in slices
-    )
+            mappings = list(group)
+            strategy = mappings[0].get("strategy")
+            if strategy == "broken":
+                raise PaginationError(f"Broken PDF page {page + 1}")
+            original = document[page]
+            frame = original.rect
+            bounds = frame
+            if strategy == "extract_image":
+                # 普通纸张内嵌长图时，分片只有图像内容，不含纸张留白。
+                images = original.get_image_info()
+                if len(images) != 1:
+                    raise PaginationError(f"Ambiguous PDF image on page {page + 1}")
+                bounds = (
+                    pymupdf.Rect(images[0]["bbox"]) * original.rotation_matrix
+                ) & frame
+            expected = bounds.y0
+            for mapping in mappings:
+                interval = mapping.get("source_y_range_pt")
+                if (
+                    strategy != mapping.get("strategy")
+                    or not isinstance(interval, list)
+                    or len(interval) != 2
+                    or any(
+                        type(v) not in (int, float) or not math.isfinite(v)
+                        for v in interval
+                    )
+                ):
+                    raise PaginationError(f"Invalid PDF slice on page {page + 1}")
+                top, bottom = interval
+                if not math.isclose(top, expected, abs_tol=0.001) or bottom <= top:
+                    raise PaginationError(
+                        f"Discontinuous PDF slices on page {page + 1}"
+                    )
+                slices.append(
+                    PageSlice(
+                        page,
+                        top,
+                        bottom,
+                        frame.height,
+                        bounds.x0 / frame.width,
+                        bounds.width / frame.width,
+                    )
+                )
+                expected = bottom
+            if not math.isclose(expected, bounds.y1, abs_tol=0.001):
+                raise PaginationError(f"Incomplete PDF page {page + 1}")
+    return tuple(slices)

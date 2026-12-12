@@ -6,6 +6,7 @@ from io import BytesIO
 import pytest
 from mineru.parser.pagination import prepare_image_for_mineru, prepare_pdf_for_mineru
 from PIL import Image, ImageDraw
+from pypdf import PdfReader, PdfWriter, Transformation
 from vibeocr.runtime.recognition.mineru_api import (
     MineruApiClient,
     MineruApiError,
@@ -82,3 +83,36 @@ def test_long_input_preserves_physical_page_and_coordinates(
         assert isinstance(
             client.parse([(name, source.getvalue())], other)[name], MineruApiError
         )
+
+
+def test_embedded_long_image_preserves_page_margins(tasks_server):
+    image = Image.new("RGB", (400, 5000), "white")
+    draw = ImageDraw.Draw(image)
+    for y in range(20, 5000, 100):
+        draw.text((50, y), str(y), fill="black")
+    full = BytesIO()
+    image.save(full, "PDF", resolution=72)
+    writer = PdfWriter()
+    page = writer.add_page(PdfReader(full).pages[0])
+    page.add_transformation(Transformation().scale(0.16).translate(100, 50))
+    page.mediabox.upper_right = (600, 900)
+    source = BytesIO()
+    writer.write(source)
+    prepared = prepare_pdf_for_mineru(source.getvalue())
+    assert prepared.paginated and prepared.strategy == "extract_image"
+    tasks_server.sidecars = {
+        "pagination/plan.json": prepared.plan_json.encode(),
+        "pagination/source.pdf": prepared.pdf_bytes,
+    }
+    template = tasks_server.middle["pages"][0]
+    tasks_server.middle["pages"] = [
+        {**template, "page_idx": i} for i in range(prepared.output_page_count)
+    ]
+    document = MineruApiClient(tasks_server.base_url, timeout=60).parse(
+        [("margin.pdf", source.getvalue())], MineruConfig(tier=MineruTier.BASIC)
+    )["margin.pdf"]
+    assert isinstance(document, MineruDocument), document
+    block = project_document(document).content_list[0]
+    end = json.loads(prepared.plan_json)["page_mappings"][0]["source_y_range_pt"][1]
+    assert block["bbox"][0] == pytest.approx((100 + 0.1 * 64) / 600 * 1000)
+    assert block["bbox"][1] == pytest.approx((50 + 0.1 * (end - 50)) / 900 * 1000)

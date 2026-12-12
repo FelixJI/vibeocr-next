@@ -151,7 +151,9 @@ class _MemoryDataWriter:
         self.entries[path] = data.encode("utf-8")
 
 
-def _materialize_document(result: object, page_range: str = "") -> MineruDocument:
+def _materialize_document(
+    result: object, page_range: str, path: Path
+) -> MineruDocument:
     """经公开 ``save(writer)`` 边界物化素材，再组装产品 DTO。"""
 
     writer = _MemoryDataWriter()
@@ -161,7 +163,7 @@ def _materialize_document(result: object, page_range: str = "") -> MineruDocumen
     try:
         plan = getattr(result, "pagination_plan_json", None)
         return MineruDocument(
-            slices=page_slices(plan, page_range) if plan is not None else (),
+            slices=page_slices(plan, page_range, path) if plan is not None else (),
             markdown=writer.entries["markdown.md"].decode("utf-8"),
             structured_content=json.loads(
                 writer.entries["structured_content.json"].decode("utf-8")
@@ -321,7 +323,7 @@ class MineruApiClient:
                     )
                 # save() 同步物化；SDK 解包错误同样按单文件失败分类脱敏。
                 document: MineruDocument | MineruApiError = _materialize_document(
-                    result, page_range
+                    result, page_range, path
                 )
             except asyncio.CancelledError:
                 raise
