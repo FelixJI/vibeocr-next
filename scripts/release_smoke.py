@@ -88,6 +88,10 @@ def _verify_runtime_code(product_root: Path, version: str, python_version: str) 
         "sys.argv[1]\n"
         "import vibeocr.runtime.host.main\n"
         "import vibeocr.runtime_contracts\n"
+        "from pathlib import Path\n"
+        "from mineru.kit.vlm_server.llama_cpp_server import llama_server_binary\n"
+        "binary = llama_server_binary().resolve(strict=True)\n"
+        "assert binary.is_file() and binary.is_relative_to(Path(sys.prefix).resolve()), binary\n"
         "assert platform.python_version() == sys.argv[2], platform.python_version()\n"
     )
     subprocess.run(

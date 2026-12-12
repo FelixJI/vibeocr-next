@@ -1,0 +1,84 @@
+"""真实 SDK 分页、附件传输与产品投影，使用合成输入和受控识别结果。"""
+
+import json
+from io import BytesIO
+
+import pytest
+from mineru.parser.pagination import prepare_image_for_mineru, prepare_pdf_for_mineru
+from PIL import Image, ImageDraw
+from vibeocr.runtime.recognition.mineru_api import (
+    MineruApiClient,
+    MineruApiError,
+    MineruDocument,
+)
+from vibeocr.runtime.recognition.mineru_result import project_document
+from vibeocr.runtime_contracts import MineruConfig, MineruTier
+
+
+@pytest.mark.parametrize("pdf", [False, True])
+def test_long_input_preserves_physical_page_and_coordinates(
+    tasks_server, pdf, image_middle, tiny_jpeg
+):
+    image = Image.new("RGB", (400, 5000), "white")
+    draw = ImageDraw.Draw(image)
+    for y in range(20, 5000, 100):
+        draw.text((50, y), str(y), fill="black")
+    source = BytesIO()
+    if pdf:
+        name = "selected.pdf"
+        first = Image.new("RGB", (400, 500), "white")
+        first.save(source, "PDF", save_all=True, append_images=[image], resolution=100)
+        selected = BytesIO()
+        image.save(selected, "PDF", resolution=100)
+        prepared = prepare_pdf_for_mineru(
+            selected.getvalue(), original_pdf=source.getvalue(), source_indices=[1]
+        )
+    else:
+        name = "long.png"
+        image.save(source, "PNG")
+        prepared = prepare_image_for_mineru(source.getvalue())
+    assert prepared.paginated and prepared.output_page_count > 1
+    plan = json.loads(prepared.plan_json)
+    tasks_server.sidecars = {
+        "pagination/plan.json": prepared.plan_json.encode(),
+        "pagination/source.pdf": prepared.pdf_bytes,
+    }
+    template = tasks_server.middle["pages"][0]
+    tasks_server.middle["pages"] = [
+        {**template, "page_idx": i} for i in range(prepared.output_page_count)
+    ]
+    visual = image_middle("images/figure.jpg")["pages"][0]["blocks"][2:]
+    for index, item in enumerate(visual, 1):
+        item.update(bbox=[0.1, 0.2 * index, 0.8, 0.2 * index + 0.1])
+    tasks_server.middle["pages"][-1]["blocks"] = [*template["blocks"], *visual]
+    tasks_server.sidecars["images/figure.jpg"] = tiny_jpeg
+    client = MineruApiClient(tasks_server.base_url, timeout=60)
+    config = MineruConfig(tier=MineruTier.BASIC, page_range="2" if pdf else "all")
+    document = client.parse([(name, source.getvalue())], config)[name]
+    assert isinstance(document, MineruDocument), document
+    result = project_document(document)
+    assert len([b for b in result.content_list if b["type"] == "table"]) == 1
+    (figure,) = [b for b in result.content_list if b["type"] == "image"]
+    assert result.images[figure["img_path"]] == tiny_jpeg
+    assert {b["page_idx"] for b in result.content_list} == {1 if pdf else 0}
+    blocks = [b for b in result.content_list if b["type"] == "text"]
+    assert (
+        len(blocks)
+        == len({b["block_id"] for b in blocks})
+        == prepared.output_page_count
+    )
+
+    assert {b.page_idx for b in result.text_blocks} == {1 if pdf else 0}
+    if pdf:
+        intervals = [m["source_y_range_pt"] for m in plan["page_mappings"]]
+    else:
+        intervals = list(zip(plan["cuts"], plan["cuts"][1:]))
+    for block, (start, end) in zip(blocks, intervals, strict=True):
+        expected = (start + (end - start) * 0.1) / intervals[-1][1]
+        assert block["bbox"][1] == pytest.approx(expected * 1000)
+    if pdf:
+        # 同一组分片不能回填到另一个物理页。
+        other = MineruConfig(tier=MineruTier.BASIC, page_range="1")
+        assert isinstance(
+            client.parse([(name, source.getvalue())], other)[name], MineruApiError
+        )

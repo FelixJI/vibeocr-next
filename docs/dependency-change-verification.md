@@ -16,9 +16,9 @@ uv run --frozen python scripts/check_quality.py
 - 三处声明一致性由 `tests/runtime/test_runtime_dependency_consistency.py`
   契约把关：改根 `pyproject.toml` 或 `config/runtime/shared/requirements-base.in`
   任一侧后必须同步另一侧，再重建闭包锁。
-- `check_quality.py` 已含真实 MinerU SDK 合同（42 项，装配 venv 对真实包
-  验证导入面/配置面/设备 env/api_server/真实 docx 解析）——MinerU 升级
-  无需额外冒烟。
+- `check_quality.py` 已含真实 MinerU SDK 合同（装配 venv 对真实包
+  验证导入面/配置面/设备 env/api_server/真实 docx 解析）。分页与原生库变更
+  还需按下文验证。
 - WebAssets/NuGet 变更的例行验证见 `docs/source-reading-guide.md` 分层验证。
 
 ## 真实计算路径冒烟（按变更面选跑）
@@ -53,6 +53,17 @@ pwsh -File scripts/smoke_paddle_modes.ps1 -Modes paddle_text -InputKinds file `
 除 quality 内置合同外，关注 `scripts/prepare_mineru_sdk_tests.py` 的
 `DIRECT_DEPENDENCIES`：新版本若新增 api_server 顶层导入链（如 4.2 的
 `mineru-vl-utils`），装配 venv 缺包会直接在合同测试失败——补清单即可。
+
+MinerU 4.4 起，用合成长图和含长页的选页 PDF 验证原页回填。检查 SDK
+返回的 `pagination_plan_json`，图片切点 `cuts` 以像素计，PDF 的
+`page_mappings[].source_y_range_pt` 以点计。分片合并后核对原页号、
+框坐标、表格及配图归属，另用空模型缓存验证 Flash 原生抽取。
+
+本地 Basic 和 Standard 使用 `model_repos_for_tier` 列出模型，由
+`prepare_mineru` 负责显式准备，`verify_model_repo` 可离线检查旧缓存。
+产品 smoke 通过 SDK 的 `llama_server_binary()` 检查随包解释器内的
+`mineru_llama_cpp/bin/llama-server.exe`。此检查只验证文件定位，
+推理兼容性仍需在真实候选中验证。
 
 ## 说明
 

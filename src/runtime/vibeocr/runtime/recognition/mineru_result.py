@@ -190,13 +190,17 @@ def project_document(
         raise MineruApiError("Invalid MinerU page index")
     if len(set(page_indices)) != len(page_indices):
         raise MineruApiError("Duplicate MinerU page index")
+    if document.slices and page_indices != list(range(len(document.slices))):
+        raise MineruApiError("MinerU pagination does not match derived pages")
     images = _read_images(document)
     blocks: list[dict] = []
     texts: list[TextBlock] = []
     raw_parts: list[str] = []
     for page, source_page in zip(pages, source_pages, strict=True):
         native_page = object_value(page, "page")
-        page_idx = native_page["page_idx"]
+        derived = native_page["page_idx"]
+        part = document.slices[derived] if document.slices else None
+        page_idx = part.page if part else derived
         page_blocks = native_page.get("blocks")
         if not isinstance(page_blocks, list):
             raise MineruApiError("Invalid MinerU page blocks")
@@ -217,7 +221,10 @@ def project_document(
             content = native.get("content")
             if not isinstance(content, str):
                 raise MineruApiError("Invalid MinerU structured block content")
-            block_id = f"mineru4-page-{page_idx}-block-{index}"
+            prefix = f"mineru4-page-{page_idx}"
+            if part:
+                prefix += f"-slice-{derived}"
+            block_id = f"{prefix}-block-{index}"
             bbox = native.get("bbox")
             if bbox is not None and (
                 not isinstance(bbox, list)
@@ -235,6 +242,8 @@ def project_document(
                 "source": {"provider_schema": "docvortex.middle/2.0", "block": native},
             }
             if bbox is not None:
+                if part:
+                    bbox = part.restore(bbox)
                 block["bbox"] = list(normalize_bbox(bbox))
             image_source = native.get("image_source")
             if isinstance(image_source, str) and image_source in images:

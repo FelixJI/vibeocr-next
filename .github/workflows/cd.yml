@@ -28,7 +28,7 @@ jobs:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with: &uv_setup
-          version: "0.13.13"
+          version: "0.13.14"
           activate-environment: true
           enable-cache: true
           cache-dependency-glob: uv.lock
