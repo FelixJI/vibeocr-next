@@ -12,7 +12,8 @@ internal sealed class WorkbenchSelectionOwner(Func<CancellationToken, Task>? ens
   private readonly Dictionary<string, PaddleModeOptions> modeOptions = new(StringComparer.Ordinal);
   internal string? TaskModelPreset { get; set; }
   internal string? RuntimeDefaultModeId =>
-    settingsOwner.CurrentModel?.RecognitionSelection?.DefaultRecognitionModeId;
+    settingsOwner.CurrentModel?.RecognitionSelection is { DefaultMode: RuntimeDefaultModeBinding.Bound } snapshot
+      ? snapshot.DefaultRecognitionModeId : null;
 
   /// <summary>
   /// 单次/批量/PDF 共用的继承解析：显式本次 override 优先；能力已声明时
@@ -49,7 +50,8 @@ internal sealed class WorkbenchSelectionOwner(Func<CancellationToken, Task>? ens
   /// override is IsTaskOverride; the committed runtime default is Selected
   /// while no override is present, and an empty choice still delegates to it.
   /// </summary>
-  internal IReadOnlyList<RecognitionEngineChoice>? RecognitionEngines(string? taskModelPreset = null)
+  internal IReadOnlyList<RecognitionEngineChoice>? RecognitionEngines(
+    string? taskModelPreset = null, bool includeVlRegion = true)
   {
     RecognitionSelectionSnapshot? engineSnapshot = settingsOwner.CurrentModel?.RecognitionSelection;
     RuntimeSelectionService? selection = engineSnapshot?.Catalog;
@@ -62,18 +64,21 @@ internal sealed class WorkbenchSelectionOwner(Func<CancellationToken, Task>? ens
     {
       string? task = taskEngine;
       string? defaultId = RuntimeDefaultModeId;
-      return (RecognitionEngineChoice[])[.. selection.RecognitionModes.Select(mode => new RecognitionEngineChoice(
-        mode.Id, SettingsViewModel.DisplayName(mode.Id),
-        task == mode.Id || (task is null && mode.Id == defaultId), task == mode.Id,
-        TryProjectMineruConfig(engineSnapshot, mode.Id, out _) ? mode.Availability : "unavailable",
-        mode.Availability == "preparation_required" && mode.RequiredComponent is not null ||
-          NeedsModelDownload(mode, taskModelPreset),
-        mode.LifecycleKind,
-        mode.SupportsPreload, mode.SupportsTtl, mode.SupportsPinning, mode.SupportsRelease, mode.Family, mode.SupportedOptions, GetProjectedOptions(mode), mode.ReasonCode,
-        IsDefault: mode.Id == defaultId,
-        TaskModelPreset: taskModelPreset,
-        DefaultModelPreset: mode.SupportedOptions.Contains("model_preset", StringComparer.Ordinal)
-          ? GetModeOptions(mode)?.ModelPreset ?? "small" : null))];
+      return (RecognitionEngineChoice[])[.. selection.RecognitionModes
+        .Where(mode => includeVlRegion || mode.Id != RecognitionModeCatalog.VlRegionModeId)
+        .Select(mode => new RecognitionEngineChoice(
+          mode.Id, SettingsViewModel.DisplayName(mode.Id),
+          task == mode.Id || (task is null && mode.Id == defaultId), task == mode.Id,
+          TryProjectMineruConfig(engineSnapshot, mode.Id, out _) ? mode.Availability : "unavailable",
+          mode.Availability == "preparation_required" && mode.RequiredComponent is not null ||
+            NeedsModelDownload(mode, taskModelPreset),
+          mode.LifecycleKind,
+          mode.SupportsPreload, mode.SupportsTtl, mode.SupportsPinning, mode.SupportsRelease,
+          mode.Family, mode.SupportedOptions, GetProjectedOptions(mode), mode.ReasonCode,
+          IsDefault: mode.Id == defaultId,
+          TaskModelPreset: taskModelPreset,
+          DefaultModelPreset: mode.SupportedOptions.Contains("model_preset", StringComparer.Ordinal)
+            ? GetModeOptions(mode)?.ModelPreset ?? "small" : null))];
     }
     bool isOverride = taskEngine is not null;
     return (RecognitionEngineChoice[])[.. selection.EngineOptions.Select(option => new RecognitionEngineChoice(
@@ -87,18 +92,38 @@ internal sealed class WorkbenchSelectionOwner(Func<CancellationToken, Task>? ens
   }
 
   internal bool NeedsModelDownload(RecognitionModeOption mode, string? preset) =>
-    mode.Id is "paddle_text" or "paddle_table" or "paddle_structure" &&
+    mode.Id.StartsWith("paddle_", StringComparison.Ordinal) &&
     settingsOwner.CurrentModel?.PaddleModelsMissing(GetTaskModeOptions(mode, preset), mode.Id) == true;
 
   internal void SetModeOptions(string modeId, PaddleModeOptions options) => modeOptions[modeId] = options;
 
   /// <summary>提交冻结点投影：选项严格 ToWire，不支持/越界在此拒绝（#110 AC2）。</summary>
   internal IReadOnlyDictionary<string, System.Text.Json.JsonElement>? GetWireOptions(
-    RecognitionModeOption? mode)
+    RecognitionModeOption? mode, RecognitionSelectionSnapshot? snapshot = null)
   {
     if (mode is null) return null;
+    if (mode.Id == RecognitionModeCatalog.VlRegionModeId)
+    {
+      if (snapshot is null) throw new InvalidOperationException("缺少 VL 区域设置快照。");
+      return GetVlPreferenceForSubmit(mode, snapshot).ToWire();
+    }
     IReadOnlyDictionary<string, System.Text.Json.JsonElement>? paddle = GetTaskModeOptions(mode, TaskModelPreset)?.ToWire(mode);
     return paddle is not null && paddle.Count > 0 ? paddle : null;
+  }
+
+  internal static VlRegionPreference GetVlPreferenceForSubmit(
+    RecognitionModeOption mode, RecognitionSelectionSnapshot snapshot)
+  {
+    VlRegionPreference preference = snapshot.VlRegion ?? new();
+    if (preference.ValidationError(mode) is { } error)
+      throw new RecognitionModeUnavailableException(error, reasonCode: "vl_region_preference_invalid");
+    return preference;
+  }
+
+  internal static void RejectVlRegionForDocuments(string? modeId)
+  {
+    if (modeId == RecognitionModeCatalog.VlRegionModeId)
+      throw new RecognitionModeUnavailableException("VL 区域识别仅支持单张图片或截图选区。");
   }
 
   /// <summary>状态展示投影：按目录过滤，不支持字段回退默认显示。</summary>
@@ -106,13 +131,16 @@ internal sealed class WorkbenchSelectionOwner(Func<CancellationToken, Task>? ens
     RecognitionModeOption? mode)
   {
     if (mode is null) return null;
+    if (mode.Id == RecognitionModeCatalog.VlRegionModeId)
+      return settingsOwner.CurrentModel?.RecognitionSelection?.VlRegion?.ToWire();
     IReadOnlyDictionary<string, System.Text.Json.JsonElement>? paddle = GetModeOptions(mode)?.ProjectWire(mode);
     return paddle is not null && paddle.Count > 0 ? paddle : null;
   }
 
   internal PaddleModeOptions? GetModeOptions(RecognitionModeOption? mode)
   {
-    if (mode?.Id.StartsWith("paddle_", StringComparison.Ordinal) is not true) return null;
+    if (mode?.Id.StartsWith("paddle_", StringComparison.Ordinal) is not true ||
+        mode.Id == RecognitionModeCatalog.VlRegionModeId) return null;
     if (!modeOptions.TryGetValue(mode.Id, out PaddleModeOptions? options))
     {
       options = optionsLayout is null ? new() : PaddleModeOptions.Load(optionsLayout, mode.Id);
@@ -260,7 +288,7 @@ internal sealed class WorkbenchSelectionOwner(Func<CancellationToken, Task>? ens
       ? null
       : selection.SelectRecognitionMode(defaultId);
     MineruConfig? config = mode is null ? null : snapshot.MineruConfigFor(mode.Id);
-    IReadOnlyDictionary<string, System.Text.Json.JsonElement>? options = GetWireOptions(mode);
+    IReadOnlyDictionary<string, System.Text.Json.JsonElement>? options = GetWireOptions(mode, snapshot);
     return new RecognitionSubmitSelection(
       mode?.PipelineId ?? "OCR", mode?.Engine, config, options);
   };

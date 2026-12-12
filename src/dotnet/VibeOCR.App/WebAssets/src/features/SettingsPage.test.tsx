@@ -45,6 +45,45 @@ function buildActions(): AppActions & { run: ReturnType<typeof vi.fn> } {
 }
 
 describe("SettingsPage 识别设置", () => {
+  it("shows only negotiated VL settings and makes an unavailable Vulkan choice explicit", async () => {
+    const actions = buildActions();
+    const { rerender } = render(
+      <SettingsPage viewState={buildViewState({})} actions={actions} />,
+    );
+    expect(screen.queryByLabelText("VL 计算设备")).toBeNull();
+    rerender(
+      <SettingsPage
+        viewState={buildViewState({
+          vlRegion: {
+            task: "table",
+            device: "vulkan",
+            supportsVulkan: false,
+            availability: "ready",
+            modelsMissing: true,
+            canRelease: true,
+          },
+        })}
+        actions={actions}
+      />,
+    );
+    expect(screen.getByRole("option", { name: "Vulkan" })).toBeDisabled();
+    expect(screen.getByText(/未检测到 Vulkan0/)).toBeVisible();
+    expect(screen.getByText(/VL 模型尚未准备/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "保存参数" })).toBeDisabled();
+    await userEvent.selectOptions(screen.getByLabelText("VL 计算设备"), "cpu");
+    await userEvent.selectOptions(screen.getByLabelText("区域类型"), "formula");
+    await userEvent.click(screen.getByRole("button", { name: "保存参数" }));
+    expect(actions.run).toHaveBeenCalledWith({
+      type: "settings.setVlRegion",
+      task: "formula",
+      device: "cpu",
+    });
+    await userEvent.click(screen.getByRole("button", { name: "释放 VL 进程" }));
+    expect(actions.run).toHaveBeenCalledWith({
+      type: "settings.releaseVlRegion",
+    });
+  });
+
   it("应用开关显示宿主状态并发送托盘设置，旧宿主禁用新能力", async () => {
     const user = userEvent.setup();
     const actions = buildActions();

@@ -183,6 +183,20 @@ public sealed class InferenceHttpClient : IInferenceClient
             .ConfigureAwait(false);
     }
 
+    public async Task<ResidencyStatus> ReleaseRuntimeAsync(
+        Wire.RuntimeReleaseRequest request,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        using StringContent content = _runtime.CreateJsonContent(request);
+        using HttpResponseMessage response = await _runtime.PostAsync(
+            RuntimeOperationPaths.ReleaseRuntime, content, cancellationToken)
+            .ConfigureAwait(false);
+        await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
+        return await ReadAsync<ResidencyStatus>(response, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     public async Task<RuntimeStatusSnapshot> GetRuntimeStatusAsync(
         CancellationToken cancellationToken)
     {

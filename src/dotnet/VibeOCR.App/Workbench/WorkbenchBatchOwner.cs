@@ -263,6 +263,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
     RuntimeSelectionService? selection = snapshot?.Catalog;
     if (command.Engine is not null)
     {
+      WorkbenchSelectionOwner.RejectVlRegionForDocuments(command.Engine);
       if (snapshot is null || selection?.SupportsRecognitionModes is not true)
         throw new RuntimeSelectionException(RuntimeSelectionErrorKind.CapabilityMissing,
           "The runtime does not provide recognition modes.");
@@ -286,6 +287,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
     RuntimeSelectionService selection = snapshot.Catalog;
     string? effectiveId = WorkbenchSelectionOwner.EffectiveModeIdOrDefault(
       snapshot, batchTaskEngine, requireUsable);
+    if (requireUsable) WorkbenchSelectionOwner.RejectVlRegionForDocuments(effectiveId);
     RecognitionModeOption? mode = string.IsNullOrWhiteSpace(effectiveId) ? null : requireUsable
       ? selection.SelectRecognitionMode(effectiveId)
       : WorkbenchSelectionOwner.TryFindRecognitionMode(selection, effectiveId);
@@ -311,7 +313,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
   private IReadOnlyList<RecognitionEngineChoice>? BatchEngines()
   {
     string? defaultId = selectionPolicy.RuntimeDefaultModeId;
-    return selectionPolicy.RecognitionEngines(batchTaskModelPreset)?.Select(choice => choice with
+    return selectionPolicy.RecognitionEngines(batchTaskModelPreset, includeVlRegion: false)?.Select(choice => choice with
     {
       // IsDefault 从目录投影继承；Selected 仅显式选择或（未覆盖时）默认。
       Selected = choice.Engine == batchTaskEngine ||

@@ -499,7 +499,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   /// 前端按产品损坏报修，不提示重选模式；其它不可用/退役行为不变。
   /// </summary>
   private RecognitionWorkbenchState ModeUnavailableRecognitionState(
-    bool retired, string? reasonCode = null) => new(
+    bool retired, string? reasonCode = null, string? statusMessage = null) => new(
     false,
     retired ? "recognition.modeRetired"
       : reasonCode == VibeOCR.Platform.Inference.InferenceClientException.ProductRuntimeDamagedReason
@@ -511,7 +511,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     recognitionChannel.ViewModel?.TaskEngine,
     CurrentScreenshotSession(recognitionChannel),
     Import: Volatile.Read(ref recognitionImport.PendingDescriptor),
-    RecognitionModes: BuildEditorModeEntries());
+    RecognitionModes: BuildEditorModeEntries(),
+    StatusMessage: reasonCode == "vl_region_preference_invalid" ? statusMessage : null);
 
   /// <summary>通道当前会话的 wire 投影；无会话时为 null。</summary>
   private RecognitionScreenshotSessionState? CurrentScreenshotSession(
@@ -1451,8 +1452,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   }
 
   /// <summary>
-  /// 普通截图动作栏的识别图标投影：固定两类语义——文字识别（设置已提交
-  /// 的默认引擎）、表格识别；默认文字模式不可用时另提供就绪的当次选项。
+  /// 普通截图动作栏投影文字和表格识别，目录就绪后再加入 VL 区域识别。
+  /// 默认文字模式不可用时另提供就绪的当次选项。
   /// 纯截图不触发目录加载或安装。#270：独立公式识别已退役，不再提供
   /// 公式入口。
   /// </summary>
@@ -1554,6 +1555,13 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         : new ScreenshotRecognitionModeEntry("", "表格识别", "unavailable", null, "tableRecognition");
     }
     entries.Add(TableEntry(modes));
+    if (FindMode(RecognitionModeCatalog.VlRegionModeId) is { Availability: "ready" } vlMode)
+    {
+      string? error = selection?.VlRegion?.ValidationError(vlMode);
+      entries.Add(new ScreenshotRecognitionModeEntry(
+        vlMode.Id, SettingsViewModel.DisplayName(vlMode.Id), error is null ? "ready" : "unavailable",
+        IconKey: "capture", Hint: error));
+    }
     if (entries[0].Availability != "ready")
       entries.AddRange(modes
         .Where(mode => mode.Availability == "ready" && mode.Family is "text" or "document")
@@ -1681,7 +1689,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       if (generation == Volatile.Read(ref recognitionChannel.Generation))
       {
         ReleaseCaptureGuard(captureOwner);
-        operations.PublishTerminal(ModeUnavailableRecognitionState(error.IsRetired, error.ReasonCode));
+        operations.PublishTerminal(ModeUnavailableRecognitionState(error.IsRetired, error.ReasonCode, error.Message));
         terminalVisible = true;
       }
     }
@@ -1947,7 +1955,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         throw new RecognitionModeUnavailableException("当前运行环境未声明所选识别模式；请检查设置。");
       return new FrozenImageRecognitionSelection(mode?.Id,
         new RecognitionSubmitSelection(mode?.PipelineId ?? "OCR", mode?.Engine,
-          snapshot.MineruConfigFor(mode?.Id), selectionPolicy.GetWireOptions(mode)));
+          snapshot.MineruConfigFor(mode?.Id), selectionPolicy.GetWireOptions(mode, snapshot)));
     }
     if (explicitMode)
       throw new RecognitionModeUnavailableException("识别目录未就绪；请在设置中检查识别服务。");
@@ -1964,8 +1972,15 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     RuntimeSelectionService? catalog = settingsOwner.CurrentModel?.RecognitionSelection?.Catalog;
     if (catalog?.SupportsRecognitionModes is not true)
       throw new RecognitionModeUnavailableException("识别目录未就绪；请检查运行环境。");
-    if (catalog.SelectRecognitionMode(selection.ModeId).Availability != "ready")
+    RecognitionModeOption mode = catalog.SelectRecognitionMode(selection.ModeId);
+    if (mode.Availability != "ready")
       throw new RecognitionModeUnavailableException("所选识别模式尚未就绪；请在设置中准备后重试。");
+    if (mode.Id == RecognitionModeCatalog.VlRegionModeId &&
+      selection.Parameters.Options?.TryGetValue(VlRegionPreference.DeviceKey, out var device) == true &&
+      device.GetString() is "vulkan" && !VlRegionPreference.SupportsVulkan(mode))
+      throw new RecognitionModeUnavailableException(
+        "当前运行环境未检测到 Vulkan0，请在设置中为 VL 区域识别选择 CPU。",
+        reasonCode: "vl_region_preference_invalid");
   }
 
   private static void ValidateImageRecognitionIntent(string? modeId, ScreenshotRecognitionIntent? intent)
@@ -2219,7 +2234,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       AppLog.Warn($"Image edit recognition mode refused: {error.Message}");
       if (generation == Volatile.Read(ref recognitionChannel.Generation))
       {
-        operations.PublishTerminal(ModeUnavailableRecognitionState(error.IsRetired, error.ReasonCode));
+        operations.PublishTerminal(ModeUnavailableRecognitionState(error.IsRetired, error.ReasonCode, error.Message));
       }
     }
     catch (RuntimeSelectionException error)
@@ -2336,7 +2351,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       AppLog.Warn($"Screenshot recognition mode refused: {error.Message}");
       if (generation == Volatile.Read(ref recognitionChannel.Generation))
       {
-        operations.PublishTerminal(ModeUnavailableRecognitionState(error.IsRetired, error.ReasonCode));
+        operations.PublishTerminal(ModeUnavailableRecognitionState(error.IsRetired, error.ReasonCode, error.Message));
       }
     }
     catch (RuntimeSelectionException error)
@@ -2994,7 +3009,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       AppLog.Warn($"Recognition mode override refused: {error.Message}");
       if (generation == Volatile.Read(ref recognitionChannel.Generation))
       {
-        operations.PublishTerminal(ModeUnavailableRecognitionState(error.IsRetired, error.ReasonCode));
+        operations.PublishTerminal(ModeUnavailableRecognitionState(error.IsRetired, error.ReasonCode, error.Message));
       }
     }
     catch (RuntimeSelectionException error)
@@ -3667,7 +3682,10 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       ? snapshot.MineruConfigFor(mode?.Id)
       : WorkbenchSelectionOwner.TryProjectMineruConfig(snapshot, mode?.Id, out MineruConfig? projected)
         ? projected : null;
-    viewModel.SetRecognitionMode(mode, config, selectionPolicy.GetTaskModeOptions(mode, selectionPolicy.TaskModelPreset));
+    VlRegionPreference? vlPreference = mode?.Id == RecognitionModeCatalog.VlRegionModeId
+      ? requireUsable ? WorkbenchSelectionOwner.GetVlPreferenceForSubmit(mode, snapshot) : snapshot.VlRegion
+      : null;
+    viewModel.SetRecognitionMode(mode, config, selectionPolicy.GetTaskModeOptions(mode, selectionPolicy.TaskModelPreset), vlPreference);
   }
 
   private async Task WithModelProgressAsync(

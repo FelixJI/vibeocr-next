@@ -1,9 +1,10 @@
 import { Select } from "@fluentui/react-components";
 
 import type { TaskScope } from "../app/actions";
-import type { TaskControls } from "../app/types";
+import type { AppActions, TaskControls } from "../app/types";
 
 import { PaddleOptionsEditor } from "../components/PaddleOptionsEditor";
+import { VlRegionOptionsEditor } from "../components/VlRegionOptionsEditor";
 
 import { modeAvailabilityLabel } from "./FeatureValues";
 
@@ -30,12 +31,14 @@ export function TaskEngineSelector<Scope extends TaskScope>({
   enabled,
   actions,
   scope,
+  saveVlRegion,
 }: {
   readonly engines: readonly RecognitionEngineState[];
   readonly taskEngine: string | undefined;
   readonly enabled: boolean;
   readonly actions: TaskControls<NoInfer<Scope>>;
   readonly scope: Scope;
+  readonly saveVlRegion?: AppActions["run"];
 }) {
   if (engines.length === 0) {
     return null;
@@ -55,7 +58,9 @@ export function TaskEngineSelector<Scope extends TaskScope>({
           : `，${modeAvailabilityLabel(defaultMode.availability, defaultMode.reasonCode)}`
       }）`
     : "跟随默认（未读取）";
+  const activeIsVlRegion = active?.engine === "paddle_region_vl";
   const activeIsPaddle =
+    !activeIsVlRegion &&
     (active?.engine.startsWith("paddle_") ?? false) &&
     Array.isArray(active?.supportedOptions);
   // 本次模式是任务提交入口，常驻可见；引擎参数/档位/默认入口与环境、
@@ -83,20 +88,31 @@ export function TaskEngineSelector<Scope extends TaskScope>({
               ["文字", ["paddle_text"]],
               ["表格", ["paddle_table"]],
               ["文档结构", ["paddle_structure"]],
+              ["区域", ["paddle_region_vl"]],
               ["其他引擎", []],
             ] as const
           ).map(([label, ids]) => {
             const choices = engines.filter((engine) =>
               ids.length === 0
-                ? !["paddle_text", "paddle_table", "paddle_structure"].includes(
-                    engine.engine,
-                  )
+                ? ![
+                    "paddle_text",
+                    "paddle_table",
+                    "paddle_structure",
+                    "paddle_region_vl",
+                  ].includes(engine.engine)
                 : (ids as readonly string[]).includes(engine.engine),
             );
             return choices.length ? (
               <optgroup key={label} label={label}>
                 {choices.map((engine) => (
-                  <option key={engine.engine} value={engine.engine}>
+                  <option
+                    key={engine.engine}
+                    value={engine.engine}
+                    disabled={
+                      engine.engine === "paddle_region_vl" &&
+                      engine.availability !== "ready"
+                    }
+                  >
                     {`${engine.displayName}（${modeAvailabilityLabel(engine.availability, engine.reasonCode)}${engine.requiresDownload ? "，需下载" : ""}）`}
                   </option>
                 ))}
@@ -131,7 +147,34 @@ export function TaskEngineSelector<Scope extends TaskScope>({
           actions={actions}
         />
       )}
-      {!activeIsPaddle && active && (
+      {activeIsVlRegion && saveVlRegion && (
+        <details className="recognition-options">
+          <summary>识别参数</summary>
+          {active.requiresDownload && (
+            <p className="form-note">
+              当前来源的 VL 模型尚未准备，可在设置中准备模型。
+            </p>
+          )}
+          <VlRegionOptionsEditor
+            key={JSON.stringify(active.options)}
+            id={active.engine}
+            savedTask={
+              (active.options as { vl_task?: unknown } | undefined)?.vl_task ??
+              "text"
+            }
+            savedDevice={
+              (active.options as { vl_device?: unknown } | undefined)
+                ?.vl_device ?? "cpu"
+            }
+            supportsVulkan={
+              active.supportedOptions?.includes("vl_device") === true
+            }
+            disabled={!enabled}
+            save={saveVlRegion}
+          />
+        </details>
+      )}
+      {!activeIsPaddle && !activeIsVlRegion && active && (
         // 非 Paddle 模式的参数由运行环境或服务端管理：同一“识别参数”折叠
         // 区只承载环境与生命周期提示，保持单一折叠语义。
         <details className="recognition-options">

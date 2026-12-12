@@ -44,15 +44,21 @@ export interface ImageRecognitionMode {
 export function imageRecognitionModes(
   value: unknown,
 ): readonly ImageRecognitionMode[] {
-  // 宿主 BuildSelectionModeEntries 固定投影文字、表格两项，包含禁用占位。
-  if (!Array.isArray(value) || value.length !== 2) return [];
-  return value.every((entry: unknown) => {
+  // 文字、表格为固定入口，目录就绪后可附加 VL 区域和临时文字模式。
+  if (!Array.isArray(value) || value.length < 2) return [];
+  return value.every((entry: unknown, index) => {
     if (entry === null || typeof entry !== "object") return false;
     const mode = entry as Partial<ImageRecognitionMode>;
     return (
       typeof mode.modeId === "string" &&
       typeof mode.displayName === "string" &&
       typeof mode.availability === "string" &&
+      (index < 2 ||
+        (mode.intent == null &&
+          (mode.modeId === "paddle_region_vl" ||
+            (mode.modeId !== "" &&
+              mode.displayName.startsWith("本次 · ") &&
+              mode.availability === "ready")))) &&
       (mode.reasonCode == null || typeof mode.reasonCode === "string") &&
       (mode.hint == null || typeof mode.hint === "string") &&
       (mode.intent == null ||

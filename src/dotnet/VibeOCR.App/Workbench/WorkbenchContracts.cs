@@ -1,5 +1,6 @@
 using VibeOCR.App.Features.Configuration;
 using VibeOCR.Platform.Windows;
+using VibeOCR.Platform.Bootstrap;
 using VibeOCR.App.Features.Recognition;
 
 namespace VibeOCR.App.Workbench;
@@ -742,6 +743,9 @@ public sealed record PrepareMineruConnectionCommand : WorkbenchCommand;
 
 public sealed record CancelPaddleTextCommand : WorkbenchCommand;
 public sealed record PreparePaddleTextCommand : WorkbenchCommand;
+public sealed record SetVlRegionCommand(VlRegionPreference Preference) : WorkbenchCommand;
+public sealed record PrepareVlRegionCommand : WorkbenchCommand;
+public sealed record ReleaseVlRegionCommand : WorkbenchCommand;
 
 /// <summary>
 /// Persist the global MinerU recognition preference in Backend settings
@@ -1074,10 +1078,15 @@ public sealed record SettingsWorkbenchState(
   // null 表示尚未从真实设置读取；不得当作 600 占位编辑。
   int? PaddleIdleSeconds = null, int? MineruIdleSeconds = null,
   IReadOnlyList<VibeOCR.Contracts.HttpV2.ResidencyEntry>? Workers = null,
-  string WorkerSettingsWarning = "", bool CanPreparePaddleText = false, bool IsPreparingPaddleText = false, bool DefaultTextModelsMissing = false) : WorkbenchState
+  string WorkerSettingsWarning = "", bool CanPreparePaddleText = false, bool IsPreparingPaddleText = false, bool DefaultTextModelsMissing = false,
+  SettingsVlRegionState? VlRegion = null) : WorkbenchState
 {
   public override string Scope => "settings";
 }
+
+public sealed record SettingsVlRegionState(
+  string Task, string Device, bool SupportsVulkan, string Availability, string? ReasonCode,
+  bool ModelsMissing, bool CanPrepare, bool CanRelease);
 
 public sealed record SettingsHotkeyActionState(
   string ActionId,

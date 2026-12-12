@@ -44,6 +44,12 @@ public interface IInferenceClient : IAsyncDisposable
         CancellationToken cancellationToken) => Task.FromException<ResidencyStatus>(
             new NotSupportedException("This inference client does not expose runtime preload."));
 
+    /// <summary>Release an idle recognition worker through the runtime.</summary>
+    Task<ResidencyStatus> ReleaseRuntimeAsync(
+        Wire.RuntimeReleaseRequest request,
+        CancellationToken cancellationToken) => Task.FromException<ResidencyStatus>(
+            new NotSupportedException("This inference client does not expose runtime release."));
+
     /// <summary>
     /// Atomically observe the current snapshot, ordered events and typed
     /// outcomes after <paramref name="afterSequence"/>.

@@ -7735,6 +7735,7 @@ export function ImageCanvasEditor({
           )
           .map(
             (mode) =>
+              mode.hint ??
               `${mode.displayName}：${
                 mode.availability === "default_retired"
                   ? "默认识别模式已退役，请选择本次识别方式"
@@ -7761,10 +7762,10 @@ export function ImageCanvasEditor({
   const recognizeModeTitle = (mode: ImageRecognitionMode) =>
     recognitionBusy
       ? "正在识别，请稍候"
-      : (unavailableModeHints.find((hint) =>
+      : (mode.hint ??
+        unavailableModeHints.find((hint) =>
           hint.startsWith(mode.displayName),
         ) ??
-        mode.hint ??
         mode.displayName);
   const recognizeButton =
     session &&

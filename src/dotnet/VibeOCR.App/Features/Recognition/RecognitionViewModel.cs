@@ -39,6 +39,7 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
     private RecognitionModeOption? _taskRecognitionMode;
     private MineruConfig? _taskMineruConfig;
     private PaddleModeOptions? _taskOptions;
+    private VlRegionPreference? _taskVlPreference;
 
     public RecognitionViewModel(
         IInferenceClient inference,
@@ -87,9 +88,11 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
     public void SetRecognitionMode(
         RecognitionModeOption? taskMode,
         MineruConfig? mineruConfig = null,
-        PaddleModeOptions? options = null)
+        PaddleModeOptions? options = null,
+        VlRegionPreference? vlPreference = null)
     {
         _taskOptions = taskMode is null ? null : options;
+        _taskVlPreference = taskMode?.Id == RecognitionModeCatalog.VlRegionModeId ? vlPreference : null;
         _taskRecognitionMode = taskMode;
         _taskMineruConfig = taskMode is null ? null : mineruConfig;
     }
@@ -420,7 +423,9 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
         // 提交冻结点（输入 await 前）：按冻结的模式对原始 typed 选项严格
         // ToWire；不支持或越界字段在这里明确拒绝整个提交，不静默丢弃后
         // 仍提交（#110 AC2）。状态展示过滤走 ProjectWire，与此分开。
-        IReadOnlyDictionary<string, System.Text.Json.JsonElement>? options = frozenSelection?.Options;
+        IReadOnlyDictionary<string, System.Text.Json.JsonElement>? options = frozenSelection is not null
+            ? frozenSelection.Options
+            : recognize ? _taskVlPreference?.ToWire() : null;
         if (frozenSelection is null && recognize && !deferFreeze && _taskOptions is not null)
         {
             try

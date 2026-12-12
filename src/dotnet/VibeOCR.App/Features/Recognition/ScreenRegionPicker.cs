@@ -1100,7 +1100,7 @@ public sealed class ScreenRegionPicker(
           {
             toolbarRowMain.Children.Remove(item);
             toolbarRowMain.Children.Add(ExplainUnavailableAction(item,
-              $"{entry.DisplayName}：{UnavailableReason(entry.Availability, entry.ReasonCode)}"));
+              entry.Hint ?? $"{entry.DisplayName}：{UnavailableReason(entry.Availability, entry.ReasonCode)}"));
           }
         }
       }

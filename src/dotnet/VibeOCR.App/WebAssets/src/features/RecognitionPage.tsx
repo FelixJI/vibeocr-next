@@ -388,6 +388,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
         taskEngine={stringValue(state.taskEngine)}
         enabled={viewState.capabilities.includes("recognition.engine")}
         actions={actions}
+        saveVlRegion={actions.run}
       />
       <div
         className={`inspection-grid${previewCollapsed ? " preview-collapsed" : ""}`}
