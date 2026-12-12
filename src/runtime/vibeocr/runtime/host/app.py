@@ -367,7 +367,7 @@ def create_app(
             "draining": module.draining,
             "capabilities": list(ALL_CAPABILITIES),
             "capability_descriptors": _capability_descriptors(
-                _engine_catalog_for(module),
+                await asyncio.to_thread(_engine_catalog_for, module),
                 await asyncio.to_thread(_recognition_mode_catalog_for, module),
             ),
         }

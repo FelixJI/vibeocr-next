@@ -130,6 +130,43 @@ def _client(app: Any, token: str) -> httpx.AsyncClient:
     )
 
 
+@pytest.mark.parametrize(
+    "probe", ["_engine_catalog_for", "_recognition_mode_catalog_for"]
+)
+async def test_slow_health_probe_leaves_settings_responsive(
+    tmp_path, monkeypatch, probe
+):
+    import asyncio
+    import threading
+
+    from vibeocr.runtime.host import app as host
+
+    module, _ = _module(tmp_path, None)
+    token = generate_session_token()
+    started = threading.Event()
+    release = threading.Event()
+    original = getattr(host, probe)
+
+    def slow_catalog(module):
+        started.set()
+        assert release.wait(5)
+        return original(module)
+
+    monkeypatch.setattr(host, probe, slow_catalog)
+    try:
+        async with _client(create_app(module, token), token) as http:
+            health = asyncio.create_task(http.get("/v2/health"))
+            try:
+                assert await asyncio.to_thread(started.wait, 3)
+                response = await asyncio.wait_for(http.get("/v2/settings"), timeout=2)
+                assert response.status_code == 200
+            finally:
+                release.set()
+                assert (await health).status_code == 200
+    finally:
+        module.shutdown_now()
+
+
 def _manifest(
     engine: str | None = None,
     pipeline: str = "OCR",
