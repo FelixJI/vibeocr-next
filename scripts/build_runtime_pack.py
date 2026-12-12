@@ -27,6 +27,10 @@ uv strictly offline, an import smoke proves "shipped as healthy", and a
 deterministic per-file manifest is written for release binding. The
 product ships the tree as an expanded directory; the runtime performs no
 venv creation, no uv invocation and no installation.
+
+#447: the product build never downloads model weights. Paddle ONNX / MinerU
+models are resolved on demand into the shared model cache at runtime, so
+this tool only assembles interpreter and wheel closures.
 """
 
 from __future__ import annotations
@@ -40,26 +44,17 @@ import re
 import shutil
 import subprocess
 import sys
-import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src" / "runtime"))
 sys.path.insert(0, str(REPO_ROOT / "contracts" / "runtime" / "python"))
 
-from vibeocr.runtime.environments.model_cache import (  # noqa: E402
-    BUNDLED_PADDLE_ONNX_MODELS,
-)
 from vibeocr.runtime.environments.network_detector import get_pip_mirror  # noqa: E402
-from vibeocr.runtime.environments.onnx_assets import (  # noqa: E402
-    pinned_download,
-)
 from vibeocr.runtime.environments.runtime_manifest import (  # noqa: E402
     ManifestError,
 )
 
-# Deterministic zip metadata: identical inputs produce identical bytes.
-_FIXED_ZIP_DATE_TIME = (1980, 1, 1, 0, 0, 0)
 _HASH_ENTRY_RE = re.compile(r"--hash=sha256:([0-9a-f]{64})")
 _DECLARATION_RE = re.compile(r"(?m)^([A-Za-z0-9][A-Za-z0-9._-]*)==(\S+)")
 _WHEEL_FILENAME_RE = re.compile(
@@ -135,83 +130,6 @@ def _run(command: list[str]) -> None:
             f"command failed ({' '.join(command[1:4])}...):\n"
             f"{result.stdout}\n{result.stderr}"
         )
-
-
-def _paddle_model_sources() -> dict[str, dict[str, tuple[tuple[str, str, str], ...]]]:
-    """冻结清单 → 每模型每个下载源的候选 URL（modelscope 优先，HF 兑底）。"""
-    import json
-    from importlib.resources import files
-
-    catalog = json.loads(
-        files("vibeocr.runtime.environments")
-        .joinpath("paddle_onnx_models.json")
-        .read_text(encoding="utf-8")
-    )["models"]
-    sources: dict[str, dict[str, tuple[tuple[str, str, str], ...]]] = {}
-    for name in BUNDLED_PADDLE_ONNX_MODELS:
-        entry = catalog[name]
-        per_file: dict[str, tuple[tuple[str, str, str], ...]] = {}
-        scope = entry["sources"]["modelscope"]
-        for file_entry in scope["files"]:
-            urls = (
-                (
-                    f"https://www.modelscope.cn/models/{entry['repo_id']}/resolve/"
-                    f"{scope['revision']}/{file_entry['path']}",
-                    file_entry["checksum"],
-                    str(file_entry["size"]),
-                ),
-                (
-                    f"https://huggingface.co/{entry['repo_id']}/resolve/"
-                    f"{entry['sources']['huggingface']['revision']}/{file_entry['path']}",
-                    file_entry["checksum"],
-                    str(file_entry["size"]),
-                ),
-            )
-            per_file[file_entry["path"]] = urls
-        sources[name] = per_file
-    return sources
-
-
-def build_paddle_model_pack(*, work_dir: Path, output: Path) -> Path:
-    """下载冻结清单里的默认模型并生成确定性的随包 model pack。
-
-    包成员为 ``<ModelName>/<file>``；字节完整性由冻结清单的 SHA-256 逐件
-    校验，pack 整体由 manifest 的 paddle_model_pack.sha256 绑定。安装侧
-    （seed_bundled_paddle_onnx_models）把同一冻结清单作为唯一真值布置进
-    共享模型缓存。
-    """
-    if output.suffix != ".zip":
-        raise ValueError("paddle model pack output must be a .zip archive")
-    if work_dir.is_symlink() or work_dir.is_junction():
-        raise ValueError("runtime pack work directory must not be a link")
-    work_dir.mkdir(parents=True, exist_ok=True)
-    members: list[tuple[str, bytes]] = []
-    for name, per_file in sorted(_paddle_model_sources().items()):
-        for path, candidates in sorted(per_file.items()):
-            destination = work_dir / name / path
-            errors: list[Exception] = []
-            for url, digest, _size in candidates:
-                try:
-                    # pinned_download 对已存在缓存同样执行冻结清单 SHA-256
-                    # 校验：损坏/陈旧缓存会被重新下载替换，不进入 pack。
-                    pinned_download(url, destination, digest, lambda: None)
-                    break
-                except Exception as error:  # noqa: BLE001 - try next mirror
-                    errors.append(error)
-            else:
-                raise RuntimeError(
-                    f"paddle model download failed: {name}/{path}: {errors}"
-                )
-            members.append((f"{name}/{path}", destination.read_bytes()))
-    output.parent.mkdir(parents=True, exist_ok=True)
-    if output.exists():
-        output.unlink()
-    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for member, payload in members:
-            info = zipfile.ZipInfo(member, date_time=_FIXED_ZIP_DATE_TIME)
-            info.compress_type = zipfile.ZIP_DEFLATED
-            archive.writestr(info, payload)
-    return output
 
 
 def _closure_wheels(
@@ -616,12 +534,6 @@ def main(argv: list[str] | None = None) -> int:
             )
             write_runtime_env_manifest(args.output, args.env_manifest)
             paths = [args.output, args.env_manifest]
-        elif args.profile == "paddle-onnx-models":
-            if args.pool_lock:
-                raise ValueError("paddle-onnx-models pack does not use a wheel lock")
-            paths = [
-                build_paddle_model_pack(work_dir=args.work_dir, output=args.output)
-            ]
         else:
             raise ValueError(f"unsupported runtime pack profile: {args.profile}")
     except (ManifestError, ValueError, RuntimeError) as exc:

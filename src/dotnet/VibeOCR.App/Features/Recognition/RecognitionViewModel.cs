@@ -381,6 +381,8 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
     /// 按既有稳定状态码文案路径投影，不扩散任意底层异常信息。
     /// </summary>
     public string? CaptureRefusalStatusCode { get; private set; }
+    internal string? ModelPreparationFailure { get; private set; }
+    internal event Action<string>? ModelProgress;
     internal string? JobOwnershipIssue { get; private set; }
 
     public Task RecognizeViaSupervisorAsync(
@@ -404,6 +406,7 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
         Action<RecognitionInput>? stageLocalOutput = null)
     {
         ArgumentNullException.ThrowIfNull(loadInput);
+        ModelPreparationFailure = null;
         // 冷启动尚未绑定模式（目录未加载且无显式选择）时延迟冻结：输入先
         // 采集，提交参数在权威目录/已提交默认加载后才冻结；已有绑定则保持
         // 输入 await 前冻结契约，后续设置变更不影响本次提交。
@@ -548,6 +551,20 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
                 options = selection.Options;
             }
 
+            string? lastStage = null;
+            void ReportProgress(JobSnapshot update)
+            {
+                if (update.Stage is not { } stage || stage == lastStage) return;
+                lastStage = stage;
+                string? message = RecognitionOutcomeMapper.ModelProgress(update);
+                if (message is not null && generation == Volatile.Read(ref _generation) &&
+                    IsBusy && !run.IsCancellationRequested)
+                {
+                    Status = message;
+                    ModelProgress?.Invoke(message);
+                }
+            }
+
             const string clientItemKey = "recognition-input";
             // 单输入提交前归一化：仅 PDF 输入保留非 all 页码范围；图片/
             // 截图等图像输入固定 all（上游对非 PDF 输入拒绝页码范围）。
@@ -568,7 +585,8 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
                 mineru: NormalizeMineruPageRange(
                     pipeline == "MinerU" ? mineru : null,
                     input.MediaType,
-                    input.DisplayName));
+                    input.DisplayName),
+                progress: ReportProgress);
             JobSnapshot snapshot = job.Snapshot;
 
             if (generation != Volatile.Read(ref _generation)) return;
@@ -579,19 +597,14 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
                 Status = "已取消";
                 return;
             }
-            if (snapshot.State is JobState.Failed)
-            {
-                TerminalState = JobState.Failed;
-                Status = "识别失败";
-                return;
-            }
-
             ItemOutcome outcome = job.OutcomesByClientItemKey[clientItemKey];
-            if (outcome.State is not ItemState.Succeeded)
+            if (snapshot.State is JobState.Failed || outcome.State is not ItemState.Succeeded)
             {
                 TerminalState = outcome.State is ItemState.Cancelled
                     ? JobState.Cancelled : JobState.Failed;
-                Status = TerminalState is JobState.Cancelled ? "已取消" : "识别失败";
+                ModelPreparationFailure = RecognitionOutcomeMapper.ModelFailure(outcome);
+                Status = TerminalState is JobState.Cancelled ? "已取消" :
+                    ModelPreparationFailure ?? "识别失败";
                 return;
             }
 
@@ -616,7 +629,8 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
             {
                 TerminalState = error.Code is HttpV2ErrorCode.Cancelled
                     ? JobState.Cancelled : JobState.Failed;
-                Status = LocalizeV2(error);
+                ModelPreparationFailure = RecognitionOutcomeMapper.SourceFailure(error);
+                Status = ModelPreparationFailure ?? LocalizeV2(error);
             }
         }
         catch (RecognitionJobOwnershipException error)

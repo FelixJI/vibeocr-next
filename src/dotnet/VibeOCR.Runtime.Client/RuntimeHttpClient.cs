@@ -15,6 +15,7 @@ namespace VibeOCR.Runtime.Client;
 public sealed class RuntimeHttpClient : IAsyncDisposable
 {
     private readonly HttpClient _http;
+    private readonly HttpClient _preload;
     private readonly Uri _baseUrl;
     private CancellationTokenSource? _pendingResponseReads = new();
 
@@ -33,12 +34,18 @@ public sealed class RuntimeHttpClient : IAsyncDisposable
         }
 
         _baseUrl = baseUrl;
-        _http = handler is null ? new HttpClient() : new HttpClient(handler);
-        _http.BaseAddress = baseUrl;
-        _http.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", sessionToken);
-        _http.DefaultRequestHeaders.Accept.Add(
-            new MediaTypeWithQualityHeaderValue("application/json"));
+        handler ??= new HttpClientHandler();
+        _http = new HttpClient(handler);
+        // Only preload may spend the worker's full preparation budget downloading models.
+        _preload = new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromHours(1) };
+        foreach (var client in new[] { _http, _preload })
+        {
+            client.BaseAddress = baseUrl;
+            client.DefaultRequestHeaders.Authorization =
+                new AuthenticationHeaderValue("Bearer", sessionToken);
+            client.DefaultRequestHeaders.Accept.Add(
+                new MediaTypeWithQualityHeaderValue("application/json"));
+        }
     }
 
     public Uri BaseUrl => _http.BaseAddress!;
@@ -86,7 +93,8 @@ public sealed class RuntimeHttpClient : IAsyncDisposable
         string path,
         HttpContent? content,
         CancellationToken cancellationToken) =>
-        _http.PostAsync(RequireRelativePath(path), content, cancellationToken);
+        (path == RuntimeOperationPaths.PreloadRuntime ? _preload : _http)
+            .PostAsync(RequireRelativePath(path), content, cancellationToken);
 
     public async Task<HttpResponseMessage> PostStreamAsync(
         string path, HttpContent? content, CancellationToken cancellationToken)
@@ -294,6 +302,7 @@ public sealed class RuntimeHttpClient : IAsyncDisposable
         }
         finally
         {
+            _preload.Dispose();
             _http.Dispose();
         }
         return ValueTask.CompletedTask;

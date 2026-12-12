@@ -740,6 +740,9 @@ public sealed record SetMineruConnectionCommand(
 /// </summary>
 public sealed record PrepareMineruConnectionCommand : WorkbenchCommand;
 
+public sealed record CancelPaddleTextCommand : WorkbenchCommand;
+public sealed record PreparePaddleTextCommand : WorkbenchCommand;
+
 /// <summary>
 /// Persist the global MinerU recognition preference in Backend settings
 /// extra.mineru_recognition（ocr.mineru-config.v1）。All four wire fields
@@ -980,7 +983,8 @@ public sealed record BatchWorkbenchState(
   IReadOnlyList<RecognitionEngineChoice>? Engines = null,
   string? TaskEngine = null,
   bool ExportIncomplete = false,
-  string? InputKindNotice = null) : WorkbenchState
+  string? InputKindNotice = null,
+  string? ModelProgress = null) : WorkbenchState
 {
   public override string Scope => "batch";
 }
@@ -1070,7 +1074,7 @@ public sealed record SettingsWorkbenchState(
   // null 表示尚未从真实设置读取；不得当作 600 占位编辑。
   int? PaddleIdleSeconds = null, int? MineruIdleSeconds = null,
   IReadOnlyList<VibeOCR.Contracts.HttpV2.ResidencyEntry>? Workers = null,
-  string WorkerSettingsWarning = "") : WorkbenchState
+  string WorkerSettingsWarning = "", bool CanPreparePaddleText = false, bool IsPreparingPaddleText = false, bool DefaultTextModelsMissing = false) : WorkbenchState
 {
   public override string Scope => "settings";
 }

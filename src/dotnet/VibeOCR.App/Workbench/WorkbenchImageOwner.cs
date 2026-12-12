@@ -566,7 +566,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       ResultImage: recognitionChannel.SessionResult is null ? null : resultImage,
       Import: Volatile.Read(ref recognitionImport.PendingDescriptor),
       RecognitionModes: BuildEditorModeEntries(),
-      StatusMessage: RecognitionOwnershipMessage(statusCode),
+      StatusMessage: RecognitionStatusMessage(statusCode),
       CanEditTableCells: CanEditTableCells,
       CanEditTableRanges: CanEditTableRanges);
 
@@ -1461,8 +1461,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     RecognitionSelectionSnapshot? selection = settingsOwner.CurrentModel?.RecognitionSelection;
     return selection is null && inferenceAttached?.Invoke() is false && ensureRuntimeReady is not null
       ? BuildSelectionModeEntries(null).Select((entry, index) => entry with
-      { Intent = (ScreenshotRecognitionIntent)index, Hint = "点击后启动识别服务" }).ToArray()
-      : BuildSelectionModeEntries(selection);
+      { Intent = (ScreenshotRecognitionIntent)index, Hint = "点击后启动识别服务，缺少模型时需联网下载" }).ToArray()
+      : BuildSelectionModeEntries(selection, NeedsModelDownload);
   }
 
   private ScreenshotSelectionActions BuildSelectionActions()
@@ -1474,8 +1474,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     return new ScreenshotSelectionActions(
       selection is null && ensureRuntimeReady is not null
         ? BuildSelectionModeEntries(null).Select((entry, index) => entry with
-        { Intent = (ScreenshotRecognitionIntent)index, Hint = "点击后准备运行环境并识别" }).ToArray()
-        : BuildSelectionModeEntries(selection),
+        { Intent = (ScreenshotRecognitionIntent)index, Hint = "点击后准备运行环境并识别，缺少模型时需联网下载" }).ToArray()
+        : BuildSelectionModeEntries(selection, NeedsModelDownload),
       settingsOwner.Theme,
       settingsOwner.SelectionToolbarTools);
   }
@@ -1491,7 +1491,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   /// 前两个条目与冷启动分类意图对应；当次选项显式携带所选模式 id。
   /// </summary>
   internal static IReadOnlyList<ScreenshotRecognitionModeEntry> BuildSelectionModeEntries(
-    RecognitionSelectionSnapshot? selection)
+    RecognitionSelectionSnapshot? selection, Func<RecognitionModeOption, bool>? needsDownload = null)
   {
     RuntimeSelectionService? catalog = selection?.Catalog;
     string? defaultModeId = WorkbenchSelectionOwner.EffectiveModeIdOrDefault(
@@ -1559,8 +1559,20 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         .Where(mode => mode.Availability == "ready" && mode.Family is "text" or "document")
         .Select(mode => new ScreenshotRecognitionModeEntry(
           mode.Id, $"本次 · {SettingsViewModel.DisplayName(mode.Id)}", mode.Availability, IconKey: "textRecognition")));
+    if (needsDownload is not null)
+    {
+      for (int index = 0; index < entries.Count; index++)
+      {
+        var entry = entries[index];
+        if (entry.Availability == "ready" && FindMode(entry.ModeId) is { } mode && needsDownload(mode))
+          entries[index] = entry with { Hint = $"{entry.Hint ?? entry.DisplayName}，模型未准备，首次使用需要联网下载。" };
+      }
+    }
     return entries;
   }
+
+  private bool NeedsModelDownload(RecognitionModeOption mode) =>
+    selectionPolicy.NeedsModelDownload(mode, selectionPolicy.TaskModelPreset);
 
   /// <summary>
   /// 普通截图动作栏显式识别：携带唯一 typed 意图，提交前经
@@ -2270,7 +2282,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       // 旧命令同样按冻结时解析出的模式复验，不读取等待期间的新任务选择。
       ValidateImageRecognitionSelection(selection);
       RecognitionViewModel viewModel = RecognitionVm;
-      await viewModel.RecognizeCapturedInputAsync(input, cancellationToken, selection.Parameters);
+      await WithModelProgressAsync(viewModel, generation, cancellationToken,
+        () => viewModel.RecognizeCapturedInputAsync(input, cancellationToken, selection.Parameters));
       if (generation != Volatile.Read(ref recognitionChannel.Generation))
       {
         return;
@@ -2518,7 +2531,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         FindReadyLocalTextMode(out _)?.Id != mode.Id || !TextLayerSelectionMatches(frozen))
       throw new PinnedTextPreparationException("本地识别服务或引擎已变化，请重新取字。");
     if (viewModel.Result is null)
-      throw new PinnedTextPreparationException("钉图取字未完成，请重试。");
+      throw new PinnedTextPreparationException(viewModel.ModelPreparationFailure ?? "钉图取字未完成，请重试。");
     IReadOnlyList<RecognitionTextLayerLine>? lines =
       ProjectTextLayerLines(viewModel.Result.RawBlocks, out string? lineError);
     if (lines is null)
@@ -2602,7 +2615,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
           viewModel.TerminalState is JobState.Cancelled
             ? "textlayer.cancelled"
             : frozen?.Options is not null ? "textlayer.unavailable" : "textlayer.failed",
-          frozen?.Options is not null ? "textlayer.ortUnavailable" : null);
+          frozen?.Options is not null ? "textlayer.ortUnavailable" : null,
+          viewModel.ModelPreparationFailure);
         return;
       }
       IReadOnlyList<RecognitionTextLayerLine>? lines =
@@ -2914,7 +2928,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       ResultImage: result is null ? null : resultImage,
       Import: Volatile.Read(ref recognitionImport.PendingDescriptor),
       RecognitionModes: BuildEditorModeEntries(),
-      StatusMessage: RecognitionOwnershipMessage(statusCode),
+      StatusMessage: RecognitionStatusMessage(statusCode),
       CanEditTableCells: CanEditTableCells,
       CanEditTableRanges: CanEditTableRanges);
   }
@@ -3099,7 +3113,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     CancellationToken cancellationToken)
   {
     RecognitionViewModel viewModel = RecognitionVm;
-    await action(viewModel);
+    await WithModelProgressAsync(viewModel, generation, cancellationToken, () => action(viewModel));
     if (generation != Volatile.Read(ref recognitionChannel.Generation))
       return RecognitionState(viewModel.IsBusy, RecognitionStatusCode(viewModel));
     if (viewModel.JobOwnershipIssue is not null || viewModel.TerminalState == JobState.Cancelled)
@@ -3656,6 +3670,25 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     viewModel.SetRecognitionMode(mode, config, selectionPolicy.GetTaskModeOptions(mode, selectionPolicy.TaskModelPreset));
   }
 
+  private async Task WithModelProgressAsync(
+    RecognitionViewModel model, long generation, CancellationToken token, Func<Task> action)
+  {
+    bool receivedProgress = false;
+    void Publish(string message)
+    {
+      if (generation != Volatile.Read(ref recognitionChannel.Generation) || token.IsCancellationRequested) return;
+      receivedProgress = true;
+      operations.Publish(ScreenshotCaptureState(true, "recognition.running") with { StatusMessage = message });
+    }
+
+    model.ModelProgress += Publish;
+    try { await action(); }
+    finally { model.ModelProgress -= Publish; }
+    if (generation == Volatile.Read(ref recognitionChannel.Generation) && !token.IsCancellationRequested
+      && settingsOwner.CurrentModel is { } settings && (receivedProgress || settings.HasMissingPaddleModels))
+      await settings.RefreshPaddleCacheAsync(token);
+  }
+
   private string RecognitionStatusCode(
     RecognitionViewModel viewModel, bool? isBusy = null) =>
     (isBusy ?? viewModel.IsBusy)
@@ -3671,8 +3704,12 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         _ => viewModel.HasResult ? "recognition.completed" : "recognition.ready",
       };
 
-  private string? RecognitionOwnershipMessage(string statusCode) =>
-    statusCode == "recognition.ownershipUnknown" ? recognitionChannel.ViewModel?.JobOwnershipIssue : null;
+  private string? RecognitionStatusMessage(string statusCode) => statusCode switch
+  {
+    "recognition.ownershipUnknown" => recognitionChannel.ViewModel?.JobOwnershipIssue,
+    "recognition.failed" => recognitionChannel.ViewModel?.ModelPreparationFailure,
+    _ => null,
+  };
 
   internal sealed class AnnotatedImageOperationCancelledException : Exception
   {
@@ -3699,7 +3736,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     operations.Publish(current with
     {
       StatusCode = statusCode,
-      StatusMessage = RecognitionOwnershipMessage(statusCode),
+      StatusMessage = RecognitionStatusMessage(statusCode),
       IsBusy = isBusy,
       Engines = selectionPolicy.RecognitionEngines(selectionPolicy.TaskModelPreset),
       TaskEngine = viewModel.TaskEngine,

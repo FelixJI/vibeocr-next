@@ -118,6 +118,16 @@ class JobRecord:
             self.events.append(event)
             return event
 
+    def model_progress(self, stage: str, name: str) -> None:
+        with self._lock:
+            if (
+                self.cancel_requested_at is not None
+                or self.state in TERMINAL_JOB_STATES
+            ):
+                return
+            self.stage = f"model_{stage}:{name}"
+            self.append_event(f"model_{stage}", detail={"model": name})
+
     def events_after(self, after_sequence: int) -> list[StageEvent]:
         if after_sequence < 0:
             raise ContractError("after_sequence must be >= 0")

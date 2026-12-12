@@ -693,11 +693,15 @@ def create_app(
             else None
         )
         try:
-            status = await asyncio.to_thread(
-                module.preload,
-                pipelines,
-                recognition_modes=recognition_modes,
-            )
+            from vibeocr.runtime.recognition.paddle_onnx import request_snapshot
+
+            async with _request_cancellation(request) as cancelled:
+                with request_snapshot(None, cancelled=cancelled):
+                    status = await asyncio.to_thread(
+                        module.preload,
+                        pipelines,
+                        recognition_modes=recognition_modes,
+                    )
         except MineruConfigError as exc:
             # reason_code 同值补充：客户端按稳定 reason 键消费产品损坏等语义。
             return _error_response(

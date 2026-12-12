@@ -17,7 +17,11 @@
 Windows 的 `chardet` 原生扩展已在较长 Portable 路径下出现 DLL 导入失败；若提示文件名或扩展名太长，请缩短 Portable 目录后重新预览安装。
 
 `device` 的省略/`auto` 按真实可用性解析：统一闭包默认 DirectML 时，存在
-DXGI 硬件适配器即选 DML，否则回退 CPU；回退写入请求快照
+可启用 DirectML 的 DXGI 硬件适配器才选 DML。枚举时排除软件适配器和
+明确不支持 Direct3D 12 的显示设备，保留原始序号。冻结任务前由独立进程运行
+微型 ONNX 计算，按适配器序号和 LUID 缓存结果。若请求 DML 但实际仅启用
+CPU，则此适配器不可用。没有可用设备时自动模式回退 CPU，
+其他探测错误仍上报。回退写入请求快照
 （`auto_device_fallback`）并在日志可见，不静默。显式 `directml` 缺硬件仍
 明确失败。统一闭包内 `cpu`/`directml` 可直接切换（同一闭包同时携带两个
 EP，无需重装）。DirectML 的 `target_device` 和任务 `provider` 独立表示图形
@@ -44,6 +48,10 @@ DirectML 禁用 memory pattern、使用 sequential execution，包装层持锁�
 停服失败不进入安装；候选失败保留旧 revision、旧设备选择与健康 CPU，同时把本次操作记录为失败。恢复服务也失败时保留两项错误，不把旧失败任务重放。目录交换失败继续沿既有 journal 收敛；缓存命中、网络下载与模型复用采用现有事件，未知物理占用/峰值保持未知。
 
 ## 模型、来源和完整性
+
+新版产品保留预构建解释器与原生依赖，模型按需准备。无模型时 Supervisor 仍可就绪，首次提交按冻结快照准备模型。设置中的显式准备使用 OCR 默认档位。旧产品若声明模型归档，仍校验并复用已有资产。模型准备失败时检查来源、网络和磁盘空间后重试。
+
+`document_models.py` 定义 Apache-2.0 的文档模型清单，沿用下述外部下载校验和同一个私有视图提交机制。layout 只取 V4，region 只取 VL 的 GGUF、视觉投影与模板，document 才合并两组。清单登记不启用识别入口。
 
 | preset | det | rec |
 | --- | --- | --- |

@@ -540,6 +540,8 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
       : SelectedPdfPages(viewModel);
     {
       await viewModel.StartOcrAsync(pages, overwrite: add?.Overwrite == true, cancellationToken, addTextLayer: add is not null);
+      if (!cancellationToken.IsCancellationRequested && settingsOwner.CurrentModel is { HasMissingPaddleModels: true } settings)
+        await settings.RefreshPaddleCacheAsync(cancellationToken);
     }
     return PdfState(viewModel);
   }

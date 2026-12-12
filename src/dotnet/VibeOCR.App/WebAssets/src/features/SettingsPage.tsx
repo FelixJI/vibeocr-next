@@ -565,6 +565,34 @@ export function SettingsPage({ viewState, actions }: FeatureProps) {
             />
           </Panel>
           <Panel title="模型来源" className="settings-download-panel">
+            <p className="form-note">
+              选择后自动保存。切换来源可能需要重新下载模型，已提交的任务仍使用原来的来源。
+            </p>
+            {booleanValue(state.defaultTextModelsMissing) &&
+              !booleanValue(state.isPreparingPaddleText) && (
+                <p className="form-note">
+                  当前来源的默认文字模型尚未准备，首次识别需要联网下载。
+                </p>
+              )}
+            {booleanValue(state.isPreparingPaddleText) ? (
+              <Button
+                onClick={() =>
+                  void actions.run({ type: "settings.cancelPaddleText" })
+                }
+              >
+                取消模型准备
+              </Button>
+            ) : booleanValue(state.canPreparePaddleText) &&
+              viewState.capabilities.includes("settings.selection") ? (
+              <Button
+                disabled={booleanValue(state.isBusy)}
+                onClick={() =>
+                  void actions.run({ type: "settings.preparePaddleText" })
+                }
+              >
+                准备默认文字模型
+              </Button>
+            ) : null}
             <SourceSelector
               sources={sources}
               loaded={sourcesLoaded}
@@ -690,8 +718,14 @@ function SourceKindSelector({
       >
         <option value="">跟随识别服务默认</option>
         {sources.map((source) => (
-          <option key={source.id} value={source.id}>
-            {source.displayName}
+          <option
+            key={source.id}
+            value={source.id}
+            disabled={source.id === "paddleocr-bos"}
+          >
+            {source.id === "paddleocr-bos"
+              ? "百度 BOS（不支持当前 ONNX 模型）"
+              : source.displayName}
           </option>
         ))}
       </Select>

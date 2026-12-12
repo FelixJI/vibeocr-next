@@ -29,14 +29,21 @@ if TYPE_CHECKING:
 
     from vibeocr.runtime.recognition.paddle_adapter import PaddlePipelineAdapter
 
-from vibeocr.runtime.environments.model_cache import LocalModelsNotPrepared
+from vibeocr.runtime.environments.model_cache import (
+    LocalModelsNotPrepared,
+    model_progress,
+)
 from vibeocr.runtime.jobs.budgets import AdapterCapability, BudgetPlanner, InputItem
 from vibeocr.runtime.jobs.recovery import FailureClass, RecoveryAction, RecoveryPolicy
 from vibeocr.runtime.jobs.scheduler import DeviceScheduler
 from vibeocr.runtime.recognition.mineru_api import MineruCancelled
 from vibeocr.runtime.recognition.mineru_config import MineruConfigError
 from vibeocr.runtime.recognition.ocr_engines import OcrEngineError
-from vibeocr.runtime.recognition.paddle_onnx import PaddleOnnxCancelled, PaddleOnnxError
+from vibeocr.runtime.recognition.paddle_onnx import (
+    PaddleModelPreparationError,
+    PaddleOnnxCancelled,
+    PaddleOnnxError,
+)
 from vibeocr.runtime_contracts import (
     CancelMode,
     ErrorCode,
@@ -211,7 +218,11 @@ class AdapterExecutor:
                     items,
                     error_code=ErrorCode.BACKEND_UNAVAILABLE.value,
                     error=str(exc),
-                    detail={"reason": "paddle_onnx_failed"},
+                    detail={
+                        "reason": "model_preparation_failed"
+                        if isinstance(exc, PaddleModelPreparationError)
+                        else "paddle_onnx_failed"
+                    },
                 )
                 break
             finally:
@@ -224,9 +235,12 @@ class AdapterExecutor:
     ) -> list[dict[str, Any]]:
         from vibeocr.runtime.recognition.paddle_onnx import request_snapshot
 
-        with request_snapshot(
-            getattr(record, "paddle_snapshot", None),
-            cancelled=lambda: record.cancel_requested_at is not None,
+        with (
+            model_progress(lambda stage, name: record.model_progress(stage, name)),
+            request_snapshot(
+                getattr(record, "paddle_snapshot", None),
+                cancelled=lambda: record.cancel_requested_at is not None,
+            ),
         ):
             return self.adapter.recognize_many(items, options=options)
 

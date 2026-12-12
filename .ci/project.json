@@ -268,7 +268,7 @@
         "--label",
         "release-smoke",
         "--timeout-seconds",
-        "180",
+        "1320",
         "--",
         "uv",
         "run",

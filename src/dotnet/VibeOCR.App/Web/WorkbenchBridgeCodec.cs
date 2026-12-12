@@ -1206,6 +1206,12 @@ public static class WorkbenchBridgeCodec
         return ParseMineruRecognition(arguments);
       case ("settings", "setDefaultRecognitionMode"):
         return ParseDefaultRecognitionMode(arguments);
+      case ("settings", "cancelPaddleText"):
+        EnsureObjectWithFields(arguments, EmptyFields, "command arguments");
+        return new CancelPaddleTextCommand();
+      case ("settings", "preparePaddleText"):
+        EnsureObjectWithFields(arguments, EmptyFields, "command arguments");
+        return new PreparePaddleTextCommand();
       case ("settings", "prepareMineruConnection"):
         EnsureObjectWithFields(arguments, EmptyFields, "command arguments");
         return new PrepareMineruConnectionCommand();
@@ -1867,6 +1873,7 @@ public static class WorkbenchBridgeCodec
       batch.TaskEngine,
       exportIncomplete = batch.ExportIncomplete,
       inputKindNotice = batch.InputKindNotice,
+      batch.ModelProgress,
     },
     PdfWorkbenchState pdf => new
     {
@@ -1941,6 +1948,9 @@ public static class WorkbenchBridgeCodec
       settings.MineruIdleSeconds,
       workers = settings.Workers ?? [],
       settings.WorkerSettingsWarning,
+      settings.CanPreparePaddleText,
+      settings.DefaultTextModelsMissing,
+      settings.IsPreparingPaddleText,
       settings.ServiceStatus,
       settings.RecognitionDevice,
       mineruConnection = settings.MineruConnection is null ? null : new

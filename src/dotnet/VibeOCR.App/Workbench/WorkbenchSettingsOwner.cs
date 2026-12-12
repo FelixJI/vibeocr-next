@@ -15,7 +15,7 @@ namespace VibeOCR.App.Workbench;
 internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensureRuntimeReady, Func<bool>? inferenceAttached, Func<SettingsViewModel> settingsFactory, RecoverableLazy<ShellViewModel> shell, ShellActionDispatcher? shellActions, Func<string?> supervisorInstanceId, WorkbenchOperations operations, Func<CancellationToken, Task> refreshFeatureStates, PortableLayout? optionsLayout = null, Func<nint>? windowHandle = null)
 {
   public event Action? PinnedTextEnvironmentChanged;
-  internal bool Handles(WorkbenchCommand command) => command is SetWorkerIdleCommand or SetEditorPreferencesCommand or SetSelectionToolbarCommand or PickImageOutputDirectoryCommand or RefreshRuntimeCommand or SetRecognitionDeviceCommand or SetThemeCommand or SetStartupCommand or SetMinimizeToTrayCommand or BeginHotkeyRecordingCommand or EndHotkeyRecordingCommand or SetActionHotkeyCommand or ResetActionHotkeyCommand or SetFloatingToolbarEnabledCommand or SetFloatingToolbarLayoutCommand or SetFloatingToolbarPreferencesCommand or ShowFloatingToolbarCommand or HideFloatingToolbarCommand or SetDownloadSourceCommand or SetMineruConnectionCommand or SetMineruRecognitionCommand or SetDefaultRecognitionModeCommand or PrepareMineruConnectionCommand;
+  internal bool Handles(WorkbenchCommand command) => command is SetWorkerIdleCommand or SetEditorPreferencesCommand or SetSelectionToolbarCommand or PickImageOutputDirectoryCommand or RefreshRuntimeCommand or SetRecognitionDeviceCommand or SetThemeCommand or SetStartupCommand or SetMinimizeToTrayCommand or BeginHotkeyRecordingCommand or EndHotkeyRecordingCommand or SetActionHotkeyCommand or ResetActionHotkeyCommand or SetFloatingToolbarEnabledCommand or SetFloatingToolbarLayoutCommand or SetFloatingToolbarPreferencesCommand or ShowFloatingToolbarCommand or HideFloatingToolbarCommand or SetDownloadSourceCommand or SetMineruConnectionCommand or SetMineruRecognitionCommand or SetDefaultRecognitionModeCommand or PrepareMineruConnectionCommand or PreparePaddleTextCommand or CancelPaddleTextCommand;
 
   internal async ValueTask<WorkbenchState?> ExecuteAsync(WorkbenchCommand command, CancellationToken cancellationToken) => command switch
   {
@@ -52,6 +52,8 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
     SetDefaultRecognitionModeCommand defaultMode => await SetDefaultRecognitionModeAsync(
       defaultMode,
       cancellationToken),
+    CancelPaddleTextCommand => CancelPaddleText(),
+    PreparePaddleTextCommand => await PreparePaddleTextAsync(cancellationToken),
     PrepareMineruConnectionCommand => await PrepareMineruConnectionAsync(
       cancellationToken),
     _ => throw new InvalidOperationException("Unsupported Settings workbench command."),
@@ -238,6 +240,7 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
       command.Kind,
       command.SourceId,
       cancellationToken);
+    await RefreshRecognitionCatalogStatesAsync(cancellationToken);
     return SettingsState(settings);
   }
 
@@ -303,6 +306,21 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
     await settings.SetDefaultRecognitionModeAsync(
       command.ModeId,
       cancellationToken);
+    await RefreshRecognitionCatalogStatesAsync(cancellationToken);
+    return SettingsState(settings);
+  }
+
+  private SettingsWorkbenchState CancelPaddleText()
+  {
+    var model = EnsureModel();
+    model.CancelPaddleText();
+    return SettingsState(model);
+  }
+
+  private async Task<SettingsWorkbenchState> PreparePaddleTextAsync(CancellationToken cancellationToken)
+  {
+    settings ??= CreateSettings();
+    await settings.PreparePaddleTextAsync(cancellationToken);
     await RefreshRecognitionCatalogStatesAsync(cancellationToken);
     return SettingsState(settings);
   }
@@ -523,6 +541,9 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
           mode.Availability,
           mode.ReasonCode))]
       : null,
+    CanPreparePaddleText: viewModel.CanPreparePaddleText,
+    DefaultTextModelsMissing: viewModel.PaddleModelsMissing(),
+    IsPreparingPaddleText: viewModel.IsPreparingPaddleText,
     RecognitionDevice: viewModel.RecognitionDevice);
 
   private readonly object editorSettingsGate = new();

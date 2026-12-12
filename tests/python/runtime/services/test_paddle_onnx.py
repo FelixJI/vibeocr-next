@@ -15,6 +15,14 @@ from vibeocr.runtime.recognition import paddle_onnx as onnx
 def runner_constructor_seam(monkeypatch):
     import sys
 
+    # This suite supplies fake sessions. Do not launch the product-only
+    # ONNX probe from the lightweight development interpreter.
+    from vibeocr.runtime.recognition import directml_devices
+
+    monkeypatch.setattr(
+        directml_devices, "hardware_adapters", lambda: [{"device_id": 0}]
+    )
+
     class Runner:
         def __init__(self):
             pass
@@ -55,6 +63,49 @@ def test_admission_snapshot_keeps_source_models_environment_and_device(monkeypat
         assert current["provider"] == "DmlExecutionProvider"
         assert current["auto_device_fallback"] is False
     assert onnx.current_snapshot()["device"] == "cpu"
+
+
+def test_directml_activation_distinguishes_cpu_substitution_from_probe_failure(
+    monkeypatch,
+):
+    import subprocess
+    from unittest.mock import Mock
+
+    from vibeocr.runtime.recognition import device_probe
+
+    run = Mock(
+        side_effect=[
+            subprocess.CompletedProcess([], device_probe._CPU_ONLY),
+            subprocess.CompletedProcess([], 0),
+            subprocess.CompletedProcess([], 1, stderr="probe failed"),
+        ]
+    )
+    monkeypatch.setattr(subprocess, "run", run)
+    device_probe.directml_activated.cache_clear()
+    try:
+        assert not device_probe.directml_activated(0, b"virtual")
+        assert not device_probe.directml_activated(0, b"virtual")
+        assert device_probe.directml_activated(0, b"replacement")
+        with pytest.raises(ValueError, match="probe failed"):
+            device_probe.directml_activated(1, b"broken")
+    finally:
+        device_probe.directml_activated.cache_clear()
+
+
+def test_display_only_adapter_is_not_a_directml_device(monkeypatch):
+    import ctypes
+    from unittest.mock import Mock
+
+    from vibeocr.runtime.recognition import directml_devices
+
+    d3d = Mock()
+    d3d.D3D12CreateDevice.side_effect = [ctypes.c_int32(0x887A0004).value, 1, -1]
+    monkeypatch.setattr(ctypes, "WinDLL", lambda _name: d3d, raising=False)
+    adapter = ctypes.c_void_p(1)
+    assert not directml_devices._supports_d3d12(adapter)
+    assert directml_devices._supports_d3d12(adapter)
+    with pytest.raises(RuntimeError, match="D3D12 adapter probe failed"):
+        directml_devices._supports_d3d12(adapter)
 
 
 @pytest.mark.parametrize("device_option", [None, "auto"])

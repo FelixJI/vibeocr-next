@@ -105,6 +105,11 @@ export function TaskEngineSelector<Scope extends TaskScope>({
           })}
         </Select>
       </div>
+      {activeIsPaddle && active?.requiresDownload && (
+        <p className="form-note">
+          当前模式所需的模型未准备，首次使用需要联网下载。
+        </p>
+      )}
       {!active?.isTaskOverride ? (
         <p className="form-note">本次选择仅覆盖当前任务，不会改写默认。</p>
       ) : null}

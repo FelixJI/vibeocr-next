@@ -87,7 +87,7 @@ Paddle 和 MinerU 可以分别选择模型来源。升级时读取旧配置中�
   `supervisor-settings.json.worker-idle.bak` 后原子迁移，可在设置中恢复十分钟默认值。
 ### 模型准备与就绪状态
 
-产品携带默认 small 文字检测、识别和文档方向模型。其他 Paddle ONNX 模型按固定清单从选定的 ModelScope 或 Hugging Face 准备，MinerU 使用自身模型机制。实际推理还取决于所选设备的驱动、模型文件及任务类型。
+全新安装可离线启动、查看和编辑。首次文字识别会按所选档位和选项下载所需模型，也可在设置中点击“准备默认文字模型”提前准备 small 档。Paddle ONNX 模型按固定清单从选定的 ModelScope 或 Hugging Face 准备，完整缓存可离线复用。下载失败请检查模型来源、网络和磁盘空间后重试。取消会停止本次准备或识别。若已确认提交完整模型，缓存会保留供重试使用。MinerU 使用自身模型机制。实际推理还取决于所选设备的驱动、模型文件及任务类型。
 - 识别模式在对应任务中选择，各模式的可用性（可用/需准备依赖/不可用）以任务中的实际显示为准。
 
 ### Paddle 模式退役与旧设置
@@ -268,7 +268,7 @@ CI 通过 `scripts/automation.py ci` 的声明式 bootstrap 校验计划的 `pre
 和 SPDX SBOM，不再单独发布独立组件锁文件。`scripts/build-release.ps1` 以显式 MSBuild 发布属性
 （.NET 与 Windows App SDK 双 self-contained）产出随包应用，调用
 `scripts/build_internal_runtime.ps1` 从当前源码构建内部 wheel，按 `config/runtime/` 的 CPython 归档和锁将其装入随包 Runtime 树。
-Runtime manifest 绑定解释器树清单、依赖锁与默认模型包。产品内部沿用 `runtime/backend/` 与
+Runtime manifest 绑定解释器树清单和依赖锁，兼容校验旧包声明的模型归档。产品内部沿用 `runtime/backend/` 与
 `app/metadata/component-lock.json`、`app/metadata/component-identities.json` 作为兼容稳定路径，
 不是旧仓产品图：`component-identities.json` 与 Release 外部 `product-identity.json` 同为
 `project:{component,repository,version,source_sha}`；`runtime-manifest.json` 的 `product`

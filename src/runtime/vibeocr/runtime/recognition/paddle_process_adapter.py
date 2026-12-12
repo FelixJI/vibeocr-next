@@ -14,7 +14,10 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from vibeocr.runtime.environments.model_cache import LocalModelsNotPrepared
+from vibeocr.runtime.environments.model_cache import (
+    LocalModelsNotPrepared,
+    report_model_progress,
+)
 from vibeocr.runtime.jobs.budgets import AdapterCapability, InputItem
 from vibeocr.runtime.processes.utils.job_object import CREATE_SUSPENDED, JobObjectGuard
 from vibeocr.runtime.processes.utils.subprocess_log import SubprocessLogForwarder
@@ -29,6 +32,7 @@ from vibeocr.runtime.recognition.paddle_adapter import (
     _product_runtime,
 )
 from vibeocr.runtime.recognition.paddle_onnx import (
+    PaddleModelPreparationError,
     PaddleOnnxCancelled,
     PaddleOnnxError,
     cancelled,
@@ -59,7 +63,7 @@ def paddle_python() -> Path | None:
 
 class PaddleProcessAdapter:
     engine_id = OcrEngine.PADDLEOCR
-    # Paddle CPU/DirectML 随基础运行时离线发布；CUDA 环境与大型模型按需准备。
+    # CPU/DirectML 运行库随包，模型在识别或显式预加载时按需准备。
     included_in_base = True
 
     def __init__(self, python: Path) -> None:
@@ -215,12 +219,14 @@ class PaddleProcessAdapter:
                 raise PaddleOnnxError("Paddle ONNX worker request failed") from exc
             raise
         deadline = time.monotonic() + timeout
+        frame = None
+        publishing = False
         try:
             while True:
                 if not is_ort_environment():
                     line = responses.get(timeout=timeout)
                     break
-                if cancelled():
+                if not publishing and cancelled():
                     self._stop()
                     raise PaddleOnnxCancelled("Paddle ONNX task cancelled")
                 remaining = deadline - time.monotonic()
@@ -228,9 +234,63 @@ class PaddleProcessAdapter:
                     raise queue.Empty
                 try:
                     line = responses.get(timeout=min(0.1, remaining))
-                    break
                 except queue.Empty:
                     continue
+                if line is None or request.get("operation") not in {
+                    "recognize",
+                    "preload",
+                }:
+                    break
+                try:
+                    frame = json.loads(line)
+                except ValueError:
+                    frame = None
+                    break  # 交由统一的非法响应处理路径关闭 worker。
+                if not isinstance(frame, dict) or "model_progress" not in frame:
+                    break
+                name = frame.get("model")
+                snapshots = (
+                    request.get("snapshots", {}).values()
+                    if request["operation"] == "preload"
+                    else (request.get("snapshot") or {},)
+                )
+                if (
+                    set(frame) != {"model_progress", "model"}
+                    or frame["model_progress"]
+                    not in ("preparing", "downloading", "ready", "committing")
+                    or not isinstance(name, str)
+                    or not any(
+                        name in snapshot.get("models", {}) for snapshot in snapshots
+                    )
+                ):
+                    self._stop()
+                    raise PaddleOnnxError("Invalid model progress response")
+                if frame["model_progress"] == "committing":
+                    # Serial stdio makes this the final cancellation fence. The worker
+                    # cannot publish current.json until this request grants permission.
+                    if cancelled():
+                        self._stop()
+                        raise PaddleOnnxCancelled("Paddle ONNX task cancelled")
+                    try:
+                        process.stdin.write("commit\n")
+                        process.stdin.flush()
+                        # Publication now owns the atomic switch. A later cancellation
+                        # stops inference but retains the completed cache for retry.
+                        publishing = True
+                    except (OSError, ValueError) as exc:
+                        self._stop()
+                        raise PaddleOnnxError(
+                            "Model publication handshake failed"
+                        ) from exc
+                else:
+                    if publishing:
+                        publishing = False
+                        if cancelled():
+                            self._stop()
+                            raise PaddleOnnxCancelled(
+                                "Cancelled after model publication"
+                            )
+                    report_model_progress(frame["model_progress"], name)
         except queue.Empty as exc:
             self._stop()
             if is_ort_environment():
@@ -242,7 +302,7 @@ class PaddleProcessAdapter:
                 raise PaddleOnnxError("Paddle ONNX worker exited before replying")
             raise RuntimeError("Paddle worker exited before replying")
         try:
-            response = json.loads(line)
+            response = frame if frame is not None else json.loads(line)
             if not isinstance(response, dict) or not (
                 {"result", "error"} & response.keys()
             ):
@@ -253,6 +313,10 @@ class PaddleProcessAdapter:
                 raise PaddleOnnxError("Paddle ONNX worker response is invalid") from exc
             raise
         if "error" in response:
+            if response.get("error_type") == "PaddleModelPreparationError":
+                raise PaddleModelPreparationError(
+                    "模型未准备，下载或校验失败，请检查网络、模型来源和磁盘空间后重试"
+                )
             if response.get("error_type") == "PaddleOnnxError":
                 self._stop()
                 raise PaddleOnnxError(response["error"])
@@ -268,6 +332,8 @@ class PaddleProcessAdapter:
         release = self.reserve()
         try:
             with self._request_lock:
+                if is_ort_environment() and cancelled():
+                    raise PaddleOnnxCancelled("Paddle ONNX task cancelled")
                 try:
                     with self._idle.operation_lock:
                         self._idle.working()
@@ -365,7 +431,13 @@ class PaddleProcessAdapter:
         )
 
     def preload(self, pipelines: tuple[str, ...]) -> ResidencyStatus:
-        self._request("preload", pipelines=pipelines)
+        if is_ort_environment():
+            snapshots = {
+                name: current_snapshot({"pipeline": name}) for name in pipelines
+            }
+            self._request("preload", pipelines=pipelines, snapshots=snapshots)
+        else:
+            self._request("preload", pipelines=pipelines)
         return self.residency_status()
 
     def release_idle(self, pipeline: str | None = None) -> ResidencyStatus:

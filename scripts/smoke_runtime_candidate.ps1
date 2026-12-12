@@ -62,9 +62,9 @@ if ($sourceRoot.Equals($workRootPath, [System.StringComparison]::OrdinalIgnoreCa
     throw 'Runtime candidate smoke ProductRoot and WorkRoot must not nest'
 }
 
-$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+# Leave room for nested model revision paths in native Windows libraries.
 $smokeRoot = Join-Path $workRootPath `
-    "vibeocr-runtime-candidate-smoke-$stamp-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+    "ocr-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 if (Test-Path -LiteralPath $smokeRoot) {
     throw "Runtime candidate smoke root already exists: $smokeRoot"
 }
@@ -74,8 +74,11 @@ $resultsDirectory = Join-Path $smokeRoot 'test-results'
 New-Item -ItemType Directory -Path $candidateRoot, $inputDirectory, $resultsDirectory | Out-Null
 
 # 隔离副本承载产品启动与 OCR 证据；源候选保持只读。
-Get-ChildItem -LiteralPath $sourceRoot -Force |
-    Copy-Item -Destination $candidateRoot -Recurse -Force
+# Runtime 含数万个小文件。对全新的空目标并行复制，拒绝额外文件、差异或失败。
+& robocopy.exe $sourceRoot $candidateRoot /E /MT:8 /R:0 /W:0 /NP /NFL /NDL /NJH
+if ($LASTEXITCODE -ne 1) {
+    throw "Runtime candidate isolated copy failed with robocopy exit $LASTEXITCODE"
+}
 
 $imagePath = Join-Path $inputDirectory 'vibeocr-123.png'
 $generateImage = @'

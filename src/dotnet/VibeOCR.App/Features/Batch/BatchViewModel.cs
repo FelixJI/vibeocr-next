@@ -49,6 +49,7 @@ public sealed class BatchViewModel(
     public int CompletedCount { get => _completedCount; private set => Set(ref _completedCount, value); }
     public int FailedCount { get => _failedCount; private set => Set(ref _failedCount, value); }
     public int TotalCount => Items.Count;
+    internal event Action<string>? ModelProgress;
     public string Progress => $"{CompletedCount + FailedCount}/{TotalCount}";
 
     /// <summary>
@@ -233,6 +234,12 @@ public sealed class BatchViewModel(
                     job = await _jobs.RunRecognitionAsync(
                         pipeline, JobPriority.Background, inputs, options, token, engine,
                         mineru: pipeline == "MinerU" ? config : null,
+                        progress: snapshot =>
+                        {
+                            if (IsCurrentRun() && !token.IsCancellationRequested &&
+                                RecognitionOutcomeMapper.ModelProgress(snapshot) is { } message)
+                                ModelProgress?.Invoke(message);
+                        },
                         outcomeObserved: (key, outcome) => outcomes[key] = outcome);
                 }
                 finally
@@ -299,7 +306,8 @@ public sealed class BatchViewModel(
         }
         if (outcome.State != ItemState.Succeeded)
         {
-            FailItem(item, BatchCommands.DescribeFailure(outcome.ErrorCode, OutcomeReason(outcome)));
+            FailItem(item, RecognitionOutcomeMapper.ModelFailure(outcome) ??
+                BatchCommands.DescribeFailure(outcome.ErrorCode, OutcomeReason(outcome)));
             return;
         }
         try
@@ -329,7 +337,8 @@ public sealed class BatchViewModel(
 
     private static string JobFailureMessage(Exception error) => error switch
     {
-        InferenceClientException clientError => clientError.Code.ToString(),
+        InferenceClientException clientError => RecognitionOutcomeMapper.SourceFailure(clientError) ??
+            clientError.Code.ToString(),
         JsonException => nameof(HttpV2ErrorCode.AdapterProtocolViolation),
         TimeoutException or OperationCanceledException => "等待识别服务超时，请重试。",
         _ => "与识别服务的连接中断，请重试。",

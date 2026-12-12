@@ -16,7 +16,10 @@ import re
 import shutil
 import zipfile
 from collections.abc import Callable, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
+from functools import cache
 from importlib.metadata import version
 from importlib.resources import files
 from pathlib import Path, PurePosixPath
@@ -28,9 +31,7 @@ from vibeocr.runtime.environments.runtime_maintenance import _atomic_json
 _logger = logging.getLogger(__name__)
 _SHARED_ENV = "VIBEOCR_SHARED_MODEL_CACHE"
 
-# 随产品 model pack 携带的默认 Paddle ONNX 模型：small 检测/识别（默认
-# preset）与默认文档方向分类。tiny/medium/表格/结构大模型不随包，
-# 按需走冻结清单下载。
+# 仅供读取旧版 model pack，新产品按已提交快照准备模型。
 BUNDLED_PADDLE_ONNX_MODELS = (
     "PP-OCRv6_small_det",
     "PP-OCRv6_small_rec",
@@ -204,6 +205,26 @@ class PreparedModels:
     downloaded_bytes: int | None
 
 
+_PROGRESS: ContextVar[Callable[[str, str], None] | None] = ContextVar(
+    "model_preparation_progress", default=None
+)
+
+
+@contextmanager
+def model_progress(report: Callable[[str, str], None]):
+    token = _PROGRESS.set(report)
+    try:
+        yield
+    finally:
+        _PROGRESS.reset(token)
+
+
+def report_model_progress(stage: str, name: str) -> None:
+    report = _PROGRESS.get()
+    if report is not None:
+        report(stage, name)
+
+
 def _asset_request(asset: ModelAsset) -> dict:
     request = {
         "namespace": asset.namespace,
@@ -252,7 +273,14 @@ def _asset_root(shared: Path, asset: ModelAsset) -> Path:
             raise ModelCacheError("Invalid model namespace or repository")
     if len(asset.repo_id.split("/")) != 2:
         raise ModelCacheError("Provider repository must have an owner and name")
-    return shared / asset.namespace / asset.source / asset.repo_id
+    root = shared / asset.namespace / asset.source / asset.repo_id
+    # A legacy pack may have seeded payloads without a provider receipt.
+    # Never write a pinned download into the unversioned directory.
+    if not asset.revision:
+        return root
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", asset.revision):
+        raise ModelCacheError("Invalid pinned model revision")
+    return root / f"rev-{asset.revision}"
 
 
 def _valid_file(path: Path, entry: dict) -> bool:
@@ -395,7 +423,13 @@ def _legacy_hf_manifest(asset: ModelAsset, legacy_roots: Sequence[Path]) -> dict
     return None
 
 
-def _manifest(root: Path, asset: ModelAsset, legacy_roots: Sequence[Path]) -> dict:
+def _manifest(
+    root: Path,
+    asset: ModelAsset,
+    legacy_roots: Sequence[Path],
+    *,
+    local_only: bool = False,
+) -> dict:
     receipt = root / "provider-files.json"
     if asset.files:
         value = _validate_manifest(
@@ -418,7 +452,13 @@ def _manifest(root: Path, asset: ModelAsset, legacy_roots: Sequence[Path]) -> di
             raise ModelCacheError("Saved provider listing is unreadable") from exc
         return _validate_manifest(value, asset)
     try:
-        value = _legacy_hf_manifest(asset, legacy_roots) or _remote_manifest(asset)
+        value = _legacy_hf_manifest(asset, legacy_roots)
+        if value is None:
+            if local_only:
+                raise LocalModelsNotPrepared("No local provider listing")
+            value = _remote_manifest(asset)
+    except LocalModelsNotPrepared:
+        raise
     except Exception as exc:
         raise ModelMetadataUnavailable(
             f"Provider model listing unavailable: {asset.source}/{asset.repo_id}"
@@ -484,6 +524,7 @@ def prepare_models(
     legacy_roots: Sequence[Path] = (),
     completion_marker: str | None = None,
     local_only: bool = False,
+    check_cancelled: Callable[[], None] = lambda: None,
 ) -> PreparedModels:
     """Prepare exactly the requested resources, then publish a private view.
 
@@ -491,6 +532,7 @@ def prepare_models(
     the native downloader. Old private views and incomplete candidates survive
     failure; no model/environment garbage collection runs here.
     """
+    check_cancelled()
     shared = shared_root or Path(os.environ[_SHARED_ENV])
     private_root = private_root.resolve()
     binding = private_root / "current.json"
@@ -506,13 +548,25 @@ def prepare_models(
         reused = 0
         downloaded = False
         for asset in assets:
+            check_cancelled()
             local_name = _relative(asset.local_name, empty=True)
+            model = local_name or asset.repo_id
+            report_model_progress("preparing", model)
             root = _asset_root(shared, asset)
-            manifest = _manifest(root, asset, legacy_roots)
+            manifest = _manifest(root, asset, legacy_roots, local_only=local_only)
             for entry in _selected_files(manifest, asset):
+                check_cancelled()
                 relative = str(PurePosixPath(local_name) / entry["path"])
                 payload = root / "payload" / entry["path"]
                 if not _valid_file(payload, entry):
+                    # Reuse old packs and previously downloaded weights in place.
+                    # The pinned provider listing must match each legacy file.
+                    if asset.revision:
+                        legacy = root.parent / "payload" / entry["path"]
+                        if _valid_file(legacy, entry):
+                            reused += entry["size"]
+                            files.append((legacy, relative, entry))
+                            continue
                     imported = next(
                         (
                             old / relative
@@ -526,7 +580,9 @@ def prepare_models(
                             raise LocalModelsNotPrepared(
                                 f"Local model is missing or damaged: {asset.repo_id}/{entry['path']}"
                             )
+                        report_model_progress("downloading", model)
                         imported = _download(root, asset, manifest, entry)
+                        check_cancelled()
                         downloaded = True
                         if not _valid_file(imported, entry):
                             raise ModelCacheError(
@@ -573,16 +629,22 @@ def prepare_models(
             if all(
                 _valid_file(candidate / relative, entry) for _, relative, entry in files
             ) and all(marker.is_file() for marker in markers(candidate)):
+                check_cancelled()
                 return PreparedModels(candidate, reused, None if downloaded else 0)
         generation = uuid4().hex
         candidate = private_root / "revisions" / generation
         candidate.mkdir(parents=True)
         for payload, relative, entry in files:
+            check_cancelled()
             destination = candidate / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(payload, destination)
         for marker in markers(candidate):
             marker.touch()
+        check_cancelled()
+        # A managed worker waits for its owner to authorize this publication.
+        report_model_progress("committing", assets[-1].local_name or assets[-1].repo_id)
+        check_cancelled()
         _atomic_json(binding, {"generation": generation, "request": request})
         _logger.info(
             "Model preparation: reused_bytes=%d downloaded_bytes=%s private_root=%s",
@@ -591,6 +653,84 @@ def prepare_models(
             candidate,
         )
         return PreparedModels(candidate, reused, None if downloaded else 0)
+
+
+def paddle_model_groups(pipeline: str, preset: str) -> dict[str, tuple[str, ...]]:
+    """The same model roles drive admission and read-only cache hints."""
+    groups: dict[str, tuple[str, ...]] = {
+        preset: (f"PP-OCRv6_{preset}_det", f"PP-OCRv6_{preset}_rec"),
+        "doc_orientation": ("PP-LCNet_x1_0_doc_ori",),
+        "doc_unwarping": ("UVDoc",),
+        "textline_orientation": (
+            "PP-LCNet_x1_0_textline_ori"
+            if pipeline == "PP-StructureV3"
+            else "PP-LCNet_x0_25_textline_ori",
+        ),
+    }
+    if pipeline != "OCR":
+        groups["layout"] = ("PP-DocLayout_plus-L",)
+        if pipeline == "PP-StructureV3":
+            groups["layout"] += ("PP-DocBlockLayout",)
+        groups["tables"] = (
+            "PP-LCNet_x1_0_table_cls",
+            "SLANeXt_wired",
+            "SLANeXt_wireless",
+            "RT-DETR-L_wired_table_cell_det",
+            "RT-DETR-L_wireless_table_cell_det",
+        )
+        groups["table_orientation"] = groups["doc_orientation"]
+    return groups
+
+
+def missing_paddle_models(source: str) -> tuple[tuple[str, str, str], ...]:
+    """Negative cache hints only. Positive readiness requires real preparation."""
+    shared = os.environ.get(_SHARED_ENV)
+    if not shared or source not in {"modelscope", "huggingface"}:
+        return ()
+    catalog = _paddle_onnx_catalog()
+
+    @cache
+    def missing(name: str) -> bool:
+        if name not in catalog:
+            return True
+        model = catalog[name]
+        asset = ModelAsset(
+            _PADDLE_ONNX_NAMESPACE,
+            source,
+            model["repo_id"],
+            revision=model["sources"][source].get("revision", ""),
+        )
+        root = _asset_root(Path(shared), asset)
+        roots = (root, root.parent) if asset.revision else (root,)
+
+        def has_size(folder: Path, entry: dict) -> bool:
+            try:
+                return (folder / "payload" / entry["path"]).stat().st_size == entry[
+                    "size"
+                ]
+            except OSError:
+                return False
+
+        return any(
+            not any(has_size(folder, entry) for folder in roots)
+            for entry in model["sources"][source]["files"]
+        )
+
+    hints = []
+    for mode, pipeline in (
+        ("paddle_text", "OCR"),
+        ("paddle_table", "TABLE_RECOGNITION"),
+        ("paddle_structure", "PP-StructureV3"),
+    ):
+        groups = {}
+        for preset in ("tiny", "small", "medium"):
+            groups.update(paddle_model_groups(pipeline, preset))
+        hints.extend(
+            (mode, pipeline, role)
+            for role, names in groups.items()
+            if any(map(missing, names))
+        )
+    return tuple(hints)
 
 
 def paddle_text_models_prepared(cache_home: Path) -> bool:

@@ -3,6 +3,8 @@ using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using VibeOCR.App.ViewModels;
+using VibeOCR.App.Inference;
+using VibeOCR.App.Features.Recognition;
 using VibeOCR.App.Services;
 using VibeOCR.Contracts.HttpV2;
 using VibeOCR.Platform.Bootstrap;
@@ -227,11 +229,13 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             }
             try
             {
+                long read = BeginPaddleCacheRead();
                 ResidencyStatus status = await _inference.GetResidencyAsync(cancellationToken);
                 if (generation != Volatile.Read(ref _generation)) return;
                 DefaultTtlSeconds = status.DefaultTtlSeconds;
                 VramTotalMb = status.VramTotalMb;
                 VramUsedMb = status.VramUsedMb;
+                ApplyPaddleCache(read, status);
                 ResidencyEntries.Clear(); foreach (var e in status.Entries) ResidencyEntries.Add(e);
                 ResidencyPipelines.Clear(); foreach (var p in status.Pipelines) ResidencyPipelines.Add(p);
                 PropertyChanged?.Invoke(this, new(nameof(DefaultTtlSeconds)));
@@ -304,9 +308,12 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     public Task<bool> RefreshSelectionAsync(CancellationToken cancellationToken) =>
         LoadSelectionSerializedAsync(forceReload: true, cancellationToken);
 
-    public void ClearSelection()
+    public void ClearSelection() => ResetSelection(clearCache: true);
+
+    private void ResetSelection(bool clearCache)
     {
         Interlocked.Increment(ref _selectionGeneration);
+        if (clearCache) InvalidatePaddleCache();
         _selection = null;
         Volatile.Write(ref _recognitionSelection, null);
     }
@@ -360,6 +367,10 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                     cancellationToken);
                 _selectedSourceIds = updated.DownloadSourceIds ?? [];
                 Sources = ProjectSources(_selection, _selectedSourceIds);
+                InvalidatePaddleCache();
+                if (CanPreparePaddleText && _selection.Health.Capabilities.Contains(
+                    VibeOCR.Runtime.Contracts.Generated.RuntimeProtocol.RUNTIME_SETTINGS_V2, StringComparer.Ordinal))
+                    await RefreshPaddleCacheAsync(cancellationToken);
                 Status = "已保存下载源偏好";
             }
             finally { _settingsGate.Release(); }
@@ -594,6 +605,142 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         PublishRecognitionSelection(selection, DefaultRecognitionMode);
     }
 
+    private CancellationTokenSource? _textPreparation;
+    public bool IsPreparingPaddleText => _textPreparation is not null;
+    public void CancelPaddleText() => _textPreparation?.Cancel();
+    private IReadOnlyList<ResidencyEntry> _paddleCache = [];
+    internal bool PaddleModelsMissing(PaddleModeOptions? options = null, string mode = "paddle_text")
+    {
+        bool Missing(string role) => _paddleCache.Any(
+            e => e.ResourceId == $"{mode}_{role}" && e.ModelsPrepared == false);
+        bool tables = mode == "paddle_table" || (options?.UseTableRecognition ?? true);
+        return Missing(options?.ModelPreset ?? "small")
+            || Missing("layout")
+            || tables && (Missing("tables") ||
+                (options?.UseTableOrientationClassify ?? true) && Missing("table_orientation"))
+            || (options?.UseDocOrientationClassify ?? true) && Missing("doc_orientation")
+            || options?.UseDocUnwarping is true && Missing("doc_unwarping")
+            || options?.UseTextlineOrientation is true && Missing("textline_orientation");
+    }
+    internal bool HasMissingPaddleModels => _paddleCache.Any(e => e.ModelsPrepared is false &&
+        e.ResourceId?.StartsWith("paddle_", StringComparison.Ordinal) == true);
+    private long _cacheReadGeneration;
+    private void InvalidatePaddleCache()
+    {
+        lock (_busyGuard)
+        {
+            _cacheReadGeneration++;
+            _paddleCache = [];
+        }
+    }
+
+    private long BeginPaddleCacheRead()
+    {
+        lock (_busyGuard) return ++_cacheReadGeneration;
+    }
+
+    private void ApplyPaddleCache(long read, ResidencyStatus status)
+    {
+        lock (_busyGuard)
+        {
+            if (read == _cacheReadGeneration) _paddleCache = status.Entries;
+        }
+    }
+
+    internal async Task RefreshPaddleCacheAsync(CancellationToken token)
+    {
+        if (!CanPreparePaddleText) return;
+        long generation = BeginPaddleCacheRead();
+        try
+        {
+            var status = await _inference.GetResidencyAsync(token);
+            ApplyPaddleCache(generation, status);
+        }
+        catch (Exception error) when (error is NotSupportedException or InferenceClientException ||
+            error is OperationCanceledException && !token.IsCancellationRequested)
+        {
+            AppLog.Warn($"Model availability unavailable: {error.GetType().Name}");
+        }
+    }
+
+    public bool CanPreparePaddleText => Selection?.SupportsRecognitionModes is true &&
+        Selection.RecognitionModes.Any(mode => mode.Id == "paddle_text" &&
+            mode.Availability == "ready" && mode.SupportsPreload);
+
+    public async Task PreparePaddleTextAsync(CancellationToken cancellationToken)
+    {
+        if (!CanPreparePaddleText)
+        {
+            Status = "请先刷新识别服务，确认支持 Paddle 文字模型准备。";
+            return;
+        }
+        using var preparation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (Interlocked.CompareExchange(ref _textPreparation, preparation, null) is not null) return;
+        long generation = BeginBusy("正在准备 small 文字检测、识别和文档方向模型，首次使用需要下载。");
+        try
+        {
+            Task<ResidencyStatus> loading = _inference.PreloadRuntimeAsync(
+                new Wire.RuntimePreloadRequest
+                {
+                    Pipelines = (string[])["OCR"],
+                    RecognitionModes = (Wire.RecognitionModeId[])[Wire.RecognitionModeId.PaddleText],
+                }, preparation.Token);
+            while (!loading.IsCompleted && !preparation.IsCancellationRequested &&
+                generation == Volatile.Read(ref _generation))
+            {
+                if (await Task.WhenAny(loading, Task.Delay(500, preparation.Token)) == loading ||
+                    preparation.IsCancellationRequested) break;
+                try
+                {
+                    var snapshot = await _inference.GetResidencyAsync(preparation.Token);
+                    if (loading.IsCompleted || generation != Volatile.Read(ref _generation)) break;
+                    var worker = snapshot.Entries.FirstOrDefault(e => e.ResourceId == "paddle")?.Worker;
+                    if (worker is not null &&
+                        worker.TryGetValue("model_stage", out var stage) && stage.ValueKind == JsonValueKind.String &&
+                        worker.TryGetValue("model_name", out var model) && model.ValueKind == JsonValueKind.String)
+                    {
+                        Status = stage.GetString() switch
+                        {
+                            "downloading" => $"正在下载模型 {model.GetString()}",
+                            "preparing" => $"正在准备模型 {model.GetString()}",
+                            "ready" => "模型文件已就绪，正在加载文字识别管道。",
+                            _ => Status,
+                        };
+                    }
+                }
+                catch (OperationCanceledException) when (preparation.IsCancellationRequested) { break; }
+                catch (Exception error) when (error is InferenceClientException or NotSupportedException or OperationCanceledException)
+                {
+                    AppLog.Warn($"Model progress unavailable: {error.GetType().Name}");
+                    break;
+                }
+            }
+            await loading;
+            await RefreshPaddleCacheAsync(preparation.Token);
+            preparation.Token.ThrowIfCancellationRequested();
+            if (generation == Volatile.Read(ref _generation))
+                Status = "Paddle 默认文字模型已准备好。";
+        }
+        catch (OperationCanceledException)
+        {
+            if (generation == Volatile.Read(ref _generation))
+                Status = preparation.IsCancellationRequested
+                    ? "已取消准备，已完成的模型文件会保留。"
+                    : "文字模型准备超时，请检查网络后重试。";
+        }
+        catch (InferenceClientException error)
+        {
+            if (generation == Volatile.Read(ref _generation))
+                Status = RecognitionOutcomeMapper.SourceFailure(error) ??
+                    "文字模型准备失败，请检查模型来源、网络和磁盘空间后重试。";
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _textPreparation, null);
+            EndBusy(generation);
+        }
+    }
+
     /// <summary>
     /// 对已保存的远程 MinerU 配置执行真实准备：/v2/runtime/preload
     /// （pipelines=['MinerU']、recognition_modes=['mineru_document']），
@@ -699,7 +846,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         return LocalizeV2(error);
     }
 
-    public void Cancel() { }
+    public void Cancel() => CancelPaddleText();
 
     // 仅隔离首帧 smoke 设置。回调进入时，真实 Settings 单飞门已经占用。
     internal Func<CancellationToken, Task>? SmokeBeforeSelectionRead { get; set; }
@@ -723,9 +870,21 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             {
                 return true;
             }
-            if (forceReload) ClearSelection();
+            // LoadSnapshot has just read residency for this same generation.
+            if (forceReload) ResetSelection(clearCache: snapshotGeneration is null);
             if (SmokeBeforeSelectionRead is { } beforeRead) await beforeRead(cancellationToken);
-            return await LoadSelectionCoreAsync(cancellationToken);
+            bool loaded = await LoadSelectionCoreAsync(cancellationToken);
+            if (loaded && snapshotGeneration is null && CanPreparePaddleText &&
+                Selection?.Health.Capabilities.Contains(
+                    VibeOCR.Runtime.Contracts.Generated.RuntimeProtocol.RUNTIME_SETTINGS_V2,
+                    StringComparer.Ordinal) == true)
+            {
+                long beforeReadGeneration = Volatile.Read(ref _selectionGeneration);
+                InvalidatePaddleCache();
+                await RefreshPaddleCacheAsync(cancellationToken);
+                return beforeReadGeneration == Volatile.Read(ref _selectionGeneration);
+            }
+            return loaded;
         }
         finally
         {

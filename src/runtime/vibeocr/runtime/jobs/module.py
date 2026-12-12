@@ -22,6 +22,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
+from vibeocr.runtime.environments.model_cache import model_progress
 from vibeocr.runtime.environments.product_job_leases import ProductJobLeases
 from vibeocr.runtime.environments.runtime_selection import (
     model_source_environment,
@@ -56,6 +57,9 @@ from vibeocr.runtime_contracts import (
     JobState,
     JobUpdate,
     PipelineSelection,
+    RecognitionResourceKind,
+    ResidencyEntry,
+    ResidencyKind,
     ResidencyStatus,
     ResultEntry,
     SettingsSnapshot,
@@ -139,6 +143,33 @@ class ShutdownRequested(Exception):
 def _require_request_active(cancelled: Callable[[], bool] | None) -> None:
     if cancelled is not None and cancelled():
         raise ValueError("请求已取消。")
+
+
+def _freeze_paddle_request(
+    options: dict, settings: SettingsSnapshot, pipeline_id: str
+) -> dict:
+    from vibeocr.runtime.recognition.paddle_onnx import (
+        PaddleOnnxError,
+        UnsupportedPaddleSource,
+        freeze_request,
+    )
+    from vibeocr.runtime.recognition.recognition_modes import RecognitionModeError
+
+    try:
+        return freeze_request(
+            options,
+            settings.download_source_ids,
+            pipeline_id=pipeline_id,
+            default_device=settings.recognition_device,
+        )
+    except UnsupportedPaddleSource as exc:
+        raise RecognitionModeError(
+            "VALIDATION_ERROR",
+            recognition_mode=None,
+            reason_code="paddle_model_source_unsupported",
+        ) from exc
+    except PaddleOnnxError as exc:
+        raise ContractError(str(exc)) from exc
 
 
 class SupervisorModule:
@@ -245,6 +276,7 @@ class SupervisorModule:
             pipelines=self._settings.pipelines,
         )
         self._preload_count = 0
+        self._paddle_progress: tuple[object, str, str] | None = None
         configure = getattr(self._executor, "configure_settings", None)
         recover = getattr(self._executor, "configure_recovered_settings", None)
         if recovery_connection_valid is not None and callable(recover):
@@ -332,7 +364,6 @@ class SupervisorModule:
             if self._draining or self._shutdown:
                 raise ShutdownRequested("supervisor is draining")
             from vibeocr.runtime.recognition.paddle_onnx import (
-                freeze_request,
                 is_ort_environment,
             )
 
@@ -360,17 +391,9 @@ class SupervisorModule:
                     == "paddleocr"
                 )
             ):
-                from vibeocr.runtime.recognition.paddle_onnx import PaddleOnnxError
-
-                try:
-                    paddle_snapshot = freeze_request(
-                        dict(pipeline.options),
-                        self._settings.download_source_ids,
-                        pipeline_id=pipeline.pipeline_id,
-                        default_device=self._settings.recognition_device,
-                    )
-                except PaddleOnnxError as exc:
-                    raise ContractError(str(exc)) from exc
+                paddle_snapshot = _freeze_paddle_request(
+                    dict(pipeline.options), self._settings, pipeline.pipeline_id
+                )
             _require_request_active(cancelled)
             # Allocate a job id first so staging lives under the real job dir.
             job_id = new_job_id()
@@ -767,7 +790,25 @@ class SupervisorModule:
     def residency(self) -> ResidencyStatus:
         with self._lock:
             if self._preload_count > 0:
-                return self._residency_snapshot
+                status = self._residency_snapshot
+                if self._paddle_progress is None:
+                    return status
+                _, stage, name = self._paddle_progress
+                others = tuple(e for e in status.entries if e.resource_id != "paddle")
+                active = ResidencyEntry(
+                    pipeline="PaddleOCR",
+                    resource_id="paddle",
+                    resource_kind=RecognitionResourceKind.PROCESS,
+                    kind=ResidencyKind.IDLE,
+                    active_leases=1,
+                    worker={
+                        "owner": "PaddleOCR",
+                        "state": "busy",
+                        "model_stage": stage,
+                        "model_name": name,
+                    },
+                )
+                return replace(status, entries=(*others, active))
         status = self._executor.residency_status()
         return self._remember_residency(status)
 
@@ -806,10 +847,23 @@ class SupervisorModule:
         *,
         recognition_modes: tuple[str, ...] | None = None,
     ) -> ResidencyStatus:
+        from vibeocr.runtime.recognition.paddle_onnx import (
+            PIPELINES,
+            is_ort_environment,
+            request_snapshot,
+        )
+
         pipelines = self.recognition_mode_registry.resolve_preload(
             recognition_modes, pipelines
         )
+        owner = object()
+
+        def progress(stage: str, name: str) -> None:
+            with self._lock:
+                self._paddle_progress = (owner, stage, name)
+
         with self._lock:
+            settings = self._settings
             self._preload_count += 1
             status = self._residency_snapshot
         try:
@@ -817,18 +871,51 @@ class SupervisorModule:
             # boundary so every completed pipeline becomes observable while a
             # later heavy pipeline is still downloading or constructing.
             for pipeline in dict.fromkeys(pipelines):
-                status = self._executor.preload((pipeline,))
-                self._remember_residency(status)
+                snapshot = (
+                    _freeze_paddle_request({}, settings, pipeline)
+                    if pipeline in PIPELINES and is_ort_environment()
+                    else None
+                )
+                with (
+                    request_snapshot(snapshot),
+                    model_progress(progress)
+                    if snapshot is not None or pipeline == "OCR"
+                    else nullcontext(),
+                ):
+                    status = self._executor.preload((pipeline,))
+                with self._lock:
+                    self._residency_snapshot = status
+                    if self._paddle_progress and self._paddle_progress[0] is owner:
+                        self._paddle_progress = None
             return status
         finally:
             with self._lock:
                 self._preload_count -= 1
+                if self._paddle_progress and self._paddle_progress[0] is owner:
+                    self._paddle_progress = None
 
     def residency_payload(self) -> dict[str, Any]:
         """返回带 Recognition Mode/物理资源身份的兼容 residency payload。"""
-        return self.recognition_mode_registry.annotate_residency_payload(
+        payload = self.recognition_mode_registry.annotate_residency_payload(
             self.residency().to_payload()
         )
+        if os.environ.get("VIBEOCR_PRODUCT_RUNTIME") == "1":
+            from vibeocr.runtime.environments.model_cache import missing_paddle_models
+            from vibeocr.runtime.recognition.paddle_onnx import paddle_model_source
+
+            source = paddle_model_source(self.settings().download_source_ids)
+            for mode, pipeline, role in missing_paddle_models(source):
+                payload["entries"].append(
+                    ResidencyEntry(
+                        pipeline=pipeline,
+                        recognition_mode=mode,
+                        resource_id=f"{mode}_{role}",
+                        resource_kind=RecognitionResourceKind.MODEL,
+                        kind=ResidencyKind.EVICTED,
+                        models_prepared=False,
+                    ).to_payload()
+                )
+        return payload
 
     def settings(self) -> SettingsSnapshot:
         # A writer replaces this snapshot only after its durable commit. Readers

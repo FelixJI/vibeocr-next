@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import stat
-import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,14 +16,14 @@ from scripts.product_layout import (
 from scripts.release_smoke import _verify_runtime_code
 
 
-def _packaged_release(root: Path) -> tuple[Path, Path]:
-    """Use the current release generators and checked-in dependency locks."""
-    from scripts.build_product_binding import build_bindings
-    from scripts.build_runtime_manifest import build_runtime_manifest
+def _runtime_manifest_inputs(work: Path) -> dict[str, object]:
+    """Synthetic runtime env tree bound to the checked-in dependency locks.
+
+    #447：新产品不携带模型包，因此这里不再合成 vibeocr-paddle-models zip。
+    """
     from scripts.build_runtime_pack import write_runtime_env_manifest
 
     config = Path(__file__).resolve().parents[2] / "config/runtime"
-    work = root.parent / "synthetic-runtime-inputs"
     tree = work / "runtime-env"
     (tree / "Lib").mkdir(parents=True)
     (tree / "python.exe").write_bytes(b"python-bin")
@@ -32,26 +31,30 @@ def _packaged_release(root: Path) -> tuple[Path, Path]:
     (tree / "Lib/os.py").write_bytes(b"os")
     descriptor = work / "runtime-env-manifest.json"
     write_runtime_env_manifest(tree, descriptor)
-    models = work / "vibeocr-paddle-models-0.7.0.zip"
-    with zipfile.ZipFile(models, "w") as archive:
-        archive.writestr("seed.txt", b"synthetic")
     python = json.loads((config / "python-runtime.lock.json").read_bytes())
-    manifest = build_runtime_manifest(
-        base_lock=config / "win-x64-base/requirements-win-x64-base.lock",
-        paddle_onnx_locks={
+    return {
+        "base_lock": config / "win-x64-base/requirements-win-x64-base.lock",
+        "paddle_onnx_locks": {
             "directml": config
             / "win-x64-paddle-ort-directml/requirements-win-x64-paddle-ort-directml.lock"
         },
-        runtime_env_tree=tree,
-        runtime_env_manifest=descriptor,
-        paddle_model_pack=models,
-        python_version=python["version"],
-        python_source_url=python["source_url"],
-        version="0.7.0",
-        source_commit="0" * 40,
-        build_workflow="test",
-        output_dir=root,
-    )
+        "runtime_env_tree": tree,
+        "runtime_env_manifest": descriptor,
+        "python_version": python["version"],
+        "python_source_url": python["source_url"],
+        "version": "0.7.0",
+        "source_commit": "0" * 40,
+        "build_workflow": "test",
+    }
+
+
+def _packaged_release(root: Path) -> tuple[Path, Path]:
+    """Use the current release generators and checked-in dependency locks."""
+    from scripts.build_product_binding import build_bindings
+    from scripts.build_runtime_manifest import build_runtime_manifest
+
+    work = root.parent / "synthetic-runtime-inputs"
+    manifest = build_runtime_manifest(**_runtime_manifest_inputs(work), output_dir=root)
     lock = root / "component-lock.json"
     build_bindings(
         root,
@@ -198,8 +201,9 @@ def test_stage_product_layout_embeds_only_the_release_bound_base_runtime_closure
         runtime_manifest["runtime_env"]["manifest"],
         runtime_manifest["profiles"]["win-x64-base"]["lock"],
         runtime_manifest["paddle_onnx_environments"]["directml"]["lock"],
-        runtime_manifest["paddle_model_pack"]["archive"],
     }
+    # 新产品不再绑定模型包，manifest 也不得出现该字段。
+    assert "paddle_model_pack" not in runtime_manifest
 
 
 @pytest.mark.parametrize(
@@ -372,9 +376,7 @@ def test_load_product_layout_rejects_safe_but_noncanonical_paths(
         load_product_layout(product_root)
 
 
-@pytest.mark.parametrize(
-    "binding", ["paddle_model_pack", "runtime_env", "paddle_onnx_environments"]
-)
+@pytest.mark.parametrize("binding", ["runtime_env", "paddle_onnx_environments"])
 def test_current_candidate_requires_bound_inference_assets(tmp_path, binding):
     inputs = _release_inputs(tmp_path)
     manifest = inputs["backend_release_dir"] / "runtime-manifest.json"
@@ -383,6 +385,36 @@ def test_current_candidate_requires_bound_inference_assets(tmp_path, binding):
     manifest.write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises((ProductLayoutError, ValueError)):
         stage_product_layout(product_root=tmp_path / "VibeOCR", **inputs)
+
+
+# 新产品拒绝携带模型包——manifest 绑定模型包是 fail-closed 的
+# layout.invalid-descriptor；显式 null 与缺失等价（旧安装读取兼容归 runtime）。
+@pytest.mark.parametrize(
+    "pack",
+    [
+        {"archive": "vibeocr-paddle-models-0.7.0.zip", "sha256": "0" * 64},
+        {"archive": "vibeocr-paddle-models-0.7.0.zip"},
+    ],
+)
+def test_current_candidate_rejects_bundled_model_pack(tmp_path, pack):
+    inputs = _release_inputs(tmp_path)
+    manifest = inputs["backend_release_dir"] / "runtime-manifest.json"
+    raw = json.loads(manifest.read_bytes())
+    raw["paddle_model_pack"] = pack
+    manifest.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(
+        ProductLayoutError, match="layout.invalid-descriptor: paddle_model_pack"
+    ):
+        stage_product_layout(product_root=tmp_path / "VibeOCR", **inputs)
+
+
+def test_current_candidate_accepts_explicit_null_model_pack(tmp_path):
+    inputs = _release_inputs(tmp_path)
+    manifest = inputs["backend_release_dir"] / "runtime-manifest.json"
+    raw = json.loads(manifest.read_bytes())
+    raw["paddle_model_pack"] = None
+    manifest.write_text(json.dumps(raw), encoding="utf-8")
+    stage_product_layout(product_root=tmp_path / "VibeOCR", **inputs)
 
 
 def test_release_smoke_rejects_missing_product_python_before_any_subprocess(

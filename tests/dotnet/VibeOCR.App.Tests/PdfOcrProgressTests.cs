@@ -1,6 +1,7 @@
 using System.Text.Json;
 using VibeOCR.App.Features.Pdf;
 using VibeOCR.Contracts.HttpV2;
+using VibeOCR.Platform.Bootstrap;
 using VibeOCR.Platform.Inference;
 using Wire = VibeOCR.Runtime.Contracts.Generated.Wire;
 using Xunit;
@@ -16,6 +17,27 @@ namespace VibeOCR.App.Tests;
 public sealed class PdfOcrProgressTests
 {
   private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+  [Theory]
+  [InlineData(true)]
+  [InlineData(false)]
+  public async Task SourceRejectedBeforeSubmissionAllowsRetryWithoutReopening(bool orientation)
+  {
+    var client = new ProgressClient(1) { RejectSource = true };
+    var model = new PdfViewModel(client, new Source());
+    await model.OpenPathAsync("synthetic.pdf", Ct);
+    model.SetRecognitionMode(new RecognitionModeOption("paddle_text", "paddleocr", "OCR", OcrEngine.PaddleOcr,
+      "local", "ready", null, null, (string[])["use_doc_orientation_classify", "use_doc_unwarping", "local_models_only"],
+      "local", false, false, false, false));
+    if (orientation) await model.CorrectOrientationAsync([0], Ct);
+    else await model.StartOcrAsync([0], false, Ct);
+    Assert.Contains("ModelScope", model.SummaryWithRecognitionOwnership);
+    Assert.False(model.IsSettling);
+
+    client.RejectSource = false;
+    await model.StartOcrAsync([0], false, Ct);
+    Assert.Equal(PdfPageState.Done, model.Pages[0].State);
+  }
 
   [Theory]
   [InlineData(true)]
@@ -67,7 +89,11 @@ public sealed class PdfOcrProgressTests
     await model.OpenPathAsync("synthetic.pdf", Ct);
     using var frames = new FrameRecorder(model);
 
+    bool downloading = false;
+    model.PropertyChanged += (_, _) => downloading |= model.Summary.Contains("正在下载模型 PP-OCRv6_small_det");
     await model.StartOcrAsync([0, 1], false, Ct, addTextLayer: true);
+    Assert.True(downloading);
+    Assert.Contains("模型未准备好", model.Summary);
 
     // 失败页在识别终态结清（仍在“识别”标签下），成功页在写入落定后结清；两页各计一次。
     Assert.Equal(["render 0/2", "ocr 0/2", "ocr 1/2", "write 1/2", "write 2/2"], frames.Frames);
@@ -178,6 +204,7 @@ public sealed class PdfOcrProgressTests
     public PdfViewModel? Model { get; set; }
     public TaskCompletionSource? WriteGate { get; init; }
     public TaskCompletionSource? CancelGate { get; init; }
+    public bool RejectSource { get; set; }
     public int WriteCalls { get; private set; }
     public int WriteAttempts { get; private set; }
     public IEnumerable<int> Written => WrittenBatches.SelectMany(pages => pages);
@@ -208,6 +235,12 @@ public sealed class PdfOcrProgressTests
 
     public override Task<JobRef> SubmitAsync(SubmitRequest request, IReadOnlyDictionary<string, SubmitUpload> uploads, CancellationToken ct)
     {
+      if (RejectSource)
+        throw new InferenceClientException(HttpV2ErrorCode.ValidationError, "source", false,
+          new Dictionary<string, JsonElement>
+          {
+            ["reason_code"] = JsonSerializer.SerializeToElement("paddle_model_source_unsupported"),
+          });
       string id = "job-" + (jobs.Count + 1);
       var items = request.Items.Select((item, index) => new JobItem
       {
@@ -229,6 +262,10 @@ public sealed class PdfOcrProgressTests
           ItemId = item.ItemId, Attempt = 1,
           State = failed ? ItemState.Failed : ItemState.Succeeded,
           PayloadType = "ocr.v1",
+          ErrorDetail = failed ? new Dictionary<string, JsonElement>
+          {
+            ["reason"] = JsonSerializer.SerializeToElement("model_preparation_failed"),
+          } : [],
           Payload = failed ? null : Payload(item.ClientItemKey ?? ""),
         };
       }
@@ -239,6 +276,7 @@ public sealed class PdfOcrProgressTests
         Snapshot = new JobSnapshot
         {
           JobId = id, Kind = JobKind.Recognition, Priority = JobPriority.Background,
+          Stage = FailKeys.Count > 0 ? "model_downloading:PP-OCRv6_small_det" : null,
           State = split ? JobState.Running : JobState.Completed, Items = items,
         },
         ThroughSequence = sequence + 1, More = split,

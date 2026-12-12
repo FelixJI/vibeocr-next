@@ -8,6 +8,8 @@
 // closed on timeout, non-success terminal state, or an empty recognition
 // result. Nothing under the smoke root is deleted: the isolated state is the
 // acceptance evidence.
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using VibeOCR.Contracts.HttpV2;
 using VibeOCR.Platform.Bootstrap;
@@ -70,8 +72,141 @@ public sealed class RuntimeCandidateSmokeTests
         Assert.True(File.Exists(layout.RuntimeManifest), $"缺少运行时清单: {layout.RuntimeManifest}");
         Assert.True(File.Exists(layout.RuntimePython), $"缺少随包 Python：{layout.RuntimePython}");
         AssertIsUnder(productRoot, layout.RuntimePython, "product python");
+        using var manifest = JsonDocument.Parse(File.ReadAllBytes(layout.RuntimeManifest));
+        bool onDemand = !manifest.RootElement.TryGetProperty("paddle_model_pack", out var pack)
+            || pack.ValueKind == JsonValueKind.Null;
+        if (onDemand)
+            await RunSessionAsync(layout, imagePath, Scenario.EmptyOffline);
+        await RunSessionAsync(layout, imagePath, onDemand ? Scenario.FirstDownload : Scenario.Legacy);
+        if (onDemand)
+        {
+            await RunSessionAsync(layout, imagePath, Scenario.CachedOffline);
+            // Retain the OCR evidence and give explicit preparation its own cold state.
+            Directory.Move(layout.StateRoot, Path.Combine(productRoot, "ocr-evidence"));
+            layout.EnsurePortableState();
+            await VerifyExplicitPreparationAsync(layout);
+        }
+    }
+
+    private enum Scenario { Legacy, EmptyOffline, FirstDownload, CachedOffline }
+
+    // Use the same settings route for both providers. Local verification can
+    // select the reachable site explicitly, without changing the product default.
+    private static string DownloadSource =>
+        Environment.GetEnvironmentVariable("VIBEOCR_SMOKE_PADDLE_SOURCE") switch
+        {
+            null or "" or "huggingface" => "paddleocr-huggingface",
+            "modelscope" => "paddleocr-modelscope",
+            _ => throw new InvalidOperationException("Unknown smoke model source."),
+        };
+    private static string OtherSource => DownloadSource == "paddleocr-modelscope"
+        ? "paddleocr-huggingface" : "paddleocr-modelscope";
+
+    private static async Task SelectSourceAsync(InferenceHttpClient client, string source, CancellationToken token)
+    {
+        var current = await client.GetSettingsAsync(token);
+        var saved = await client.UpdateSettingsAsync(current with
+        {
+            DownloadSourceIds = (string[])[source, "mineru-modelscope"],
+        }, token);
+        Assert.Contains(source, saved.DownloadSourceIds!);
+        Assert.Contains("mineru-modelscope", saved.DownloadSourceIds!);
+    }
+
+    // This smoke runs alone in a dedicated testhost. Only the launched process
+    // inherits the blocked endpoints, and loopback Supervisor traffic stays local.
+    private static async Task<ProductRuntimeSession> StartSessionAsync(PortableLayout layout, bool offline, string? proxy = null)
+    {
+        if (!offline) return await ProductRuntimeSession.StartAsync(layout, TestContext.Current.CancellationToken);
+        var overrides = new Dictionary<string, string>
+        {
+            ["HTTP_PROXY"] = proxy ?? "http://127.0.0.1:1",
+            ["HTTPS_PROXY"] = proxy ?? "http://127.0.0.1:1",
+            ["NO_PROXY"] = "localhost,127.0.0.1,::1",
+            ["HF_HUB_OFFLINE"] = proxy is null ? "1" : "0",
+        };
+        var original = overrides.Keys.ToDictionary(name => name, name => Environment.GetEnvironmentVariable(name));
+        try
+        {
+            foreach (var pair in overrides) Environment.SetEnvironmentVariable(pair.Key, pair.Value);
+            return await ProductRuntimeSession.StartAsync(layout, TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            foreach (var pair in original) Environment.SetEnvironmentVariable(pair.Key, pair.Value);
+        }
+    }
+
+    private static async Task VerifyExplicitPreparationAsync(PortableLayout layout)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(RecognitionTimeout);
+        var token = timeout.Token;
+        var preload = new Wire.RuntimePreloadRequest
+        {
+            Pipelines = (string[])["OCR"],
+            RecognitionModes = (Wire.RecognitionModeId[])[Wire.RecognitionModeId.PaddleText],
+        };
+        // Keep the connection open without forwarding any traffic. The worker
+        // must release its lease while the upstream is still blocked.
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        await using (var session = await StartSessionAsync(layout, true, $"http://{listener.LocalEndpoint}"))
+        {
+            var client = session.Client;
+            await SelectSourceAsync(client, DownloadSource, token);
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var preparing = client.PreloadRuntimeAsync(preload, cancel.Token);
+            var accepted = listener.AcceptTcpClientAsync(token).AsTask();
+            if (await Task.WhenAny(preparing, accepted) == preparing)
+            {
+                await preparing;
+                throw new InvalidOperationException("冷缓存未进入下载。");
+            }
+            using var blocked = await accepted;
+            using var progress = CancellationTokenSource.CreateLinkedTokenSource(token);
+            progress.CancelAfter(TimeSpan.FromSeconds(15));
+            while (true)
+            {
+                var busy = await client.GetResidencyAsync(progress.Token);
+                if (busy.Entries.Any(entry =>
+                    entry.Worker?.TryGetValue("model_stage", out var stage) == true &&
+                    stage.GetString() == "downloading")) break;
+                if (preparing.IsCompleted)
+                {
+                    await preparing;
+                    throw new InvalidOperationException("挂起的下载意外结束。");
+                }
+                await Task.Delay(ObservePollInterval, progress.Token);
+            }
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => preparing);
+            using var release = CancellationTokenSource.CreateLinkedTokenSource(token);
+            release.CancelAfter(TimeSpan.FromSeconds(15));
+            while (true)
+            {
+                var status = await client.GetResidencyAsync(release.Token);
+                if (!status.Entries.Any(entry => entry.ResourceId == "paddle" &&
+                    (entry.ActiveLeases > 0 || entry.Worker?.ContainsKey("model_stage") == true)))
+                {
+                    Assert.Contains(status.Entries, e => e.ResourceId == "paddle_text_small" && e.ModelsPrepared is false);
+                    break;
+                }
+                await Task.Delay(ObservePollInterval, release.Token);
+            }
+        }
+        await using var retry = await StartSessionAsync(layout, false);
+        await retry.Client.PreloadRuntimeAsync(preload, token);
+        var ready = await retry.Client.GetResidencyAsync(token);
+        Assert.DoesNotContain(ready.Entries, e => e.ResourceId is "paddle_text_small" or "paddle_text_doc_orientation"
+            && e.ModelsPrepared is false);
+        Assert.Contains(ready.Entries, e => e.ResourceId == "paddle_text_medium" && e.ModelsPrepared is false);
+    }
+
+    private static async Task RunSessionAsync(PortableLayout layout, string imagePath, Scenario scenario)
+    {
         IReadOnlySet<string> requiredCapabilities = RuntimeCapabilityRequirements.Read(layout.ComponentLock);
-        await using var session = await ProductRuntimeSession.StartAsync(layout, TestContext.Current.CancellationToken);
+        await using var session = await StartSessionAsync(layout, scenario is Scenario.EmptyOffline or Scenario.CachedOffline);
         InferenceHttpClient inference = session.Client;
         // health 必须是 wire 2,并真实上报组件锁要求的能力集。
         Wire.Health health = await inference.GetHealthAsync(
@@ -88,6 +223,30 @@ public sealed class RuntimeCandidateSmokeTests
         using CancellationTokenSource recognition = CancellationTokenSource
             .CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         recognition.CancelAfter(RecognitionTimeout);
+        var preload = new Wire.RuntimePreloadRequest
+        {
+            Pipelines = (string[])["OCR"],
+            RecognitionModes = (Wire.RecognitionModeId[])[Wire.RecognitionModeId.PaddleText],
+        };
+        if (scenario == Scenario.FirstDownload)
+            await SelectSourceAsync(inference, DownloadSource, recognition.Token);
+        if (scenario == Scenario.CachedOffline)
+        {
+            var saved = await inference.GetSettingsAsync(recognition.Token);
+            Assert.Contains(DownloadSource, saved.DownloadSourceIds!);
+            Assert.Contains("mineru-modelscope", saved.DownloadSourceIds!);
+        }
+        if (scenario == Scenario.EmptyOffline)
+        {
+            await SelectSourceAsync(inference, OtherSource, recognition.Token);
+            var qr = await session.QrClient.GenerateAsync("VibeOCR 123", "qr", recognition.Token);
+            Assert.NotEmpty(Convert.FromBase64String(qr.Base64Png));
+            var cold = await inference.GetResidencyAsync(recognition.Token);
+            Assert.Contains(cold.Entries, entry => entry.ResourceId == "paddle_text_small" &&
+                entry.ModelsPrepared is false);
+
+        }
+
         byte[] imageBytes = await File.ReadAllBytesAsync(imagePath, recognition.Token);
         var request = new SubmitRequest
         {
@@ -110,26 +269,73 @@ public sealed class RuntimeCandidateSmokeTests
                 },
             ],
         };
-        JobRef referral = await inference.SubmitAsync(
-            request,
-            new Dictionary<string, SubmitUpload>
-            {
-                [ClientItemKey] = new("image/png", imageBytes),
-            },
-            recognition.Token);
+        var uploads = new Dictionary<string, SubmitUpload>
+        {
+            [ClientItemKey] = new("image/png", imageBytes),
+        };
+        if (scenario == Scenario.EmptyOffline)
+        {
+            // Legacy settings remain readable. Never silently use another site.
+            await SelectSourceAsync(inference, "paddleocr-bos", recognition.Token);
+            var rejected = await Assert.ThrowsAsync<InferenceClientException>(() =>
+                inference.SubmitAsync(request with { RequestId = $"legacy-{Guid.NewGuid():N}" }, uploads, recognition.Token));
+            Assert.Equal("paddle_model_source_unsupported", rejected.ReasonCode);
+            var preparation = await Assert.ThrowsAsync<InferenceClientException>(() =>
+                inference.PreloadRuntimeAsync(preload, recognition.Token));
+            Assert.Equal("paddle_model_source_unsupported", preparation.ReasonCode);
+            await SelectSourceAsync(inference, OtherSource, recognition.Token);
+        }
+        JobRef referral = await inference.SubmitAsync(request, uploads, recognition.Token);
 
+        var events = new List<StageEvent>();
         ItemOutcome outcome;
         try
         {
-            outcome = await ObserveTerminalOutcomeAsync(inference, referral, recognition.Token);
+            outcome = await ObserveTerminalOutcomeAsync(inference, referral, events, scenario, recognition.Token);
         }
         catch (OperationCanceledException) when (
             !TestContext.Current.CancellationToken.IsCancellationRequested)
         {
-            throw new TimeoutException($"OCR 任务未在 {RecognitionTimeout} 内完成。");
+            throw new TimeoutException(
+                $"OCR {scenario} ({DownloadSource}) 任务未在 {RecognitionTimeout} 内完成，阶段 {events.LastOrDefault()?.Stage}。");
         }
 
+        if (scenario == Scenario.EmptyOffline)
+        {
+            Assert.Equal(ItemState.Failed, outcome.State);
+            Assert.Equal("model_preparation_failed", outcome.ErrorDetail["reason"].GetString());
+            Assert.DoesNotContain(events, e => e.Stage == "model_ready");
+            return;
+        }
         Assert.Equal(ItemState.Succeeded, outcome.State);
+        if (scenario == Scenario.FirstDownload)
+        {
+            Assert.Contains(events, e => e.Stage == "model_downloading" &&
+                !string.IsNullOrEmpty(e.Detail?["model"].GetString()));
+            Assert.Contains(events, e => e.Stage == "model_ready");
+        }
+        if (scenario == Scenario.CachedOffline)
+        {
+            Assert.DoesNotContain(events, e => e.Stage == "model_downloading");
+        }
+        if (scenario is Scenario.FirstDownload or Scenario.CachedOffline)
+        {
+            await inference.PreloadRuntimeAsync(preload, recognition.Token);
+            var cached = await inference.GetResidencyAsync(recognition.Token);
+            Assert.DoesNotContain(cached.Entries, entry => entry.ResourceId == "paddle_text_small" &&
+                entry.ModelsPrepared is false);
+        }
+        if (scenario == Scenario.CachedOffline)
+        {
+            await SelectSourceAsync(inference, OtherSource, recognition.Token);
+            var other = await inference.GetResidencyAsync(recognition.Token);
+            Assert.Contains(other.Entries, entry => entry.ResourceId == "paddle_text_small" &&
+                entry.ModelsPrepared is false);
+            await SelectSourceAsync(inference, DownloadSource, recognition.Token);
+            var restored = await inference.GetResidencyAsync(recognition.Token);
+            Assert.DoesNotContain(restored.Entries, entry => entry.ResourceId == "paddle_text_small" &&
+                entry.ModelsPrepared is false);
+        }
         IDictionary<string, JsonElement>? payloadValue = outcome.Payload;
         Assert.NotNull(payloadValue);
         IDictionary<string, JsonElement> payload = payloadValue;
@@ -174,6 +380,8 @@ public sealed class RuntimeCandidateSmokeTests
     private static async Task<ItemOutcome> ObserveTerminalOutcomeAsync(
         InferenceHttpClient inference,
         JobRef referral,
+        List<StageEvent> events,
+        Scenario scenario,
         CancellationToken cancellationToken)
     {
         IReadOnlyDictionary<string, string> clientKeyByItemId = referral.Items
@@ -199,6 +407,7 @@ public sealed class RuntimeCandidateSmokeTests
             {
                 throw new InvalidOperationException("观察游标回退。");
             }
+            events.AddRange(update.Events);
             foreach (ItemOutcome delta in update.Outcomes)
             {
                 if (!clientKeyByItemId.TryGetValue(delta.ItemId, out string? clientKey) ||
@@ -231,11 +440,31 @@ public sealed class RuntimeCandidateSmokeTests
             await Task.Delay(ObservePollInterval, cancellationToken);
         }
 
-        if (terminalState is not JobState.Completed)
+        if (terminalState != (scenario == Scenario.EmptyOffline ? JobState.Failed : JobState.Completed))
         {
             string detail = outcome is { ErrorCode: { } code } ? $"({code})" : string.Empty;
+            string reason = outcome?.ErrorDetail?.TryGetValue("reason", out var value) is true &&
+                value.ValueKind == JsonValueKind.String ? value.GetString() ?? "unknown" : "unknown";
+            var lastModel = events.LastOrDefault(e => e.Stage.StartsWith("model_", StringComparison.Ordinal));
+            var settings = await inference.GetSettingsAsync(cancellationToken);
+            string provider = settings.DownloadSourceIds?.FirstOrDefault(id =>
+                id.StartsWith("paddleocr-", StringComparison.Ordinal)) ?? "default";
+            // Only emit known diagnostic terms. Native errors may contain local paths or signed URLs.
+            string message = outcome?.ErrorDetail?.TryGetValue("message", out var diagnostic) is true &&
+                diagnostic.ValueKind == JsonValueKind.String ? diagnostic.GetString() ?? "" : "";
+            string[] terms = [
+                "Requested provider was not activated", "Requested provider unavailable",
+                "worker exited", "deadline exceeded", "response is invalid", "request failed",
+                "unsupported", "provider", "DirectML", "CPUExecutionProvider", "Load model",
+                "No such file", "File doesn't exist", "cannot find", "path too long", "ONNXRuntimeError",
+                "INVALID_ARGUMENT", "INVALID_PROTOBUF", "DLL load failed", "out of memory",
+                "bad allocation", "permission denied", "WinError", "PaddleX", "session/model count mismatch",
+            ];
+            string hints = string.Join(", ", terms.Where(term =>
+                message.Contains(term, StringComparison.OrdinalIgnoreCase)));
             throw new InvalidOperationException(
-                $"OCR 任务终态为 {terminalState}{detail},按 fail closed 处理。");
+                $"OCR scenario={scenario} provider={provider} stage={lastModel?.Stage ?? "none"} " +
+                $"reason={reason} terminal={terminalState}{detail} device={settings.RecognitionDevice} hints=[{hints}]");
         }
         if (outcome is null)
         {
