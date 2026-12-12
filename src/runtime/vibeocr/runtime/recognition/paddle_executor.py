@@ -40,7 +40,6 @@ from vibeocr.runtime.recognition.mineru_api import MineruCancelled
 from vibeocr.runtime.recognition.mineru_config import MineruConfigError
 from vibeocr.runtime.recognition.ocr_engines import OcrEngineError
 from vibeocr.runtime.recognition.paddle_onnx import (
-    PaddleModelPreparationError,
     PaddleOnnxCancelled,
     PaddleOnnxError,
 )
@@ -224,11 +223,7 @@ class AdapterExecutor:
                     items,
                     error_code=ErrorCode.BACKEND_UNAVAILABLE.value,
                     error=str(exc),
-                    detail={
-                        "reason": "model_preparation_failed"
-                        if isinstance(exc, PaddleModelPreparationError)
-                        else "paddle_onnx_failed"
-                    },
+                    detail={"reason": exc.reason},
                 )
                 break
             finally:

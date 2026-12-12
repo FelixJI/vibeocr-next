@@ -169,6 +169,10 @@ def seed_bundled_paddle_onnx_models(
 class ModelCacheError(RuntimeError):
     """A model could not be prepared without weakening its download contract."""
 
+    def __init__(self, message: str, *, file_path: str | None = None):
+        super().__init__(message)
+        self.file_path = file_path
+
 
 class ModelMetadataUnavailable(ModelCacheError):
     """No authority listing was obtained; legacy private reads remain possible."""
@@ -578,7 +582,8 @@ def prepare_models(
                     if imported is None:
                         if local_only:
                             raise LocalModelsNotPrepared(
-                                f"Local model is missing or damaged: {asset.repo_id}/{entry['path']}"
+                                f"Local model is missing or damaged: {asset.repo_id}/{entry['path']}",
+                                file_path=entry["path"],
                             )
                         report_model_progress("downloading", model)
                         imported = _download(root, asset, manifest, entry)
@@ -586,7 +591,8 @@ def prepare_models(
                         downloaded = True
                         if not _valid_file(imported, entry):
                             raise ModelCacheError(
-                                f"Downloaded model does not match frozen provider listing: {entry['path']}"
+                                f"Downloaded model does not match frozen provider listing: {entry['path']}",
+                                file_path=entry["path"],
                             )
                     else:
                         reused += entry["size"]

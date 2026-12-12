@@ -379,11 +379,19 @@ internal static class RecognitionOutcomeMapper
         _ => null,
     };
 
+    private static string? VlFailure(string? reason) => reason switch
+    {
+        "vl_projector_unavailable" => "VL 视觉投影文件（mmproj）缺失或校验失败，请在设置中重新准备 VL 区域识别模型。",
+        "vl_model_not_prepared" => "VL 模型、视觉投影文件（mmproj）或模板未就绪，请检查模型来源和网络，并在设置中重新准备 VL 区域识别模型。",
+        "vl_vulkan_start_failed" => "VL 无法在 Vulkan 上启动，请检查显存和驱动，或在设置中改用 CPU。",
+        _ => null,
+    };
+
     public static string? DeviceFailure(InferenceClientException error) =>
         error.Code == HttpV2ErrorCode.ValidationError &&
         (StringValue(error.Detail, "reason") == VlVulkanUnavailable || error.ReasonCode == VlVulkanUnavailable)
             ? VlRegionPreference.VulkanUnavailableMessage
-            : null;
+            : VlFailure(error.ReasonCode ?? StringValue(error.Detail, "reason"));
 
     public static string? SourceFailure(InferenceClientException error) =>
         error.ReasonCode == "paddle_model_source_unsupported"
@@ -397,7 +405,7 @@ internal static class RecognitionOutcomeMapper
             VlVulkanUnavailable when outcome.ErrorCode == "VALIDATION_ERROR" => VlRegionPreference.VulkanUnavailableMessage,
             "model_preparation_failed" => "模型未准备好，请检查网络、模型来源和磁盘空间后重试。",
             "local_models_not_prepared" => "本地模型未准备，请先在识别页面显式运行 Paddle OCR，或在设置中准备默认文字模型。",
-            _ => null,
+            _ => VlFailure(reason.GetString()),
         } : null;
 
     public static RecognizeResponse ToResponse(ItemOutcome outcome, string pipeline)

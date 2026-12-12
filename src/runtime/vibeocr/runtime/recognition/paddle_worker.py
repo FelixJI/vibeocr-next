@@ -15,26 +15,28 @@ def _prepare_vl(snapshot: dict) -> str:
 
     from vibeocr.runtime.environments.document_models import document_models
     from vibeocr.runtime.environments.model_cache import (
-        LocalModelsNotPrepared,
+        ModelCacheError,
         prepare_models,
     )
-    from vibeocr.runtime.recognition.paddle_onnx import PaddleModelPreparationError
+    from vibeocr.runtime.recognition.paddle_onnx import VLModelError, VLProjectorError
 
     source = snapshot["source"]
     assets = document_models("region", source)
     (asset,) = assets
     if snapshot["models"] != {asset.local_name: asset.revision}:
-        raise PaddleModelPreparationError("VL model revision changed")
+        raise VLModelError("VL model revision changed")
     try:
         prepared = prepare_models(
             assets,
             Path(os.environ["PADDLE_PDX_CACHE_HOME"]) / "vl" / source,
             local_only=snapshot["local_only"],
         )
-    except LocalModelsNotPrepared:
-        raise
+    except ModelCacheError as exc:
+        if exc.file_path == asset.required_paths[1]:
+            raise VLProjectorError("VL projector missing or invalid") from exc
+        raise VLModelError("VL model preparation failed") from exc
     except Exception as exc:
-        raise PaddleModelPreparationError("VL model preparation failed") from exc
+        raise VLModelError("VL model preparation failed") from exc
     return str(prepared.root / asset.local_name)
 
 

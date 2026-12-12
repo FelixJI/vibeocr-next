@@ -354,12 +354,13 @@ class VLServer:
         if self.running and self._selection == selection:
             return
         self.stop()
-        model_path, projector_path, *_ = document_models("region", "huggingface")[
-            0
-        ].required_paths
+        model_path, projector_path, template_path = document_models(
+            "region", "huggingface"
+        )[0].required_paths
         model = selection[0] / model_path
         projector = selection[0] / projector_path
-        if not model.is_file() or not projector.is_file():
+        template = selection[0] / template_path
+        if not model.is_file() or not projector.is_file() or not template.is_file():
             raise RuntimeError("PaddleOCR-VL model files are unavailable")
 
         try:
@@ -374,6 +375,9 @@ class VLServer:
                     str(model),
                     "--mmproj",
                     str(projector),
+                    "--jinja",
+                    "--chat-template-file",
+                    str(template),
                     "--host",
                     _HOST,
                     "--port",

@@ -93,6 +93,8 @@ _CANCELLED: ContextVar[Callable[[], bool]] = ContextVar(
 class PaddleOnnxError(RuntimeError):
     """Deterministic native/model failure; the submitted task must not replay."""
 
+    reason = "paddle_onnx_failed"
+
 
 class UnsupportedPaddleSource(PaddleOnnxError):
     """The saved source has no pinned assets for this runtime."""
@@ -100,6 +102,16 @@ class UnsupportedPaddleSource(PaddleOnnxError):
 
 class PaddleModelPreparationError(PaddleOnnxError):
     """Model assets failed before provider or session initialization."""
+
+    reason = "model_preparation_failed"
+
+
+class VLModelError(PaddleModelPreparationError):
+    reason = "vl_model_not_prepared"
+
+
+class VLProjectorError(VLModelError):
+    reason = "vl_projector_unavailable"
 
 
 class PaddleOnnxCancelled(PaddleOnnxError):

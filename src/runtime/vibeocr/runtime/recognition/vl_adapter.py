@@ -19,6 +19,7 @@ from vibeocr.runtime.recognition.paddle_onnx import (
     PaddleOnnxCancelled,
     PaddleOnnxError,
     UnsupportedPaddleSource,
+    VLModelError,
     cancelled,
     current_snapshot,
     is_ort_environment,
@@ -44,6 +45,10 @@ from vibeocr.runtime_contracts import (
 
 class VulkanUnavailable(PaddleOnnxError):
     """The explicit region device is no longer available."""
+
+
+class VulkanStartError(PaddleOnnxError):
+    reason = "vl_vulkan_start_failed"
 
 
 def freeze_region(
@@ -169,7 +174,16 @@ class VLAdapter:
         if self._key is not None:
             self._owner.stop("configuration_changed", force=True)
         self._owner.starting()
-        self._server.start(model_dir, device, self._cancelled)
+        try:
+            self._server.start(model_dir, device, self._cancelled)
+        except RuntimeError as exc:
+            if device != "vulkan":
+                raise
+            self._owner.stop("failed", force=True)
+            self._owner.record_error(exc, "failed")
+            raise VulkanStartError(
+                "VL 无法在 Vulkan 上启动，请检查显存和驱动或改用 CPU"
+            ) from exc
         self._key = key
         self._owner.started()
 
@@ -223,6 +237,17 @@ class VLAdapter:
         try:
             with self._operation():
                 pass
+        except (VulkanStartError, VLModelError) as exc:
+            from vibeocr.runtime.recognition.recognition_modes import (
+                RecognitionModeError,
+            )
+
+            raise RecognitionModeError(
+                "BACKEND_UNAVAILABLE",
+                recognition_mode="paddle_region_vl",
+                reason_code=exc.reason,
+                detail={"reason": exc.reason},
+            ) from exc
         finally:
             release()
 

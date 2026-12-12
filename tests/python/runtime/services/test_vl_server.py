@@ -124,11 +124,12 @@ def local_server(
 
     monkeypatch.setattr(vl_server._NativeProcess, "start", start_fixture)
     # The test owns only synthetic paths; the fake service never opens model files.
-    model_name, projector_name, *_ = document_models("region", "huggingface")[
-        0
-    ].required_paths
+    model_name, projector_name, template_name = document_models(
+        "region", "huggingface"
+    )[0].required_paths
     (tmp_path / model_name).touch()
     (tmp_path / projector_name).touch()
+    (tmp_path / template_name).touch()
     server = vl_server.VLServer()
     try:
         yield server, tmp_path, arguments, processes
@@ -144,6 +145,9 @@ def test_managed_server_reuses_same_selection_and_restarts_for_device_change(
     server, models, arguments, processes = local_server
     server.start(models, "cpu", lambda: False)
     assert server.running
+    assert arguments[0][arguments[0].index("--chat-template-file") + 1] == str(
+        models / "chat_template.jinja"
+    )
     assert arguments[0][-5:] == ["--device", "none", "--no-mmproj-offload", "-ngl", "0"]
     assert server.recognize(b"synthetic", "read", 64, lambda: False) == "合成 OCR 文本"
     server.start(models, "cpu", lambda: False)

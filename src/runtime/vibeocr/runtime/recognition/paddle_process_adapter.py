@@ -35,6 +35,8 @@ from vibeocr.runtime.recognition.paddle_onnx import (
     PaddleModelPreparationError,
     PaddleOnnxCancelled,
     PaddleOnnxError,
+    VLModelError,
+    VLProjectorError,
     cancelled,
     current_snapshot,
     is_ort_environment,
@@ -314,6 +316,10 @@ class PaddleProcessAdapter:
                 raise PaddleOnnxError("Paddle ONNX worker response is invalid") from exc
             raise
         if "error" in response:
+            if response.get("error_type") == "VLProjectorError":
+                raise VLProjectorError("VL 视觉投影文件 mmproj 缺失或校验失败")
+            if response.get("error_type") == "VLModelError":
+                raise VLModelError("VL 模型、视觉投影文件 mmproj 或模板未准备完成")
             if response.get("error_type") == "PaddleModelPreparationError":
                 raise PaddleModelPreparationError(
                     "模型未准备，下载或校验失败，请检查网络、模型来源和磁盘空间后重试"

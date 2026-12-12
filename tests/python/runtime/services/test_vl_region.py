@@ -76,6 +76,59 @@ def test_vl_close_error_does_not_skip_other_workers(monkeypatch):
     fallback.close.assert_called_once()
 
 
+def test_vulkan_model_load_failure_does_not_fall_back(monkeypatch, tmp_path):
+    from vibeocr.runtime.recognition.recognition_modes import RecognitionModeError
+    from vibeocr.runtime.recognition.vl_adapter import VLAdapter, VulkanStartError
+
+    monkeypatch.setenv("VIBEOCR_PRODUCT_RUNTIME", "1")
+    monkeypatch.setattr(vl_server, "vulkan_available", lambda **kwargs: True)
+    snapshot = freeze_region(
+        {"vl_device": "vulkan"},
+        SettingsSnapshot(download_source_ids=("paddleocr-modelscope",)),
+    )
+    adapter = VLAdapter()
+    server = Mock(running=False)
+    server.start.side_effect = RuntimeError("device removed after admission")
+    monkeypatch.setattr(adapter, "_server", server)
+    worker = Mock()
+    worker.prepare_vl.return_value = tmp_path
+    monkeypatch.setattr(adapter, "_worker", worker)
+    try:
+        with request_snapshot(snapshot), pytest.raises(RecognitionModeError) as prep:
+            adapter.preload()
+        assert prep.value.detail["reason"] == "vl_vulkan_start_failed"
+        with request_snapshot(snapshot), pytest.raises(VulkanStartError):
+            adapter.recognize_many([InputItem("one", 1, 1, data=b"x")])
+        assert [call.args[1] for call in server.start.call_args_list] == [
+            "vulkan",
+            "vulkan",
+        ]
+    finally:
+        adapter.close()
+
+
+def test_vl_worker_reports_missing_projector_separately(tmp_path, monkeypatch):
+    from vibeocr.runtime.environments import model_cache
+    from vibeocr.runtime.environments.document_models import document_models
+    from vibeocr.runtime.recognition.paddle_onnx import VLProjectorError
+    from vibeocr.runtime.recognition.paddle_worker import _prepare_vl
+
+    monkeypatch.setenv("PADDLE_PDX_CACHE_HOME", str(tmp_path))
+    (asset,) = document_models("region", "modelscope")
+    missing = model_cache.LocalModelsNotPrepared(
+        "missing", file_path=asset.required_paths[1]
+    )
+    monkeypatch.setattr(model_cache, "prepare_models", Mock(side_effect=missing))
+    with pytest.raises(VLProjectorError, match="projector"):
+        _prepare_vl(
+            {
+                "local_only": True,
+                "source": "modelscope",
+                "models": {asset.local_name: asset.revision},
+            }
+        )
+
+
 def test_region_pixels_and_unknown_location():
     buf = io.BytesIO()
     Image.new("RGBA", (1700, 1400)).save(buf, "PNG")
