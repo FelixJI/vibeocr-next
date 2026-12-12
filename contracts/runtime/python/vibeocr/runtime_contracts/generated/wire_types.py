@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any, Literal, NotRequired, Required, TypedDict
 
 DownloadSourceKind = str
-ExecutionPipelineId = Literal['OCR', 'PP-StructureV3', 'MinerU', 'PaddleOCR-VL', 'TABLE_RECOGNITION', 'FORMULA_RECOGNITION', 'RAPID_TABLE']
+ExecutionPipelineId = Literal['OCR', 'PP-StructureV3', 'MinerU', 'PaddleOCR-VL', 'TABLE_RECOGNITION', 'FORMULA_RECOGNITION', 'RAPID_TABLE', 'PaddleOCR-VL-Region']
 MineruOcrMode = Literal['auto', 'txt', 'ocr']
 MineruTierAvailability = Literal['ready', 'preparation_required', 'unavailable']
 MineruTierId = Literal['flash', 'basic', 'standard', 'advanced']
@@ -15,7 +15,7 @@ PdfReadScope = Literal['viewport', 'background']
 ProgressPhase = Literal['load', 'render', 'ocr', 'write', 'detect', 'correct', 'delete', 'save', 'export', 'compress']
 RecognitionModeAvailability = Literal['ready', 'preparation_required', 'unavailable']
 RecognitionModeFamily = Literal['text', 'document', 'specialized']
-RecognitionModeId = Literal['rapid_text', 'windows_text', 'paddle_text', 'paddle_structure', 'paddle_document_vl', 'mineru_document', 'paddle_table', 'paddle_formula', 'rapid_table']
+RecognitionModeId = Literal['rapid_text', 'windows_text', 'paddle_text', 'paddle_structure', 'paddle_document_vl', 'mineru_document', 'paddle_table', 'paddle_formula', 'rapid_table', 'paddle_region_vl']
 RecognitionModeLifecycleKind = Literal['unmanaged', 'model_residency', 'process_keep_alive']
 RecognitionModeProvisioning = Literal['base_runtime', 'operating_system', 'advanced_component']
 RecognitionResourceKind = Literal['model', 'process']
@@ -513,6 +513,7 @@ class RecognitionModeDescriptor(TypedDict, total=False):
     availability: Required[RecognitionModeAvailability]
     reason_code: Required[str | None]
     required_component: Required[str | None]
+    vl_vulkan_available: NotRequired[bool]
     supported_options: Required[list[str]]
     lifecycle: Required[RecognitionModeLifecycle]
 

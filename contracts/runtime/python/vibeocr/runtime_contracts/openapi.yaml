@@ -3127,7 +3127,8 @@
           "PaddleOCR-VL",
           "TABLE_RECOGNITION",
           "FORMULA_RECOGNITION",
-          "RAPID_TABLE"
+          "RAPID_TABLE",
+          "PaddleOCR-VL-Region"
         ]
       },
       "RecognitionModeAvailability": {
@@ -3158,7 +3159,8 @@
           "mineru_document",
           "paddle_table",
           "paddle_formula",
-          "rapid_table"
+          "rapid_table",
+          "paddle_region_vl"
         ]
       },
       "RecognitionModeLifecycleKind": {
@@ -3269,6 +3271,10 @@
               "null"
             ],
             "minLength": 1
+          },
+          "vl_vulkan_available": {
+            "type": "boolean",
+            "description": "True only when the local VL Vulkan provider is available. Absence means CPU only."
           },
           "supported_options": {
             "type": "array",

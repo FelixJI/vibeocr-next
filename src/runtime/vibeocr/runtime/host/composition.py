@@ -405,6 +405,15 @@ def _build_recognition_mode_registry(
                 RecognitionModeAvailability.UNAVAILABLE,
                 reason_code="recognition_mode_retired",
             )
+        if definition.mode_id is RecognitionModeId.PADDLE_REGION_VL:
+            from vibeocr.runtime.recognition.vl_server import server_available
+
+            if is_ort_environment() and use_paddle and server_available():
+                return ModeAvailability(RecognitionModeAvailability.READY)
+            return ModeAvailability(
+                RecognitionModeAvailability.UNAVAILABLE,
+                reason_code="vl_server_unavailable",
+            )
         if not is_ort_environment() and definition.mode_id.value.startswith("paddle_"):
             # #270：保留的 Paddle 模式不再有原生 PaddlePaddle 后端；
             # 旧原生环境不再作为可执行后端，提示准备统一推理闭包环境。
@@ -538,7 +547,7 @@ def _build_composite_executor(
     from vibeocr.runtime.recognition.composite_executor import CompositeExecutor
     from vibeocr.runtime_contracts import JobKind
 
-    scheduler = DeviceScheduler(devices=["gpu:0"])
+    scheduler = DeviceScheduler(devices=["gpu:0", "cpu"])
     children: list[tuple[Executor, frozenset]] = []
     # Paddle owns RECOGNITION by default (offline text OCR in the base
     # runtime); Windows OCR stays an optional engine selection.

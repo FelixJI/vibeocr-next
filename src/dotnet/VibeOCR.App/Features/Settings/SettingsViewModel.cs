@@ -38,7 +38,8 @@ internal sealed record RecognitionSelectionSnapshot(
     RuntimeDefaultModeBinding DefaultMode = RuntimeDefaultModeBinding.NotApplicable,
     string? DefaultRecognitionModeId = null,
     MineruRecognitionPreference? MineruPreference = null,
-    string? MineruPreferenceError = null)
+    string? MineruPreferenceError = null,
+    VlRegionPreference? VlRegion = null)
 {
     /// <summary>
     /// 消费方统一入口：把持久化的全局 MinerU 偏好解析为提交配置。偏好
@@ -86,6 +87,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     private MineruConnectionState? _mineruConnection;
     private DefaultRecognitionModeState? _defaultRecognitionMode;
     private MineruRecognitionState? _mineruRecognition;
+    private VlRegionPreference? _vlRegion;
 
     public SettingsViewModel(
         IInferenceClient inference,
@@ -236,8 +238,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                 VramTotalMb = status.VramTotalMb;
                 VramUsedMb = status.VramUsedMb;
                 ApplyPaddleCache(read, status);
-                ResidencyEntries.Clear(); foreach (var e in status.Entries) ResidencyEntries.Add(e);
-                ResidencyPipelines.Clear(); foreach (var p in status.Pipelines) ResidencyPipelines.Add(p);
+                ReplaceResidencyEntries(status);
                 PropertyChanged?.Invoke(this, new(nameof(DefaultTtlSeconds)));
                 PropertyChanged?.Invoke(this, new(nameof(VramTotalMb)));
                 PropertyChanged?.Invoke(this, new(nameof(VramUsedMb)));
@@ -273,6 +274,14 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             Status = "设置状态读取失败，请重试或打开诊断与修复。";
         }
         finally { EndBusy(generation); }
+    }
+
+    private void ReplaceResidencyEntries(ResidencyStatus status)
+    {
+        ResidencyEntries.Clear();
+        foreach (var entry in status.Entries) ResidencyEntries.Add(entry);
+        ResidencyPipelines.Clear();
+        foreach (var pipeline in status.Pipelines) ResidencyPipelines.Add(pipeline);
     }
 
     private long BeginBusy(string status)
@@ -474,6 +483,11 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             // 与 Backend PUT 同一严格度：仅 ready 模式可保存为默认，
             // preparation_required/unavailable/未知 id 一律拒绝。
             RecognitionModeOption mode = selection.FindRecognitionMode(modeId);
+            if (mode.Id == RecognitionModeCatalog.VlRegionModeId)
+            {
+                Status = "VL 区域识别仅可为单张图片或选区单独选择。";
+                return;
+            }
             if (!string.Equals(mode.Availability, "ready", StringComparison.Ordinal))
             {
                 Status = mode.Availability == "preparation_required"
@@ -605,14 +619,110 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         PublishRecognitionSelection(selection, DefaultRecognitionMode);
     }
 
-    private CancellationTokenSource? _textPreparation;
-    public bool IsPreparingPaddleText => _textPreparation is not null;
-    public void CancelPaddleText() => _textPreparation?.Cancel();
+    private sealed record ModelPreparation(Wire.RecognitionModeId Mode, CancellationTokenSource Cancellation);
+
+    private ModelPreparation? _modelPreparation;
+    public bool IsPreparingPaddleText => Volatile.Read(ref _modelPreparation)?.Mode == Wire.RecognitionModeId.PaddleText;
+    internal bool IsPreparingVlRegion => Volatile.Read(ref _modelPreparation)?.Mode == Wire.RecognitionModeId.PaddleRegionVl;
+
+    public void CancelPaddleText() => CancelModelPreparation(Wire.RecognitionModeId.PaddleText);
+    internal void CancelVlRegion() => CancelModelPreparation(Wire.RecognitionModeId.PaddleRegionVl);
+
+    private void CancelModelPreparation(Wire.RecognitionModeId mode)
+    {
+        ModelPreparation? preparation = Volatile.Read(ref _modelPreparation);
+        if (preparation?.Mode != mode) return;
+        try { preparation.Cancellation.Cancel(); }
+        catch (ObjectDisposedException) when (!ReferenceEquals(preparation, Volatile.Read(ref _modelPreparation))) { }
+    }
+
+    internal async Task SetVlRegionAsync(VlRegionPreference preference, CancellationToken cancellationToken)
+    {
+        await _settingsGate.WaitAsync(cancellationToken);
+        try
+        {
+            RecognitionSelectionSnapshot? snapshot = RecognitionSelection;
+            RecognitionModeOption? mode = snapshot?.Catalog.RecognitionModes
+                .FirstOrDefault(item => item.Id == RecognitionModeCatalog.VlRegionModeId);
+            if (snapshot is null || mode is null)
+            {
+                Status = "当前运行环境未提供 VL 区域识别。";
+                return;
+            }
+            if (preference.ValidationError(mode) is { } error)
+            {
+                Status = error;
+                return;
+            }
+
+            long generation = Volatile.Read(ref _selectionGeneration);
+            SettingsSnapshot current = await _inference.GetSettingsAsync(cancellationToken);
+            if (generation != Volatile.Read(ref _selectionGeneration)) return;
+            SettingsSnapshot updated = await _inference.UpdateSettingsAsync(
+                preference.Apply(current), cancellationToken);
+            if (generation != Volatile.Read(ref _selectionGeneration)) return;
+            _vlRegion = VlRegionPreference.Read(updated);
+            PublishRecognitionSelection(snapshot.Catalog, DefaultRecognitionMode);
+            Status = "已保存 VL 区域识别参数。";
+        }
+        catch (InferenceClientException error)
+        {
+            Status = LocalizeV2(error);
+        }
+        finally { _settingsGate.Release(); }
+    }
+
+    internal async Task ChangeVlRegionResidencyAsync(bool prepare, CancellationToken cancellationToken)
+    {
+        RecognitionSelectionSnapshot? snapshot = RecognitionSelection;
+        RecognitionModeOption? mode = snapshot?.Catalog.RecognitionModes
+            .FirstOrDefault(item => item.Id == RecognitionModeCatalog.VlRegionModeId);
+        if (mode is not { Availability: "ready" } ||
+            (prepare ? !mode.SupportsPreload : !mode.SupportsRelease))
+        {
+            Status = "当前运行环境未提供此项 VL 资源操作。";
+            return;
+        }
+        if (prepare && snapshot?.VlRegion?.ValidationError(mode) is { } preferenceError)
+        {
+            Status = preferenceError;
+            return;
+        }
+        if (IsBusy) return;
+        if (prepare)
+        {
+            await PreparePaddleModelAsync(Wire.RecognitionModeId.PaddleRegionVl, mode.PipelineId, cancellationToken);
+            return;
+        }
+
+        long generation = BeginBusy("正在释放 VL 区域识别进程。");
+        try
+        {
+            ResidencyStatus residency = await _inference.ReleaseRuntimeAsync(new Wire.RuntimeReleaseRequest
+            {
+                Pipeline = mode.PipelineId,
+                RecognitionMode = Wire.RecognitionModeId.PaddleRegionVl,
+            }, cancellationToken);
+            if (generation != Volatile.Read(ref _generation)) return;
+            ReplaceResidencyEntries(residency);
+            await RefreshPaddleCacheAsync(cancellationToken);
+            if (generation == Volatile.Read(ref _generation))
+                Status = "已释放 VL 区域识别进程。";
+        }
+        catch (InferenceClientException error)
+        {
+            if (generation == Volatile.Read(ref _generation))
+                Status = RecognitionOutcomeMapper.SourceFailure(error) ?? LocalizeV2(error);
+        }
+        finally { EndBusy(generation); }
+    }
+
     private IReadOnlyList<ResidencyEntry> _paddleCache = [];
     internal bool PaddleModelsMissing(PaddleModeOptions? options = null, string mode = "paddle_text")
     {
         bool Missing(string role) => _paddleCache.Any(
             e => e.ResourceId == $"{mode}_{role}" && e.ModelsPrepared == false);
+        if (mode == RecognitionModeCatalog.VlRegionModeId) return Missing("vl");
         bool tables = mode == "paddle_table" || (options?.UseTableRecognition ?? true);
         return Missing(options?.ModelPreset ?? "small")
             || Missing("layout")
@@ -623,7 +733,8 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             || options?.UseTextlineOrientation is true && Missing("textline_orientation");
     }
     internal bool HasMissingPaddleModels => _paddleCache.Any(e => e.ModelsPrepared is false &&
-        e.ResourceId?.StartsWith("paddle_", StringComparison.Ordinal) == true);
+        e.ResourceId?.StartsWith("paddle_", StringComparison.Ordinal) == true &&
+        e.ResourceId != $"{RecognitionModeCatalog.VlRegionModeId}_vl");
     private long _cacheReadGeneration;
     private void InvalidatePaddleCache()
     {
@@ -649,7 +760,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
 
     internal async Task RefreshPaddleCacheAsync(CancellationToken token)
     {
-        if (!CanPreparePaddleText) return;
+        if (!CanReadPaddleCache) return;
         long generation = BeginPaddleCacheRead();
         try
         {
@@ -663,6 +774,9 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         }
     }
 
+    private bool CanReadPaddleCache => CanPreparePaddleText ||
+        Selection?.RecognitionModes.Any(mode => mode.Id == RecognitionModeCatalog.VlRegionModeId) is true;
+
     public bool CanPreparePaddleText => Selection?.SupportsRecognitionModes is true &&
         Selection.RecognitionModes.Any(mode => mode.Id == "paddle_text" &&
             mode.Availability == "ready" && mode.SupportsPreload);
@@ -674,16 +788,27 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             Status = "请先刷新识别服务，确认支持 Paddle 文字模型准备。";
             return;
         }
+        await PreparePaddleModelAsync(Wire.RecognitionModeId.PaddleText, "OCR", cancellationToken);
+    }
+
+    private async Task PreparePaddleModelAsync(
+        Wire.RecognitionModeId mode, string pipeline, CancellationToken cancellationToken)
+    {
         using var preparation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        if (Interlocked.CompareExchange(ref _textPreparation, preparation, null) is not null) return;
-        long generation = BeginBusy("正在准备 small 文字检测、识别和文档方向模型，首次使用需要下载。");
+        var operation = new ModelPreparation(mode, preparation);
+        if (Interlocked.CompareExchange(ref _modelPreparation, operation, null) is not null) return;
+        bool isVlRegion = mode == Wire.RecognitionModeId.PaddleRegionVl;
+        string resourceId = isVlRegion ? "paddle-vl" : "paddle";
+        long generation = BeginBusy(isVlRegion
+            ? "正在准备 VL 区域识别模型。"
+            : "正在准备 small 文字检测、识别和文档方向模型，首次使用需要下载。");
         try
         {
             Task<ResidencyStatus> loading = _inference.PreloadRuntimeAsync(
                 new Wire.RuntimePreloadRequest
                 {
-                    Pipelines = (string[])["OCR"],
-                    RecognitionModes = (Wire.RecognitionModeId[])[Wire.RecognitionModeId.PaddleText],
+                    Pipelines = (string[])[pipeline],
+                    RecognitionModes = (Wire.RecognitionModeId[])[mode],
                 }, preparation.Token);
             while (!loading.IsCompleted && !preparation.IsCancellationRequested &&
                 generation == Volatile.Read(ref _generation))
@@ -694,7 +819,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                 {
                     var snapshot = await _inference.GetResidencyAsync(preparation.Token);
                     if (loading.IsCompleted || generation != Volatile.Read(ref _generation)) break;
-                    var worker = snapshot.Entries.FirstOrDefault(e => e.ResourceId == "paddle")?.Worker;
+                    var worker = snapshot.Entries.FirstOrDefault(e => e.ResourceId == resourceId)?.Worker;
                     if (worker is not null &&
                         worker.TryGetValue("model_stage", out var stage) && stage.ValueKind == JsonValueKind.String &&
                         worker.TryGetValue("model_name", out var model) && model.ValueKind == JsonValueKind.String)
@@ -703,7 +828,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                         {
                             "downloading" => $"正在下载模型 {model.GetString()}",
                             "preparing" => $"正在准备模型 {model.GetString()}",
-                            "ready" => "模型文件已就绪，正在加载文字识别管道。",
+                            "ready" => isVlRegion ? "模型文件已就绪，正在启动 VL 区域识别。" : "模型文件已就绪，正在加载文字识别管道。",
                             _ => Status,
                         };
                     }
@@ -715,28 +840,32 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                     break;
                 }
             }
-            await loading;
+            ResidencyStatus residency = await loading;
+            preparation.Token.ThrowIfCancellationRequested();
+            if (generation != Volatile.Read(ref _generation)) return;
+            if (isVlRegion) ReplaceResidencyEntries(residency);
             await RefreshPaddleCacheAsync(preparation.Token);
             preparation.Token.ThrowIfCancellationRequested();
             if (generation == Volatile.Read(ref _generation))
-                Status = "Paddle 默认文字模型已准备好。";
+                Status = isVlRegion ? "VL 区域识别模型已就绪。" : "Paddle 默认文字模型已准备好。";
         }
         catch (OperationCanceledException)
         {
             if (generation == Volatile.Read(ref _generation))
                 Status = preparation.IsCancellationRequested
                     ? "已取消准备，已完成的模型文件会保留。"
-                    : "文字模型准备超时，请检查网络后重试。";
+                    : isVlRegion ? "VL 模型准备超时，请检查网络后重试。" : "文字模型准备超时，请检查网络后重试。";
         }
         catch (InferenceClientException error)
         {
             if (generation == Volatile.Read(ref _generation))
-                Status = RecognitionOutcomeMapper.SourceFailure(error) ??
-                    "文字模型准备失败，请检查模型来源、网络和磁盘空间后重试。";
+                Status = RecognitionOutcomeMapper.DeviceFailure(error) ?? RecognitionOutcomeMapper.SourceFailure(error) ??
+                    (isVlRegion ? "VL 模型准备失败，请检查模型来源、网络和磁盘空间后重试。"
+                        : "文字模型准备失败，请检查模型来源、网络和磁盘空间后重试。");
         }
         finally
         {
-            Interlocked.Exchange(ref _textPreparation, null);
+            Interlocked.Exchange(ref _modelPreparation, null);
             EndBusy(generation);
         }
     }
@@ -874,7 +1003,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             if (forceReload) ResetSelection(clearCache: snapshotGeneration is null);
             if (SmokeBeforeSelectionRead is { } beforeRead) await beforeRead(cancellationToken);
             bool loaded = await LoadSelectionCoreAsync(cancellationToken);
-            if (loaded && snapshotGeneration is null && CanPreparePaddleText &&
+            if (loaded && snapshotGeneration is null && CanReadPaddleCache &&
                 Selection?.Health.Capabilities.Contains(
                     VibeOCR.Runtime.Contracts.Generated.RuntimeProtocol.RUNTIME_SETTINGS_V2,
                     StringComparer.Ordinal) == true)
@@ -919,6 +1048,8 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                 settings, selection.SupportsDefaultRecognitionMode);
             MineruRecognition = MineruRecognitionSettings.Read(
                 settings, selection.SupportsMineruConfig);
+            _vlRegion = selection.RecognitionModes.Any(mode => mode.Id == RecognitionModeCatalog.VlRegionModeId)
+                ? VlRegionPreference.Read(settings) : null;
             Sources = ProjectSources(selection, selectedSourceIds);
             // Publish the catalog marker last. Readers that observe the new
             // selection can therefore also observe its matching projections;
@@ -985,7 +1116,8 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                 BindingFor(defaultMode),
                 defaultMode?.ModeId,
                 preference,
-                error));
+                error,
+                _vlRegion));
     }
 
     private static (MineruRecognitionPreference? Preference, string? Error)
@@ -1007,6 +1139,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         DefaultRecognitionModeState? defaultMode) => defaultMode switch
     {
         null or { Supported: false } => RuntimeDefaultModeBinding.NotApplicable,
+        { ModeId: RecognitionModeCatalog.VlRegionModeId } => RuntimeDefaultModeBinding.Invalid,
         { ModeId: { } id } when !string.IsNullOrWhiteSpace(id) => RuntimeDefaultModeBinding.Bound,
         { Stored: true } => RuntimeDefaultModeBinding.Invalid,
         _ => RuntimeDefaultModeBinding.Unread,
@@ -1040,6 +1173,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         "paddle_text" => "通用 OCR（PaddleOCR）",
         "paddle_structure" => "文档结构识别（PP-StructureV3）",
         // #270：已退役模式仅用于历史配置/结果的诊断展示。
+        RecognitionModeCatalog.VlRegionModeId => "VL 区域识别",
         "paddle_document_vl" => "视觉文档解析（PaddleOCR-VL，已退役）",
         "mineru_document" => "深度文档解析（MinerU）",
         "paddle_table" => "表格结构识别（PaddleOCR）",

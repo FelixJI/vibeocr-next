@@ -388,6 +388,13 @@ public sealed class DeferredInferenceClient(CancellationToken shutdownToken = de
     return await Current.GetResidencyAsync(cancellationToken);
   }
 
+  public async Task<ResidencyStatus> ReleaseRuntimeAsync(
+    Wire.RuntimeReleaseRequest request, CancellationToken cancellationToken)
+  {
+    await _gate.WaitAsync(cancellationToken);
+    return await Current.ReleaseRuntimeAsync(request, cancellationToken);
+  }
+
   public async Task<ResidencyStatus> PreloadRuntimeAsync(
     Wire.RuntimePreloadRequest request, CancellationToken cancellationToken)
   {

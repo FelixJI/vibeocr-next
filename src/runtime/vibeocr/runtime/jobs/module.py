@@ -146,7 +146,11 @@ def _require_request_active(cancelled: Callable[[], bool] | None) -> None:
 
 
 def _freeze_paddle_request(
-    options: dict, settings: SettingsSnapshot, pipeline_id: str
+    options: dict,
+    settings: SettingsSnapshot,
+    pipeline_id: str,
+    *,
+    cancelled: Callable[[], bool] | None = None,
 ) -> dict:
     from vibeocr.runtime.recognition.paddle_onnx import (
         PaddleOnnxError,
@@ -156,6 +160,25 @@ def _freeze_paddle_request(
     from vibeocr.runtime.recognition.recognition_modes import RecognitionModeError
 
     try:
+        if pipeline_id == "PaddleOCR-VL-Region":
+            from vibeocr.runtime.recognition.vl_adapter import (
+                VulkanUnavailable,
+                freeze_region,
+            )
+
+            try:
+                return freeze_region(
+                    options,
+                    settings,
+                    check_active=lambda: _require_request_active(cancelled),
+                )
+            except VulkanUnavailable as exc:
+                raise RecognitionModeError(
+                    "VALIDATION_ERROR",
+                    recognition_mode="paddle_region_vl",
+                    reason_code="vl_vulkan_unavailable",
+                    detail={"reason": "vl_vulkan_unavailable"},
+                ) from exc
         return freeze_request(
             options,
             settings.download_source_ids,
@@ -276,7 +299,7 @@ class SupervisorModule:
             pipelines=self._settings.pipelines,
         )
         self._preload_count = 0
-        self._paddle_progress: tuple[object, str, str] | None = None
+        self._paddle_progress: tuple[object, str, str, str] | None = None
         configure = getattr(self._executor, "configure_settings", None)
         recover = getattr(self._executor, "configure_recovered_settings", None)
         if recovery_connection_valid is not None and callable(recover):
@@ -359,6 +382,21 @@ class SupervisorModule:
         client_items: tuple[SubmitItem, ...] | None = None,
         cancelled: Callable[[], bool] | None = None,
     ) -> JobRef:
+        # Vulkan probing may launch a short-lived process. Keep it outside
+        # the registry lock so unrelated jobs can cancel or shut down.
+        region_settings = None
+        paddle_snapshot = None
+        if pipeline is not None and pipeline.pipeline_id == "PaddleOCR-VL-Region":
+            _require_request_active(cancelled)
+            if len(uploads) != 1:
+                raise ContractError("VL 区域识别每次只接受一张图片")
+            region_settings = self.settings()
+            paddle_snapshot = _freeze_paddle_request(
+                dict(pipeline.options),
+                region_settings,
+                pipeline.pipeline_id,
+                cancelled=cancelled,
+            )
         with self._lock:
             _require_request_active(cancelled)
             if self._draining or self._shutdown:
@@ -367,7 +405,8 @@ class SupervisorModule:
                 is_ort_environment,
             )
 
-            paddle_snapshot = None
+            if region_settings is not None and region_settings is not self._settings:
+                raise ContractError("VL 设置已变更，请重新提交")
             is_paddle_mode = pipeline is not None and (
                 pipeline.pipeline_id in {"TABLE_RECOGNITION", "PP-StructureV3"}
                 or pipeline.pipeline_id == "OCR"
@@ -381,16 +420,7 @@ class SupervisorModule:
                 raise ContractError(
                     "Paddle ONNX options require the product ONNX runtime"
                 )
-            if (
-                is_ort_environment()
-                and pipeline is not None
-                and (
-                    pipeline.pipeline_id in {"TABLE_RECOGNITION", "PP-StructureV3"}
-                    or pipeline.pipeline_id == "OCR"
-                    and getattr(pipeline.engine, "value", pipeline.engine)
-                    == "paddleocr"
-                )
-            ):
+            if is_ort_environment() and pipeline is not None and is_paddle_mode:
                 paddle_snapshot = _freeze_paddle_request(
                     dict(pipeline.options), self._settings, pipeline.pipeline_id
                 )
@@ -441,7 +471,12 @@ class SupervisorModule:
                 record.transition(JobState.QUEUED)
                 record.append_event("queued", detail={"item_count": len(items)})
                 if paddle_snapshot is not None:
-                    record.append_event("paddle_onnx_snapshot", detail=paddle_snapshot)
+                    record.append_event(
+                        "vl_snapshot"
+                        if paddle_snapshot.get("pipeline_id") == "PaddleOCR-VL-Region"
+                        else "paddle_onnx_snapshot",
+                        detail=paddle_snapshot,
+                    )
                 for item in items:
                     if item.state is not None and item.state.value == "failed":
                         record.commit_item_failure(
@@ -793,16 +828,19 @@ class SupervisorModule:
                 status = self._residency_snapshot
                 if self._paddle_progress is None:
                     return status
-                _, stage, name = self._paddle_progress
-                others = tuple(e for e in status.entries if e.resource_id != "paddle")
+                _, stage, name, target = self._paddle_progress
+                is_vl = target == "PaddleOCR-VL-Region"
+                resource = "paddle-vl" if is_vl else "paddle"
+                others = tuple(e for e in status.entries if e.resource_id != resource)
                 active = ResidencyEntry(
-                    pipeline="PaddleOCR",
-                    resource_id="paddle",
+                    pipeline=target if is_vl else "PaddleOCR",
+                    resource_id=resource,
+                    recognition_mode="paddle_region_vl" if is_vl else None,
                     resource_kind=RecognitionResourceKind.PROCESS,
                     kind=ResidencyKind.IDLE,
                     active_leases=1,
                     worker={
-                        "owner": "PaddleOCR",
+                        "owner": "PaddleOCR-VL" if is_vl else "PaddleOCR",
                         "state": "busy",
                         "model_stage": stage,
                         "model_name": name,
@@ -849,6 +887,7 @@ class SupervisorModule:
     ) -> ResidencyStatus:
         from vibeocr.runtime.recognition.paddle_onnx import (
             PIPELINES,
+            cancellation_callback,
             is_ort_environment,
             request_snapshot,
         )
@@ -860,7 +899,7 @@ class SupervisorModule:
 
         def progress(stage: str, name: str) -> None:
             with self._lock:
-                self._paddle_progress = (owner, stage, name)
+                self._paddle_progress = (owner, stage, name, pipeline)
 
         with self._lock:
             settings = self._settings
@@ -872,8 +911,11 @@ class SupervisorModule:
             # later heavy pipeline is still downloading or constructing.
             for pipeline in dict.fromkeys(pipelines):
                 snapshot = (
-                    _freeze_paddle_request({}, settings, pipeline)
-                    if pipeline in PIPELINES and is_ort_environment()
+                    _freeze_paddle_request(
+                        {}, settings, pipeline, cancelled=cancellation_callback()
+                    )
+                    if (pipeline in PIPELINES or pipeline == "PaddleOCR-VL-Region")
+                    and is_ort_environment()
                     else None
                 )
                 with (
@@ -957,6 +999,10 @@ class SupervisorModule:
             resolve_default_recognition_mode,
         )
 
+        if snapshot.extra.get("vl_task", "text") not in ("text", "formula", "table"):
+            raise ValueError("VL 区域类型无效")
+        if snapshot.extra.get("vl_device", "cpu") not in ("cpu", "vulkan"):
+            raise ValueError("VL 设备无效")
         if snapshot.download_source_ids:
             normalize_download_source_ids(snapshot.download_source_ids)
         prepared = prepared or self.prepare_recognition_device(snapshot)

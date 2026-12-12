@@ -1,0 +1,322 @@
+"""Own the single local VL server independently of Paddle ONNX and MinerU."""
+
+from __future__ import annotations
+
+import sys
+import threading
+from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
+
+from vibeocr.runtime.environments.document_models import document_models
+from vibeocr.runtime.environments.model_cache import (
+    LocalModelsNotPrepared,
+)
+from vibeocr.runtime.jobs.budgets import AdapterCapability, InputItem
+from vibeocr.runtime.jobs.scheduler import DeviceScheduler
+from vibeocr.runtime.recognition.models import ocr_result_to_payload
+from vibeocr.runtime.recognition.paddle_onnx import (
+    PaddleModelPreparationError,
+    PaddleOnnxCancelled,
+    PaddleOnnxError,
+    UnsupportedPaddleSource,
+    VLModelError,
+    cancelled,
+    current_snapshot,
+    is_ort_environment,
+    paddle_model_source,
+    request_snapshot,
+)
+from vibeocr.runtime.recognition.vl_region import (
+    MAX_TOKENS,
+    PIPELINE,
+    PROMPTS,
+    region_png,
+    region_result,
+)
+from vibeocr.runtime.recognition.worker_idle import WorkerIdleOwner
+from vibeocr.runtime_contracts import (
+    JobPriority,
+    RecognitionResourceKind,
+    ResidencyEntry,
+    ResidencyKind,
+    ResidencyStatus,
+    SettingsSnapshot,
+)
+
+
+class VulkanUnavailable(PaddleOnnxError):
+    """The explicit region device is no longer available."""
+
+
+class VulkanStartError(PaddleOnnxError):
+    reason = "vl_vulkan_start_failed"
+
+
+def freeze_region(
+    options: dict,
+    settings: SettingsSnapshot,
+    *,
+    check_active: Callable[[], None] | None = None,
+) -> dict:
+    source = paddle_model_source(settings.download_source_ids)
+    if source not in {"modelscope", "huggingface"}:
+        raise UnsupportedPaddleSource("VL 仅支持 ModelScope 或 Hugging Face")
+    task = options.get("vl_task", settings.extra.get("vl_task", "text"))
+    device = options.get("vl_device", settings.extra.get("vl_device", "cpu"))
+    if (
+        not isinstance(task, str)
+        or task not in PROMPTS
+        or device not in ("cpu", "vulkan")
+    ):
+        raise PaddleOnnxError("VL 区域类型或设备无效")
+    if not is_ort_environment():
+        raise PaddleOnnxError("VL 需要随包本地运行时")
+    if device == "vulkan":
+        from vibeocr.runtime.recognition.vl_server import vulkan_available
+
+        if not vulkan_available(check_active=check_active):
+            raise VulkanUnavailable("VL 未检测到 Vulkan0，请切换为 CPU")
+    (asset,) = document_models("region", source)
+    return {
+        "pipeline_id": PIPELINE,
+        "source": source,
+        "device": device,
+        "task": task,
+        "models": {asset.local_name: asset.revision},
+        "local_only": options.get("local_models_only", False),
+    }
+
+
+_job: ContextVar[tuple[DeviceScheduler, str, JobPriority] | None] = ContextVar(
+    "vl_job", default=None
+)
+
+
+@contextmanager
+def vl_job(scheduler: DeviceScheduler, job_id: str, priority: JobPriority):
+    """Defer the executor lease until the VL files and operation lock are ready."""
+    token = _job.set((scheduler, job_id, priority))
+    try:
+        yield
+    finally:
+        _job.reset(token)
+
+
+@contextmanager
+def vl_device(device: str, is_cancelled: Callable[[], bool]):
+    job = _job.get()
+    if job is None:
+        yield
+        return
+    scheduler, job_id, priority = job
+    lease = scheduler.acquire(
+        job_id=job_id,
+        device="gpu:0" if device == "vulkan" else "cpu",
+        priority=priority,
+        cancelled=is_cancelled,
+    )
+    if lease is None:
+        raise PaddleOnnxCancelled("VL 已取消")
+    try:
+        yield
+    finally:
+        scheduler.release(lease)
+
+
+class VLAdapter:
+    def __init__(self) -> None:
+        from vibeocr.runtime.recognition.paddle_process_adapter import (
+            PaddleProcessAdapter,
+        )
+        from vibeocr.runtime.recognition.vl_server import VLServer
+
+        self._server = VLServer()
+        self._last_consumer: str | None = None
+        # Keep blocking hub I/O and the optional PaddleX imports out of the
+        # supervisor. This worker is private to VL, never the user's OCR worker.
+        self._worker = PaddleProcessAdapter(Path(sys.executable))
+        self._key: tuple[str, str, str] | None = None
+        self._owner = WorkerIdleOwner(
+            "PaddleOCR-VL", self._stop, lock=threading.RLock()
+        )
+
+    def _stop(self) -> None:
+        try:
+            self._server.stop()
+            self._key = None
+        finally:
+            self._worker.release_idle()
+
+    def reserve(self):
+        return self._owner.reserve()
+
+    def retire_cancelled(self, job_id: str) -> None:
+        # Cancellation can win after inference returns but before result commit.
+        # A later successful consumer owns the idle policy in that case.
+        with self._owner.lock:
+            if self._last_consumer == job_id:
+                self._owner.retire_when_idle(True)
+
+    def configure_settings(self, settings: SettingsSnapshot) -> None:
+        self._owner.configure(settings.paddle_idle_seconds)
+
+    def settings_guard(self):
+        return self._owner.lock
+
+    def close(self) -> None:
+        try:
+            self._owner.close()
+        finally:
+            self._worker.close()
+
+    def release_idle(self) -> None:
+        self._owner.stop("explicit_release")
+
+    def residency_status(self) -> ResidencyStatus:
+        worker = self._owner.snapshot()
+        return ResidencyStatus(
+            entries=(
+                ResidencyEntry(
+                    pipeline=PIPELINE,
+                    recognition_mode="paddle_region_vl",
+                    resource_kind=RecognitionResourceKind.PROCESS,
+                    resource_id="paddle-vl",
+                    kind=ResidencyKind.IDLE
+                    if self._owner.running and self._server.running
+                    else ResidencyKind.EVICTED,
+                    active_leases=worker["active_leases"],
+                    remaining_ttl_seconds=worker["remaining_seconds"],
+                    worker=worker,
+                ),
+            )
+        )
+
+    def capabilities(self) -> AdapterCapability:
+        return AdapterCapability(name=PIPELINE, real_batch=False, max_compute_batch=1)
+
+    def _cancelled(self) -> bool:
+        return self._owner.closed or cancelled()
+
+    def _check(self) -> None:
+        if self._cancelled():
+            raise InterruptedError("VL 已取消")
+
+    @contextmanager
+    def _ready(self, snapshot: dict):
+        source, device = snapshot["source"], snapshot["device"]
+        assets = document_models("region", source)
+        (asset,) = assets
+        if snapshot["models"] != {asset.local_name: asset.revision}:
+            raise PaddleModelPreparationError("VL 模型版本与任务快照不符")
+        key = (source, device, asset.revision)
+        model_dir = None
+        if self._key != key or not self._server.running:
+            try:
+                model_dir = self._worker.prepare_vl(snapshot)
+            finally:
+                self._worker.release_idle()
+        self._check()
+        with vl_device(device, self._cancelled):
+            self._check()
+            if model_dir is not None:
+                self._start(model_dir, device, key)
+            yield
+
+    def _start(self, model_dir: Path, device: str, key: tuple[str, str, str]) -> None:
+        if self._key is not None:
+            self._owner.stop("configuration_changed", force=True)
+        self._owner.starting()
+        try:
+            self._server.start(model_dir, device, self._cancelled)
+        except RuntimeError as exc:
+            if device != "vulkan":
+                raise
+            self._owner.stop("failed", force=True)
+            self._owner.record_error(exc, "failed")
+            raise VulkanStartError(
+                "VL 无法在 Vulkan 上启动，请检查显存和驱动或改用 CPU"
+            ) from exc
+        self._key = key
+        self._owner.started()
+
+    @contextmanager
+    def _worker_cancellation(self, snapshot: dict):
+        from vibeocr.runtime.recognition.paddle_onnx import cancellation_callback
+
+        task_cancelled = cancellation_callback()
+        with request_snapshot(
+            snapshot, cancelled=lambda: self._owner.closed or task_cancelled()
+        ):
+            yield
+
+    @contextmanager
+    def _operation(self):
+        owner = self._owner
+        acquired = False
+        try:
+            while not acquired:
+                self._check()
+                acquired = owner.operation_lock.acquire(timeout=0.1)
+            owner.working()
+            self._check()
+            snapshot = current_snapshot({"pipeline": PIPELINE})
+            with self._worker_cancellation(snapshot), self._ready(snapshot):
+                with owner.lock:
+                    job = _job.get()
+                    self._last_consumer = job[1] if job is not None else None
+                    owner.retire_when_idle(False)
+                yield snapshot
+            self._check()
+        except (InterruptedError, PaddleOnnxCancelled) as exc:
+            if acquired:
+                # Queued leases protect a shared model. Retire it when the last
+                # lease leaves unless a later operation actually reuses it.
+                owner.retire_when_idle(True)
+                if not self._server.running:
+                    owner.stop("cancelled", force=True)
+            raise PaddleOnnxCancelled("VL 已取消") from exc
+        except (PaddleOnnxError, LocalModelsNotPrepared):
+            raise
+        except Exception as exc:
+            if acquired and not self._server.running:
+                owner.stop("failed", force=True)
+            owner.record_error(exc, "failed")
+            raise PaddleOnnxError(f"VL 区域识别失败：{exc}") from exc
+        finally:
+            if acquired:
+                owner.operation_lock.release()
+
+    def preload(self) -> None:
+        release = self.reserve()
+        try:
+            with self._operation():
+                pass
+        except (VulkanStartError, VLModelError) as exc:
+            from vibeocr.runtime.recognition.recognition_modes import (
+                RecognitionModeError,
+            )
+
+            raise RecognitionModeError(
+                "BACKEND_UNAVAILABLE",
+                recognition_mode="paddle_region_vl",
+                reason_code=exc.reason,
+                detail={"reason": exc.reason},
+            ) from exc
+        finally:
+            release()
+
+    def recognize_many(self, items: list[InputItem]) -> list[dict]:
+        if len(items) != 1:
+            raise PaddleOnnxError("VL 区域识别每次只接受一张图片")
+        with self._operation() as snapshot:
+            png, size = region_png(items[0].data)
+            task = snapshot["task"]
+            answer = self._server.recognize(
+                png, PROMPTS[task], MAX_TOKENS, self._cancelled
+            )
+            self._check()
+            if task == "table":
+                answer = self._worker.vl_table_html(answer)
+            return [ocr_result_to_payload(region_result(task, answer, size))]

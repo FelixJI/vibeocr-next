@@ -35,6 +35,8 @@ from vibeocr.runtime.recognition.paddle_onnx import (
     PaddleModelPreparationError,
     PaddleOnnxCancelled,
     PaddleOnnxError,
+    VLModelError,
+    VLProjectorError,
     cancelled,
     current_snapshot,
     is_ort_environment,
@@ -239,6 +241,7 @@ class PaddleProcessAdapter:
                 if line is None or request.get("operation") not in {
                     "recognize",
                     "preload",
+                    "prepare_vl",
                 }:
                     break
                 try:
@@ -313,6 +316,10 @@ class PaddleProcessAdapter:
                 raise PaddleOnnxError("Paddle ONNX worker response is invalid") from exc
             raise
         if "error" in response:
+            if response.get("error_type") == "VLProjectorError":
+                raise VLProjectorError("VL 视觉投影文件 mmproj 缺失或校验失败")
+            if response.get("error_type") == "VLModelError":
+                raise VLModelError("VL 模型、视觉投影文件 mmproj 或模板未准备完成")
             if response.get("error_type") == "PaddleModelPreparationError":
                 raise PaddleModelPreparationError(
                     "模型未准备，下载或校验失败，请检查网络、模型来源和磁盘空间后重试"
@@ -355,6 +362,18 @@ class PaddleProcessAdapter:
                     raise
         finally:
             release()
+
+    def prepare_vl(self, snapshot: dict) -> Path:
+        model = self._request("prepare_vl", snapshot=snapshot)
+        if not isinstance(model, str) or not Path(model).is_dir():
+            raise PaddleModelPreparationError("Invalid VL model directory")
+        return Path(model)
+
+    def vl_table_html(self, otsl: str) -> str:
+        html = self._request("vl_table_html", otsl=otsl)
+        if not isinstance(html, str) or not html:
+            raise PaddleOnnxError("VL 未返回有效表格")
+        return html
 
     def capabilities(
         self, options: PipelineSelection | None = None

@@ -159,6 +159,55 @@ public sealed class RecognitionViewModelSupervisorTests
   }
 
   [Fact]
+  public async Task VlRegionFreezesOnlyItsOwnTaskAndDeviceBeforeLoadingImage()
+  {
+    var inference = new FakeInferenceClient("VL result");
+    var inputs = new StubInputService();
+    var viewModel = new RecognitionViewModel(inference, inputs);
+    var mode = new RecognitionModeOption("paddle_region_vl", "specialized", "PaddleOCR-VL-Region",
+      null, "advanced_component", "ready", null, "paddleocr-ort-directml",
+      (string[])["vl_task", "vl_device", "local_models_only"], "process_keep_alive", true, false, false, true,
+      VlVulkanAvailable: true);
+    viewModel.SetRecognitionMode(mode, vlPreference: new VlRegionPreference("table", "vulkan"));
+
+    await viewModel.RecognizeViaSupervisorAsync(async ct =>
+    {
+      viewModel.SetRecognitionMode(mode, vlPreference: new VlRegionPreference("formula", "cpu"));
+      return await inputs.PickFileAsync(ct);
+    }, TestContext.Current.CancellationToken);
+
+    Assert.NotNull(inference.LastRequest);
+    Assert.Equal("PaddleOCR-VL-Region", inference.LastRequest.Pipeline.PipelineId);
+    Assert.Null(inference.LastRequest.Pipeline.Engine);
+    Assert.Equal(2, inference.LastRequest.Pipeline.Options.Count);
+    Assert.Equal("table", inference.LastRequest.Pipeline.Options["vl_task"].GetString());
+    Assert.Equal("vulkan", inference.LastRequest.Pipeline.Options["vl_device"].GetString());
+  }
+
+  [Fact]
+  public async Task VlVulkanReprobeFailureGuidesRecognitionBackToCpu()
+  {
+    var detail = new Dictionary<string, JsonElement>
+    {
+      ["reason"] = JsonSerializer.SerializeToElement("vl_vulkan_unavailable"),
+    };
+    var inference = new FakeInferenceClient("", submitThrows: new InferenceClientException(
+      HttpV2ErrorCode.ValidationError, "Validation error", false, detail));
+    var inputs = new StubInputService();
+    var viewModel = new RecognitionViewModel(inference, inputs);
+    var selection = new RecognitionSubmitSelection(RecognitionModeCatalog.VlRegionPipeline, null, null,
+      new VlRegionPreference("table", "vulkan").ToWire());
+
+    RecognitionInput input = (await inputs.PickFileAsync(TestContext.Current.CancellationToken))!;
+    await viewModel.RecognizeCapturedInputAsync(input, TestContext.Current.CancellationToken, selection);
+
+    Assert.Equal(JobState.Failed, viewModel.TerminalState);
+    Assert.Contains("Vulkan0", viewModel.ModelPreparationFailure);
+    Assert.Contains("CPU", viewModel.Status);
+    Assert.DoesNotContain("图片", viewModel.Status);
+  }
+
+  [Fact]
   public void PaddleOnnxSavedDefaultsSurviveRestartWhileTransientPresetDoesNot()
   {
     string root = Path.Combine(Path.GetTempPath(), $"vibeocr-ort-options-{Guid.NewGuid():N}");

@@ -11,14 +11,15 @@ from vibeocr.runtime.recognition.core.pipelines import (
 
 class TestOCRPipeline:
     def test_pipeline_count(self):
-        """验证管道数量为 7（含已退役 RAPID_TABLE，仅供历史记录反序列化）"""
-        assert len(OCRPipeline) == 7
+        """验证管道数量为 8（含已退役 RAPID_TABLE，仅供历史记录反序列化）"""
+        assert len(OCRPipeline) == 8
 
     def test_pipeline_values(self):
         """验证管道值"""
         assert OCRPipeline.OCR.value == "OCR"
         assert OCRPipeline.PP_STRUCTURE_V3.value == "PP-StructureV3"
         assert OCRPipeline.DOCUMENT_PARSING.value == "MinerU"
+        assert OCRPipeline.VL_REGION.value == "PaddleOCR-VL-Region"
         assert OCRPipeline.PADDLEOCR_VL.value == "PaddleOCR-VL"
         assert OCRPipeline.TABLE_RECOGNITION.value == "TABLE_RECOGNITION"
         assert OCRPipeline.FORMULA_RECOGNITION.value == "FORMULA_RECOGNITION"

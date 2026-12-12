@@ -186,7 +186,8 @@ public sealed class RuntimeSelectionService
         }
         _recognitionModes = recognitionModeCatalog is null
             ? null
-            : RecognitionModeCatalog.FromWire(recognitionModeCatalog);
+            : RecognitionModeCatalog.FromWire(recognitionModeCatalog,
+                health.Capabilities.Contains(RecognitionModeCatalog.VlRegionCapability, StringComparer.Ordinal));
         _sourceCatalog = sourceCatalog;
         _variantCatalog = variantCatalog;
         _mineruConfigCatalog = mineruConfigCatalog;

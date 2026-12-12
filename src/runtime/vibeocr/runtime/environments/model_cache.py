@@ -169,6 +169,10 @@ def seed_bundled_paddle_onnx_models(
 class ModelCacheError(RuntimeError):
     """A model could not be prepared without weakening its download contract."""
 
+    def __init__(self, message: str, *, file_path: str | None = None):
+        super().__init__(message)
+        self.file_path = file_path
+
 
 class ModelMetadataUnavailable(ModelCacheError):
     """No authority listing was obtained; legacy private reads remain possible."""
@@ -479,7 +483,9 @@ def _selected_files(manifest: dict, asset: ModelAsset) -> list[dict]:
             or entry["path"].startswith(prefix + "/")
         ]
         if not matching:
-            raise ModelCacheError(f"Provider listing misses required model path: {raw}")
+            raise ModelCacheError(
+                f"Provider listing misses required model path: {raw}", file_path=raw
+            )
         selected.update((entry["path"], entry) for entry in matching)
     if not selected:
         raise ModelCacheError("No model files were selected")
@@ -491,29 +497,47 @@ def _download(root: Path, asset: ModelAsset, manifest: dict, entry: dict) -> Pat
     local = root / "payload"
     if asset.source == "huggingface":
         from huggingface_hub import hf_hub_download
-
-        return Path(
-            hf_hub_download(
-                asset.repo_id,
-                entry["path"],
-                revision=manifest["revision"],
-                cache_dir=cache,
-                local_dir=local,
-                force_download=(local / entry["path"]).is_file(),
-            )
+        from huggingface_hub.errors import (
+            LocalEntryNotFoundError,
+            RemoteEntryNotFoundError,
         )
-    from modelscope_hub import HubApi
 
-    return HubApi().download_file(
-        asset.repo_id,
-        "model",
-        entry["path"],
-        revision=entry.get("revision") or manifest["revision"],
-        cache_dir=cache,
-        local_dir=local,
-        expected_sha256=entry["checksum"],
-        force=True,
-    )
+        try:
+            return Path(
+                hf_hub_download(
+                    asset.repo_id,
+                    entry["path"],
+                    revision=manifest["revision"],
+                    cache_dir=cache,
+                    local_dir=local,
+                    force_download=(local / entry["path"]).is_file(),
+                )
+            )
+        except LocalEntryNotFoundError as exc:
+            # A cache miss during a connection failure is not a remote 404.
+            raise ModelCacheError("Model source unavailable") from exc
+        except RemoteEntryNotFoundError as exc:
+            raise ModelCacheError(
+                "Missing provider file", file_path=entry["path"]
+            ) from exc
+    from modelscope_hub import HubApi
+    from modelscope_hub.errors import FileIntegrityError, NotExistError
+
+    try:
+        return HubApi().download_file(
+            asset.repo_id,
+            "model",
+            entry["path"],
+            revision=entry.get("revision") or manifest["revision"],
+            cache_dir=cache,
+            local_dir=local,
+            expected_sha256=entry["checksum"],
+            force=True,
+        )
+    except (FileIntegrityError, NotExistError) as exc:
+        raise ModelCacheError(
+            "Missing or invalid provider file", file_path=entry["path"]
+        ) from exc
 
 
 def prepare_models(
@@ -578,15 +602,22 @@ def prepare_models(
                     if imported is None:
                         if local_only:
                             raise LocalModelsNotPrepared(
-                                f"Local model is missing or damaged: {asset.repo_id}/{entry['path']}"
+                                f"Local model is missing or damaged: {asset.repo_id}/{entry['path']}",
+                                file_path=entry["path"],
                             )
                         report_model_progress("downloading", model)
-                        imported = _download(root, asset, manifest, entry)
+                        try:
+                            imported = _download(root, asset, manifest, entry)
+                        except FileNotFoundError as exc:
+                            raise ModelCacheError(
+                                "Missing model file", file_path=entry["path"]
+                            ) from exc
                         check_cancelled()
                         downloaded = True
                         if not _valid_file(imported, entry):
                             raise ModelCacheError(
-                                f"Downloaded model does not match frozen provider listing: {entry['path']}"
+                                f"Downloaded model does not match frozen provider listing: {entry['path']}",
+                                file_path=entry["path"],
                             )
                     else:
                         reused += entry["size"]
@@ -731,7 +762,19 @@ def missing_paddle_models(source: str) -> tuple[tuple[str, str, str], ...]:
             not any(has_size(folder, entry) for folder in roots) for entry in entries
         )
 
+    from vibeocr.runtime.environments.document_models import document_models
+
     hints = []
+    (vl,) = document_models("region", source)
+    payload = _asset_root(Path(shared), vl) / "payload"
+    try:
+        missing_vl = any(
+            (payload / entry.path).stat().st_size != entry.size for entry in vl.files
+        )
+    except OSError:
+        missing_vl = True
+    if missing_vl:
+        hints.append(("paddle_region_vl", "PaddleOCR-VL-Region", "vl"))
     for mode, pipeline in (
         ("paddle_text", "OCR"),
         ("paddle_table", "TABLE_RECOGNITION"),

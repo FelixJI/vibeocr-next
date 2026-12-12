@@ -21,7 +21,9 @@ public enum ExecutionPipelineId
     [JsonStringEnumMemberName("FORMULA_RECOGNITION")]
     FORMULARECOGNITION,
     [JsonStringEnumMemberName("RAPID_TABLE")]
-    RAPIDTABLE
+    RAPIDTABLE,
+    [JsonStringEnumMemberName("PaddleOCR-VL-Region")]
+    PaddleOCRVLRegion
 }
 
 public sealed class ExecutionPipelineIdJsonConverter : JsonStringEnumConverter<ExecutionPipelineId>
@@ -292,7 +294,9 @@ public enum RecognitionModeId
     [JsonStringEnumMemberName("paddle_formula")]
     PaddleFormula,
     [JsonStringEnumMemberName("rapid_table")]
-    RapidTable
+    RapidTable,
+    [JsonStringEnumMemberName("paddle_region_vl")]
+    PaddleRegionVl
 }
 
 public sealed class RecognitionModeIdJsonConverter : JsonStringEnumConverter<RecognitionModeId>
@@ -1474,6 +1478,9 @@ public sealed record RecognitionModeDescriptor
 
     [JsonPropertyName("required_component")]
     public required string? RequiredComponent { get; init; }
+
+    [JsonPropertyName("vl_vulkan_available")]
+    public bool? VlVulkanAvailable { get; init; }
 
     [JsonPropertyName("supported_options")]
     public required IReadOnlyList<string> SupportedOptions { get; init; }

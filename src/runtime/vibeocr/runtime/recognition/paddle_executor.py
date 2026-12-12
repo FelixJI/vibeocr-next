@@ -40,7 +40,6 @@ from vibeocr.runtime.recognition.mineru_api import MineruCancelled
 from vibeocr.runtime.recognition.mineru_config import MineruConfigError
 from vibeocr.runtime.recognition.ocr_engines import OcrEngineError
 from vibeocr.runtime.recognition.paddle_onnx import (
-    PaddleModelPreparationError,
     PaddleOnnxCancelled,
     PaddleOnnxError,
 )
@@ -81,7 +80,7 @@ class AdapterExecutor:
         self._adapter_factory = adapter_factory
         self._adapter: Any | None = None
         self._adapter_lock = threading.Lock()
-        self._scheduler = scheduler or DeviceScheduler(devices=[device])
+        self._scheduler = scheduler or DeviceScheduler(devices=[device, "cpu"])
         self._budget_planner = budget_planner or BudgetPlanner()
         self._recovery_policy_factory = recovery_policy_factory or RecoveryPolicy
         self._device = device
@@ -105,10 +104,11 @@ class AdapterExecutor:
     # ------------------------------------------------------------------
 
     def reserve(self, record: Any):
+        reserve_job = getattr(self.adapter, "reserve_job", None)
+        if callable(reserve_job):
+            return reserve_job(record)
         reserve = getattr(self.adapter, "reserve", None)
         if callable(reserve):
-            if getattr(self.adapter, "reservation_uses_options", False):
-                return reserve(getattr(record, "pipeline", None))
             return reserve()
         return lambda: None
 
@@ -196,39 +196,49 @@ class AdapterExecutor:
                     )
             if not valid:
                 continue
-            lease = self._scheduler.acquire(
-                job_id=record.job_id,
-                device=self._device,
-                priority=record.priority,
-                cancelled=lambda: record.cancel_requested_at is not None,
-            )
-            if lease is None:
-                break
-            try:
-                self._execute_with_recovery(
-                    record,
-                    valid,
-                    options=options,
-                    policy=self._recovery_policy_factory(),
-                )
-            except PaddleOnnxError as exc:
-                # Native/provider failure ends this submission, including unstarted batches.
-                self._fail_items(
-                    record,
-                    items,
-                    error_code=ErrorCode.BACKEND_UNAVAILABLE.value,
-                    error=str(exc),
-                    detail={
-                        "reason": "model_preparation_failed"
-                        if isinstance(exc, PaddleModelPreparationError)
-                        else "paddle_onnx_failed"
-                    },
-                )
-                break
-            finally:
-                self._scheduler.release(lease)
+            with self._batch_device(record) as admitted:
+                if not admitted:
+                    break
+                try:
+                    self._execute_with_recovery(
+                        record,
+                        valid,
+                        options=options,
+                        policy=self._recovery_policy_factory(),
+                    )
+                except PaddleOnnxError as exc:
+                    # Native/provider failure ends this submission, including unstarted batches.
+                    self._fail_items(
+                        record,
+                        items,
+                        error_code=ErrorCode.BACKEND_UNAVAILABLE.value,
+                        error=str(exc),
+                        detail={"reason": exc.reason},
+                    )
+                    break
 
         record.finish_recognition()
+
+    @contextmanager
+    def _batch_device(self, record: Any):
+        snapshot = getattr(record, "paddle_snapshot", None) or {}
+        if snapshot.get("pipeline_id") == "PaddleOCR-VL-Region":
+            from vibeocr.runtime.recognition.vl_adapter import vl_job
+
+            with vl_job(self._scheduler, record.job_id, record.priority):
+                yield True
+            return
+        lease = self._scheduler.acquire(
+            job_id=record.job_id,
+            device=self._device,
+            priority=record.priority,
+            cancelled=lambda: record.cancel_requested_at is not None,
+        )
+        try:
+            yield lease is not None
+        finally:
+            if lease is not None:
+                self._scheduler.release(lease)
 
     def _recognize_many(
         self, record: Any, items: list[InputItem], options: Any
@@ -632,6 +642,19 @@ class PaddleExecutor(AdapterExecutor):
         **coordinator_options: Any,
     ) -> None:
         super().__init__(adapter_factory, **coordinator_options)
+
+    def preload(self, pipelines: tuple[str, ...]) -> ResidencyStatus:
+        if "PaddleOCR-VL-Region" not in pipelines:
+            return super().preload(pipelines)
+        from vibeocr.runtime.recognition.vl_adapter import vl_job
+        from vibeocr.runtime_contracts import JobPriority
+
+        with vl_job(
+            self._scheduler,
+            f"vl-preload-{threading.get_ident()}",
+            JobPriority.BACKGROUND,
+        ):
+            return super().preload(pipelines)
 
     @property
     def adapter(self) -> PaddlePipelineAdapter:  # type: ignore[override]

@@ -51,6 +51,19 @@ def test_catalog_exposes_stable_semantics_without_runtime_state_ambiguity() -> N
                 "supports_release": True,
             },
         ),
+        "paddle_region_vl": (
+            "specialized",
+            "PaddleOCR-VL-Region",
+            None,
+            "advanced_component",
+            {
+                "kind": "process_keep_alive",
+                "supports_preload": True,
+                "supports_ttl": False,
+                "supports_pinning": False,
+                "supports_release": True,
+            },
+        ),
         "paddle_structure": (
             "document",
             "PP-StructureV3",

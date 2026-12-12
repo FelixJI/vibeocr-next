@@ -50,6 +50,20 @@ public sealed class RecognitionModeContractTests
     }
 
     [Fact]
+    public void VlRegionModelAvailabilityNamesTheConcreteWireResource()
+    {
+        ResidencyEntry? entry = HttpV2Json.Deserialize<ResidencyEntry>("""
+            {"pipeline":"PaddleOCR-VL-Region","recognition_mode":"paddle_region_vl",
+             "resource_kind":"model","resource_id":"paddle_region_vl_vl",
+             "kind":"evicted","models_prepared":false}
+            """);
+        Assert.NotNull(entry);
+        Assert.Equal(RecognitionMode.PaddleRegionVl, entry.RecognitionMode);
+        Assert.Equal("paddle_region_vl_vl", entry.ResourceId);
+        Assert.False(entry.ModelsPrepared);
+    }
+
+    [Fact]
     public void GoldenCatalogDeclaresMineruExplicitPreloadWithoutPinning()
     {
         JsonElement lifecycle = FindGoldenMode("mineru_document")

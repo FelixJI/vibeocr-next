@@ -22,9 +22,11 @@ public sealed record RecognitionModeOption(
     bool SupportsPreload,
     bool SupportsTtl,
     bool SupportsPinning,
-    bool SupportsRelease)
+    bool SupportsRelease,
+    bool VlVulkanAvailable = false)
 {
-    public bool IsUsable => Availability is "ready" or "preparation_required";
+    public bool IsUsable => Availability == "ready" ||
+        (Id != RecognitionModeCatalog.VlRegionModeId && Availability == "preparation_required");
 }
 
 /// <summary>
@@ -35,6 +37,9 @@ public sealed record RecognitionModeOption(
 public sealed record RecognitionModeCatalog(IReadOnlyList<RecognitionModeOption> Modes)
 {
     public const string Capability = "ocr.recognition-modes.v1";
+    public const string VlRegionCapability = "ocr.vl-region.v1";
+    public const string VlRegionModeId = "paddle_region_vl";
+    public const string VlRegionPipeline = "PaddleOCR-VL-Region";
 
     /// <summary>
     /// 已退役模式 id（wire 枚举值保留供历史读取）。目录不再声明
@@ -89,6 +94,9 @@ public sealed record RecognitionModeCatalog(IReadOnlyList<RecognitionModeOption>
                 null,
                 Wire.RecognitionModeProvisioning.AdvancedComponent,
                 Wire.RecognitionModeLifecycleKind.ProcessKeepAlive),
+            [Wire.RecognitionModeId.PaddleRegionVl] = Paddle(
+                Wire.RecognitionModeFamily.Specialized,
+                Wire.ExecutionPipelineId.PaddleOCRVLRegion),
             [Wire.RecognitionModeId.PaddleTable] = Paddle(
                 Wire.RecognitionModeFamily.Specialized,
                 Wire.ExecutionPipelineId.TABLERECOGNITION),
@@ -96,7 +104,8 @@ public sealed record RecognitionModeCatalog(IReadOnlyList<RecognitionModeOption>
             // 管线映射保留仅供历史结果/记录的字符串投影。
         };
 
-    public static RecognitionModeCatalog FromWire(Wire.RecognitionModeCatalog catalog)
+    public static RecognitionModeCatalog FromWire(
+        Wire.RecognitionModeCatalog catalog, bool supportsVlRegion = false)
     {
         ArgumentNullException.ThrowIfNull(catalog);
         var result = new List<RecognitionModeOption>(catalog.Modes.Count);
@@ -126,6 +135,17 @@ public sealed record RecognitionModeCatalog(IReadOnlyList<RecognitionModeOption>
                     $"Recognition mode '{ModeId(descriptor.Id)}' has invalid supported options.");
             }
 
+            if (descriptor.Id == Wire.RecognitionModeId.PaddleRegionVl)
+            {
+                if (!supportsVlRegion) continue;
+                if (!descriptor.SupportedOptions.Contains(VlRegionPreference.TaskKey, StringComparer.Ordinal) ||
+                    !descriptor.SupportedOptions.Contains(VlRegionPreference.DeviceKey, StringComparer.Ordinal) ||
+                    !descriptor.SupportedOptions.Contains("local_models_only", StringComparer.Ordinal))
+                {
+                    throw Invalid("VL region recognition is missing required supported options.");
+                }
+            }
+
             // Lifecycle support flags are negotiated Runtime capabilities, not fixed mode identity.
             result.Add(new RecognitionModeOption(
                 ModeId(descriptor.Id),
@@ -141,9 +161,11 @@ public sealed record RecognitionModeCatalog(IReadOnlyList<RecognitionModeOption>
                 descriptor.Lifecycle.SupportsPreload,
                 descriptor.Lifecycle.SupportsTtl,
                 descriptor.Lifecycle.SupportsPinning,
-                descriptor.Lifecycle.SupportsRelease));
+                descriptor.Lifecycle.SupportsRelease,
+                descriptor.Id == Wire.RecognitionModeId.PaddleRegionVl && descriptor.VlVulkanAvailable is true));
         }
-        if (ids.Count != Expected.Count)
+        if (Expected.Keys.Any(id =>
+                (id != Wire.RecognitionModeId.PaddleRegionVl || supportsVlRegion) && !ids.Contains(id)))
         {
             throw Invalid("Recognition mode catalog must declare every stable mode exactly once.");
         }
@@ -182,6 +204,7 @@ public sealed record RecognitionModeCatalog(IReadOnlyList<RecognitionModeOption>
         Wire.RecognitionModeId.WindowsText => "windows_text",
         Wire.RecognitionModeId.PaddleText => "paddle_text",
         Wire.RecognitionModeId.PaddleStructure => "paddle_structure",
+        Wire.RecognitionModeId.PaddleRegionVl => VlRegionModeId,
         Wire.RecognitionModeId.PaddleDocumentVl => "paddle_document_vl",
         Wire.RecognitionModeId.MineruDocument => "mineru_document",
         Wire.RecognitionModeId.PaddleTable => "paddle_table",
@@ -202,6 +225,7 @@ public sealed record RecognitionModeCatalog(IReadOnlyList<RecognitionModeOption>
     {
         Wire.ExecutionPipelineId.OCR => "OCR",
         Wire.ExecutionPipelineId.PPStructureV3 => "PP-StructureV3",
+        Wire.ExecutionPipelineId.PaddleOCRVLRegion => VlRegionPipeline,
         Wire.ExecutionPipelineId.PaddleOCRVL => "PaddleOCR-VL",
         Wire.ExecutionPipelineId.MinerU => "MinerU",
         Wire.ExecutionPipelineId.TABLERECOGNITION => "TABLE_RECOGNITION",

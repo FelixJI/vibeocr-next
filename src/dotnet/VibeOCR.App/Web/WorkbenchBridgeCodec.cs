@@ -1206,6 +1206,17 @@ public static class WorkbenchBridgeCodec
         return ParseMineruRecognition(arguments);
       case ("settings", "setDefaultRecognitionMode"):
         return ParseDefaultRecognitionMode(arguments);
+      case ("settings", "setVlRegion"):
+        return ParseVlRegion(arguments);
+      case ("settings", "prepareVlRegion"):
+        EnsureObjectWithFields(arguments, EmptyFields, "command arguments");
+        return new PrepareVlRegionCommand();
+      case ("settings", "cancelVlRegion"):
+        EnsureObjectWithFields(arguments, EmptyFields, "command arguments");
+        return new CancelVlRegionCommand();
+      case ("settings", "releaseVlRegion"):
+        EnsureObjectWithFields(arguments, EmptyFields, "command arguments");
+        return new ReleaseVlRegionCommand();
       case ("settings", "cancelPaddleText"):
         EnsureObjectWithFields(arguments, EmptyFields, "command arguments");
         return new CancelPaddleTextCommand();
@@ -1568,6 +1579,21 @@ public static class WorkbenchBridgeCodec
       element.GetString() is { Length: > 0 and <= MaxRecognitionModeIdLength } mode &&
       !string.IsNullOrWhiteSpace(mode)) return mode;
     throw new WorkbenchBridgeProtocolException("Workbench image recognition mode is invalid.");
+  }
+
+  private static readonly HashSet<string> VlRegionFields = new(StringComparer.Ordinal) { "task", "device" };
+
+  private static SetVlRegionCommand ParseVlRegion(JsonElement arguments)
+  {
+    EnsureObjectWithFields(arguments, VlRegionFields, "command arguments");
+    if (!arguments.TryGetProperty("task", out JsonElement taskElement) ||
+        taskElement.ValueKind != JsonValueKind.String ||
+        taskElement.GetString() is not ("text" or "table" or "formula") ||
+        !arguments.TryGetProperty("device", out JsonElement deviceElement) ||
+        deviceElement.ValueKind != JsonValueKind.String ||
+        deviceElement.GetString() is not ("cpu" or "vulkan"))
+      throw new WorkbenchBridgeProtocolException("VL 区域识别的类型或设备无效。");
+    return new SetVlRegionCommand(new VlRegionPreference(taskElement.GetString()!, deviceElement.GetString()!));
   }
 
   private static SetDefaultRecognitionModeCommand ParseDefaultRecognitionMode(
@@ -1982,6 +2008,7 @@ public static class WorkbenchBridgeCodec
         settings.MineruRecognition.DefaultTier,
       },
       recognitionModes = settings.RecognitionModes ?? [],
+      settings.VlRegion,
     },
     UpdateWorkbenchState update => new
     {

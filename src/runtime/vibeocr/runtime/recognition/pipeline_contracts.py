@@ -13,6 +13,7 @@ from typing import Any
 
 class OCRPipeline(Enum):
     OCR = "OCR"
+    VL_REGION = "PaddleOCR-VL-Region"
     PP_STRUCTURE_V3 = "PP-StructureV3"
     DOCUMENT_PARSING = "MinerU"
     PADDLEOCR_VL = "PaddleOCR-VL"
@@ -45,6 +46,7 @@ class RecognitionMode(StrEnum):
     PADDLE_TABLE = "paddle_table"
     PADDLE_FORMULA = "paddle_formula"
     RAPID_TABLE = "rapid_table"
+    PADDLE_REGION_VL = "paddle_region_vl"
 
 
 class RecognitionModeFamily(StrEnum):
@@ -179,6 +181,15 @@ _PIPELINE_METADATA: dict[OCRPipeline, dict[str, Any]] = {
             "use_doc_unwarping",
             "use_textline_orientation",
         ],
+    },
+    OCRPipeline.VL_REGION: {
+        "display_name": "VL 区域识别（PaddleOCR-VL-1.8）",
+        "short_name": "VL 区域",
+        "preloadable": True,
+        "heavy": True,
+        "cache_kind": "paddle",
+        "description": "将单张图片或选区作为一个文本、表格或公式区域识别。",
+        "supported_options": ["vl_task", "vl_device", "local_models_only"],
     },
     OCRPipeline.PP_STRUCTURE_V3: {
         "display_name": "文档结构识别（PP-StructureV3）",
@@ -376,6 +387,13 @@ _PIPELINE_OPTION_SPECS: dict[OCRPipeline, dict[str, PipelineOptionSpec]] = {
             "end_page_id", _INT, minimum=0, maximum=100000, nullable=True
         ),
     },
+    OCRPipeline.VL_REGION: {
+        "vl_task": PipelineOptionSpec(
+            "vl_task", _ENUM, choices=("text", "table", "formula")
+        ),
+        "vl_device": PipelineOptionSpec("vl_device", _ENUM, choices=("cpu", "vulkan")),
+        "local_models_only": _bool_spec("local_models_only"),
+    },
     OCRPipeline.PADDLEOCR_VL: {
         name: _bool_spec(name)
         for name in (
@@ -465,6 +483,20 @@ _RECOGNITION_MODE_DEFINITIONS: dict[RecognitionMode, RecognitionModeDefinition] 
             "use_doc_orientation_classify",
             "use_doc_unwarping",
             "use_textline_orientation",
+        ),
+    ),
+    RecognitionMode.PADDLE_REGION_VL: RecognitionModeDefinition(
+        mode=RecognitionMode.PADDLE_REGION_VL,
+        family=RecognitionModeFamily.SPECIALIZED,
+        pipeline=OCRPipeline.VL_REGION,
+        engine=None,
+        provisioning=RecognitionModeProvisioning.ADVANCED_COMPONENT,
+        lifecycle=_PADDLE_WORKER_LIFECYCLE,
+        display_name="VL 区域识别（PaddleOCR-VL-1.8）",
+        short_name="VL 区域",
+        description="识别单张图片或截图选区中的文字、表格或公式。",
+        supported_options=tuple(
+            _PIPELINE_METADATA[OCRPipeline.VL_REGION]["supported_options"]
         ),
     ),
     RecognitionMode.PADDLE_STRUCTURE: RecognitionModeDefinition(

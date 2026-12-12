@@ -10,6 +10,38 @@ import sys
 from dataclasses import asdict
 
 
+def _prepare_vl(snapshot: dict) -> str:
+    from pathlib import Path
+
+    from vibeocr.runtime.environments.document_models import document_models
+    from vibeocr.runtime.environments.model_cache import (
+        ModelCacheError,
+        prepare_models,
+        report_model_progress,
+    )
+    from vibeocr.runtime.recognition.paddle_onnx import VLModelError, VLProjectorError
+
+    source = snapshot["source"]
+    assets = document_models("region", source)
+    (asset,) = assets
+    if snapshot["models"] != {asset.local_name: asset.revision}:
+        raise VLModelError("VL model revision changed")
+    try:
+        prepared = prepare_models(
+            assets,
+            Path(os.environ["PADDLE_PDX_CACHE_HOME"]) / "vl" / source,
+            local_only=snapshot["local_only"],
+        )
+    except ModelCacheError as exc:
+        if exc.file_path == asset.required_paths[1]:
+            raise VLProjectorError("VL projector missing or invalid") from exc
+        raise VLModelError("VL model preparation failed") from exc
+    except Exception as exc:
+        raise VLModelError("VL model preparation failed") from exc
+    report_model_progress("ready", asset.local_name)
+    return str(prepared.root / asset.local_name)
+
+
 def main() -> None:
     # Native libraries also print to fd 1. Reserve a duplicate for framed JSON
     # before redirecting stdout to stderr, so model logs cannot corrupt replies.
@@ -60,6 +92,15 @@ def main() -> None:
                         model_progress(progress),
                     ):
                         result = adapter.recognize_many(items, options=options)
+                elif operation == "prepare_vl":
+                    with model_progress(progress):
+                        result = _prepare_vl(request["snapshot"])
+                elif operation == "vl_table_html":
+                    from paddlex.inference.pipelines.paddleocr_vl.utils import (
+                        convert_otsl_to_html,
+                    )
+
+                    result = convert_otsl_to_html(request["otsl"])
                 elif operation == "capabilities":
                     result = asdict(
                         adapter.capabilities(

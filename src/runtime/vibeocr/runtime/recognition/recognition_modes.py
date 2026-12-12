@@ -7,6 +7,8 @@ capability 与错误枚举投影到 wire。
 
 from __future__ import annotations
 
+import threading
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -28,6 +30,22 @@ from vibeocr.runtime.recognition.pipeline_contracts import (
 from vibeocr.runtime.recognition.pipeline_contracts import (
     RecognitionModeProvisioning as ProvisioningKind,
 )
+
+_probe_lock = threading.Lock()
+_probe_result: tuple[float, bool] | None = None
+
+
+def _catalog_has_vulkan() -> bool:
+    # Coalesce concurrent polls, but let a later health refresh recover from
+    # transient driver failures. Explicit submissions probe independently.
+    from vibeocr.runtime.recognition.vl_server import vulkan_available
+
+    global _probe_result
+    with _probe_lock:
+        if _probe_result is None or time.monotonic() >= _probe_result[0]:
+            available = vulkan_available()
+            _probe_result = time.monotonic() + 60, available
+        return _probe_result[1]
 
 
 class RecognitionModeAvailability(StrEnum):
@@ -80,6 +98,11 @@ class RecognitionModeDefinition:
             },
         }
         if availability is not None:
+            if self.mode_id is RecognitionModeId.PADDLE_REGION_VL:
+                payload["vl_vulkan_available"] = (
+                    availability.availability == RecognitionModeAvailability.READY
+                    and _catalog_has_vulkan()
+                )
             payload.update(
                 {
                     "availability": availability.availability.value,
@@ -181,6 +204,12 @@ def resolve_default_recognition_mode(
     migrated = LEGACY_RECOGNITION_MODE_ALIASES.get(raw)
     raw = migrated.value if migrated is not None else raw
     definition = registry.definition(raw)
+    if definition.mode_id is RecognitionModeId.PADDLE_REGION_VL:
+        raise RecognitionModeError(
+            "VALIDATION_ERROR",
+            recognition_mode=raw,
+            reason_code="vl_region_requires_explicit_action",
+        )
     if require_available:
         _ensure_not_retired(definition)
         registry.ensure_mode_available(definition.mode_id)
@@ -191,6 +220,7 @@ def resolve_default_recognition_mode(
 # paddleocr-ort-directml 环境承载（随包 mineru）。
 _DEFAULT_REQUIRED_COMPONENTS = {
     RecognitionModeId.PADDLE_TEXT: "paddleocr-ort-directml",
+    RecognitionModeId.PADDLE_REGION_VL: "paddleocr-ort-directml",
     RecognitionModeId.PADDLE_STRUCTURE: "paddleocr-ort-directml",
     RecognitionModeId.PADDLE_DOCUMENT_VL: "paddleocr-ort-directml",
     RecognitionModeId.MINERU_DOCUMENT: "paddleocr-ort-directml",

@@ -92,9 +92,12 @@ Paddle 和 MinerU 可以分别选择模型来源。升级时读取旧配置中�
 
 ### Paddle 模式退役与旧设置
 
-Paddle 仅保留文字、表格和非 VLM 文档结构识别，使用 CPU 或 DirectML 的 ONNX Runtime 环境（CUDA 执行分支已退役）；
-模型提供 tiny、small（默认）、medium 三档。PaddleOCR-VL、独立 Paddle 公式和结构内专用公式/VLM 推理
-已退役，这是本产品迁移范围，不表示 ONNX Runtime 不能运行任何 VLM 或公式模型。MinerU 能力继续保留。
+Paddle 文字、表格和文档结构识别使用 CPU 或 DirectML 的 ONNX Runtime 环境，文字模型提供 tiny、small（默认）、medium 三档。
+旧版 PaddleOCR-VL 文档模式、独立 Paddle 公式和结构内专用公式推理已退役。MinerU 能力继续保留。
+
+在单次识别或截图的“识别模式”中选择“VL 区域识别”，将图片或选区作为一块文字、一张表格或一个公式处理。
+此操作使用本地 PaddleOCR-VL-1.8，默认使用 CPU。设置中可独立选择已探测到的 Vulkan 设备，并在“模型来源”中选择 PaddleOCR 的 ModelScope 或 Hugging Face。
+首次准备约需下载 1.82 GB。单个来源的共享缓存和当前私有副本合计约 3.64 GB，下载临时文件和保留的旧版本还会占用额外空间。完整缓存可离线复用。区域结果没有逐行坐标或识别分数，不用于写入 PDF 文字层。旧版 VL 设置不会自动启用这个操作。
 
 现有模型、工程、识别结果和环境目录保留在原处。需要调整设备时请在设置中选择 CPU、DirectML 或自动。
 保存的上述退役默认模式、截图固定模式或快捷键选择保留原值，执行时提示已退役，请重新选择；未设置默认使用 PaddleOCR 文字识别。

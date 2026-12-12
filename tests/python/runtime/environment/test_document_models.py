@@ -45,6 +45,8 @@ def test_missing_projector_cancel_and_concurrent_retry(tmp_path, monkeypatch):
         key = entry["path"]
         calls.append(key)
         target = tmp_path / key
+        if key == missing and failure == "absent":
+            raise FileNotFoundError(key)
         if key == missing and failure == "missing":
             raise ConnectionError("offline")
         target.write_bytes(
@@ -68,9 +70,10 @@ def test_missing_projector_cancel_and_concurrent_retry(tmp_path, monkeypatch):
         prepare()
     assert not binding.exists()
     assert ("downloading", region.local_name) in events
-    failure = "mixed"
-    with pytest.raises(cache.ModelCacheError):
-        prepare()
+    for failure in ("absent", "mixed"):
+        with pytest.raises(cache.ModelCacheError) as error:
+            prepare()
+        assert error.value.file_path == missing
     assert not binding.exists()
     failure = None
 

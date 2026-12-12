@@ -22,9 +22,18 @@
     "pdf.demand.v1",
     "pdf.prefetch-presence.v1",
     "ocr.table-cell-edit.v1",
-    "ocr.table-range-edit.v1"
+    "ocr.table-range-edit.v1",
+    "ocr.vl-region.v1"
   ],
   "definitions": {
+    "ocr.vl-region.v1": {
+      "description": "Local single-image PaddleOCR-VL-1.8 region recognition. Consult the mode catalog for availability and device selection.",
+      "lifecycle": "active",
+      "introduced_in": "2.14.0",
+      "deprecated_in": null,
+      "sunset_at": null,
+      "replacement": null
+    },
     "ocr.recognition.v2": {
       "description": "Submit, observe, cancel, retry, and forget Runtime API v2 OCR jobs.",
       "lifecycle": "active",

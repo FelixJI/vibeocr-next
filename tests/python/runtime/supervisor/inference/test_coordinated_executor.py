@@ -94,6 +94,98 @@ class _BatchAdapter:
         return self.residency_status()
 
 
+def test_vl_cpu_leaves_mineru_slot_free_but_vulkan_shares_it(tmp_path: Path) -> None:
+    scheduler = DeviceScheduler(devices=["gpu:0", "cpu"])
+    occupied = []
+
+    class InspectingAdapter(_BatchAdapter):
+        def recognize_many(self, items, *, options=None):
+            from vibeocr.runtime.recognition.vl_adapter import vl_device
+
+            assert not scheduler.busy_devices
+            with vl_device(device, lambda: False):
+                occupied.append(scheduler.busy_devices)
+                return super().recognize_many(items, options=options)
+
+    executor = AdapterExecutor(adapter_factory=InspectingAdapter, scheduler=scheduler)
+    registry = JobRegistry("test")
+    for device in ("cpu", "vulkan"):
+        record = _record(registry, device, ["region.png"])
+        record.paddle_snapshot = {
+            "pipeline_id": "PaddleOCR-VL-Region",
+            "device": device,
+        }
+        executor.execute(record, _staged(record, tmp_path))
+        assert record.state is JobState.COMPLETED
+        assert not scheduler.busy_devices
+    assert occupied == [["cpu"], ["gpu:0"]]
+
+
+def test_last_vl_cancel_after_inference_retires_only_its_own_server(monkeypatch):
+    import io
+    from unittest.mock import Mock
+
+    from PIL import Image
+    from vibeocr.runtime.jobs.budgets import InputItem
+    from vibeocr.runtime.recognition.ocr_engine_router import OcrEngineRoutingAdapter
+    from vibeocr.runtime.recognition.paddle_onnx import request_snapshot
+    from vibeocr.runtime.recognition.vl_adapter import freeze_region
+    from vibeocr.runtime_contracts import (
+        CancelMode,
+        PipelineSelection,
+        SettingsSnapshot,
+    )
+
+    monkeypatch.setenv("VIBEOCR_PRODUCT_RUNTIME", "1")
+    router = OcrEngineRoutingAdapter(fallback_factory=Mock(), resolver=Mock())
+    router.resolver.registry.engines.return_value = ()
+    executor = AdapterExecutor(adapter_factory=lambda: router)
+    server = Mock(running=False)
+    server.start.side_effect = lambda *_: setattr(server, "running", True)
+    server.stop.side_effect = lambda: setattr(server, "running", False)
+    server.recognize.return_value = "合成文字"
+    monkeypatch.setattr(router.vl, "_server", server)
+    monkeypatch.setattr(router.vl, "_worker", Mock())
+    cfg = SettingsSnapshot(
+        download_source_ids=("paddleocr-modelscope",), paddle_idle_seconds=0
+    )
+    snapshot = freeze_region({}, cfg)
+    selection = PipelineSelection("PaddleOCR-VL-Region")
+    image = io.BytesIO()
+    Image.new("RGB", (60, 90)).save(image, "PNG")
+    item = InputItem("item", len(image.getvalue()), 5400, data=image.getvalue())
+    registry = JobRegistry("test")
+
+    def infer(name):
+        record = _record(registry, name, ["region.png"])
+        record.pipeline = selection
+        record.paddle_snapshot = snapshot
+        record.begin_dispatch()
+        release = executor.reserve(record)
+        assert record.try_start()
+        with executor._batch_device(record), request_snapshot(snapshot):
+            router.recognize_many([item], options=selection)
+        return record, release
+
+    try:
+        previous, release_previous = infer("previous")
+        router.vl.configure_settings(cfg)
+        current, release_current = infer("current")
+        previous.request_cancel(CancelMode.COOPERATIVE)
+        release_previous()
+        previous.end_dispatch()
+        release_current()
+        router.vl._owner.check_idle()
+        assert server.running
+        current.request_cancel(CancelMode.COOPERATIVE)
+        current.end_dispatch()
+        assert current.state is JobState.CANCELLED
+        router.vl._owner.check_idle()
+        assert not server.running
+    finally:
+        executor.close()
+
+
 def test_shared_scheduler_serializes_two_executor_threads(tmp_path: Path) -> None:
     scheduler = DeviceScheduler(devices=["gpu:0"])
     entered = threading.Event()

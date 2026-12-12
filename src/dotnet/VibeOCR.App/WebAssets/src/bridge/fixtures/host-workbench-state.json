@@ -44,7 +44,18 @@
     "mineruConnection": null,
     "defaultRecognitionMode": null,
     "mineruRecognition": null,
-    "recognitionModes": []
+    "recognitionModes": [],
+    "vlRegion": {
+      "task": "table",
+      "device": "vulkan",
+      "supportsVulkan": false,
+      "availability": "ready",
+      "reasonCode": null,
+      "modelsMissing": true,
+      "canPrepare": false,
+      "canRelease": true,
+      "isPreparing": false
+    }
   },
   "initial": {
     "supervisorStatus": "已就绪",

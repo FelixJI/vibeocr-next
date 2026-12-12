@@ -45,6 +45,74 @@ function buildActions(): AppActions & { run: ReturnType<typeof vi.fn> } {
 }
 
 describe("SettingsPage 识别设置", () => {
+  it("shows only negotiated VL settings and makes an unavailable Vulkan choice explicit", async () => {
+    const actions = buildActions();
+    const { rerender } = render(
+      <SettingsPage viewState={buildViewState({})} actions={actions} />,
+    );
+    expect(screen.queryByLabelText("VL 计算设备")).toBeNull();
+    rerender(
+      <SettingsPage
+        viewState={buildViewState({
+          vlRegion: {
+            task: "table",
+            device: "vulkan",
+            supportsVulkan: false,
+            availability: "ready",
+            modelsMissing: true,
+            canRelease: true,
+          },
+        })}
+        actions={actions}
+      />,
+    );
+    expect(screen.getByRole("option", { name: "Vulkan" })).toBeDisabled();
+    expect(screen.getByText(/未检测到 Vulkan0/)).toBeVisible();
+    expect(screen.getByText(/VL 模型尚未准备/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "保存参数" })).toBeDisabled();
+    await userEvent.selectOptions(screen.getByLabelText("VL 计算设备"), "cpu");
+    await userEvent.selectOptions(screen.getByLabelText("区域类型"), "formula");
+    await userEvent.click(screen.getByRole("button", { name: "保存参数" }));
+    expect(actions.run).toHaveBeenCalledWith({
+      type: "settings.setVlRegion",
+      task: "formula",
+      device: "cpu",
+    });
+    await userEvent.click(screen.getByRole("button", { name: "释放 VL 进程" }));
+    expect(actions.run).toHaveBeenCalledWith({
+      type: "settings.releaseVlRegion",
+    });
+  });
+
+  it("can cancel a VL preparation while other settings are busy", async () => {
+    const actions = buildActions();
+    render(
+      <SettingsPage
+        viewState={buildViewState({
+          isBusy: true,
+          vlRegion: {
+            task: "text",
+            device: "cpu",
+            availability: "ready",
+            modelsMissing: true,
+            canPrepare: true,
+            canRelease: true,
+            isPreparing: true,
+          },
+        })}
+        actions={actions}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "准备 VL 模型" })).toBeNull();
+    expect(screen.getByRole("button", { name: "释放 VL 进程" })).toBeDisabled();
+    const cancel = screen.getByRole("button", { name: "取消 VL 模型准备" });
+    expect(cancel).toBeEnabled();
+    await userEvent.click(cancel);
+    expect(actions.run).toHaveBeenCalledExactlyOnceWith({
+      type: "settings.cancelVlRegion",
+    });
+  });
+
   it("应用开关显示宿主状态并发送托盘设置，旧宿主禁用新能力", async () => {
     const user = userEvent.setup();
     const actions = buildActions();

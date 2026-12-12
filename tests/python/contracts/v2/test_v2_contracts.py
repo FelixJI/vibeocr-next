@@ -610,6 +610,18 @@ def test_parse_submit_item_rejects_non_dict_source() -> None:
         parse_submit_request(payload)
 
 
+def test_vl_region_rejects_pdf_ocr_job_kind() -> None:
+    payload = _submit_request_payload()
+    payload["kind"] = "pdf_ocr"
+    payload["pipeline"] = {
+        "pipeline_id": "PaddleOCR-VL-Region",
+        "options_version": 1,
+        "options": {},
+    }
+    with pytest.raises(ContractError, match="kind=recognition"):
+        parse_submit_request(payload)
+
+
 def test_parse_submit_request_accepts_pdf_page_source() -> None:
     """Lines 219-231: the pdf_page.v1 source branch is accepted."""
     payload = _submit_request_payload()
