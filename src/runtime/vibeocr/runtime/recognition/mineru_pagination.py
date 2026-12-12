@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from dataclasses import dataclass
@@ -39,6 +40,10 @@ def page_slices(raw: str, page_range: str, path: Path) -> tuple[PageSlice, ...]:
     from mineru.parser.pagination import PaginationPlan
 
     plan = PaginationPlan.from_json(raw)
+    # 跨进程返回的分片必须属于这份原件，即使另一份文件的页数和尺寸相同。
+    with path.open("rb") as source:
+        if hashlib.file_digest(source, "sha256").hexdigest() != plan.source_sha256:
+            raise PaginationError("Pagination belongs to another input")
     data = json.loads(raw)
     if plan.kind == "image":
         if page_range:

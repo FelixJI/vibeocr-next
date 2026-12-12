@@ -77,6 +77,16 @@ def test_long_input_preserves_physical_page_and_coordinates(
     for block, (start, end) in zip(blocks, intervals, strict=True):
         expected = (start + (end - start) * 0.1) / intervals[-1][1]
         assert block["bbox"][1] == pytest.approx(expected * 1000)
+    # 相同尺寸和选区的另一个原件不能复用当前任务的分页附件。
+    draw.rectangle((10, 10, 100, 50), fill="black")
+    changed = BytesIO()
+    if pdf:
+        first.save(changed, "PDF", save_all=True, append_images=[image], resolution=100)
+    else:
+        image.save(changed, "PNG")
+    assert isinstance(
+        client.parse([(name, changed.getvalue())], config)[name], MineruApiError
+    )
     if pdf:
         # 同一组分片不能回填到另一个物理页。
         other = MineruConfig(tier=MineruTier.BASIC, page_range="1")
