@@ -370,31 +370,35 @@ class VLAdapter:
     def _document(self, item: InputItem, snapshot: dict) -> dict:
         if self._layout_dir is None:
             raise PaddleModelPreparationError("VL 布局模型未准备")
-        started = time.monotonic()
-        plan = self._worker.plan_document(item, self._layout_dir, snapshot)
-        planned = time.monotonic()
-        regions = [region for region in plan["regions"] if region.get("png")]
-        size = 0
-        for index, region in enumerate(regions, 1):
+        from vibeocr.runtime.recognition.result_assets import rollback_item_assets
+
+        with rollback_item_assets(item.asset_dir, item.item_id):
+            started = time.monotonic()
+            plan = self._worker.plan_document(item, self._layout_dir, snapshot)
+            planned = time.monotonic()
+            regions = [region for region in plan["regions"] if region.get("png")]
+            size = 0
+            for index, region in enumerate(regions, 1):
+                self._check()
+                report_model_progress("vl_region", f"{index}/{len(regions)}")
+                png = base64.b64decode(region.pop("png"), validate=True)
+                size += len(png)
+                region["answer"] = self._server.recognize(
+                    png, PROMPTS[region["task"]], MAX_TOKENS, self._cancelled
+                )
             self._check()
-            report_model_progress("vl_region", f"{index}/{len(regions)}")
-            png = base64.b64decode(region.pop("png"), validate=True)
-            size += len(png)
-            region["answer"] = self._server.recognize(
-                png, PROMPTS[region["task"]], MAX_TOKENS, self._cancelled
+            recognized = time.monotonic()
+            result = self._worker.finish_document(plan)
+            self._check()
+            logging.getLogger(__name__).info(
+                "VL document regions=%d png_bytes=%d plan_s=%.3f recognition_s=%.3f projection_s=%.3f",
+                len(regions),
+                size,
+                planned - started,
+                recognized - planned,
+                time.monotonic() - recognized,
             )
-        self._check()
-        recognized = time.monotonic()
-        result = self._worker.finish_document(plan)
-        logging.getLogger(__name__).info(
-            "VL document regions=%d png_bytes=%d plan_s=%.3f recognition_s=%.3f projection_s=%.3f",
-            len(regions),
-            size,
-            planned - started,
-            recognized - planned,
-            time.monotonic() - recognized,
-        )
-        return result
+            return result
 
     def recognize_many(
         self, items: list[InputItem], pipeline: str = PIPELINE
