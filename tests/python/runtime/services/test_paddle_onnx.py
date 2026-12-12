@@ -1342,6 +1342,24 @@ def test_postprocess_numbering_alone_does_not_prove_reading_order(columns, expec
     assert [box["_v4_order_rank"] for box in boxes] == expected
 
 
+def test_v4_quad_offsets_are_bounded_after_nms_for_each_page():
+    import numpy as np
+
+    raw_quad = [[-10, 10], [40, -5], [105, 40], [10, 80]]
+
+    def postprocess(outputs, datas, **kwargs):
+        return [[{"label": "table", "quad": raw_quad}] for _ in datas]
+
+    layout = onnx._MissingTableLayoutPostprocess(postprocess, track_v4_order=True)
+    wide, tall = layout(
+        [{"boxes": np.zeros((1, 6))} for _ in range(2)],
+        [{"ori_img_size": (100, 50)}, {"ori_img_size": (50, 100)}],
+    )
+    assert wide[0]["quad"] == [[0, 10], [40, 0], [100, 40], [10, 50]]
+    assert tall[0]["quad"] == [[0, 10], [40, 0], [50, 40], [10, 80]]
+    assert raw_quad[0] == [-10, 10]
+
+
 def test_v4_official_label_normalization_covers_all_25_classes_and_preserves_coordinates():
     import numpy as np
 

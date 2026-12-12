@@ -557,6 +557,18 @@ class _MissingTableLayoutPostprocess:
                         tables[idx], v4_order=False, recovered_table=True
                     )
                 )
+            # PaddleX clips its AABB to ori_img_size but leaves the original
+            # quad offsets unbounded. Keep the shape for NMS and clip only
+            # the final display coordinates, including recovered tables.
+            size = datas[idx].get("ori_img_size")
+            if size is not None:
+                width, height = size
+                for item in merged:
+                    if item.get("quad") is not None:
+                        item["quad"] = [
+                            [min(width, max(0, x)), min(height, max(0, y))]
+                            for x, y in item["quad"]
+                        ]
             result.append(merged)
         return result
 
