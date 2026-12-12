@@ -780,6 +780,7 @@ public static class WorkbenchBridgeCodec
           columnStart,
           columnEnd);
       }
+      case ("batch", "updateStructureCells"):
       case ("pdf", "updateStructureCells"):
       case ("recognition", "updateTableCells"):
       {
@@ -800,8 +801,14 @@ public static class WorkbenchBridgeCodec
           edits.Add(edit);
         }
         var command = new UpdateRecognitionTableCellsCommand(ParseStructuredResourceUri(arguments), blockIndex, edits);
-        return scope == "pdf" ? new EditPdfStructureTableCommand(command) : command;
+        return scope switch
+        {
+          "pdf" => new EditPdfStructureTableCommand(command),
+          "batch" => new EditBatchPdfTableCommand(command),
+          _ => command,
+        };
       }
+      case ("batch", "updateStructureCell"):
       case ("pdf", "updateStructureCell"):
       case ("recognition", "updateTableCell"):
       {
@@ -812,7 +819,12 @@ public static class WorkbenchBridgeCodec
         var edit = ParseTableCellChange(arguments);
         var command = new UpdateRecognitionTableCellCommand(
           ParseStructuredResourceUri(arguments), blockIndex, edit.Row, edit.Column, edit.ExpectedOldText, edit.NewText);
-        return scope == "pdf" ? new EditPdfStructureTableCommand(command) : command;
+        return scope switch
+        {
+          "pdf" => new EditPdfStructureTableCommand(command),
+          "batch" => new EditBatchPdfTableCommand(command),
+          _ => command,
+        };
       }
       case ("pdf", "exportStructure"):
       {
@@ -1934,6 +1946,7 @@ public static class WorkbenchBridgeCodec
       exportIncomplete = batch.ExportIncomplete,
       inputKindNotice = batch.InputKindNotice,
       batch.ModelProgress,
+      batch.HasExportableResults,
     },
     PdfWorkbenchState pdf => new
     {
