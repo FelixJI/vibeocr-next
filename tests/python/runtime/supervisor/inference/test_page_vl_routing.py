@@ -28,6 +28,24 @@ def _document():
     )
 
 
+def test_document_preserves_desktop_selection_between_pdf_submissions(monkeypatch):
+    monkeypatch.setenv("VIBEOCR_PRODUCT_RUNTIME", "1")
+    monkeypatch.setenv("PADDLE_PDX_MODEL_SOURCE", "modelscope")
+    settings = SettingsSnapshot(
+        download_source_ids=("paddleocr-bos",), recognition_device="directml"
+    )
+    for source, expected in (
+        ("default", "modelscope"),
+        ("paddleocr-huggingface", "huggingface"),
+    ):
+        frozen = freeze_document(
+            {"vl_source": source, "layout_device": "cpu"}, settings
+        )
+        assert frozen["layout"]["device"] == "cpu"
+        assert frozen["source"] == frozen["layout"]["source"] == expected
+    assert settings.download_source_ids == ("paddleocr-bos",)
+
+
 def test_document_routes_blocks_and_reuses_one_service(monkeypatch, tmp_path):
     monkeypatch.setenv("VIBEOCR_PRODUCT_RUNTIME", "1")
     snapshot = _document()

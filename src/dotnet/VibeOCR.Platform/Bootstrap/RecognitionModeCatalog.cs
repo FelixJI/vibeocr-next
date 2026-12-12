@@ -164,9 +164,9 @@ public sealed record RecognitionModeCatalog(IReadOnlyList<RecognitionModeOption>
             {
                 if (!IsAdvertised(descriptor.Id)) continue;
                 if (!new HashSet<string>(descriptor.SupportedOptions, StringComparer.Ordinal)
-                    .SetEquals([VlRegionPreference.DeviceKey, "local_models_only"]))
+                    .SetEquals([VlRegionPreference.DeviceKey, "vl_source", "layout_device", "local_models_only"]))
                 {
-                    throw Invalid("VL document recognition requires exactly vl_device and local_models_only.");
+                    throw Invalid("VL document recognition requires the documented source, device and offline options.");
                 }
             }
 

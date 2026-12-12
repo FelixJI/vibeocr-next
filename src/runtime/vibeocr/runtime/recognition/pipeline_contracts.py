@@ -197,7 +197,12 @@ _PIPELINE_METADATA: dict[OCRPipeline, dict[str, Any]] = {
         "heavy": True,
         "cache_kind": "paddle",
         "description": "按版面区域识别文字、表格和公式，保留图像与阅读顺序。",
-        "supported_options": ["vl_device", "local_models_only"],
+        "supported_options": [
+            "vl_device",
+            "vl_source",
+            "layout_device",
+            "local_models_only",
+        ],
     },
     OCRPipeline.VL_REGION: {
         "display_name": "VL 区域识别（PaddleOCR-VL-1.8）",
@@ -206,7 +211,13 @@ _PIPELINE_METADATA: dict[OCRPipeline, dict[str, Any]] = {
         "heavy": True,
         "cache_kind": "paddle",
         "description": "将单张图片或选区作为一个文本、表格或公式区域识别。",
-        "supported_options": ["vl_task", "vl_device", "local_models_only"],
+        "supported_options": [
+            "vl_task",
+            "vl_device",
+            "vl_source",
+            "layout_device",
+            "local_models_only",
+        ],
     },
     OCRPipeline.PP_STRUCTURE_V3: {
         "display_name": "文档结构识别（PP-StructureV3）",
@@ -405,6 +416,19 @@ _PIPELINE_OPTION_SPECS: dict[OCRPipeline, dict[str, PipelineOptionSpec]] = {
         ),
     },
     OCRPipeline.VL_DOCUMENT: {
+        "vl_source": PipelineOptionSpec(
+            "vl_source",
+            _ENUM,
+            choices=(
+                "default",
+                "paddleocr-bos",
+                "paddleocr-modelscope",
+                "paddleocr-huggingface",
+            ),
+        ),
+        "layout_device": PipelineOptionSpec(
+            "layout_device", _ENUM, choices=("auto", "cpu", "directml")
+        ),
         "vl_device": PipelineOptionSpec("vl_device", _ENUM, choices=("cpu", "vulkan")),
         "local_models_only": _bool_spec("local_models_only"),
     },

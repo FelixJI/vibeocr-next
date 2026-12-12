@@ -5,6 +5,8 @@ namespace VibeOCR.Platform.Bootstrap;
 
 public sealed record VlRegionPreference(string Task = "text", string Device = "cpu")
 {
+    public string Source { get; init; } = "default";
+    public string LayoutDevice { get; init; } = "auto";
     public const string TaskKey = "vl_task";
     public const string DeviceKey = "vl_device";
     public const string VulkanUnavailableMessage = "当前运行环境未检测到 Vulkan0，请在设置中为 VL 区域识别选择 CPU。";
@@ -39,7 +41,11 @@ public sealed record VlRegionPreference(string Task = "text", string Device = "c
     public IReadOnlyDictionary<string, JsonElement> ToWire(RecognitionModeOption mode) =>
         mode.Id == RecognitionModeCatalog.VlDocumentModeId
             ? new Dictionary<string, JsonElement>(StringComparer.Ordinal)
-                { [DeviceKey] = JsonSerializer.SerializeToElement(Device) }
+                {
+                    [DeviceKey] = JsonSerializer.SerializeToElement(Device),
+                    ["vl_source"] = JsonSerializer.SerializeToElement(Source),
+                    ["layout_device"] = JsonSerializer.SerializeToElement(LayoutDevice),
+                }
             : ToWire();
 
     public SettingsSnapshot Apply(SettingsSnapshot current)

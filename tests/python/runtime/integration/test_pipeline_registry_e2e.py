@@ -46,7 +46,8 @@ def test_old_imports_still_work():
     opts = OCROptions()
     assert opts.pipeline == OCRPipeline.OCR
     all_pipelines = get_all_pipelines()
-    assert len(all_pipelines) == 8
+    assert len(all_pipelines) == 9
+    assert OCRPipeline.VL_DOCUMENT in all_pipelines
 
 
 def test_ocr_service_get_or_create():

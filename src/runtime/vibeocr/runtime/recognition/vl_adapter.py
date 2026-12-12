@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import replace
 from pathlib import Path
 
 from vibeocr.runtime.environments.document_models import document_models
@@ -70,6 +71,13 @@ def freeze_document(
 ) -> dict:
     from vibeocr.runtime.recognition.paddle_onnx import freeze_layout
 
+    # A desktop PDF selection may span several jobs. Keep the original
+    # selection even when the next group is submitted after a settings change.
+    if "vl_source" in options:
+        source = options["vl_source"]
+        settings = replace(
+            settings, download_source_ids=() if source == "default" else (source,)
+        )
     # A page determines its prompts from its blocks, never the saved region task.
     snap = freeze_region(
         {**options, "vl_task": "text"}, settings, check_active=check_active
@@ -77,7 +85,8 @@ def freeze_document(
     del snap["task"]
     snap["pipeline_id"] = DOCUMENT
     snap["layout"] = freeze_layout(
-        settings.download_source_ids, settings.recognition_device
+        settings.download_source_ids,
+        options.get("layout_device", settings.recognition_device),
     )
     if snap["layout"]["source"] != snap["source"]:
         raise PaddleModelPreparationError("VL 布局与识别来源不一致")

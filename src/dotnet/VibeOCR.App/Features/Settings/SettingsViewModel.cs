@@ -115,6 +115,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             SettingsSnapshot current = await _inference.GetSettingsAsync(cancellationToken);
             SettingsSnapshot updated = await _inference.UpdateSettingsAsync(current with { RecognitionDevice = device }, cancellationToken);
             RecognitionDevice = updated.RecognitionDevice;
+            if (_selection is not null) PublishRecognitionSelection(_selection, DefaultRecognitionMode);
             Status = "已保存计算设备。";
             return true;
         }
@@ -375,6 +376,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                     next.Count == 0 ? null : next,
                     cancellationToken);
                 _selectedSourceIds = updated.DownloadSourceIds ?? [];
+                PublishRecognitionSelection(_selection, DefaultRecognitionMode);
                 Sources = ProjectSources(_selection, _selectedSourceIds);
                 InvalidatePaddleCache();
                 if (CanPreparePaddleText && _selection.Health.Capabilities.Contains(
@@ -1142,7 +1144,12 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                 defaultMode?.ModeId,
                 preference,
                 error,
-                _vlRegion));
+                _vlRegion is null ? null : _vlRegion with
+                {
+                    Source = _selectedSourceIds.FirstOrDefault(
+                        id => id.StartsWith("paddleocr-", StringComparison.Ordinal)) ?? "default",
+                    LayoutDevice = RecognitionDevice ?? "auto",
+                }));
     }
 
     private static (MineruRecognitionPreference? Preference, string? Error)

@@ -270,7 +270,7 @@ public sealed class RuntimeSelectionServiceTests
             Wire.RecognitionModeProvisioning.AdvancedComponent,
             Wire.RecognitionModeLifecycleKind.ProcessKeepAlive, true, false, false, true) with
         {
-            SupportedOptions = ["local_models_only", "vl_device"],
+            SupportedOptions = ["vl_device", "vl_source", "layout_device", "local_models_only"],
             VlVulkanAvailable = true,
         };
         Wire.RecognitionModeCatalog catalog = core with { Modes = [.. core.Modes, document] };
@@ -288,7 +288,11 @@ public sealed class RuntimeSelectionServiceTests
         Assert.True(selected.VlVulkanAvailable);
         var preference = new VlRegionPreference("obsolete-region-task", "vulkan");
         Assert.Null(preference.ValidationError(selected));
-        Assert.Equal("vulkan", Assert.Single(preference.ToWire(selected)).Value.GetString());
+        var options = preference.ToWire(selected);
+        Assert.Equal("vulkan", options["vl_device"].GetString());
+        Assert.Equal("default", options["vl_source"].GetString());
+        Assert.Equal("auto", options["layout_device"].GetString());
+        Assert.False(options.ContainsKey("vl_task"));
         Assert.Throws<RuntimeSelectionException>(() => current.SelectRecognitionMode("paddle_document_vl"));
     }
 
