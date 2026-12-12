@@ -888,3 +888,66 @@ def test_paddle_disk_observation_rejects_non_string_model_names(tmp_path, invali
         encoding="utf-8",
     )
     assert cache.paddle_text_models_prepared(tmp_path) is False
+
+
+def test_paddle_disk_prepared_fact_accepts_v4_document_layout_asset_in_shared_view(
+    tmp_path, monkeypatch
+):
+    from dataclasses import asdict
+
+    from vibeocr.runtime.environments.document_models import document_models
+
+    source = "modelscope"
+    generation = "b" * 32
+    private = tmp_path / "onnx" / "small" / source
+    candidate = private / "revisions" / generation
+    assets = []
+    catalog = {}
+    for name in ("PP-OCRv6_small_det", "PP-OCRv6_small_rec"):
+        listing = {
+            "revision": "fixture-revision",
+            "files": [
+                asdict(
+                    cache.ModelFile(
+                        path="model.onnx",
+                        size=4,
+                        algorithm="sha256",
+                        checksum="fixture",
+                    )
+                )
+            ],
+        }
+        catalog[name] = {"repo_id": "fixture/" + name, "sources": {source: listing}}
+        assets.append(
+            cache._asset_request(
+                cache.ModelAsset(
+                    "paddlex-onnx-3.7.2",
+                    source,
+                    "fixture/" + name,
+                    name,
+                    ("model.onnx",),
+                    listing["revision"],
+                    tuple(cache.ModelFile(**entry) for entry in listing["files"]),
+                )
+            )
+        )
+        destination = candidate / name / "model.onnx"
+        destination.parent.mkdir(parents=True)
+        destination.write_bytes(b"test")
+
+    (layout_v4,) = document_models("layout", source)
+    assets.append(cache._asset_request(layout_v4))
+    for entry in layout_v4.files:
+        destination = candidate / layout_v4.local_name / entry.path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with destination.open("wb") as stream:
+            stream.truncate(entry.size)
+
+    monkeypatch.setattr(cache, "_paddle_onnx_catalog", lambda: catalog)
+    (private / "current.json").write_text(
+        json.dumps({"generation": generation, "request": {"assets": assets}}),
+        encoding="utf-8",
+    )
+    assert cache.paddle_text_models_prepared(tmp_path) is True
+    (candidate / layout_v4.local_name / "inference.onnx").unlink()
+    assert cache.paddle_text_models_prepared(tmp_path) is False

@@ -655,6 +655,14 @@ def prepare_models(
         return PreparedModels(candidate, reused, None if downloaded else 0)
 
 
+def _document_layout_asset(source: str) -> ModelAsset:
+    """Reuse the #447 frozen PP-DocLayoutV4 asset without duplicating manifests."""
+    from vibeocr.runtime.environments.document_models import document_models
+
+    (asset,) = document_models("layout", source)
+    return asset
+
+
 def paddle_model_groups(pipeline: str, preset: str) -> dict[str, tuple[str, ...]]:
     """The same model roles drive admission and read-only cache hints."""
     groups: dict[str, tuple[str, ...]] = {
@@ -668,7 +676,9 @@ def paddle_model_groups(pipeline: str, preset: str) -> dict[str, tuple[str, ...]
         ),
     }
     if pipeline != "OCR":
-        groups["layout"] = ("PP-DocLayout_plus-L",)
+        # 独立表格与结构管线统一复用 #447 的 PP-DocLayoutV4_onnx 固定资产；
+        # 保留 PP-DocBlockLayout 仅用于 PP-StructureV3 逻辑 region 划分。
+        groups["layout"] = (_document_layout_asset("modelscope").local_name,)
         if pipeline == "PP-StructureV3":
             groups["layout"] += ("PP-DocBlockLayout",)
         groups["tables"] = (
@@ -688,18 +698,24 @@ def missing_paddle_models(source: str) -> tuple[tuple[str, str, str], ...]:
     if not shared or source not in {"modelscope", "huggingface"}:
         return ()
     catalog = _paddle_onnx_catalog()
+    layout_v4 = _document_layout_asset(source)
 
     @cache
     def missing(name: str) -> bool:
-        if name not in catalog:
-            return True
-        model = catalog[name]
-        asset = ModelAsset(
-            _PADDLE_ONNX_NAMESPACE,
-            source,
-            model["repo_id"],
-            revision=model["sources"][source].get("revision", ""),
-        )
+        if name == layout_v4.local_name:
+            asset = layout_v4
+            entries = [asdict(entry) for entry in layout_v4.files]
+        else:
+            if name not in catalog:
+                return True
+            model = catalog[name]
+            asset = ModelAsset(
+                _PADDLE_ONNX_NAMESPACE,
+                source,
+                model["repo_id"],
+                revision=model["sources"][source].get("revision", ""),
+            )
+            entries = model["sources"][source]["files"]
         root = _asset_root(Path(shared), asset)
         roots = (root, root.parent) if asset.revision else (root,)
 
@@ -712,8 +728,7 @@ def missing_paddle_models(source: str) -> tuple[tuple[str, str, str], ...]:
                 return False
 
         return any(
-            not any(has_size(folder, entry) for folder in roots)
-            for entry in model["sources"][source]["files"]
+            not any(has_size(folder, entry) for folder in roots) for entry in entries
         )
 
     from vibeocr.runtime.environments.document_models import document_models
@@ -754,6 +769,7 @@ def paddle_text_models_prepared(cache_home: Path) -> bool:
     catalog = _paddle_onnx_catalog()
     for preset in ("tiny", "small", "medium"):
         for source in ("huggingface", "modelscope"):
+            layout_v4 = _document_layout_asset(source)
             private = cache_home / "onnx" / preset / source
             try:
                 current = json.loads(
@@ -784,15 +800,24 @@ def paddle_text_models_prepared(cache_home: Path) -> bool:
                 valid = True
                 for asset in assets:
                     name = asset["local_name"]
-                    listing = catalog[name]["sources"][source]
-                    expected = [
-                        asdict(ModelFile(**entry)) for entry in listing["files"]
-                    ]
+                    if name == layout_v4.local_name:
+                        expected_namespace = layout_v4.namespace
+                        expected_repo_id = layout_v4.repo_id
+                        expected_revision = layout_v4.revision
+                        expected = [asdict(entry) for entry in layout_v4.files]
+                    else:
+                        listing = catalog[name]["sources"][source]
+                        expected_namespace = "paddlex-onnx-3.7.2"
+                        expected_repo_id = catalog[name]["repo_id"]
+                        expected_revision = listing["revision"]
+                        expected = [
+                            asdict(ModelFile(**entry)) for entry in listing["files"]
+                        ]
                     if (
-                        asset["namespace"] != "paddlex-onnx-3.7.2"
+                        asset["namespace"] != expected_namespace
                         or asset["source"] != source
-                        or asset["repo_id"] != catalog[name]["repo_id"]
-                        or asset["revision"] != listing["revision"]
+                        or asset["repo_id"] != expected_repo_id
+                        or asset["revision"] != expected_revision
                         or asset["files"] != expected
                     ):
                         valid = False
@@ -802,6 +827,8 @@ def paddle_text_models_prepared(cache_home: Path) -> bool:
                         if not path.is_file() or path.stat().st_size != entry["size"]:
                             valid = False
                             break
+                    if not valid:
+                        break
                 if valid:
                     return True
             except (OSError, ValueError, KeyError, TypeError, ModelCacheError):

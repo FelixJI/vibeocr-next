@@ -26,6 +26,73 @@ def _json(value):
     raise TypeError(type(value).__name__)
 
 
+def _check_image_aliases():
+    import numpy as np
+    from paddlex.inference.models.layout_analysis.processors import (
+        LayoutAnalysisProcess,
+    )
+    from vibeocr.runtime.recognition import paddle_onnx as onnx
+
+    labels = list(onnx._PP_DOCLAYOUT_V4_LABELS)
+    post = onnx._MissingTableLayoutPostprocess(
+        LayoutAnalysisProcess(labels), normalize_v4_labels=True, track_v4_order=True
+    )
+    # Same header twice, followed by two distinct diagonal images with overlapping AABBs.
+    quads = np.array(
+        [
+            [20, 20, 120, 20, 120, 60, 20, 60],
+            [25, 20, 125, 20, 125, 60, 25, 60],
+            [20, 100, 120, 200, 120, 210, 20, 110],
+            [20, 130, 120, 230, 120, 240, 20, 140],
+        ],
+        dtype=np.float32,
+    )
+    boxes = np.array(
+        [
+            [
+                labels.index(label),
+                score,
+                min(q[::2]),
+                min(q[1::2]),
+                max(q[::2]),
+                max(q[1::2]),
+            ]
+            for label, score, q in zip(
+                ("header_image", "image", "image", "footer_image"),
+                (0.90, 0.85, 0.80, 0.75),
+                quads,
+                strict=True,
+            )
+        ],
+        dtype=np.float32,
+    )
+    (items,) = post(
+        [{"boxes": boxes, "quad": quads}],
+        [{"ori_img_size": (300, 500)}],
+        threshold=0.3,
+        layout_nms=True,
+        layout_merge_bboxes_mode=onnx._PP_DOCLAYOUT_V4_MERGE_BBOXES_MODE,
+        layout_shape_mode="quad",
+        filter_overlap_boxes=True,
+    )
+    assert sorted((item["_v4_raw_label"], item["coordinate"][1]) for item in items) == [
+        ("footer_image", 130),
+        ("header_image", 20),
+        ("image", 100),
+    ], items
+
+
+def _check_visible_polygon(polygon, bbox):
+    assert polygon and 8 <= len(polygon) <= 16
+    points = list(zip(polygon[::2], polygon[1::2], strict=True))
+    assert len(set(points)) == len(points)
+    xs, ys = polygon[::2], polygon[1::2]
+    assert tuple(bbox) == (min(xs), min(ys), max(xs), max(ys))
+    assert sum(
+        points[i - 1][0] * y - points[i - 1][1] * x for i, (x, y) in enumerate(points)
+    )
+
+
 def _check_exports(result, destination):
     from docx import Document
     from openpyxl import load_workbook
@@ -276,6 +343,22 @@ def _check_result(name, result, width, height):
         assert {"text", "image", "formula", "footer"} <= {
             b["type"] for b in result.content_list
         }, f"mixed content types: {[b['type'] for b in result.content_list]}"
+    elif "document_caption" in name:
+        blocks = result.content_list
+        captions = [
+            index
+            for index, block in enumerate(blocks)
+            if "SALES BY MONTH" in str(block.get("text", ""))
+        ]
+        assert len(captions) == 1, "caption lost or duplicated"
+        caption = captions[0]
+        assert len(tables) == 1 and any(
+            block.get("type") == "table" for block in blocks[:caption]
+        )
+        assert any(block.get("type") == "image" for block in blocks[:caption])
+        assert any(
+            "2244" in str(block.get("text", "")) for block in blocks[caption + 1 :]
+        )
     elif "document_columns" in name:
         text = "\n".join(str(b.get("text", "")) for b in result.content_list)
         markers = [
@@ -286,6 +369,7 @@ def _check_result(name, result, width, height):
             "RIGHT SECOND",
             "SPANNING FOOTER END OF DOCUMENT",
         ]
+        assert all(text.count(marker) == 1 for marker in markers), text
         offsets = [text.index(marker) for marker in markers]
         assert offsets == sorted(offsets)
         assert "SPANNING FOOTER END OF DOCUMENT" in result.raw_text
@@ -422,6 +506,7 @@ def main():
             "document_mixed.png",
             "document_columns.png",
             "document_columns_90.png",
+            "document_caption.png",
             "table_wireless_holdout.png",
             "document_table_merged_rotated.png",
         ]
@@ -488,10 +573,35 @@ def main():
                 "name": name,
                 "seconds": elapsed,
                 "blocks": len(result.content_list),
+                "reading_order": [block["type"] for block in result.content_list],
                 "passed": False,
             }
             try:
                 _check_result(name, result, width, height)
+                if args.mode == "PP-StructureV3":
+                    ranks = [b["v4_order_rank"] for b in result.content_list]
+                    assert len(set(ranks)) == len(ranks)
+                    assert all(
+                        b["order_source"].startswith("pp_doclayout_v4")
+                        for b in result.content_list
+                    )
+                    assert len(result.text_blocks) == len(ranks)
+                    for block in result.text_blocks:
+                        _check_visible_polygon(block.polygon, block.bbox)
+                        assert all(
+                            0 <= value <= (width if i % 2 == 0 else height)
+                            for i, value in enumerate(block.polygon)
+                        ), block.polygon
+                    input_report["layout_ranks"] = ranks
+                elif args.mode == "TABLE_RECOGNITION":
+                    for block in result.text_blocks:
+                        if block.label == "table":
+                            _check_visible_polygon(block.polygon, block.bbox)
+                            assert block.bbox is not None
+                            assert all(
+                                0 <= value <= (width if i % 2 == 0 else height)
+                                for i, value in enumerate(block.polygon)
+                            ), block.polygon
                 _check_exports(result, args.output / name)
                 input_report["passed"] = True
             except (AssertionError, ValueError) as exc:
@@ -504,6 +614,7 @@ def main():
                     report["warm_seconds"].append(time.perf_counter() - begin)
         if report["warm_seconds"]:
             report["warm_median_seconds"] = statistics.median(report["warm_seconds"])
+        _check_image_aliases()
         report["quality_passed"] = all(item["passed"] for item in report["inputs"])
     except Exception as exc:
         report["failure"] = f"{type(exc).__name__}: {exc}"

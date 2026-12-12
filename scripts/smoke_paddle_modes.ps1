@@ -269,6 +269,20 @@ function Test-PaddlePhaseReceipt([string]$phaseName) {
     return ($receipt.phase -eq $phaseName -and $receipt.exit_code -eq 0)
 }
 
+function Assert-PaddleLayoutSnapshot($health, $mode, $spec, $phaseName) {
+    if ($mode -in @('paddle_table', 'paddle_structure')) {
+        $snapshots = @($health.evidence.job.events | Where-Object { $_.stage -eq 'paddle_onnx_snapshot' })
+        $snapshot = $snapshots[0].detail
+        $layout = $snapshot.models.'PP-DocLayoutV4_onnx'
+        if ($snapshots.Count -ne 1 -or $snapshot.pipeline_id -ne $spec.Pipeline -or
+            $snapshot.source -notin @('modelscope', 'huggingface') -or
+            -not $layout.revision -or $snapshot.models.'PP-DocLayout_plus-L' -or
+            [bool]$snapshot.models.'PP-DocBlockLayout' -ne ($mode -eq 'paddle_structure')) {
+            throw "$phaseName 没有与任务匹配的 V4 布局模型快照"
+        }
+    }
+}
+
 $results = @()
 $exitCode = 0
 function Set-PaddleOutcome([string]$state) {
@@ -324,6 +338,7 @@ try {
                     error = $kept.error
                 }
                 Write-Host "KEPT    $phaseName state=$($kept.state)（证据已保留，不重跑不覆盖）"
+                if ($kept.state -eq 'passed') { Assert-PaddleLayoutSnapshot $kept $mode $spec $phaseName }
                 Set-PaddleOutcome $kept.state
                 continue
             }
@@ -346,6 +361,7 @@ try {
                 error = $health.error
             }
             if ($health.state -eq 'passed') {
+                Assert-PaddleLayoutSnapshot $health $mode $spec $phaseName
                 Write-Host "PASSED $phaseName (task=$($health.evidence.job.task_id))"
             } elseif ($health.state -eq 'blocked') {
                 Write-Host "BLOCKED $phaseName stage=$($health.stage)（提交被服务或输入目录拒绝，证据见 $smokeRoot）"
