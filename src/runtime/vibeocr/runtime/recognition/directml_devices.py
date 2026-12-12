@@ -29,6 +29,8 @@ def hardware_adapters() -> list[dict[str, int | str]]:
         return []
     from ctypes import wintypes
 
+    from vibeocr.runtime.recognition.device_probe import directml_activated
+
     class Description(ctypes.Structure):
         _fields_ = [
             ("name", wintypes.WCHAR * 128),
@@ -77,7 +79,11 @@ def hardware_adapters() -> list[dict[str, int | str]]:
                     < 0
                 ):
                     raise RuntimeError("DXGI adapter description unavailable")
-                if not description.flags & 2 and _supports_d3d12(adapter):
+                if (
+                    not description.flags & 2
+                    and _supports_d3d12(adapter)
+                    and directml_activated(ordinal, bytes(description.luid))
+                ):
                     adapters.append(
                         {
                             "device_id": ordinal,

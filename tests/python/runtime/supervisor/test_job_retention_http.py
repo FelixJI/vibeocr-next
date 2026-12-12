@@ -130,6 +130,10 @@ def supervisor(
 ) -> Iterator[tuple[SupervisorModule, httpx.Client, list[float], SyntheticExecutor]]:
     monkeypatch.setenv("VIBEOCR_PRODUCT_RUNTIME", "1")
     monkeypatch.setenv("VIBEOCR_RUNTIME_STATE_ROOT", str(tmp_path))
+    # The synthetic host has no product ONNX installation or GPU.
+    monkeypatch.setattr(
+        "vibeocr.runtime.recognition.directml_devices.hardware_adapters", lambda: []
+    )
     executor = SyntheticExecutor()
     options = SupervisorOptions(
         instance_id="sup-0000000000",

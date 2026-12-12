@@ -17,8 +17,10 @@
 Windows 的 `chardet` 原生扩展已在较长 Portable 路径下出现 DLL 导入失败；若提示文件名或扩展名太长，请缩短 Portable 目录后重新预览安装。
 
 `device` 的省略/`auto` 按真实可用性解析：统一闭包默认 DirectML 时，存在
-支持 Direct3D 12 的 DXGI 硬件适配器才选 DML。枚举时排除软件适配器和
-明确不支持 Direct3D 12 的显示设备，保留原始序号。没有可用设备时回退 CPU，
+可启用 DirectML 的 DXGI 硬件适配器才选 DML。枚举时排除软件适配器和
+明确不支持 Direct3D 12 的显示设备，保留原始序号。冻结任务前由独立进程运行
+微型 ONNX 计算，按适配器序号和 LUID 缓存结果。若请求 DML 但实际仅启用
+CPU，则此适配器不可用。没有可用设备时自动模式回退 CPU，
 其他探测错误仍上报。回退写入请求快照
 （`auto_device_fallback`）并在日志可见，不静默。显式 `directml` 缺硬件仍
 明确失败。统一闭包内 `cpu`/`directml` 可直接切换（同一闭包同时携带两个

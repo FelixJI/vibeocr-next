@@ -281,6 +281,7 @@ def test_retained_worker_request_preserves_pipeline_id_and_frozen_selection(
 
     monkeypatch.setenv("VIBEOCR_PRODUCT_RUNTIME", "1")
     monkeypatch.setenv("PADDLE_PDX_MODEL_SOURCE", "huggingface")
+    monkeypatch.setenv("VIBEOCR_RECOGNITION_DEVICE", "cpu")
     values = {"model_preset": "tiny", "use_doc_unwarping": True}
     selection = PipelineSelection(mode, options=values)
     frozen = freeze_request(values, pipeline_id=mode)
@@ -311,7 +312,9 @@ def test_worker_request_rejects_a_different_pipeline_than_frozen_job(monkeypatch
     adapter = PaddleProcessAdapter(Path(sys.executable))
     request = MagicMock(return_value=[])
     monkeypatch.setattr(adapter, "_request", request)
-    with request_snapshot(freeze_request({}, pipeline_id="TABLE_RECOGNITION")):
+    with request_snapshot(
+        freeze_request({"device": "cpu"}, pipeline_id="TABLE_RECOGNITION")
+    ):
         with pytest.raises(PaddleOnnxError, match="snapshot changed"):
             adapter.recognize_many([], options=PipelineSelection("PP-StructureV3"))
     request.assert_not_called()

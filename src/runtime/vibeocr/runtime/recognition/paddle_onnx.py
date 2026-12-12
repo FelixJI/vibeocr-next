@@ -127,7 +127,9 @@ def freeze_request(
             "directml" if default_device == "auto" else default_device
         )
         if auto_device_fallback:
-            logger.info("[PaddleOnnx] auto 设备回退 CPU：未发现 DirectML 硬件适配器")
+            logger.info(
+                "[PaddleOnnx] auto 设备回退 CPU：未发现可启用 DirectML 的硬件适配器"
+            )
     else:
         device = requested_device
         auto_device_fallback = False
