@@ -180,8 +180,58 @@ def test_missing_text_presets_do_not_borrow_other_sources_or_sizes(
         "textline_orientation",
     }
     assert ("paddle_table", "TABLE_RECOGNITION", "tables") in hints
+    assert ("paddle_table", "TABLE_RECOGNITION", "layout") in hints
     assert ("paddle_structure", "PP-StructureV3", "layout") in hints
     assert ("paddle_text", "OCR", "small") in cache.missing_paddle_models("huggingface")
+
+
+def test_paddle_layout_groups_reuse_document_v4_and_keep_region_for_structure_only(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("VIBEOCR_SHARED_MODEL_CACHE", str(tmp_path))
+    assert "layout" not in cache.paddle_model_groups("OCR", "small")
+    assert cache.paddle_model_groups("TABLE_RECOGNITION", "small")["layout"] == (
+        "PP-DocLayoutV4_onnx",
+    )
+    assert cache.paddle_model_groups("PP-StructureV3", "small")["layout"] == (
+        "PP-DocLayoutV4_onnx",
+        "PP-DocBlockLayout",
+    )
+
+    (layout_v4,) = document_models("layout", "modelscope")
+    v4_payload = cache._asset_root(tmp_path, layout_v4) / "payload"
+    v4_payload.mkdir(parents=True)
+    for entry in layout_v4.files:
+        with (v4_payload / entry.path).open("wb") as stream:
+            stream.truncate(entry.size)
+
+    hints = cache.missing_paddle_models("modelscope")
+    # 独立表格仅依赖 PP-DocLayoutV4_onnx，放好后 layout 缺失提示即消失；
+    # 结构管线仍需 PP-DocBlockLayout 负责 region，因此尚未就绪。
+    assert ("paddle_table", "TABLE_RECOGNITION", "layout") not in hints
+    assert ("paddle_structure", "PP-StructureV3", "layout") in hints
+
+    catalog = cache._paddle_onnx_catalog()
+    region = catalog["PP-DocBlockLayout"]
+    region_asset = cache.ModelAsset(
+        "paddlex-onnx-3.7.2",
+        "modelscope",
+        region["repo_id"],
+        revision=region["sources"]["modelscope"].get("revision", ""),
+    )
+    region_payload = cache._asset_root(tmp_path, region_asset) / "payload"
+    region_payload.mkdir(parents=True)
+    for entry in region["sources"]["modelscope"]["files"]:
+        with (region_payload / entry["path"]).open("wb") as stream:
+            stream.truncate(entry["size"])
+
+    hints_after_region = cache.missing_paddle_models("modelscope")
+    assert ("paddle_structure", "PP-StructureV3", "layout") not in hints_after_region
+    assert not any(
+        role == "layout"
+        for mode, _, role in hints_after_region
+        if mode == "paddle_text"
+    )
 
 
 def test_local_only_never_looks_up_remote_metadata(tmp_path, monkeypatch):

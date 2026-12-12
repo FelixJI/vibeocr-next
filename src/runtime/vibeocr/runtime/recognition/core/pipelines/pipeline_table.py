@@ -36,6 +36,7 @@ from vibeocr.runtime.documents.utils.html_tables import extract_table_html
 from vibeocr.runtime.environments.dependency_spec import OCR_CHECK_LEAF_MODULES
 from vibeocr.runtime.recognition.core.pipelines.base_options import BasePipelineOptions
 from vibeocr.runtime.recognition.core.pipelines.registry import PipelineSpec
+from vibeocr.runtime.recognition.layout_v4 import polygon_bounds, visible_polygon
 
 _logger = logging.getLogger(__name__)
 
@@ -328,6 +329,14 @@ def _recognize_table(
         # 避免与表格内容重复）。
         consumed_ocr_indices: set[int] = set()
 
+        layout = res.get("layout_det_res") if hasattr(res, "get") else None
+        regions = (
+            [box for box in layout["boxes"] if box["label"] == "table"]
+            if layout is not None
+            else []
+        )
+        if regions and len(regions) != len(table_res_list):
+            raise ValueError("Table crops no longer match layout detections")
         for idx, table_res in enumerate(table_res_list):
             # pred_html: <html><body><table>...</table></body></html>
             pred_html = (
@@ -410,6 +419,12 @@ def _recognize_table(
                     )
                 )
 
+            # Preserve the cell union above for OCR deduplication. The visible
+            # outline is the layout region, even when no cells were detected.
+            region = regions[idx] if regions else {}
+            polygon = visible_polygon(region)
+            if region.get("quad") is not None:
+                current_bbox = polygon_bounds(polygon)
             canonical_block = canonicalize_table_block(
                 {
                     "type": "table",
@@ -477,6 +492,9 @@ def _recognize_table(
                     warnings=tuple(dict.fromkeys(provider_warnings)),
                 ),
             )
+            if region.get("_v4_order_rank") is not None:
+                canonical_block["v4_order_rank"] = region["_v4_order_rank"]
+                canonical_block["order_source"] = "pp_doclayout_v4"
             canonical_block["table"] = table_model.to_payload()
             canonical_block["table_body"] = table_model_to_html(table_model)
             table_plain_text = table_model_to_plain_text(table_model)
@@ -489,6 +507,7 @@ def _recognize_table(
                     text=table_plain_text,
                     score=None,
                     bbox=current_bbox,
+                    polygon=polygon,
                     label="table",
                     order=idx,
                     content_index=cl_idx,

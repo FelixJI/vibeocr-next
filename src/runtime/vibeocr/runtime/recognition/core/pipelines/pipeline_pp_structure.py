@@ -111,7 +111,9 @@ def _recognize_pp_structure(
     块级图像（image/chart）经 asset_sink 写入 job 受控目录，
     content_list 携带 opaque 资产引用（不含本地路径）。
     """
+    from vibeocr.runtime.recognition.layout_v4 import flatten_quad, polygon_bounds
     from vibeocr.runtime.recognition.models.ocr_result import TextBlock
+    from vibeocr.runtime.recognition.paddle_onnx import normalize_layout_label
     from vibeocr.runtime.recognition.result_assets import (
         REASON_SOURCE_UNAVAILABLE,
         REASON_STORE_UNAVAILABLE,
@@ -187,13 +189,21 @@ def _recognize_pp_structure(
             parsing_res_list = res.parsing_res_list
 
         for block in parsing_res_list:
-            label = getattr(block, "label", "text")
-            if str(label).lower() == "seal":
+            label = normalize_layout_label(getattr(block, "label", "text"))
+            if label.lower() == "seal":
                 continue
             bbox = getattr(block, "bbox", None)
             content = getattr(block, "content", "")
             order_index = getattr(block, "order_index", -1)
             block_image = getattr(block, "image", None)
+            order_source = getattr(block, "order_source", None)
+            v4_order_rank = getattr(block, "v4_order_rank", None)
+            raw_quad = getattr(block, "v4_quad", None)
+            if raw_quad is None:
+                raw_quad = getattr(block, "quad", None)
+            if raw_quad is None:
+                raw_quad = getattr(block, "polygon_points", None)
+            polygon_tuple = getattr(block, "v4_polygon", flatten_quad(raw_quad))
 
             if not content and label not in ("image", "chart", "formula"):
                 continue
@@ -201,9 +211,12 @@ def _recognize_pp_structure(
             cl_idx = len(content_list)
             bbox_tuple = (
                 (float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3]))
-                if bbox
+                if bbox is not None and len(bbox) >= 4
                 else None
             )
+
+            if getattr(block, "v4_quad", None) is not None:
+                bbox_tuple = polygon_bounds(polygon_tuple)
 
             if label == "table":
                 table_html = extract_table_html(content)
@@ -227,6 +240,10 @@ def _recognize_pp_structure(
                     ),
                 )
                 canonical_block["table"] = table_model.to_payload()
+                if order_source:
+                    canonical_block["order_source"] = str(order_source)
+                if v4_order_rank is not None:
+                    canonical_block["v4_order_rank"] = int(v4_order_rank)
                 table_plain_text = table_model_to_plain_text(table_model)
                 table_md = table_model_to_markdown(table_model).text
                 if table_md:
@@ -236,6 +253,7 @@ def _recognize_pp_structure(
                         text=table_plain_text,
                         score=None,
                         bbox=bbox_tuple,
+                        polygon=polygon_tuple,
                         label=label,
                         order=order_index if order_index is not None else -1,
                         content_index=cl_idx,
@@ -254,6 +272,7 @@ def _recognize_pp_structure(
                         text=content,
                         score=None,
                         bbox=bbox_tuple,
+                        polygon=polygon_tuple,
                         label=label,
                         order=order_index if order_index is not None else -1,
                         content_index=cl_idx,
@@ -261,14 +280,17 @@ def _recognize_pp_structure(
                     )
                 )
                 text_with_scores.append((content, None))
-                content_list.append(
-                    {
-                        "type": "formula",
-                        "text": content,
-                        "bbox": bbox_tuple,
-                        "block_id": block_id,
-                    }
-                )
+                formula_entry: dict[str, Any] = {
+                    "type": "formula",
+                    "text": content,
+                    "bbox": bbox_tuple,
+                    "block_id": block_id,
+                }
+                if order_source:
+                    formula_entry["order_source"] = str(order_source)
+                if v4_order_rank is not None:
+                    formula_entry["v4_order_rank"] = int(v4_order_rank)
+                content_list.append(formula_entry)
 
             else:
                 # text, doc_title, seal, chart, image, etc.
@@ -278,6 +300,7 @@ def _recognize_pp_structure(
                         text=content,
                         score=None,
                         bbox=bbox_tuple,
+                        polygon=polygon_tuple,
                         label=label,
                         order=order_index if order_index is not None else -1,
                         content_index=cl_idx,
@@ -291,6 +314,10 @@ def _recognize_pp_structure(
                     "bbox": bbox_tuple,
                     "block_id": block_id,
                 }
+                if order_source:
+                    content_entry["order_source"] = str(order_source)
+                if v4_order_rank is not None:
+                    content_entry["v4_order_rank"] = int(v4_order_rank)
                 if label in ("image", "chart"):
                     provider_image = (
                         block_image.get("img")
@@ -315,6 +342,10 @@ def _recognize_pp_structure(
                             REASON_SOURCE_UNAVAILABLE
                         )
                 content_list.append(content_entry)
+
+            raw_label = getattr(block, "v4_raw_label", None)
+            if raw_label and raw_label != label:
+                content_list[-1]["v4_raw_label"] = raw_label
 
     raw_text = "\n".join(b.text for b in text_blocks if b.label not in ("table",))
     markdown_text = "\n\n".join(markdown_parts) if markdown_parts else raw_text
