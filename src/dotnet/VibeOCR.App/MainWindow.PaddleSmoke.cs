@@ -550,7 +550,7 @@ public sealed partial class MainWindow
     paddleSmokePartialEvidence = evidence;
     if (PaddleSmokeEnv("VIBEOCR_PADDLE_SMOKE_EXPORT_BUTTONS") is { Length: > 0 } labels)
       foreach (string label in labels.Split('|', StringSplitOptions.RemoveEmptyEntries))
-        exports.Add(await RunPaddleBatchExportAsync(label));
+        exports.Add(await RunPaddleBatchExportAsync(label, mode));
     paddleSmokeOutcome = "passed";
     return evidence;
   }
@@ -581,9 +581,16 @@ public sealed partial class MainWindow
         "!!document.querySelector('.pdf-tools-sheet input[name=renderDpi]:enabled')", TimeSpan.FromSeconds(30));
       await EnterSmokeTextAsync("input[name=renderDpi]", "216");
       await ClickWorkbenchSmokeButtonAsync("保存 PDF 参数");
+      RecordPaddleSmokeStage("pdf wait for saved render settings");
       opened = await WaitForPaddlePdfAsync(
-        state => !state.IsBusy && state.ProcessingSettings?.RenderDpi == 216 &&
-          state.PageInspectStatusCode == "pdf.inspect.ready", TimeSpan.FromSeconds(30));
+        state => !state.IsBusy && state.ProcessingSettings?.RenderDpi == 216, TimeSpan.FromSeconds(30));
+      // The overview demands thumbnails only. Inspect becomes eligible in detail view.
+      RecordPaddleSmokeStage("pdf inspect first page on demand");
+      await OpenPdfDetailSmokeAsync(0);
+      opened = await WaitForPaddlePdfAsync(
+        state => state.SelectedPage == 0 && state.PageInspectStatusCode == "pdf.inspect.ready" &&
+          state.PagePreview is not null && state.PageInspect is not null, TimeSpan.FromSeconds(30));
+      await ReturnToPdfOverviewSmokeAsync();
     }
     if (structurePages && opened.PageCount != 2)
       throw new InvalidOperationException("Structured PDF smoke requires exactly two distinct pages.");
@@ -1872,7 +1879,7 @@ public sealed partial class MainWindow
       "if (!item) return false; item.click(); return true; })()", TimeSpan.FromSeconds(30));
   }
 
-  private async Task<object> RunPaddleBatchExportAsync(string buttonLabel)
+  private async Task<object> RunPaddleBatchExportAsync(string buttonLabel, string mode)
   {
     string? exportDir = PaddleSmokeEnv("VIBEOCR_PADDLE_SMOKE_EXPORT_DIR");
     if (string.IsNullOrWhiteSpace(exportDir))
@@ -1920,10 +1927,24 @@ public sealed partial class MainWindow
         Path.GetExtension(path).Equals(extension, StringComparison.OrdinalIgnoreCase) &&
         new FileInfo(path).Length > 0);
     }, TimeSpan.FromMinutes(2));
-    bool incomplete = await PaddleSmokeDomBoolAsync(
-      "!!document.querySelector('[role=alert].form-note')?.textContent?.includes('部分图片缺失')");
-    if (incomplete)
-      throw new InvalidOperationException($"Batch {format} export reported missing images.");
+    // Mixed-page XLSX preserves tables but intentionally reports unsupported images.
+    // Verify the original images via the earlier Markdown export, not via XLSX.
+    bool mixed = mode == RecognitionModeCatalog.VlDocumentModeId;
+    if (mixed && format == "markdown")
+    {
+      string markdown = await File.ReadAllTextAsync(created.Single(path =>
+        Path.GetFileNameWithoutExtension(path) == "document_mixed"));
+      string[] images = Directory.GetFiles(exportDir, "*.png", SearchOption.AllDirectories);
+      if (images.Length < 2 || images.Any(image => new FileInfo(image).Length == 0 ||
+          !markdown.Contains(Path.GetFileName(image), StringComparison.Ordinal)))
+        throw new InvalidOperationException("Mixed-page Markdown lost its image references.");
+    }
+    bool expectImageWarning = mixed && format == "xlsx";
+    const string warning = "!!document.querySelector('[role=alert].form-note')?.textContent?.includes('部分图片缺失')";
+    if (expectImageWarning) await WaitForSmokeDomAsync(warning, TimeSpan.FromSeconds(10));
+    bool incomplete = await PaddleSmokeDomBoolAsync(warning);
+    if (incomplete != expectImageWarning)
+      throw new InvalidOperationException($"Unexpected batch {format} image warning state: {incomplete}.");
     return new { button_label = publicLabel, format, files = created,
       bytes = created.Select(path => new FileInfo(path).Length).ToArray(),
       incomplete };
