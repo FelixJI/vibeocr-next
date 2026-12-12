@@ -526,6 +526,15 @@ def main():
                             for i, value in enumerate(block.polygon)
                         ), block.polygon
                     input_report["layout_ranks"] = ranks
+                elif args.mode == "TABLE_RECOGNITION":
+                    for block in result.text_blocks:
+                        if block.label == "table":
+                            assert block.polygon and len(block.polygon) == 8
+                            assert block.bbox is not None
+                            assert all(
+                                0 <= value <= (width if i % 2 == 0 else height)
+                                for i, value in enumerate(block.polygon)
+                            ), block.polygon
                 _check_exports(result, args.output / name)
                 input_report["passed"] = True
             except (AssertionError, ValueError) as exc:

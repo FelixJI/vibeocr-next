@@ -937,7 +937,7 @@ def test_table_materialization_injects_v4_predictor_options_despite_upstream_con
     )
     assert isinstance(layout.post_op, onnx._MissingTableLayoutPostprocess)
     assert layout.post_op.normalize_v4_labels is True
-    assert layout.post_op.track_v4_order is False
+    assert layout.post_op.track_v4_order is True
     assert layout.post_op.table_cls_id == 21
 
 
@@ -1324,6 +1324,21 @@ def test_ocr_pipeline_never_freezes_or_prepares_layout_models(
     )
 
 
+@pytest.mark.parametrize(
+    "columns,expected", [(6, [None, None]), (7, [0, 1]), (8, [0, 1])]
+)
+def test_postprocess_numbering_alone_does_not_prove_reading_order(columns, expected):
+    import numpy as np
+
+    def postprocess(outputs, datas, **kwargs):
+        # PaddleX assigns sequential order even for plain detections.
+        return [[{"label": "text", "order": 1}, {"label": "text", "order": 2}]]
+
+    layout = onnx._MissingTableLayoutPostprocess(postprocess, track_v4_order=True)
+    (boxes,) = layout([{"boxes": np.zeros((2, columns))}], [{}])
+    assert [box["_v4_order_rank"] for box in boxes] == expected
+
+
 def test_v4_official_label_normalization_covers_all_25_classes_and_preserves_coordinates():
     import numpy as np
 
@@ -1331,6 +1346,8 @@ def test_v4_official_label_normalization_covers_all_25_classes_and_preserves_coo
         "display_formula": "formula",
         "inline_formula": "formula",
         "vertical_text": "text",
+        "header_image": "image",
+        "footer_image": "image",
     }
     raw_boxes = []
     for cls_id, label in enumerate(onnx._PP_DOCLAYOUT_V4_LABELS):
@@ -1374,6 +1391,38 @@ def test_v4_official_label_normalization_covers_all_25_classes_and_preserves_coo
         assert box["_v4_order_source"] == "pp_doclayout_v4"
         assert box["coordinate"] == [10.0 + idx, 20.0 + idx, 110.0 + idx, 60.0 + idx]
         assert box["quad"] == raw_boxes[idx]["quad"]
+
+
+def remove_overlap_blocks(layout, **kwargs):
+    # Legacy AABB filtering would suppress the first of these two disjoint quads.
+    return {"boxes": layout["boxes"][1:]}
+
+
+def test_v4_preserves_disjoint_slanted_tables_and_original_crop_indices():
+    class Structure:
+        def standardized_data(self, layout):
+            return remove_overlap_blocks(layout, threshold=0.5, smaller=True)
+
+        def get_layout_parsing_objects(self, **kwargs):
+            return None
+
+        def sort_layout_parsing_blocks(self, page):
+            return []
+
+    layout = {
+        "boxes": [
+            {
+                "label": "table",
+                "quad": [10, y, 110, 100 + y, 110, 110 + y, 10, 10 + y],
+                "coordinate": [10, y, 110, 110 + y],
+            }
+            for y in (0, 20)
+        ]
+    }
+    root = Structure()
+    install_reading_order(root)
+    assert root.standardized_data(layout)["boxes"] == layout["boxes"]
+    assert Structure().standardized_data(layout)["boxes"] == layout["boxes"][1:]
 
 
 def test_v4_reading_order_bridge_handles_real_layout_region_det_result_ndarray_and_quad():
@@ -1730,6 +1779,40 @@ def test_v4_reading_order_falls_back_stably_when_v4_absent_or_xycut_crashes():
         "geometry_fallback",
         "geometry_fallback",
     ]
+
+
+@pytest.mark.parametrize("raw_label", ["header_image", "footer_image"])
+def test_v4_margin_image_is_preserved_without_ocr_text(raw_label):
+    from vibeocr.runtime.recognition.core.pipelines.pipeline_pp_structure import (
+        PPStructureV3Options,
+        _recognize_pp_structure,
+    )
+
+    logo = object()
+    block = SimpleNamespace(
+        label=onnx.normalize_layout_label(raw_label),
+        v4_raw_label=raw_label,
+        content="",
+        image={"img": logo},
+        bbox=[0, 0, 40, 20],
+    )
+    pipeline = SimpleNamespace(predict=lambda **kw: [{"parsing_res_list": [block]}])
+    service = SimpleNamespace(get_or_create_pipeline=lambda *a, **kw: pipeline)
+
+    def save(image, *, name):
+        assert image is logo
+        return {"asset_id": "logo"}
+
+    result = _recognize_pp_structure(
+        service,
+        image=None,
+        options=PPStructureV3Options(),
+        asset_sink=SimpleNamespace(save=save),
+    )
+    (entry,) = result.content_list
+    assert entry["type"] == "image"
+    assert entry["image"]["asset_id"] == "logo"
+    assert entry["v4_raw_label"] == raw_label
 
 
 def test_pp_structure_recognize_normalizes_v4_labels_projects_quad_and_order_source():

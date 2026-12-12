@@ -72,12 +72,46 @@ def _group_columns(blocks: list[Any]) -> None:
             item.order_source = "pp_doclayout_v4_column_guarded"
 
 
+def _retain_v4_detections(root: Any) -> None:
+    """Leave V4 quad filtering as the single authority before table cropping.
+
+    PaddleX 3.8 crops tables before standardized_data, then filters overlapping
+    AABBs again, separating table_res_list from its boxes. Scope the override
+    to this instance, like the document rotation adapter.
+    """
+    from types import FunctionType, MethodType
+
+    method = root.standardized_data.__func__
+    if "remove_overlap_blocks" not in method.__code__.co_names:
+        raise RuntimeError("Unsupported PaddleX layout overlap boundary")
+
+    def retain(layout, **_kwargs):
+        return layout
+
+    scoped = FunctionType(
+        method.__code__,
+        {**method.__globals__, "remove_overlap_blocks": retain},
+        method.__name__,
+        method.__defaults__,
+        method.__closure__,
+    )
+    scoped.__kwdefaults__ = method.__kwdefaults__
+    root.standardized_data = MethodType(scoped, root)
+
+
 def install_reading_order(root: Any) -> None:
     """Adapt only this pipeline instance. PaddleX 3.8 supplies keyword arguments."""
+    if hasattr(root, "standardized_data"):
+        _retain_v4_detections(root)
     assemble = root.get_layout_parsing_objects
     xycut = root.sort_layout_parsing_blocks
 
     def assemble_with_layout(**kwargs):
+        tables = kwargs.get("table_res_list")
+        if tables and len(tables) != sum(
+            box["label"] == "table" for box in kwargs["layout_det_res"]["boxes"]
+        ):
+            raise ValueError("PaddleX table regions no longer match layout detections")
         page = assemble(**kwargs)
         groups = kwargs["region_block_ocr_idx_map"]["region_to_block_map"]
         boxes = kwargs["layout_det_res"]["boxes"]

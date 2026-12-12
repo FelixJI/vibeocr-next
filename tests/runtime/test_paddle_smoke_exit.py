@@ -283,6 +283,26 @@ def test_resume_rejects_input_health_without_receipt(tmp_path: Path) -> None:
     _fabricate_resume_root(root)
     _run_phase(tmp_path, exit_code=0, state="passed", phase="device", root=root)
     _run_phase(tmp_path, exit_code=0, state="passed", phase="paddle_table", root=root)
+    # A historical successful process receipt cannot prove the V4 model ran.
+    stale = _run_resume(root, "-Modes", "paddle_table")
+    assert stale.returncode != 0
+    assert "V4" in stale.stderr
+
+    health_path = root / "paddle-paddle_table.json"
+    health = json.loads(health_path.read_text(encoding="utf-8-sig"))
+    health["evidence"]["job"] = {
+        "events": [
+            {
+                "stage": "paddle_onnx_snapshot",
+                "detail": {
+                    "pipeline_id": "TABLE_RECOGNITION",
+                    "source": "modelscope",
+                    "models": {"PP-DocLayoutV4_onnx": {"revision": "fixture"}},
+                },
+            }
+        ]
+    }
+    health_path.write_text(json.dumps(health), encoding="utf-8")
     _write_health(root, "paddle-input-file", "passed")
     completed = _run_resume(root, "-Modes", "paddle_table", "-InputKinds", "file")
     assert completed.returncode != 0

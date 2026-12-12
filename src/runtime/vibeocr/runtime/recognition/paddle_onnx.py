@@ -80,6 +80,8 @@ _V4_LABEL_NORMALIZATION: dict[str, str] = {
     "display_formula": "formula",
     "inline_formula": "formula",
     "vertical_text": "text",
+    "header_image": "image",
+    "footer_image": "image",
 }
 _CONSTRUCTION_LOCK = threading.RLock()
 _SNAPSHOT: ContextVar[dict | None] = ContextVar("paddle_onnx_snapshot", default=None)
@@ -537,8 +539,11 @@ class _MissingTableLayoutPostprocess:
         for idx, (output, original, recover) in enumerate(
             zip(batch_outputs, baseline, missing, strict=True)
         ):
-            has_v4_order = output.get("qi") is not None or any(
-                box.get("order") is not None for box in original
+            # PaddleX also numbers plain detections after NMS. Only the raw
+            # query indices or a decoded order column prove model ordering.
+            shape = output["boxes"].shape
+            has_v4_order = output.get("qi") is not None or (
+                len(shape) == 2 and shape[1] in (7, 8)
             )
             merged = self._decorate_boxes(original, v4_order=has_v4_order)
             if recover and tables is not None:
@@ -621,7 +626,7 @@ def _materialize_table_nodes(pipeline, snapshot):
     root.layout_det_model.post_op = _MissingTableLayoutPostprocess(
         root.layout_det_model.post_op,
         normalize_v4_labels=True,
-        track_v4_order=is_v4_structure,
+        track_v4_order=True,
         fallback_labels=fallback_labels,
     )
     if is_v4_structure:

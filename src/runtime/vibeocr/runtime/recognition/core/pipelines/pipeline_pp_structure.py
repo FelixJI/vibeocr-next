@@ -340,6 +340,10 @@ def _recognize_pp_structure(
                         )
                 content_list.append(content_entry)
 
+            raw_label = getattr(block, "v4_raw_label", None)
+            if raw_label and raw_label != label:
+                content_list[-1]["v4_raw_label"] = raw_label
+
     raw_text = "\n".join(b.text for b in text_blocks if b.label not in ("table",))
     markdown_text = "\n\n".join(markdown_parts) if markdown_parts else raw_text
 
