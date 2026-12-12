@@ -629,7 +629,8 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
             {
                 TerminalState = error.Code is HttpV2ErrorCode.Cancelled
                     ? JobState.Cancelled : JobState.Failed;
-                Status = LocalizeV2(error);
+                ModelPreparationFailure = RecognitionOutcomeMapper.SourceFailure(error);
+                Status = ModelPreparationFailure ?? LocalizeV2(error);
             }
         }
         catch (RecognitionJobOwnershipException error)

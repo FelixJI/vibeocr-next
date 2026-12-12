@@ -257,13 +257,23 @@ public sealed class RuntimeCandidateSmokeTests
                 },
             ],
         };
-        JobRef referral = await inference.SubmitAsync(
-            request,
-            new Dictionary<string, SubmitUpload>
-            {
-                [ClientItemKey] = new("image/png", imageBytes),
-            },
-            recognition.Token);
+        var uploads = new Dictionary<string, SubmitUpload>
+        {
+            [ClientItemKey] = new("image/png", imageBytes),
+        };
+        if (scenario == Scenario.EmptyOffline)
+        {
+            // Legacy settings remain readable. Never silently use another site.
+            await SelectSourceAsync(inference, "paddleocr-bos", recognition.Token);
+            var rejected = await Assert.ThrowsAsync<InferenceClientException>(() =>
+                inference.SubmitAsync(request with { RequestId = $"legacy-{Guid.NewGuid():N}" }, uploads, recognition.Token));
+            Assert.Equal("paddle_model_source_unsupported", rejected.ReasonCode);
+            var preparation = await Assert.ThrowsAsync<InferenceClientException>(() =>
+                inference.PreloadRuntimeAsync(preload, recognition.Token));
+            Assert.Equal("paddle_model_source_unsupported", preparation.ReasonCode);
+            await SelectSourceAsync(inference, "paddleocr-modelscope", recognition.Token);
+        }
+        JobRef referral = await inference.SubmitAsync(request, uploads, recognition.Token);
 
         var events = new List<StageEvent>();
         ItemOutcome outcome;

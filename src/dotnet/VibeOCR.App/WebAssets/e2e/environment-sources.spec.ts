@@ -70,3 +70,43 @@ test("device setting uses the committed host value and keeps model sources indep
     0,
   );
 });
+
+test("a saved BOS selection remains visible until the user switches source", async ({
+  page,
+}) => {
+  await mountHost(page, {
+    ...snapshot,
+    route: "settings",
+    capabilities: ["settings.selection"],
+    features: {
+      settings: {
+        sources: [
+          {
+            kind: "paddleocr_model_registry",
+            id: "paddleocr-bos",
+            displayName: "百度 BOS",
+            selected: true,
+          },
+          {
+            kind: "paddleocr_model_registry",
+            id: "paddleocr-modelscope",
+            displayName: "ModelScope",
+            selected: false,
+          },
+        ],
+      },
+    },
+  });
+  const paddle = page.getByLabel("PaddleOCR 模型来源");
+  await expect(paddle).toHaveValue("paddleocr-bos");
+  await expect(paddle.locator("option:checked")).toContainText("不支持");
+  await paddle.selectOption("paddleocr-modelscope");
+  await expectCommand(page, {
+    scope: "settings",
+    action: "setSource",
+    arguments: {
+      kind: "paddleocr_model_registry",
+      sourceId: "paddleocr-modelscope",
+    },
+  });
+});

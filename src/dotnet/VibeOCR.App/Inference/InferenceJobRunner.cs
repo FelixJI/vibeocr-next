@@ -376,6 +376,11 @@ internal static class RecognitionOutcomeMapper
         _ => null,
     };
 
+    public static string? SourceFailure(InferenceClientException error) =>
+        error.ReasonCode == "paddle_model_source_unsupported"
+            ? "当前模型来源不支持 PaddleOCR，请在设置的“模型来源”中选择 ModelScope 或 Hugging Face。"
+            : null;
+
     public static string? ModelFailure(ItemOutcome outcome) =>
         outcome.ErrorDetail?.TryGetValue("reason", out JsonElement reason) == true &&
         reason.ValueKind == JsonValueKind.String ? reason.GetString() switch

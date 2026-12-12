@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using VibeOCR.App.ViewModels;
+using VibeOCR.App.Inference;
 using VibeOCR.App.Features.Recognition;
 using VibeOCR.App.Services;
 using VibeOCR.Contracts.HttpV2;
@@ -727,10 +728,11 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                     ? "已取消准备，已完成的模型文件会保留。"
                     : "文字模型准备超时，请检查网络后重试。";
         }
-        catch (InferenceClientException)
+        catch (InferenceClientException error)
         {
             if (generation == Volatile.Read(ref _generation))
-                Status = "文字模型准备失败，请检查模型来源、网络和磁盘空间后重试。";
+                Status = RecognitionOutcomeMapper.SourceFailure(error) ??
+                    "文字模型准备失败，请检查模型来源、网络和磁盘空间后重试。";
         }
         finally
         {

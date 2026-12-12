@@ -45,6 +45,10 @@ class PaddleOnnxError(RuntimeError):
     """Deterministic native/model failure; the submitted task must not replay."""
 
 
+class UnsupportedPaddleSource(PaddleOnnxError):
+    """The saved source has no pinned assets for this runtime."""
+
+
 class PaddleModelPreparationError(PaddleOnnxError):
     """Model assets failed before provider or session initialization."""
 
@@ -131,7 +135,7 @@ def freeze_request(
         raise PaddleOnnxError("Provider requires the product ONNX runtime")
     source = paddle_model_source(source_ids)
     if source not in {"huggingface", "modelscope"}:
-        raise PaddleOnnxError(
+        raise UnsupportedPaddleSource(
             "Paddle ONNX requires official Hugging Face or ModelScope assets"
         )
     selections = {

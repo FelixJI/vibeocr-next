@@ -940,7 +940,11 @@ public sealed class PdfViewModel(
     catch (InferenceClientException e)
     {
       MarkUnconfirmedOcr(sessionId, revision);
-      if (generation == Volatile.Read(ref _generation)) { TerminalIssue = IssueFromV2(e.Code); Status = LocalizeV2(e.Code); }
+      if (generation == Volatile.Read(ref _generation))
+      {
+        TerminalIssue = IssueFromV2(e.Code);
+        Status = RecognitionOutcomeMapper.SourceFailure(e) ?? LocalizeV2(e.Code);
+      }
     }
     catch (RecognitionJobOwnershipException error)
     {

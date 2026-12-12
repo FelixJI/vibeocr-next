@@ -397,6 +397,25 @@ public sealed class RecognitionViewModelSupervisorTests
   }
 
   [Fact]
+  public async Task LegacySourceRejectionExplainsHowToSwitchInsteadOfBlamingTheImage()
+  {
+    var inference = new FakeInferenceClient("ignored",
+        submitThrows: new InferenceClientException(HttpV2ErrorCode.ValidationError, "invalid", false,
+            new Dictionary<string, JsonElement>
+            {
+              ["reason_code"] = JsonSerializer.SerializeToElement("paddle_model_source_unsupported"),
+            }));
+    var inputs = new StubInputService();
+    var model = new RecognitionViewModel(inference, inputs);
+    await model.RecognizeViaSupervisorAsync(ct => inputs.PickFileAsync(ct), TestContext.Current.CancellationToken);
+    Assert.Equal(JobState.Failed, model.TerminalState);
+    Assert.Equal(model.Status, model.ModelPreparationFailure);
+    Assert.Contains("设置", model.Status);
+    Assert.Contains("ModelScope", model.Status);
+    Assert.Contains("Hugging Face", model.Status);
+  }
+
+  [Fact]
   public async Task MissingModelReportsPreparationFailureInsteadOfRuntimeDamage()
   {
     var inference = new FakeInferenceClient("ignored", terminalState: JobState.Failed)

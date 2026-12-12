@@ -145,6 +145,33 @@ def _require_request_active(cancelled: Callable[[], bool] | None) -> None:
         raise ValueError("请求已取消。")
 
 
+def _freeze_paddle_request(
+    options: dict, settings: SettingsSnapshot, pipeline_id: str
+) -> dict:
+    from vibeocr.runtime.recognition.paddle_onnx import (
+        PaddleOnnxError,
+        UnsupportedPaddleSource,
+        freeze_request,
+    )
+    from vibeocr.runtime.recognition.recognition_modes import RecognitionModeError
+
+    try:
+        return freeze_request(
+            options,
+            settings.download_source_ids,
+            pipeline_id=pipeline_id,
+            default_device=settings.recognition_device,
+        )
+    except UnsupportedPaddleSource as exc:
+        raise RecognitionModeError(
+            "VALIDATION_ERROR",
+            recognition_mode=None,
+            reason_code="paddle_model_source_unsupported",
+        ) from exc
+    except PaddleOnnxError as exc:
+        raise ContractError(str(exc)) from exc
+
+
 class SupervisorModule:
     """Process-wide supervisor orchestrator (UI-free)."""
 
@@ -337,7 +364,6 @@ class SupervisorModule:
             if self._draining or self._shutdown:
                 raise ShutdownRequested("supervisor is draining")
             from vibeocr.runtime.recognition.paddle_onnx import (
-                freeze_request,
                 is_ort_environment,
             )
 
@@ -365,17 +391,9 @@ class SupervisorModule:
                     == "paddleocr"
                 )
             ):
-                from vibeocr.runtime.recognition.paddle_onnx import PaddleOnnxError
-
-                try:
-                    paddle_snapshot = freeze_request(
-                        dict(pipeline.options),
-                        self._settings.download_source_ids,
-                        pipeline_id=pipeline.pipeline_id,
-                        default_device=self._settings.recognition_device,
-                    )
-                except PaddleOnnxError as exc:
-                    raise ContractError(str(exc)) from exc
+                paddle_snapshot = _freeze_paddle_request(
+                    dict(pipeline.options), self._settings, pipeline.pipeline_id
+                )
             _require_request_active(cancelled)
             # Allocate a job id first so staging lives under the real job dir.
             job_id = new_job_id()
@@ -831,7 +849,6 @@ class SupervisorModule:
     ) -> ResidencyStatus:
         from vibeocr.runtime.recognition.paddle_onnx import (
             PIPELINES,
-            freeze_request,
             is_ort_environment,
             request_snapshot,
         )
@@ -855,12 +872,7 @@ class SupervisorModule:
             # later heavy pipeline is still downloading or constructing.
             for pipeline in dict.fromkeys(pipelines):
                 snapshot = (
-                    freeze_request(
-                        {},
-                        settings.download_source_ids,
-                        pipeline_id=pipeline,
-                        default_device=settings.recognition_device,
-                    )
+                    _freeze_paddle_request({}, settings, pipeline)
                     if pipeline in PIPELINES and is_ort_environment()
                     else None
                 )

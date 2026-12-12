@@ -337,7 +337,8 @@ public sealed class BatchViewModel(
 
     private static string JobFailureMessage(Exception error) => error switch
     {
-        InferenceClientException clientError => clientError.Code.ToString(),
+        InferenceClientException clientError => RecognitionOutcomeMapper.SourceFailure(clientError) ??
+            clientError.Code.ToString(),
         JsonException => nameof(HttpV2ErrorCode.AdapterProtocolViolation),
         TimeoutException or OperationCanceledException => "等待识别服务超时，请重试。",
         _ => "与识别服务的连接中断，请重试。",
