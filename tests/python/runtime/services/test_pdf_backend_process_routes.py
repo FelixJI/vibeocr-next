@@ -495,7 +495,64 @@ class TestTextLayerRoutes:
         response = client.post(url, json=payload)
         assert response.status_code == 200 and "hello" in session.doc[0].get_text()
 
-    def test_save_rejects_cached_layout_even_with_bbox(self, opened_session):
+    def test_historical_vl_ids_survive_page_projection_without_pipeline(
+        self, opened_session
+    ):
+        from pathlib import Path
+
+        client, backend, sid, path = opened_session
+        session = backend._get_registry().get(sid)
+        original = Path(path).read_bytes()
+        before = session.doc[0].get_text()
+        result = self._ocr_result_dict()
+        for identifier in ("paddlocr-vl-block-0", "page-0-paddlocr-vl-table-1"):
+            result["text_blocks"][0]["content_id"] = identifier
+            page = {"page": 0, "ocr_result": result}
+            for route, payload in (
+                ("add_text_layer", {**page, "overwrite": True}),
+                ("rewrite_text_layer", {"page": 0, **result}),
+                (
+                    "add_text_layer_batch",
+                    {"pages": [page], "overwrite": True, "save": True},
+                ),
+            ):
+                response = client.post(f"/session/{sid}/{route}", json=payload)
+                assert response.status_code == 422 and "VL" in response.text
+                assert session.doc[0].get_text() == before
+                assert Path(path).read_bytes() == original
+
+    def test_zero_write_batch_does_not_checkpoint_pending_changes(self, opened_session):
+        from pathlib import Path
+
+        client, backend, sid, path = opened_session
+        session = backend._get_registry().get(sid)
+        original = Path(path).read_bytes()
+        valid = {"page": 0, "ocr_result": self._ocr_result_dict(), "overwrite": True}
+        assert (
+            client.post(f"/session/{sid}/add_text_layer", json=valid).status_code == 200
+        )
+        assert session.pdf_document.is_modified
+        invalid = self._ocr_result_dict()
+        invalid["text_blocks"][0]["bbox"] = [15, 10, 15, 900]
+        response = client.post(
+            f"/session/{sid}/add_text_layer_batch",
+            json={
+                "pages": [{"page": 0, "ocr_result": invalid}],
+                "overwrite": True,
+                "save": True,
+            },
+        )
+        assert response.status_code == 200
+        assert response.json()["extra"]["results"]["0"][0] == 0
+        assert response.json()["extra"]["saved"] is False
+        assert session.pdf_document.is_modified
+        assert "hello" in session.doc[0].get_text()
+        assert Path(path).read_bytes() == original
+
+    @pytest.mark.parametrize("identifier", ["vl-doc-1", "paddlocr-vl-block-1"])
+    def test_save_rejects_cached_layout_even_with_bbox(
+        self, opened_session, identifier
+    ):
         from pathlib import Path
 
         from vibeocr.runtime.recognition.models.ocr_result import TextBlock
@@ -506,7 +563,7 @@ class TestTextLayerRoutes:
         before = session.doc[0].get_text()
         session.pdf_document.pages[0].ocr_text_blocks = [
             TextBlock(
-                text="layout", score=None, bbox=(5, 5, 500, 300), content_id="vl-doc-1"
+                text="layout", score=None, bbox=(5, 5, 500, 300), content_id=identifier
             )
         ]
         response = client.post(

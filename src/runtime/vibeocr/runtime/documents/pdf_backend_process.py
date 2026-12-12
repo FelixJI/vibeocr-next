@@ -1011,8 +1011,12 @@ def add_text_layer_batch(sid: str, req: BatchAddTextLayerRequest) -> MutateRespo
                 logger.error("[pdf-backend] 文字层批次部分提交失败: %s", error)
                 results = error.results
 
-            written_pages = sorted(results.keys())
-            saved = True
+            # Zero counts describe skipped/rejected pages. They must not cause
+            # unrelated pending edits to be checkpointed or marked as saved.
+            written_pages = sorted(
+                page for page, (written, _) in results.items() if written > 0
+            )
+            saved = bool(written_pages)
             if req.save and written_pages:
                 save_path = s.pdf_document.file_path
                 if save_path:

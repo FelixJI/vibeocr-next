@@ -5,7 +5,9 @@ from collections.abc import Iterable, Mapping
 
 # Batch PDF projection namespaces each original block by physical page.
 _VL_BLOCK = re.compile(
-    r"(?:page-[0-9]+-)*vl-(?:doc|text|table|formula)-", re.IGNORECASE
+    # The retired pipeline used the literal spelling "paddlocr".
+    r"(?:page-[0-9]+-)*(?:vl-(?:doc|text|table|formula)|paddlocr-vl-(?:block|table))-",
+    re.IGNORECASE,
 )
 
 
