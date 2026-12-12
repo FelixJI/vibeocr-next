@@ -1366,6 +1366,13 @@ def test_v4_quad_offsets_are_bounded_after_nms_for_each_page():
     )
 
 
+@pytest.mark.parametrize("end", [20, 25])
+def test_crossing_v4_corners_are_repaired_before_display_clipping(end):
+    raw = [20, 20, 120, 60, 20, 60, 120, end]
+    polygon = visible_polygon({"_v4_image_size": (140, 100), "quad": raw})
+    assert polygon == (20, 20, 20, 60, 120, 60, 120, end)
+
+
 def test_v4_official_label_normalization_covers_all_25_classes_and_preserves_coordinates():
     import numpy as np
 

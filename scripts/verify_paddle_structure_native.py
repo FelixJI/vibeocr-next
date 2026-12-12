@@ -26,6 +26,62 @@ def _json(value):
     raise TypeError(type(value).__name__)
 
 
+def _check_image_aliases():
+    import numpy as np
+    from paddlex.inference.models.layout_analysis.processors import (
+        LayoutAnalysisProcess,
+    )
+    from vibeocr.runtime.recognition import paddle_onnx as onnx
+
+    labels = list(onnx._PP_DOCLAYOUT_V4_LABELS)
+    post = onnx._MissingTableLayoutPostprocess(
+        LayoutAnalysisProcess(labels), normalize_v4_labels=True, track_v4_order=True
+    )
+    # Same header twice, followed by two distinct diagonal images with overlapping AABBs.
+    quads = np.array(
+        [
+            [20, 20, 120, 20, 120, 60, 20, 60],
+            [25, 20, 125, 20, 125, 60, 25, 60],
+            [20, 100, 120, 200, 120, 210, 20, 110],
+            [20, 130, 120, 230, 120, 240, 20, 140],
+        ],
+        dtype=np.float32,
+    )
+    boxes = np.array(
+        [
+            [
+                labels.index(label),
+                score,
+                min(q[::2]),
+                min(q[1::2]),
+                max(q[::2]),
+                max(q[1::2]),
+            ]
+            for label, score, q in zip(
+                ("header_image", "image", "image", "footer_image"),
+                (0.90, 0.85, 0.80, 0.75),
+                quads,
+                strict=True,
+            )
+        ],
+        dtype=np.float32,
+    )
+    (items,) = post(
+        [{"boxes": boxes, "quad": quads}],
+        [{"ori_img_size": (300, 500)}],
+        threshold=0.3,
+        layout_nms=True,
+        layout_merge_bboxes_mode=onnx._PP_DOCLAYOUT_V4_MERGE_BBOXES_MODE,
+        layout_shape_mode="quad",
+        filter_overlap_boxes=True,
+    )
+    assert sorted((item["_v4_raw_label"], item["coordinate"][1]) for item in items) == [
+        ("footer_image", 130),
+        ("header_image", 20),
+        ("image", 100),
+    ], items
+
+
 def _check_visible_polygon(polygon, bbox):
     assert polygon and 8 <= len(polygon) <= 16
     points = list(zip(polygon[::2], polygon[1::2], strict=True))
@@ -558,6 +614,7 @@ def main():
                     report["warm_seconds"].append(time.perf_counter() - begin)
         if report["warm_seconds"]:
             report["warm_median_seconds"] = statistics.median(report["warm_seconds"])
+        _check_image_aliases()
         report["quality_passed"] = all(item["passed"] for item in report["inputs"])
     except Exception as exc:
         report["failure"] = f"{type(exc).__name__}: {exc}"

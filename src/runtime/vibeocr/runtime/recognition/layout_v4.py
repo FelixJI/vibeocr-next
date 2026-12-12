@@ -17,6 +17,23 @@ def flatten_quad(quad: Any) -> tuple[float, ...] | None:
     return tuple(values.ravel().tolist())
 
 
+def _uncross(points):
+    """Restore the perimeter if opposite edges cross, preserving concave quads."""
+
+    def side(a, b, p):
+        return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+
+    def crosses(a, b, c, d):
+        return side(a, b, c) * side(a, b, d) < 0 and side(c, d, a) * side(c, d, b) < 0
+
+    a, b, c, d = points
+    if crosses(a, b, c, d):
+        return [a, c, b, d]
+    if crosses(b, c, d, a):
+        return [a, b, d, c]
+    return points
+
+
 def visible_polygon(box: dict) -> tuple[float, ...] | None:
     """Intersect a V4 quad with the page without changing the detector geometry."""
     quad = flatten_quad(box.get("quad"))
@@ -24,7 +41,7 @@ def visible_polygon(box: dict) -> tuple[float, ...] | None:
     if quad is None or size is None:
         return quad
     width, height = size
-    points = list(zip(quad[::2], quad[1::2], strict=True))
+    points = _uncross(list(zip(quad[::2], quad[1::2], strict=True)))
     # Sutherland-Hodgman clipping, one half-plane at a time.
     for axis, edge, direction in (
         (0, 0, 1),

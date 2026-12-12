@@ -425,6 +425,28 @@ def _filter_output_by_mask(output: dict[str, Any], mask: Any) -> dict[str, Any]:
     return filtered
 
 
+def _suppress_image_aliases(boxes):
+    """Repeat PaddleX same-class quad NMS only for newly unified image labels."""
+    images = [
+        i
+        for i, b in enumerate(boxes)
+        if b.get("label") == "image" and b.get("quad") is not None
+    ]
+    if len({boxes[i]["_v4_raw_label"] for i in images}) < 2:
+        return boxes
+    import numpy as np
+    from paddlex.inference.models.layout_analysis.processors import (
+        _quad_geometry,
+        nms_quad,
+    )
+
+    scores = np.array([(0, boxes[i]["score"]) for i in images])
+    quads = np.array([np.asarray(boxes[i]["quad"]).reshape(8) for i in images])
+    keep = nms_quad(scores, _quad_geometry(quads))
+    removed = set(images).difference(images[i] for i in keep)
+    return [box for i, box in enumerate(boxes) if i not in removed]
+
+
 class _MissingTableLayoutPostprocess:
     """Only recover model table candidates when the normal layout has none.
 
@@ -562,6 +584,8 @@ class _MissingTableLayoutPostprocess:
             # the final display coordinates, including recovered tables.
             size = datas[idx].get("ori_img_size")
             if size is not None:
+                if self.normalize_v4_labels:
+                    merged = _suppress_image_aliases(merged)
                 for item in merged:
                     if item.get("quad") is not None:
                         item["_v4_image_size"] = tuple(map(int, size))
