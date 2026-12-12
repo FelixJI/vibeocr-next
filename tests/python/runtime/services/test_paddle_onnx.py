@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from vibeocr.runtime.recognition import paddle_onnx as onnx
-from vibeocr.runtime.recognition.layout_v4 import install_reading_order
+from vibeocr.runtime.recognition.layout_v4 import install_reading_order, visible_polygon
 
 
 @pytest.fixture(autouse=True)
@@ -1345,7 +1345,7 @@ def test_postprocess_numbering_alone_does_not_prove_reading_order(columns, expec
 def test_v4_quad_offsets_are_bounded_after_nms_for_each_page():
     import numpy as np
 
-    raw_quad = [[-10, 10], [40, -5], [105, 40], [10, 80]]
+    raw_quad = [[-4, 3], [6, 0], [8, 5], [1, 8]]
 
     def postprocess(outputs, datas, **kwargs):
         return [[{"label": "table", "quad": raw_quad}] for _ in datas]
@@ -1353,11 +1353,17 @@ def test_v4_quad_offsets_are_bounded_after_nms_for_each_page():
     layout = onnx._MissingTableLayoutPostprocess(postprocess, track_v4_order=True)
     wide, tall = layout(
         [{"boxes": np.zeros((1, 6))} for _ in range(2)],
-        [{"ori_img_size": (100, 50)}, {"ori_img_size": (50, 100)}],
+        [{"ori_img_size": (10, 8)}, {"ori_img_size": (6, 10)}],
     )
-    assert wide[0]["quad"] == [[0, 10], [40, 0], [100, 40], [10, 50]]
-    assert tall[0]["quad"] == [[0, 10], [40, 0], [50, 40], [10, 80]]
-    assert raw_quad[0] == [-10, 10]
+    assert wide[0]["quad"] == tall[0]["quad"] == raw_quad
+    assert visible_polygon(wide[0]) == pytest.approx((0, 7, 0, 1.8, 6, 0, 8, 5, 1, 8))
+    assert visible_polygon(tall[0]) == pytest.approx(
+        (0, 7, 0, 1.8, 6, 0, 6, 41 / 7, 1, 8)
+    )
+    assert (
+        visible_polygon({"_v4_image_size": (10, 8), "quad": [-4, 3, 0, 0, 0, 5, -4, 8]})
+        is None
+    )
 
 
 def test_v4_official_label_normalization_covers_all_25_classes_and_preserves_coordinates():

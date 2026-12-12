@@ -226,13 +226,14 @@ def _make_table_result(
 
 def test_layout_quad_locates_table_even_without_cell_boxes():
     page = _make_table_result()
-    quad = [10, 10, 90, 12, 88, 90, 12, 88]
+    quad = [-10, 30, 90, 10, 88, 90, 10, 80]
     page["layout_det_res"] = {
         "boxes": [
             {"label": "footer"},
             {
                 "label": "table",
-                "coordinate": [10, 10, 90, 90],
+                "coordinate": [0, 10, 90, 90],
+                "_v4_image_size": (100, 100),
                 "quad": quad,
                 "_v4_order_rank": 1,
             },
@@ -241,8 +242,8 @@ def test_layout_quad_locates_table_even_without_cell_boxes():
     result = _recognize_table(
         _FakeService([page]), image=None, options=TableRecognitionOptions()
     )
-    assert result.text_blocks[0].polygon == tuple(quad)
-    assert result.text_blocks[0].bbox == (10, 10, 90, 90)
+    assert result.text_blocks[0].polygon == (0, 55, 0, 28, 90, 10, 88, 90, 10, 80)
+    assert result.text_blocks[0].bbox == (0, 10, 90, 90)
     assert result.content_list[0]["v4_order_rank"] == 1
 
 

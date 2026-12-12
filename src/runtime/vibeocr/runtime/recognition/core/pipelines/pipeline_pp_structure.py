@@ -203,7 +203,7 @@ def _recognize_pp_structure(
                 raw_quad = getattr(block, "quad", None)
             if raw_quad is None:
                 raw_quad = getattr(block, "polygon_points", None)
-            polygon_tuple = flatten_quad(raw_quad)
+            polygon_tuple = getattr(block, "v4_polygon", flatten_quad(raw_quad))
 
             if not content and label not in ("image", "chart", "formula"):
                 continue

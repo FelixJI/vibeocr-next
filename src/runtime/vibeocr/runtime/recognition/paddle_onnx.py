@@ -562,13 +562,9 @@ class _MissingTableLayoutPostprocess:
             # the final display coordinates, including recovered tables.
             size = datas[idx].get("ori_img_size")
             if size is not None:
-                width, height = size
                 for item in merged:
                     if item.get("quad") is not None:
-                        item["quad"] = [
-                            [min(width, max(0, x)), min(height, max(0, y))]
-                            for x, y in item["quad"]
-                        ]
+                        item["_v4_image_size"] = tuple(map(int, size))
             result.append(merged)
         return result
 

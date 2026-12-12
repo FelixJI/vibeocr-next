@@ -17,6 +17,48 @@ def flatten_quad(quad: Any) -> tuple[float, ...] | None:
     return tuple(values.ravel().tolist())
 
 
+def visible_polygon(box: dict) -> tuple[float, ...] | None:
+    """Intersect a V4 quad with the page without changing the detector geometry."""
+    quad = flatten_quad(box.get("quad"))
+    size = box.get("_v4_image_size")
+    if quad is None or size is None:
+        return quad
+    width, height = size
+    points = list(zip(quad[::2], quad[1::2], strict=True))
+    # Sutherland-Hodgman clipping, one half-plane at a time.
+    for axis, edge, direction in (
+        (0, 0, 1),
+        (0, width, -1),
+        (1, 0, 1),
+        (1, height, -1),
+    ):
+        clipped = []
+        previous = points[-1]
+        for current in points:
+            start = direction * (previous[axis] - edge)
+            end = direction * (current[axis] - edge)
+            if start * end < 0:
+                a, b = previous[1 - axis], current[1 - axis]
+                cross = a + (b - a) * (start / (start - end))
+                clipped.append((edge, cross) if axis == 0 else (cross, edge))
+            if end >= 0:
+                clipped.append(current)
+            previous = current
+        points = list(dict.fromkeys(clipped))
+        if len(points) < 3:
+            return None
+    if not sum(
+        points[i - 1][0] * y - points[i - 1][1] * x for i, (x, y) in enumerate(points)
+    ):
+        return None
+    if len(points) == 3:
+        # The wire requires four pairs. Split the closing edge exactly.
+        points.append(
+            ((points[0][0] + points[-1][0]) / 2, (points[0][1] + points[-1][1]) / 2)
+        )
+    return tuple(float(value) for point in points for value in point)
+
+
 def _group_columns(blocks: list[Any]) -> None:
     """Keep order within columns when V4 alternates between two parallel text runs.
 
@@ -128,6 +170,7 @@ def install_reading_order(root: Any) -> None:
                 block.v4_order_rank = box.get("_v4_order_rank")
                 block.v4_raw_label = box.get("_v4_raw_label")
                 block.v4_quad = flatten_quad(box.get("quad"))
+                block.v4_polygon = visible_polygon(box)
         return page
 
     def sort_blocks(page):

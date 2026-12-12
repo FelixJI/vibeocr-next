@@ -26,6 +26,15 @@ def _json(value):
     raise TypeError(type(value).__name__)
 
 
+def _check_visible_polygon(polygon):
+    assert polygon and 8 <= len(polygon) <= 16
+    points = list(zip(polygon[::2], polygon[1::2], strict=True))
+    assert len(set(points)) == len(points)
+    assert sum(
+        points[i - 1][0] * y - points[i - 1][1] * x for i, (x, y) in enumerate(points)
+    )
+
+
 def _check_exports(result, destination):
     from docx import Document
     from openpyxl import load_workbook
@@ -520,7 +529,7 @@ def main():
                     )
                     assert len(result.text_blocks) == len(ranks)
                     for block in result.text_blocks:
-                        assert block.polygon and len(block.polygon) == 8
+                        _check_visible_polygon(block.polygon)
                         assert all(
                             0 <= value <= (width if i % 2 == 0 else height)
                             for i, value in enumerate(block.polygon)
@@ -529,7 +538,7 @@ def main():
                 elif args.mode == "TABLE_RECOGNITION":
                     for block in result.text_blocks:
                         if block.label == "table":
-                            assert block.polygon and len(block.polygon) == 8
+                            _check_visible_polygon(block.polygon)
                             assert block.bbox is not None
                             assert all(
                                 0 <= value <= (width if i % 2 == 0 else height)
