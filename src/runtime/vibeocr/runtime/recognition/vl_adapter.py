@@ -6,6 +6,7 @@ import sys
 import threading
 from collections.abc import Callable
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from vibeocr.runtime.environments.document_models import document_models
@@ -88,9 +89,44 @@ def freeze_region(
     }
 
 
+_job: ContextVar[tuple[DeviceScheduler, str, JobPriority] | None] = ContextVar(
+    "vl_job", default=None
+)
+
+
+@contextmanager
+def vl_job(scheduler: DeviceScheduler, job_id: str, priority: JobPriority):
+    """Defer the executor lease until the VL files and operation lock are ready."""
+    token = _job.set((scheduler, job_id, priority))
+    try:
+        yield
+    finally:
+        _job.reset(token)
+
+
+@contextmanager
+def vl_device(device: str, is_cancelled: Callable[[], bool]):
+    job = _job.get()
+    if job is None:
+        yield
+        return
+    scheduler, job_id, priority = job
+    lease = scheduler.acquire(
+        job_id=job_id,
+        device="gpu:0" if device == "vulkan" else "cpu",
+        priority=priority,
+        cancelled=is_cancelled,
+    )
+    if lease is None:
+        raise PaddleOnnxCancelled("VL 已取消")
+    try:
+        yield
+    finally:
+        scheduler.release(lease)
+
+
 class VLAdapter:
-    def __init__(self, scheduler: DeviceScheduler | None = None) -> None:
-        self._scheduler = scheduler
+    def __init__(self) -> None:
         from vibeocr.runtime.recognition.paddle_process_adapter import (
             PaddleProcessAdapter,
         )
@@ -159,21 +195,28 @@ class VLAdapter:
         if self._cancelled():
             raise InterruptedError("VL 已取消")
 
-    def _ensure(self, snapshot: dict) -> None:
+    @contextmanager
+    def _ready(self, snapshot: dict):
         source, device = snapshot["source"], snapshot["device"]
         assets = document_models("region", source)
         (asset,) = assets
         if snapshot["models"] != {asset.local_name: asset.revision}:
             raise PaddleModelPreparationError("VL 模型版本与任务快照不符")
         key = (source, device, asset.revision)
-        if self._key == key and self._server.running:
-            return
-        try:
-            model_dir = self._worker.prepare_vl(snapshot)
-        finally:
-            # No download client or its interpreter remains resident.
-            self._worker.release_idle()
+        model_dir = None
+        if self._key != key or not self._server.running:
+            try:
+                model_dir = self._worker.prepare_vl(snapshot)
+            finally:
+                self._worker.release_idle()
         self._check()
+        with vl_device(device, self._cancelled):
+            self._check()
+            if model_dir is not None:
+                self._start(model_dir, device, key)
+            yield
+
+    def _start(self, model_dir: Path, device: str, key: tuple[str, str, str]) -> None:
         if self._key is not None:
             self._owner.stop("configuration_changed", force=True)
         self._owner.starting()
@@ -211,8 +254,7 @@ class VLAdapter:
             owner.working()
             self._check()
             snapshot = current_snapshot({"pipeline": PIPELINE})
-            with self._worker_cancellation(snapshot):
-                self._ensure(snapshot)
+            with self._worker_cancellation(snapshot), self._ready(snapshot):
                 owner.retire_when_idle(False)
                 yield snapshot
             self._check()
@@ -237,20 +279,7 @@ class VLAdapter:
 
     def preload(self) -> None:
         release = self.reserve()
-        lease = None
-        scheduler = self._scheduler
         try:
-            snapshot = current_snapshot({"pipeline": PIPELINE})
-            if scheduler is not None and snapshot["device"] == "vulkan":
-                # Jobs already own the shared slot. Explicit preload has no job.
-                lease = scheduler.acquire(
-                    job_id=f"vl-preload-{threading.get_ident()}",
-                    device="gpu:0",
-                    priority=JobPriority.BACKGROUND,
-                    cancelled=self._cancelled,
-                )
-                if lease is None:
-                    raise PaddleOnnxCancelled("VL 已取消")
             with self._operation():
                 pass
         except (VulkanStartError, VLModelError) as exc:
@@ -265,8 +294,6 @@ class VLAdapter:
                 detail={"reason": exc.reason},
             ) from exc
         finally:
-            if scheduler is not None and lease is not None:
-                scheduler.release(lease)
             release()
 
     def recognize_many(self, items: list[InputItem]) -> list[dict]:

@@ -20,7 +20,6 @@ from collections.abc import Callable
 from contextlib import ExitStack, contextmanager, nullcontext
 from typing import Any
 
-from vibeocr.runtime.jobs.scheduler import DeviceScheduler
 from vibeocr.runtime.recognition.ocr_engines import OCR_PIPELINE_ID, OcrEngineResolver
 from vibeocr.runtime.recognition.vl_adapter import VLAdapter
 from vibeocr.runtime.recognition.vl_region import PIPELINE as VL_REGION
@@ -37,9 +36,7 @@ class OcrEngineRoutingAdapter:
         *,
         fallback_factory: Callable[[], Any] | None,
         resolver: OcrEngineResolver,
-        scheduler: DeviceScheduler | None = None,
     ) -> None:
-        self._scheduler = scheduler
         self._fallback_factory = fallback_factory
         self._fallback: Any = None
         self._fallback_lock = threading.Lock()
@@ -52,7 +49,7 @@ class OcrEngineRoutingAdapter:
     def vl(self) -> VLAdapter:
         with self._fallback_lock:
             if self._vl is None:
-                self._vl = VLAdapter(self._scheduler)
+                self._vl = VLAdapter()
                 if self._settings is not None:
                     self._vl.configure_settings(self._settings)
             return self._vl

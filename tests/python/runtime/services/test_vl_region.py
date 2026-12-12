@@ -76,50 +76,63 @@ def test_vl_close_error_does_not_skip_other_workers(monkeypatch):
     fallback.close.assert_called_once()
 
 
-def test_vulkan_preload_waits_for_mineru_and_cancels_without_starting(monkeypatch):
+def test_vulkan_preload_waits_for_mineru_and_cancels_without_starting(
+    monkeypatch, tmp_path
+):
     from vibeocr.runtime.jobs.scheduler import DeviceScheduler
-    from vibeocr.runtime.recognition.vl_adapter import VLAdapter
+    from vibeocr.runtime.recognition.paddle_executor import PaddleExecutor
     from vibeocr.runtime_contracts import JobPriority
 
+    monkeypatch.setenv("VIBEOCR_PRODUCT_RUNTIME", "1")
+    monkeypatch.setattr(vl_server, "vulkan_available", lambda **kwargs: True)
+    snapshot = freeze_region(
+        {"vl_device": "vulkan"},
+        SettingsSnapshot(download_source_ids=("paddleocr-modelscope",)),
+    )
     scheduler = DeviceScheduler(devices=["gpu:0", "cpu"])
+    router = OcrEngineRoutingAdapter(fallback_factory=Mock(), resolver=Mock())
+    router.resolver.registry.engines.return_value = ()
+    executor = PaddleExecutor(lambda: router, scheduler=scheduler)
+    server = Mock(running=False)
+    worker = Mock()
+    monkeypatch.setattr(router.vl, "_server", server)
+    monkeypatch.setattr(router.vl, "_worker", worker)
     mineru = scheduler.acquire(
         job_id="mineru", device="gpu:0", priority=JobPriority.INTERACTIVE
     )
     assert mineru is not None
-    adapter = VLAdapter(scheduler)
-    ensure = Mock()
-    monkeypatch.setattr(adapter, "_ensure", ensure)
-    snapshot = {"pipeline_id": "PaddleOCR-VL-Region", "device": "vulkan"}
-    polls = 0
-
-    def cancel_while_waiting():
-        nonlocal polls
-        polls += 1
-        return polls > 1
-
+    worker.prepare_vl.return_value = tmp_path
     try:
         with (
-            request_snapshot(snapshot, cancelled=cancel_while_waiting),
+            request_snapshot(snapshot, cancelled=lambda: scheduler.queue_depth() == 1),
             pytest.raises(PaddleOnnxCancelled),
         ):
-            adapter.preload()
-        ensure.assert_not_called()
+            executor.preload((PIPELINE,))
+        server.start.assert_not_called()
+        worker.prepare_vl.assert_called_once()
         assert scheduler.queue_depth() == 0
         assert scheduler.busy_devices == ["gpu:0"]
     finally:
         scheduler.release(mineru)
+
+    def prepare(_snapshot):
+        # A new MinerU request can enter during the download.
+        assert not scheduler.busy_devices
+        return tmp_path
+
+    def start(*_args):
+        assert scheduler.busy_devices == ["gpu:0"]
+        server.running = True
+
     try:
-
-        def start(_snapshot):
-            assert scheduler.busy_devices == ["gpu:0"]
-
-        ensure.side_effect = start
+        worker.prepare_vl.side_effect = prepare
+        server.start.side_effect = start
         with request_snapshot(snapshot):
-            adapter.preload()
-        ensure.assert_called_once_with(snapshot)
+            executor.preload((PIPELINE,))
+        server.start.assert_called_once()
         assert not scheduler.busy_devices
     finally:
-        adapter.close()
+        executor.close()
 
 
 def test_vulkan_model_load_failure_does_not_fall_back(monkeypatch, tmp_path):

@@ -100,8 +100,12 @@ def test_vl_cpu_leaves_mineru_slot_free_but_vulkan_shares_it(tmp_path: Path) -> 
 
     class InspectingAdapter(_BatchAdapter):
         def recognize_many(self, items, *, options=None):
-            occupied.append(scheduler.busy_devices)
-            return super().recognize_many(items, options=options)
+            from vibeocr.runtime.recognition.vl_adapter import vl_device
+
+            assert not scheduler.busy_devices
+            with vl_device(device, lambda: False):
+                occupied.append(scheduler.busy_devices)
+                return super().recognize_many(items, options=options)
 
     executor = AdapterExecutor(adapter_factory=InspectingAdapter, scheduler=scheduler)
     registry = JobRegistry("test")
