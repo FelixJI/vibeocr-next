@@ -104,10 +104,11 @@ class AdapterExecutor:
     # ------------------------------------------------------------------
 
     def reserve(self, record: Any):
+        reserve_job = getattr(self.adapter, "reserve_job", None)
+        if callable(reserve_job):
+            return reserve_job(record)
         reserve = getattr(self.adapter, "reserve", None)
         if callable(reserve):
-            if getattr(self.adapter, "reservation_uses_options", False):
-                return reserve(getattr(record, "pipeline", None))
             return reserve()
         return lambda: None
 

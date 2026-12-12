@@ -95,6 +95,9 @@ class JobRecord:
     _terminal_at: str | None = None
     _dispatching: bool = False
     _complete_execution: Callable[[], None] | None = field(default=None, repr=False)
+    on_dispatch_cancelled: Callable[[str], None] | None = field(
+        default=None, repr=False
+    )
     _outcomes: list[tuple[int, ItemOutcome]] = field(default_factory=list, repr=False)
     # Hook invoked on every terminal transition so the registry/retention
     # policy can record the timestamp without the executor knowing about it.
@@ -180,6 +183,11 @@ class JobRecord:
                 self.finish_cancelled()
             elif complete is not None:
                 complete()
+            retire, self.on_dispatch_cancelled = self.on_dispatch_cancelled, None
+            cancelled = self.state is JobState.CANCELLED
+        # Worker locks must not be acquired while holding a job lock.
+        if cancelled and retire is not None:
+            retire(self.job_id)
 
     def request_cancel(
         self, mode: CancelMode, *, expected_state: JobState | None = None

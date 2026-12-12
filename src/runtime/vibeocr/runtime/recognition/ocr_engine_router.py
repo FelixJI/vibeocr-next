@@ -4,7 +4,7 @@
 
 * ``OCR`` pipeline（纯文本）按请求的 engine ID 经 resolver 路由到对应
   引擎 adapter；请求缺省 engine 时使用 Backend 默认引擎（paddleocr）。
-* 其他 Paddle pipeline（表格/版面/VL）不参与 engine 选择，直达
+* VL 区域走独立 adapter，其他 Paddle pipeline（表格/版面）直达
   fallback adapter——这是显式的 pipeline 分流，不是引擎静默回退。
 * 引擎不可用等确定性失败以 ``OcrEngineError`` 抛出，由 executor 映射为
   per-item 协议错误码，绝不落入恢复重试或切换引擎。
@@ -18,12 +18,15 @@ import logging
 import threading
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager, nullcontext
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from vibeocr.runtime.recognition.ocr_engines import OCR_PIPELINE_ID, OcrEngineResolver
 from vibeocr.runtime.recognition.vl_adapter import VLAdapter
 from vibeocr.runtime.recognition.vl_region import PIPELINE as VL_REGION
 from vibeocr.runtime_contracts import PipelineSelection, ResidencyStatus
+
+if TYPE_CHECKING:
+    from vibeocr.runtime.jobs.registry import JobRecord
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +46,6 @@ class OcrEngineRoutingAdapter:
         self.resolver = resolver
         self._settings = None
         self._vl: VLAdapter | None = None
-        self.reservation_uses_options = True
 
     @property
     def vl(self) -> VLAdapter:
@@ -87,6 +89,11 @@ class OcrEngineRoutingAdapter:
     # ------------------------------------------------------------------
     # Adapter seam
     # ------------------------------------------------------------------
+
+    def reserve_job(self, record: JobRecord):
+        if self._selection_parts(record.pipeline)[0] == VL_REGION:
+            record.on_dispatch_cancelled = self.vl.retire_cancelled
+        return self.reserve(record.pipeline)
 
     def reserve(self, options: Any | None = None):
         pipeline_id, _ = self._selection_parts(options)

@@ -519,6 +519,11 @@ def parse_submit_request(payload: dict[str, Any]) -> SubmitRequest:
     priority = _require_enum(JobPriority, payload["priority"], "job priority")
     pipeline = parse_pipeline_selection(payload["pipeline"])
     if (
+        pipeline.pipeline_id == OCRPipeline.VL_REGION.value
+        and kind is not JobKind.RECOGNITION
+    ):
+        raise ContractError("VL region requires kind=recognition")
+    if (
         kind is JobKind.MINERU_PARSE
         and pipeline.pipeline_id != OCRPipeline.DOCUMENT_PARSING.value
     ):

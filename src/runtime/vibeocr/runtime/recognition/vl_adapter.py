@@ -133,6 +133,7 @@ class VLAdapter:
         from vibeocr.runtime.recognition.vl_server import VLServer
 
         self._server = VLServer()
+        self._last_consumer: str | None = None
         # Keep blocking hub I/O and the optional PaddleX imports out of the
         # supervisor. This worker is private to VL, never the user's OCR worker.
         self._worker = PaddleProcessAdapter(Path(sys.executable))
@@ -150,6 +151,13 @@ class VLAdapter:
 
     def reserve(self):
         return self._owner.reserve()
+
+    def retire_cancelled(self, job_id: str) -> None:
+        # Cancellation can win after inference returns but before result commit.
+        # A later successful consumer owns the idle policy in that case.
+        with self._owner.lock:
+            if self._last_consumer == job_id:
+                self._owner.retire_when_idle(True)
 
     def configure_settings(self, settings: SettingsSnapshot) -> None:
         self._owner.configure(settings.paddle_idle_seconds)
@@ -255,7 +263,10 @@ class VLAdapter:
             self._check()
             snapshot = current_snapshot({"pipeline": PIPELINE})
             with self._worker_cancellation(snapshot), self._ready(snapshot):
-                owner.retire_when_idle(False)
+                with owner.lock:
+                    job = _job.get()
+                    self._last_consumer = job[1] if job is not None else None
+                    owner.retire_when_idle(False)
                 yield snapshot
             self._check()
         except (InterruptedError, PaddleOnnxCancelled) as exc:
