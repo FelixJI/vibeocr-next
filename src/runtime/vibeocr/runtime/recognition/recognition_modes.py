@@ -7,10 +7,11 @@ capability 与错误枚举投影到 wire。
 
 from __future__ import annotations
 
+import threading
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from functools import cache
 from typing import Any
 
 from vibeocr.runtime.recognition.pipeline_contracts import (
@@ -30,13 +31,21 @@ from vibeocr.runtime.recognition.pipeline_contracts import (
     RecognitionModeProvisioning as ProvisioningKind,
 )
 
+_probe_lock = threading.Lock()
+_probe_result: tuple[float, bool] | None = None
 
-@cache
+
 def _catalog_has_vulkan() -> bool:
-    # Health can be polled frequently. Explicit submissions recheck the device.
+    # Coalesce concurrent polls, but let a later health refresh recover from
+    # transient driver failures. Explicit submissions probe independently.
     from vibeocr.runtime.recognition.vl_server import vulkan_available
 
-    return vulkan_available()
+    global _probe_result
+    with _probe_lock:
+        if _probe_result is None or time.monotonic() >= _probe_result[0]:
+            available = vulkan_available()
+            _probe_result = time.monotonic() + 60, available
+        return _probe_result[1]
 
 
 class RecognitionModeAvailability(StrEnum):

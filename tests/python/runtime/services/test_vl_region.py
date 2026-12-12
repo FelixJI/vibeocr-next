@@ -30,7 +30,7 @@ from vibeocr.runtime_contracts import PipelineSelection, SettingsSnapshot
 
 def test_region_snapshot_uses_paddle_source_and_independent_device(monkeypatch):
     monkeypatch.setenv("VIBEOCR_PRODUCT_RUNTIME", "1")
-    monkeypatch.setattr(vl_server, "vulkan_available", lambda: False)
+    monkeypatch.setattr(vl_server, "vulkan_available", lambda **kwargs: False)
     settings = SettingsSnapshot(
         download_source_ids=("mineru-modelscope", "paddleocr-huggingface"),
         recognition_device="directml",
@@ -47,6 +47,33 @@ def test_region_snapshot_uses_paddle_source_and_independent_device(monkeypatch):
         freeze_region({"vl_device": "vulkan"}, settings)
     with pytest.raises(UnsupportedPaddleSource):
         freeze_region({}, SettingsSnapshot(download_source_ids=("paddleocr-bos",)))
+
+
+def test_vulkan_unavailable_provides_an_actionable_reason(monkeypatch):
+    from vibeocr.runtime.jobs.module import _freeze_paddle_request
+    from vibeocr.runtime.recognition.recognition_modes import RecognitionModeError
+
+    monkeypatch.setenv("VIBEOCR_PRODUCT_RUNTIME", "1")
+    monkeypatch.setattr(vl_server, "vulkan_available", lambda **kwargs: False)
+    settings = SettingsSnapshot(
+        download_source_ids=("paddleocr-modelscope",), extra={"vl_device": "vulkan"}
+    )
+    with pytest.raises(RecognitionModeError) as error:
+        _freeze_paddle_request({}, settings, PIPELINE)
+    assert error.value.code_name == "VALIDATION_ERROR"
+    assert error.value.detail["reason"] == "vl_vulkan_unavailable"
+
+
+def test_vl_close_error_does_not_skip_other_workers(monkeypatch):
+    engine, fallback, vl = Mock(), Mock(), Mock()
+    router = OcrEngineRoutingAdapter(fallback_factory=lambda: fallback, resolver=Mock())
+    router.resolver.registry.engines.return_value = (engine,)
+    assert router.fallback is fallback
+    monkeypatch.setattr(router, "_vl", vl)
+    vl.close.side_effect = TimeoutError
+    router.close()
+    engine.close.assert_called_once()
+    fallback.close.assert_called_once()
 
 
 def test_region_pixels_and_unknown_location():

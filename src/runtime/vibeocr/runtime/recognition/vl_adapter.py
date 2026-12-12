@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import threading
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -41,7 +42,16 @@ from vibeocr.runtime_contracts import (
 )
 
 
-def freeze_region(options: dict, settings: SettingsSnapshot) -> dict:
+class VulkanUnavailable(PaddleOnnxError):
+    """The explicit region device is no longer available."""
+
+
+def freeze_region(
+    options: dict,
+    settings: SettingsSnapshot,
+    *,
+    check_active: Callable[[], None] | None = None,
+) -> dict:
     source = paddle_model_source(settings.download_source_ids)
     if source not in {"modelscope", "huggingface"}:
         raise UnsupportedPaddleSource("VL 仅支持 ModelScope 或 Hugging Face")
@@ -58,8 +68,8 @@ def freeze_region(options: dict, settings: SettingsSnapshot) -> dict:
     if device == "vulkan":
         from vibeocr.runtime.recognition.vl_server import vulkan_available
 
-        if not vulkan_available():
-            raise PaddleOnnxError("VL 未检测到 Vulkan0，请切换为 CPU")
+        if not vulkan_available(check_active=check_active):
+            raise VulkanUnavailable("VL 未检测到 Vulkan0，请切换为 CPU")
     (asset,) = document_models("region", source)
     return {
         "pipeline_id": PIPELINE,

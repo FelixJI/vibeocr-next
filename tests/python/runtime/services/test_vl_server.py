@@ -286,3 +286,45 @@ def test_vulkan_probe_uses_only_the_native_device_list(
 
     monkeypatch.setattr(vl_server._NativeProcess, "start", probe)
     assert vl_server.vulkan_available() == available
+
+
+def test_cancel_vulkan_probe_reaps_the_owned_process(monkeypatch):
+    start = vl_server._NativeProcess.start
+    monkeypatch.setattr(
+        vl_server, "_server_executable", lambda: Path("llama-server.exe")
+    )
+    processes = []
+
+    def slow_probe(native, executable, args, env, *, capture):
+        process = start(
+            native,
+            Path(sys.base_prefix) / "python.exe",
+            ["-c", "import time; time.sleep(60)"],
+            env,
+            capture=capture,
+        )
+        processes.append(process)
+        return process
+
+    def cancelled():
+        raise ValueError("cancelled")
+
+    monkeypatch.setattr(vl_server._NativeProcess, "start", slow_probe)
+    with pytest.raises(ValueError, match="cancelled"):
+        vl_server.vulkan_available(check_active=cancelled)
+    assert len(processes) == 1 and processes[0].poll() is not None
+
+
+def test_catalog_recovers_from_transient_vulkan_failure(monkeypatch):
+    from vibeocr.runtime.recognition import recognition_modes as modes
+
+    clock = iter((0, 1, 70, 71))
+    probes = iter((False, True))
+    monkeypatch.setattr(modes, "_probe_result", None)
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(modes, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    monkeypatch.setattr(vl_server, "vulkan_available", lambda: next(probes))
+    assert not modes._catalog_has_vulkan()
+    assert not modes._catalog_has_vulkan()
+    assert modes._catalog_has_vulkan()

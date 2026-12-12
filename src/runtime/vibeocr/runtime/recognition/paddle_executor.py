@@ -81,7 +81,7 @@ class AdapterExecutor:
         self._adapter_factory = adapter_factory
         self._adapter: Any | None = None
         self._adapter_lock = threading.Lock()
-        self._scheduler = scheduler or DeviceScheduler(devices=[device])
+        self._scheduler = scheduler or DeviceScheduler(devices=[device, "cpu"])
         self._budget_planner = budget_planner or BudgetPlanner()
         self._recovery_policy_factory = recovery_policy_factory or RecoveryPolicy
         self._device = device
@@ -196,9 +196,15 @@ class AdapterExecutor:
                     )
             if not valid:
                 continue
+            # VL CPU preparation and inference must not occupy MinerU's GPU lease.
+            snapshot = getattr(record, "paddle_snapshot", None) or {}
+            vl_cpu = (
+                snapshot.get("pipeline_id") == "PaddleOCR-VL-Region"
+                and snapshot.get("device") == "cpu"
+            )
             lease = self._scheduler.acquire(
                 job_id=record.job_id,
-                device=self._device,
+                device="cpu" if vl_cpu else self._device,
                 priority=record.priority,
                 cancelled=lambda: record.cancel_requested_at is not None,
             )

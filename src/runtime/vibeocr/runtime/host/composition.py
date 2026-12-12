@@ -547,7 +547,7 @@ def _build_composite_executor(
     from vibeocr.runtime.recognition.composite_executor import CompositeExecutor
     from vibeocr.runtime_contracts import JobKind
 
-    scheduler = DeviceScheduler(devices=["gpu:0"])
+    scheduler = DeviceScheduler(devices=["gpu:0", "cpu"])
     children: list[tuple[Executor, frozenset]] = []
     # Paddle owns RECOGNITION by default (offline text OCR in the base
     # runtime); Windows OCR stays an optional engine selection.

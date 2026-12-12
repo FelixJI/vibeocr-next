@@ -207,7 +207,10 @@ class OcrEngineRoutingAdapter:
 
     def close(self) -> None:
         if self._vl is not None:
-            self._vl.close()
+            try:
+                self._vl.close()
+            except Exception:
+                logger.exception("[Supervisor][OcrEngines] close failed for VL")
         for engine in self.resolver.registry.engines():
             try:
                 engine.close()

@@ -94,6 +94,29 @@ class _BatchAdapter:
         return self.residency_status()
 
 
+def test_vl_cpu_leaves_mineru_slot_free_but_vulkan_shares_it(tmp_path: Path) -> None:
+    scheduler = DeviceScheduler(devices=["gpu:0", "cpu"])
+    occupied = []
+
+    class InspectingAdapter(_BatchAdapter):
+        def recognize_many(self, items, *, options=None):
+            occupied.append(scheduler.busy_devices)
+            return super().recognize_many(items, options=options)
+
+    executor = AdapterExecutor(adapter_factory=InspectingAdapter, scheduler=scheduler)
+    registry = JobRegistry("test")
+    for device in ("cpu", "vulkan"):
+        record = _record(registry, device, ["region.png"])
+        record.paddle_snapshot = {
+            "pipeline_id": "PaddleOCR-VL-Region",
+            "device": device,
+        }
+        executor.execute(record, _staged(record, tmp_path))
+        assert record.state is JobState.COMPLETED
+        assert not scheduler.busy_devices
+    assert occupied == [["cpu"], ["gpu:0"]]
+
+
 def test_shared_scheduler_serializes_two_executor_threads(tmp_path: Path) -> None:
     scheduler = DeviceScheduler(devices=["gpu:0"])
     entered = threading.Event()

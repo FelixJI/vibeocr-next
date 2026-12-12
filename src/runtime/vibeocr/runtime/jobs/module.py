@@ -146,7 +146,11 @@ def _require_request_active(cancelled: Callable[[], bool] | None) -> None:
 
 
 def _freeze_paddle_request(
-    options: dict, settings: SettingsSnapshot, pipeline_id: str
+    options: dict,
+    settings: SettingsSnapshot,
+    pipeline_id: str,
+    *,
+    cancelled: Callable[[], bool] | None = None,
 ) -> dict:
     from vibeocr.runtime.recognition.paddle_onnx import (
         PaddleOnnxError,
@@ -157,9 +161,24 @@ def _freeze_paddle_request(
 
     try:
         if pipeline_id == "PaddleOCR-VL-Region":
-            from vibeocr.runtime.recognition.vl_adapter import freeze_region
+            from vibeocr.runtime.recognition.vl_adapter import (
+                VulkanUnavailable,
+                freeze_region,
+            )
 
-            return freeze_region(options, settings)
+            try:
+                return freeze_region(
+                    options,
+                    settings,
+                    check_active=lambda: _require_request_active(cancelled),
+                )
+            except VulkanUnavailable as exc:
+                raise RecognitionModeError(
+                    "VALIDATION_ERROR",
+                    recognition_mode="paddle_region_vl",
+                    reason_code="vl_vulkan_unavailable",
+                    detail={"reason": "vl_vulkan_unavailable"},
+                ) from exc
         return freeze_request(
             options,
             settings.download_source_ids,
@@ -373,7 +392,10 @@ class SupervisorModule:
                 raise ContractError("VL 区域识别每次只接受一张图片")
             region_settings = self.settings()
             paddle_snapshot = _freeze_paddle_request(
-                dict(pipeline.options), region_settings, pipeline.pipeline_id
+                dict(pipeline.options),
+                region_settings,
+                pipeline.pipeline_id,
+                cancelled=cancelled,
             )
         with self._lock:
             _require_request_active(cancelled)
@@ -865,6 +887,7 @@ class SupervisorModule:
     ) -> ResidencyStatus:
         from vibeocr.runtime.recognition.paddle_onnx import (
             PIPELINES,
+            cancellation_callback,
             is_ort_environment,
             request_snapshot,
         )
@@ -888,7 +911,9 @@ class SupervisorModule:
             # later heavy pipeline is still downloading or constructing.
             for pipeline in dict.fromkeys(pipelines):
                 snapshot = (
-                    _freeze_paddle_request({}, settings, pipeline)
+                    _freeze_paddle_request(
+                        {}, settings, pipeline, cancelled=cancellation_callback()
+                    )
                     if (pipeline in PIPELINES or pipeline == "PaddleOCR-VL-Region")
                     and is_ort_environment()
                     else None

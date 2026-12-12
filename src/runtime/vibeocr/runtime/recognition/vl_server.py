@@ -113,7 +113,7 @@ class _NativeProcess:
         self.process = None
 
 
-def vulkan_available() -> bool:
+def vulkan_available(*, check_active: Callable[[], None] | None = None) -> bool:
     """Probe the installed binary without loading models or altering MinerU."""
     if sys.platform != "win32":
         return False
@@ -126,7 +126,22 @@ def vulkan_available() -> bool:
                 _native_environment(),
                 capture=True,
             )
-            output, _ = process.communicate(timeout=_PROBE_TIMEOUT)
+            deadline = time.monotonic() + _PROBE_TIMEOUT
+            while True:
+                if check_active is not None:
+                    check_active()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                try:
+                    output, _ = process.communicate(
+                        timeout=min(_POLL_INTERVAL, remaining)
+                        if check_active is not None
+                        else remaining
+                    )
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
             available = process.returncode == 0 and bool(
                 re.search(rb"^\s*Vulkan0\s*:", output, re.MULTILINE)
             )
