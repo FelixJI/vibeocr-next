@@ -516,6 +516,17 @@ def _configure_release_smoke_fixture(
     def fake_run(
         command: list[str], **kwargs: object
     ) -> subprocess.CompletedProcess[bytes]:
+        if Path(command[1]).name == "run_ci_command.py":
+            assert command[2:7] == [
+                "--label",
+                "runtime-candidate-smoke",
+                "--timeout-seconds",
+                "900",
+                "--",
+            ]
+            command = command[7:]
+            assert command[:2] == ["pwsh", "-File"]
+            assert command[2].endswith("smoke_runtime_candidate.ps1")
         calls.append(command)
         if Path(command[0]).name == "python.exe":
             assert command[1:4] == ["-I", "-B", "-c"]
@@ -585,6 +596,7 @@ def _configure_release_smoke_fixture(
                 raise subprocess.CalledProcessError(30, command)
         elif "smoke_runtime_candidate.ps1" in command[2]:
             assert kwargs["check"]
+            assert kwargs["env"]["PADDLE_PDX_MODEL_SOURCE"] == "huggingface"
             assert Path(command[command.index("-ProductRoot") + 1]).name == "current"
             assert not list(Path(command[command.index("-WorkRoot") + 1]).iterdir())
         elif "smoke_web_workbench.ps1" in command[2]:

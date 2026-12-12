@@ -389,8 +389,13 @@ public sealed class RuntimeCandidateSmokeTests
         if (terminalState != (scenario == Scenario.EmptyOffline ? JobState.Failed : JobState.Completed))
         {
             string detail = outcome is { ErrorCode: { } code } ? $"({code})" : string.Empty;
+            string reason = outcome?.ErrorDetail?.TryGetValue("reason", out var value) is true &&
+                value.ValueKind == JsonValueKind.String ? value.GetString() ?? "unknown" : "unknown";
+            var lastModel = events.LastOrDefault(e => e.Stage.StartsWith("model_", StringComparison.Ordinal));
+            string provider = Environment.GetEnvironmentVariable("PADDLE_PDX_MODEL_SOURCE") ?? "default";
             throw new InvalidOperationException(
-                $"OCR 任务终态为 {terminalState}{detail},按 fail closed 处理。");
+                $"OCR scenario={scenario} provider={provider} stage={lastModel?.Stage ?? "none"} " +
+                $"reason={reason} terminal={terminalState}{detail}");
         }
         if (outcome is null)
         {

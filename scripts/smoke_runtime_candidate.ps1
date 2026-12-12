@@ -74,8 +74,11 @@ $resultsDirectory = Join-Path $smokeRoot 'test-results'
 New-Item -ItemType Directory -Path $candidateRoot, $inputDirectory, $resultsDirectory | Out-Null
 
 # 隔离副本承载产品启动与 OCR 证据；源候选保持只读。
-Get-ChildItem -LiteralPath $sourceRoot -Force |
-    Copy-Item -Destination $candidateRoot -Recurse -Force
+# Runtime 含数万个小文件。对全新的空目标并行复制，拒绝额外文件、差异或失败。
+& robocopy.exe $sourceRoot $candidateRoot /E /MT:8 /R:0 /W:0 /NP /NFL /NDL /NJH
+if ($LASTEXITCODE -ne 1) {
+    throw "Runtime candidate isolated copy failed with robocopy exit $LASTEXITCODE"
+}
 
 $imagePath = Join-Path $inputDirectory 'vibeocr-123.png'
 $generateImage = @'

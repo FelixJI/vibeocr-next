@@ -338,6 +338,13 @@ def verify(artifacts: Path, version: str) -> None:
         with tempfile.TemporaryDirectory(prefix="vibeocr-ocr-") as work:
             subprocess.run(
                 [
+                    sys.executable,
+                    str(root / "scripts/run_ci_command.py"),
+                    "--label",
+                    "runtime-candidate-smoke",
+                    "--timeout-seconds",
+                    "900",
+                    "--",
                     "pwsh",
                     "-File",
                     str(root / "scripts/smoke_runtime_candidate.ps1"),
@@ -347,7 +354,9 @@ def verify(artifacts: Path, version: str) -> None:
                     work,
                 ],
                 check=True,
-                timeout=900,
+                # Exercise one pinned provider consistently on hosted runners.
+                # Only the isolated test process inherits this selection.
+                env={**os.environ, "PADDLE_PDX_MODEL_SOURCE": "huggingface"},
             )
         # pwsh 的有效 TEMP 必须与本进程实际解包目录一致（TMPDIR/TEMP
         # 可能指向不同根）；smoke 据此逐层校验复用树的精确归属。
