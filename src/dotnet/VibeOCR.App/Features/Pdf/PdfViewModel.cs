@@ -668,6 +668,14 @@ public sealed class PdfViewModel(
           completed++; Progress();
         }
         catch (Exception error) when (error is OperationCanceledException or RecognitionJobOwnershipException) { throw; }
+        catch (InferenceClientException error) when (RecognitionOutcomeMapper.SourceFailure(error) is { } message)
+        {
+          failed++; completed++; Pages[index].State = PdfPageState.Failed;
+          detail = $"；{message}";
+          TerminalIssue = PdfIssueKind.Failed;
+          Status = message;
+          return;
+        }
         catch (Exception)
         {
           failed++; completed++; Pages[index].State = PdfPageState.Failed;
@@ -939,11 +947,14 @@ public sealed class PdfViewModel(
     }
     catch (InferenceClientException e)
     {
-      MarkUnconfirmedOcr(sessionId, revision);
+      // An unsupported source is rejected before allocating a job.
+      string? sourceFailure = RecognitionOutcomeMapper.SourceFailure(e);
+      if (sourceFailure is null) MarkUnconfirmedOcr(sessionId, revision);
       if (generation == Volatile.Read(ref _generation))
       {
         TerminalIssue = IssueFromV2(e.Code);
-        Status = RecognitionOutcomeMapper.SourceFailure(e) ?? LocalizeV2(e.Code);
+        if (sourceFailure is not null) Summary = sourceFailure;
+        Status = sourceFailure ?? LocalizeV2(e.Code);
       }
     }
     catch (RecognitionJobOwnershipException error)

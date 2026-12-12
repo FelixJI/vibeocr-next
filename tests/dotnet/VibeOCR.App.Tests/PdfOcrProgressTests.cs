@@ -1,6 +1,7 @@
 using System.Text.Json;
 using VibeOCR.App.Features.Pdf;
 using VibeOCR.Contracts.HttpV2;
+using VibeOCR.Platform.Bootstrap;
 using VibeOCR.Platform.Inference;
 using Wire = VibeOCR.Runtime.Contracts.Generated.Wire;
 using Xunit;
@@ -16,6 +17,27 @@ namespace VibeOCR.App.Tests;
 public sealed class PdfOcrProgressTests
 {
   private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+  [Theory]
+  [InlineData(true)]
+  [InlineData(false)]
+  public async Task SourceRejectedBeforeSubmissionAllowsRetryWithoutReopening(bool orientation)
+  {
+    var client = new ProgressClient(1) { RejectSource = true };
+    var model = new PdfViewModel(client, new Source());
+    await model.OpenPathAsync("synthetic.pdf", Ct);
+    model.SetRecognitionMode(new RecognitionModeOption("paddle_text", "paddleocr", "OCR", OcrEngine.PaddleOcr,
+      "local", "ready", null, null, (string[])["use_doc_orientation_classify", "use_doc_unwarping", "local_models_only"],
+      "local", false, false, false, false));
+    if (orientation) await model.CorrectOrientationAsync([0], Ct);
+    else await model.StartOcrAsync([0], false, Ct);
+    Assert.Contains("ModelScope", model.SummaryWithRecognitionOwnership);
+    Assert.False(model.IsSettling);
+
+    client.RejectSource = false;
+    await model.StartOcrAsync([0], false, Ct);
+    Assert.Equal(PdfPageState.Done, model.Pages[0].State);
+  }
 
   [Theory]
   [InlineData(true)]
@@ -182,6 +204,7 @@ public sealed class PdfOcrProgressTests
     public PdfViewModel? Model { get; set; }
     public TaskCompletionSource? WriteGate { get; init; }
     public TaskCompletionSource? CancelGate { get; init; }
+    public bool RejectSource { get; set; }
     public int WriteCalls { get; private set; }
     public int WriteAttempts { get; private set; }
     public IEnumerable<int> Written => WrittenBatches.SelectMany(pages => pages);
@@ -212,6 +235,12 @@ public sealed class PdfOcrProgressTests
 
     public override Task<JobRef> SubmitAsync(SubmitRequest request, IReadOnlyDictionary<string, SubmitUpload> uploads, CancellationToken ct)
     {
+      if (RejectSource)
+        throw new InferenceClientException(HttpV2ErrorCode.ValidationError, "source", false,
+          new Dictionary<string, JsonElement>
+          {
+            ["reason_code"] = JsonSerializer.SerializeToElement("paddle_model_source_unsupported"),
+          });
       string id = "job-" + (jobs.Count + 1);
       var items = request.Items.Select((item, index) => new JobItem
       {

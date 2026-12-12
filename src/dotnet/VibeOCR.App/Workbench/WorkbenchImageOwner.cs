@@ -2531,7 +2531,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         FindReadyLocalTextMode(out _)?.Id != mode.Id || !TextLayerSelectionMatches(frozen))
       throw new PinnedTextPreparationException("本地识别服务或引擎已变化，请重新取字。");
     if (viewModel.Result is null)
-      throw new PinnedTextPreparationException("钉图取字未完成，请重试。");
+      throw new PinnedTextPreparationException(viewModel.ModelPreparationFailure ?? "钉图取字未完成，请重试。");
     IReadOnlyList<RecognitionTextLayerLine>? lines =
       ProjectTextLayerLines(viewModel.Result.RawBlocks, out string? lineError);
     if (lines is null)
@@ -2615,7 +2615,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
           viewModel.TerminalState is JobState.Cancelled
             ? "textlayer.cancelled"
             : frozen?.Options is not null ? "textlayer.unavailable" : "textlayer.failed",
-          frozen?.Options is not null ? "textlayer.ortUnavailable" : null);
+          frozen?.Options is not null ? "textlayer.ortUnavailable" : null,
+          viewModel.ModelPreparationFailure);
         return;
       }
       IReadOnlyList<RecognitionTextLayerLine>? lines =
