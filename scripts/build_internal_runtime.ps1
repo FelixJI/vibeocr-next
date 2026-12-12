@@ -87,22 +87,14 @@ if (-not (Test-Path -LiteralPath $runtimeEnvManifest -PathType Leaf)) {
     throw 'Prebuilt runtime env manifest is missing'
 }
 
-uv run --frozen --group build python (Join-Path $root 'scripts/build_runtime_pack.py') `
-    --profile paddle-onnx-models `
-    --work-dir (Join-Path $work 'runtime-pack-work-paddle-models') `
-    --output (Join-Path $work "vibeocr-paddle-models-$Version.zip")
-if ($LASTEXITCODE -ne 0) { throw 'Offline Paddle ONNX model pack build failed' }
-$paddleModelPack = Join-Path $work "vibeocr-paddle-models-$Version.zip"
-if (-not (Test-Path -LiteralPath $paddleModelPack -PathType Leaf)) {
-    throw 'Offline Paddle ONNX model pack is missing'
-}
+# 产品构建完全不下载模型权重。Paddle ONNX / MinerU 模型由运行时按需
+# 解析进共享模型缓存；这里不再生成随包 model pack，也不向 manifest 传入。
 $sourceSha = (git -C $root rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0) { throw 'Unable to resolve Next source commit' }
 $manifestArgs = @(
     (Join-Path $root 'scripts/build_runtime_manifest.py'),
     '--base-lock', $baseLock,
     '--paddle-ort-directml-lock', $dmlOrtLock,
-    '--paddle-model-pack', $paddleModelPack,
     '--runtime-env-tree', $runtimeEnvDir,
     '--runtime-env-manifest', $runtimeEnvManifest,
     '--python-version', [string]$pythonLock.version,

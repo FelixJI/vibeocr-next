@@ -454,18 +454,13 @@ def _runtime_product_closure(backend_release_dir: Path) -> tuple[Path, ...]:
             raise ProductLayoutError(
                 f"layout.invalid-descriptor: paddle_onnx_environments.{device} cannot bind wheel packs"
             )
-    model_pack = runtime_manifest.get("paddle_model_pack")
-    if model_pack is None:
+    # 新产品拒绝携带模型包。模型权重由运行时按需解析进共享模型缓存，
+    # manifest 不得再绑定 paddle_model_pack（显式 null 与缺失等价）。
+    if runtime_manifest.get("paddle_model_pack") is not None:
         raise ProductLayoutError(
-            "layout.invalid-descriptor: paddle_model_pack must bind the bundled "
-            "default Paddle ONNX models"
+            "layout.invalid-descriptor: paddle_model_pack must not be bundled; "
+            "models are resolved on demand at runtime"
         )
-    model_pack_binding = _require_mapping(model_pack, "paddle_model_pack")
-    names.add(
-        _release_file_name(
-            model_pack_binding.get("archive"), "paddle_model_pack.archive"
-        )
-    )
     profiles = _require_mapping(runtime_manifest.get("profiles"), "profiles")
     if set(profiles) != {"win-x64-base"}:
         raise ProductLayoutError(

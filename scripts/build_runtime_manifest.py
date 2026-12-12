@@ -3,6 +3,10 @@
 The manifest binds the one Next Runtime wheel and Windows runtime
 profiles by raw-byte SHA-256.  Release automation should publish only the
 files copied into ``--output-dir`` plus the generated runtime manifest.
+
+#447: new products never carry a model pack. Model weights are resolved
+on demand into the shared model cache at runtime, so the builder neither
+copies nor binds ``paddle_model_pack`` and fails closed if one is offered.
 """
 
 from __future__ import annotations
@@ -117,7 +121,6 @@ def build_runtime_manifest(
     output_dir: Path,
     capabilities: tuple[str, ...] = DEFAULT_CAPABILITIES,
     paddle_onnx_locks: dict[str, Path],
-    paddle_model_pack: Path,
     runtime_env_tree: Path,
     runtime_env_manifest: Path,
 ) -> Path:
@@ -169,7 +172,6 @@ def build_runtime_manifest(
         device: _copy_exact(lock, output_dir)
         for device, lock in paddle_onnx_locks.items()
     }
-    copied_paddle_model_pack = _copy_exact(paddle_model_pack, output_dir)
     manifest = {
         "schema_version": 2,
         "paddle_onnx_environments": {
@@ -198,10 +200,6 @@ def build_runtime_manifest(
             for profile in PROFILE_NAMES
         },
         "capabilities": sorted(set(capabilities)),
-        "paddle_model_pack": {
-            "archive": copied_paddle_model_pack.name,
-            "sha256": sha256_file(copied_paddle_model_pack),
-        },
         "build_workflow": build_workflow,
     }
     manifest_path = output_dir / "runtime-manifest.json"
@@ -215,12 +213,6 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base-lock", type=Path, required=True)
     parser.add_argument("--paddle-ort-directml-lock", type=Path, required=True)
-    parser.add_argument(
-        "--paddle-model-pack",
-        type=Path,
-        required=True,
-        help="Offline bundle of the default Paddle ONNX models.",
-    )
     parser.add_argument(
         "--runtime-env-tree",
         type=Path,
@@ -255,7 +247,6 @@ def main(argv: list[str] | None = None) -> int:
     path = build_runtime_manifest(
         base_lock=args.base_lock,
         paddle_onnx_locks={"directml": args.paddle_ort_directml_lock},
-        paddle_model_pack=args.paddle_model_pack,
         python_version=args.python_version,
         python_source_url=args.python_source_url,
         version=args.version,

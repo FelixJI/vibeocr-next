@@ -426,6 +426,8 @@ def _configure_release_smoke_fixture(
     include_delta: bool = False,
     fail_bootstrapper: bool = False,
     fail_runtime_code: bool = False,
+    portable_extra: dict[str, bytes] | None = None,
+    full_extra: dict[str, bytes] | None = None,
 ) -> tuple[Path, list[list[str]], list[Path]]:
     artifacts = tmp_path / "artifacts"
     artifacts.mkdir()
@@ -434,7 +436,17 @@ def _configure_release_smoke_fixture(
     lock = tmp_path / "config/runtime/python-runtime.lock.json"
     lock.parent.mkdir(parents=True)
     lock.write_text('{"version": "3.13.42"}', encoding="utf-8")
-    full.write_bytes(b"velopack-package")
+    # nupkg 是真实 zip；release_smoke 要审查其成员清单。运行库自带的
+    # 样例 *.onnx 是合法运行库资源，不得被模型清单误拒。
+    with zipfile.ZipFile(full, "w") as package:
+        package.writestr("lib/app/VibeOCR.WinUI.exe", b"desktop")
+        package.writestr(
+            "lib/app/runtime/env/runtime-env/Lib/site-packages/"
+            "onnxruntime/datasets/mul_1.onnx",
+            b"runtime-library-sample",
+        )
+        for name, payload in (full_extra or {}).items():
+            package.writestr(name, payload)
     if include_delta:
         (artifacts / "VibeOCRNext-1.2.3-delta.nupkg").write_bytes(b"delta")
     _write_velopack_feed(artifacts, "1.2.3")
@@ -480,6 +492,8 @@ def _configure_release_smoke_fixture(
             "current/app/metadata/product-layout.json",
             json.dumps(_PRODUCT_LAYOUT_DESCRIPTOR),
         )
+        for name, payload in (portable_extra or {}).items():
+            package.writestr(name, payload)
     names = {
         full.name,
         "VibeOCRNext-v1.2.3-win-x64.zip",
@@ -619,6 +633,134 @@ def test_release_smoke_executes_the_extracted_product_handshake(
     assert reused.name == "current"
     assert reused.parent.name.startswith("vibeocr-release-smoke-")
     assert not reused.exists()
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "member"),
+    [
+        # 旧默认模型包 zip（portable）。
+        (
+            {
+                "portable_extra": {
+                    "current/runtime/backend/vibeocr-paddle-models-1.2.3.zip": b"m"
+                }
+            },
+            "current/runtime/backend/vibeocr-paddle-models-1.2.3.zip",
+        ),
+        # 路径大小写/分隔符变体不得绕过（zipfile 会把 os.sep 规范化为 /）。
+        (
+            {
+                "portable_extra": {
+                    "CURRENT\\Runtime\\Backend\\PP-OCRv6_small_det\\inference.onnx": b"w"
+                }
+            },
+            "CURRENT/Runtime/Backend/PP-OCRv6_small_det/inference.onnx",
+        ),
+        (
+            {
+                "portable_extra": {
+                    "current/runtime/backend/"
+                    "paddlex-onnx-3.7.2/PP-LCNet_x1_0_doc_ori/inference.onnx": b"w"
+                }
+            },
+            "current/runtime/backend/paddlex-onnx-3.7.2/PP-LCNet_x1_0_doc_ori/inference.onnx",
+        ),
+        # full nupkg 内的生产 OCR 模型与任务点名的非 Paddle 资产。
+        (
+            {
+                "full_extra": {
+                    "lib/app/runtime/backend/PP-OCRv6_small_det/inference.onnx": b"w"
+                }
+            },
+            "lib/app/runtime/backend/PP-OCRv6_small_det/inference.onnx",
+        ),
+        (
+            {
+                "full_extra": {
+                    "lib/app/runtime/backend/PP-DocLayoutV4_onnx/inference.onnx": b"w"
+                }
+            },
+            "lib/app/runtime/backend/PP-DocLayoutV4_onnx/inference.onnx",
+        ),
+        (
+            {
+                "full_extra": {
+                    "lib/app/runtime/backend/PaddleOCR-VL-1.8-GGUF/model.gguf": b"w"
+                }
+            },
+            "lib/app/runtime/backend/PaddleOCR-VL-1.8-GGUF/model.gguf",
+        ),
+        (
+            {
+                "full_extra": {
+                    "lib/app/runtime/models/MinerU2.5-Pro-2605-1.2B-GGUF/"
+                    "MinerU2.5-Pro-2605-1.2B-Q8_0.gguf": b"w"
+                }
+            },
+            "lib/app/runtime/models/MinerU2.5-Pro-2605-1.2B-GGUF/"
+            "MinerU2.5-Pro-2605-1.2B-Q8_0.gguf",
+        ),
+        (
+            {
+                "full_extra": {
+                    "lib/app/runtime/models/pp_formulanet/PP-FormulaNet_plus-M.onnx": b"w"
+                }
+            },
+            "lib/app/runtime/models/pp_formulanet/PP-FormulaNet_plus-M.onnx",
+        ),
+    ],
+)
+def test_release_smoke_rejects_bundled_model_assets_before_any_subprocess(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kwargs: dict[str, dict[str, bytes]],
+    member: str,
+) -> None:
+    # 新产品拒绝携带模型包，且在任何解包/子进程之前 fail-closed。
+    artifacts, calls, unpack_roots = _configure_release_smoke_fixture(
+        tmp_path, monkeypatch, fail_smoke=False, **kwargs
+    )
+
+    with pytest.raises(ValueError, match="bundles model assets") as error:
+        verify(artifacts, "1.2.3")
+
+    assert member in str(error.value)
+    assert calls == []
+    assert unpack_roots == []
+
+
+def test_release_smoke_model_manifest_is_exact_not_extension_based() -> None:
+    from scripts.release_smoke import _bundled_model_assets
+
+    forbidden = [
+        "lib/app/assets/PaddleOCR-VL-1.8-GGUF.gguf",
+        "lib/app/assets/PaddleOCR-VL-1.8-GGUF-mmproj.gguf",
+        "current/runtime/backend/PP-OCRv6_small_rec_onnx/inference.onnx",
+        "lib/app/runtime/backend/MinerU-4_models_onnx/Layout/PP-DocLayoutV2/inference.md",
+        "lib/app/runtime/backend/MinerU-4_models_onnx/Table/slanet-plus.onnx",
+        "lib/app/runtime/backend/"
+        "MinerU-4_models_onnx/MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M.pth",
+        "lib/app/runtime/backend/"
+        "MinerU-4_models_onnx/OCR/paddleocr/ch_PP-OCRv6_tiny_det_infer.onnx",
+        "lib/app/runtime/backend/vibeocr-paddle-models-0.9.6.zip",
+    ]
+    # 运行库资源：不按扩展名一刀切，也不被泛化段名（paddleocr/OCR/Layout）误伤。
+    allowed = [
+        "Current/VibeOCRNext.exe",
+        "current/app/Microsoft.UI.Xaml.dll",
+        "current/runtime/env/runtime-env/python.exe",
+        "current/runtime/env/runtime-env/Lib/site-packages/paddleocr/inference.yml",
+        "current/runtime/env/runtime-env/Lib/site-packages/paddleocr/_onnx/infer.py",
+        "current/runtime/env/runtime-env/Lib/site-packages/paddlex/inference.py",
+        "current/runtime/env/"
+        "runtime-env/Lib/site-packages/onnxruntime/datasets/logreg_iris.onnx",
+        "current/runtime/env/"
+        "runtime-env/Lib/site-packages/magika/models/standard_v3_3/model.onnx",
+        "current/app/metadata/product-layout.json",
+        "current/app/metadata/runtime-manifest.json",
+    ]
+    assert sorted(_bundled_model_assets(forbidden)) == sorted(forbidden)
+    assert _bundled_model_assets(allowed) == []
 
 
 def test_release_smoke_stops_when_product_runtime_code_cannot_import(

@@ -9,12 +9,97 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from collections.abc import Iterable
 from pathlib import Path
 
 try:
     from scripts.verify_release_assets import verify_release_assets
 except ModuleNotFoundError:  # 直接执行 scripts/release_smoke.py
     from verify_release_assets import verify_release_assets
+
+# 新产品不携带任何模型权重。下面是精确清单：命中的是模型身份目录名或
+# 权重文件名，而不是按扩展名一刀切——运行库自带的 magika/onnxruntime 样例
+# *.onnx 属于合法运行库资源，不得被误拒。
+_MODEL_PACK_ARCHIVE_PREFIX = "vibeocr-paddle-models-"
+_PADDLE_ONNX_NAMESPACE = "paddlex-onnx-3.7.2"
+# 任务点名的非 Paddle 资产，以及 MinerU 按需下载的模型仓库名。
+_EXTERNAL_MODEL_SEGMENTS = frozenset(
+    {
+        "PP-DocLayoutV4_onnx",
+        "PaddleOCR-VL-1.8-GGUF",
+        "PP-DocLayoutV2",
+        "MinerU-4_models_onnx",
+        "MinerU-4_models_torch",
+        "MinerU2.5-Pro-2605-1.2B",
+        "MinerU2.5-Pro-2605-1.2B-GGUF",
+    }
+)
+_EXTERNAL_MODEL_WEIGHTS = frozenset(
+    {
+        "PaddleOCR-VL-1.8-GGUF.gguf",
+        "PaddleOCR-VL-1.8-GGUF-mmproj.gguf",
+        "ch_PP-OCRv6_tiny_det_infer.onnx",
+        "ch_PP-OCRv6_small_rec_infer.onnx",
+        "seal_PP-OCRv4_det_infer.onnx",
+        "PP-FormulaNet_plus-M.onnx",
+        "PP-FormulaNet_plus-M.pth",
+        "slanet-plus.onnx",
+        "unet.onnx",
+        "MinerU2.5-Pro-2605-1.2B-Q8_0.gguf",
+        "mmproj-MinerU2.5-Pro-2605-1.2B-Q8_0.gguf",
+    }
+)
+
+
+def _model_asset_identities() -> tuple[frozenset[str], frozenset[str]]:
+    """模型身份目录名与权重文件名；Paddle 部分派生自冻结清单（单一真值）。"""
+    from importlib.resources import files
+
+    catalog = json.loads(
+        files("vibeocr.runtime.environments")
+        .joinpath("paddle_onnx_models.json")
+        .read_text(encoding="utf-8")
+    )["models"]
+    segments = {segment.casefold() for segment in _EXTERNAL_MODEL_SEGMENTS} | {
+        _PADDLE_ONNX_NAMESPACE.casefold()
+    }
+    weights = {weight.casefold() for weight in _EXTERNAL_MODEL_WEIGHTS}
+    for name, entry in catalog.items():
+        segments.add(name.casefold())
+        segments.add(str(entry["repo_id"]).rsplit("/", 1)[-1].casefold())
+        for scope in entry["sources"].values():
+            for file_entry in scope["files"]:
+                if str(file_entry["path"]).lower().endswith(".onnx"):
+                    # 配套 yml/json 是配置而非权重，不计入。
+                    weights.add(str(file_entry["path"]).rsplit("/", 1)[-1].casefold())
+    return frozenset(segments), frozenset(weights)
+
+
+def _bundled_model_assets(members: Iterable[str]) -> list[str]:
+    """返回归档内命中的随包模型资产（精确清单，不按扩展名一刀切）。"""
+    segments, weights = _model_asset_identities()
+    hits: list[str] = []
+    for member in members:
+        posix = member.replace("\\", "/").casefold()
+        name = posix.rsplit("/", 1)[-1]
+        if (
+            set(part for part in posix.split("/") if part) & segments
+            or name in weights
+            or (name.startswith(_MODEL_PACK_ARCHIVE_PREFIX) and name.endswith(".zip"))
+        ):
+            hits.append(member)
+    return sorted(hits)
+
+
+def _verify_no_bundled_models(archives: dict[str, Path]) -> None:
+    for label, path in archives.items():
+        with zipfile.ZipFile(path) as package:
+            hits = _bundled_model_assets(package.namelist())
+        if hits:
+            raise ValueError(
+                f"{label} bundles model assets that must be resolved on demand "
+                f"at runtime: {hits}"
+            )
 
 
 def _extract_product(archive: Path, destination: Path) -> Path:
@@ -228,6 +313,10 @@ def verify(artifacts: Path, version: str) -> None:
             "release asset set mismatch; "
             f"expected={sorted(expected_names)}, actual={sorted(names)}"
         )
+    # 在任何解包/子进程之前先审查两个正式归档的成员清单。
+    _verify_no_bundled_models(
+        {portable_name: artifacts / portable_name, full.name: full}
+    )
     root = Path(os.environ.get("AUTOMATION_PROJECT_ROOT", Path(__file__).parents[1]))
     with tempfile.TemporaryDirectory(prefix="vibeocr-release-smoke-") as temporary:
         extracted = Path(temporary)
