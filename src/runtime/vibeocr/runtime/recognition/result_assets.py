@@ -15,9 +15,12 @@
 from __future__ import annotations
 
 import io
+import logging
 import re
 import stat
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -27,6 +30,8 @@ MAX_IMAGES_PER_ITEM = 32
 MAX_JOB_ASSET_BYTES = 256 * 1024 * 1024
 ASSET_MEDIA_TYPE = "image/png"
 
+_LOGGER = logging.getLogger(__name__)
+_ASSET_FILENAME_SUFFIX = re.compile(r"[0-9a-f]{32}\.png")
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._/-]+")
 
@@ -56,6 +61,49 @@ def sanitize_asset_name(name: object, *, fallback: str) -> str:
         return fallback
     cleaned = "/".join(_SAFE_NAME_RE.sub("_", part) for part in parts)
     return cleaned[:128] or fallback
+
+
+@contextmanager
+def rollback_item_assets(asset_dir: str, item_id: str) -> Iterator[None]:
+    """Remove files created by one failed attempt for a staged job item."""
+    if not asset_dir or not is_safe_asset_id(item_id):
+        yield
+        return
+
+    directory = Path(asset_dir)
+    prefix = f"{item_id}-"
+
+    def item_files() -> set[Path]:
+        try:
+            return {
+                entry
+                for entry in directory.iterdir()
+                if entry.name.startswith(prefix)
+                and _ASSET_FILENAME_SUFFIX.fullmatch(entry.name[len(prefix) :])
+            }
+        except FileNotFoundError:
+            return set()
+
+    # A page can fail before the worker returns asset references. Discover
+    # only outputs owned by this item, including partial writes on worker exit.
+    existing = item_files()
+    try:
+        yield
+    except BaseException:
+        try:
+            created = item_files() - existing
+        except OSError:
+            _LOGGER.warning("Could not list result assets for failed item %s", item_id)
+        else:
+            for entry in created:
+                try:
+                    if entry.is_file(follow_symlinks=False):
+                        entry.unlink(missing_ok=True)
+                except OSError:
+                    _LOGGER.warning(
+                        "Could not remove result asset for failed item %s", item_id
+                    )
+        raise
 
 
 @dataclass
@@ -219,6 +267,7 @@ __all__ = [
     "MAX_JOB_ASSET_BYTES",
     "ResultAssetBudget",
     "ResultAssetSink",
+    "rollback_item_assets",
     "is_safe_asset_id",
     "sanitize_asset_name",
     "unavailable_asset",

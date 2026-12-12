@@ -111,6 +111,9 @@ export function statusLabel(value: unknown, fallback: string): string {
     "recognition.exportedIncomplete":
       "文件已保存，但部分图片缺失或该格式无法容纳图片；请检查原始结果",
     "pdf.open": "PDF 会话已建立",
+    "pdf.structureExportCancelled": "已取消导出页面结构",
+    "pdf.structureExportIncomplete": "已导出可用结构，部分内容未能转换",
+    "pdf.structureExported": "已导出页面结构",
     "pdf.page.none": "未处理",
     "pdf.page.processing": "处理中",
     "pdf.page.done": "已完成",

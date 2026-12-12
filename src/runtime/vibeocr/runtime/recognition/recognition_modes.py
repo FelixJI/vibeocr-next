@@ -98,7 +98,10 @@ class RecognitionModeDefinition:
             },
         }
         if availability is not None:
-            if self.mode_id is RecognitionModeId.PADDLE_REGION_VL:
+            if self.mode_id in (
+                RecognitionModeId.PADDLE_REGION_VL,
+                RecognitionModeId.PADDLE_VL_DOCUMENT,
+            ):
                 payload["vl_vulkan_available"] = (
                     availability.availability == RecognitionModeAvailability.READY
                     and _catalog_has_vulkan()
@@ -221,6 +224,7 @@ def resolve_default_recognition_mode(
 _DEFAULT_REQUIRED_COMPONENTS = {
     RecognitionModeId.PADDLE_TEXT: "paddleocr-ort-directml",
     RecognitionModeId.PADDLE_REGION_VL: "paddleocr-ort-directml",
+    RecognitionModeId.PADDLE_VL_DOCUMENT: "paddleocr-ort-directml",
     RecognitionModeId.PADDLE_STRUCTURE: "paddleocr-ort-directml",
     RecognitionModeId.PADDLE_DOCUMENT_VL: "paddleocr-ort-directml",
     RecognitionModeId.MINERU_DOCUMENT: "paddleocr-ort-directml",

@@ -23,7 +23,9 @@ public enum ExecutionPipelineId
     [JsonStringEnumMemberName("RAPID_TABLE")]
     RAPIDTABLE,
     [JsonStringEnumMemberName("PaddleOCR-VL-Region")]
-    PaddleOCRVLRegion
+    PaddleOCRVLRegion,
+    [JsonStringEnumMemberName("PaddleOCR-VL-Document")]
+    PaddleOCRVLDocument
 }
 
 public sealed class ExecutionPipelineIdJsonConverter : JsonStringEnumConverter<ExecutionPipelineId>
@@ -296,7 +298,9 @@ public enum RecognitionModeId
     [JsonStringEnumMemberName("rapid_table")]
     RapidTable,
     [JsonStringEnumMemberName("paddle_region_vl")]
-    PaddleRegionVl
+    PaddleRegionVl,
+    [JsonStringEnumMemberName("paddle_vl_document")]
+    PaddleVlDocument
 }
 
 public sealed class RecognitionModeIdJsonConverter : JsonStringEnumConverter<RecognitionModeId>

@@ -4,7 +4,7 @@
 
 * ``OCR`` pipeline（纯文本）按请求的 engine ID 经 resolver 路由到对应
   引擎 adapter；请求缺省 engine 时使用 Backend 默认引擎（paddleocr）。
-* VL 区域走独立 adapter，其他 Paddle pipeline（表格/版面）直达
+* VL 区域与文档共用独立 adapter，其他 Paddle pipeline（表格/版面）直达
   fallback adapter——这是显式的 pipeline 分流，不是引擎静默回退。
 * 引擎不可用等确定性失败以 ``OcrEngineError`` 抛出，由 executor 映射为
   per-item 协议错误码，绝不落入恢复重试或切换引擎。
@@ -21,8 +21,8 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any
 
 from vibeocr.runtime.recognition.ocr_engines import OCR_PIPELINE_ID, OcrEngineResolver
+from vibeocr.runtime.recognition.pipeline_contracts import VL_MODES
 from vibeocr.runtime.recognition.vl_adapter import VLAdapter
-from vibeocr.runtime.recognition.vl_region import PIPELINE as VL_REGION
 from vibeocr.runtime_contracts import PipelineSelection, ResidencyStatus
 
 if TYPE_CHECKING:
@@ -91,13 +91,13 @@ class OcrEngineRoutingAdapter:
     # ------------------------------------------------------------------
 
     def reserve_job(self, record: JobRecord):
-        if self._selection_parts(record.pipeline)[0] == VL_REGION:
+        if self._selection_parts(record.pipeline)[0] in VL_MODES:
             record.on_dispatch_cancelled = self.vl.retire_cancelled
         return self.reserve(record.pipeline)
 
     def reserve(self, options: Any | None = None):
         pipeline_id, _ = self._selection_parts(options)
-        if pipeline_id == VL_REGION:
+        if pipeline_id in VL_MODES:
             return self.vl.reserve()
         target = (
             self._engine_for(options)
@@ -111,8 +111,8 @@ class OcrEngineRoutingAdapter:
         pipeline_id, _ = self._selection_parts(options)
         if pipeline_id == OCR_PIPELINE_ID:
             return self._engine_for(options).capabilities(options)
-        if pipeline_id == VL_REGION:
-            return self.vl.capabilities()
+        if pipeline_id in VL_MODES:
+            return self.vl.capabilities(pipeline_id)
         return self.fallback.capabilities(options)
 
     def recognize_many(
@@ -133,8 +133,8 @@ class OcrEngineRoutingAdapter:
             return engine.recognize_many(
                 items, options=options, compute_batch=compute_batch
             )
-        if pipeline_id == VL_REGION:
-            return self.vl.recognize_many(items)
+        if pipeline_id in VL_MODES:
+            return self.vl.recognize_many(items, pipeline_id)
         return self.fallback.recognize_many(
             items, options=options, compute_batch=compute_batch
         )
@@ -145,13 +145,14 @@ class OcrEngineRoutingAdapter:
 
     def preload(self, pipelines: tuple[str, ...]) -> ResidencyStatus:
         """拆分预加载：OCR 走默认引擎，其余 Paddle 管道走 fallback。"""
-        if VL_REGION in pipelines:
-            self.vl.preload()
+        for pipeline in pipelines:
+            if pipeline in VL_MODES:
+                self.vl.preload(pipeline)
         wants_ocr = OCR_PIPELINE_ID in pipelines
         others = tuple(
             name
             for name in pipelines
-            if name not in {OCR_PIPELINE_ID, "MinerU", VL_REGION}
+            if name not in {OCR_PIPELINE_ID, "MinerU", *VL_MODES}
         )
         if others:
             self.fallback.preload(others)
@@ -175,9 +176,9 @@ class OcrEngineRoutingAdapter:
         return ResidencyStatus(entries=tuple(entries.values()))
 
     def release_idle(self, pipeline: str | None = None) -> ResidencyStatus:
-        if pipeline in (None, VL_REGION) and self._vl is not None:
+        if pipeline in (None, *VL_MODES) and self._vl is not None:
             self._vl.release_idle()
-        if pipeline == VL_REGION:
+        if pipeline in VL_MODES:
             return self.residency_status()
         for engine in self.resolver.registry.engines():
             engine.release_idle(pipeline)

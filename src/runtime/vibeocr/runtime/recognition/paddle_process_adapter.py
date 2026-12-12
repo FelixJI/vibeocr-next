@@ -242,6 +242,7 @@ class PaddleProcessAdapter:
                     "recognize",
                     "preload",
                     "prepare_vl",
+                    "prepare_vl_layout",
                 }:
                     break
                 try:
@@ -368,6 +369,30 @@ class PaddleProcessAdapter:
         if not isinstance(model, str) or not Path(model).is_dir():
             raise PaddleModelPreparationError("Invalid VL model directory")
         return Path(model)
+
+    def prepare_vl_layout(self, snapshot: dict) -> Path:
+        directory = self._request("prepare_vl_layout", snapshot=snapshot)
+        if not isinstance(directory, str) or not Path(directory).is_dir():
+            raise PaddleModelPreparationError("Invalid VL layout directory")
+        return Path(directory)
+
+    def plan_document(self, item: InputItem, layout_dir: Path, snapshot: dict) -> dict:
+        plan = self._request(
+            "plan_document",
+            data=base64.b64encode(item.data).decode("ascii"),
+            layout_dir=str(layout_dir),
+            snapshot={**snapshot, "item_id": item.item_id},
+            asset_dir=item.asset_dir,
+        )
+        if not isinstance(plan, dict) or not isinstance(plan.get("regions"), list):
+            raise PaddleOnnxError("无效的 VL 文档布局")
+        return plan
+
+    def finish_document(self, plan: dict) -> dict:
+        result = self._request("finish_document", plan=plan)
+        if not isinstance(result, dict) or not result:
+            raise PaddleOnnxError("无效的 VL 文档结果")
+        return result
 
     def vl_table_html(self, otsl: str) -> str:
         html = self._request("vl_table_html", otsl=otsl)

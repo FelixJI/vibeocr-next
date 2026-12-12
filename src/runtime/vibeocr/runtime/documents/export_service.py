@@ -370,7 +370,7 @@ class ExportService:
             elif kind == "formula":
                 blocks.append({**block, "type": "equation"})
             elif kind == "index" or (
-                result.pipeline_type == "PP-StructureV3"
+                result.pipeline_type in {"PP-StructureV3", "PaddleOCR-VL-Document"}
                 and kind in DISCARDED_BLOCK_TYPES - {"seal"}
             ):
                 blocks.append({**block, "type": "text"})
@@ -438,7 +438,8 @@ class ExportService:
                 text = block.get("text", "")
 
                 if block_type == "seal" or (
-                    result.pipeline_type != "PP-StructureV3"
+                    result.pipeline_type
+                    not in {"PP-StructureV3", "PaddleOCR-VL-Document"}
                     and block_type in DISCARDED_BLOCK_TYPES
                 ):
                     continue
@@ -583,7 +584,8 @@ class ExportService:
                 text = block.get("text", "")
 
                 if block_type == "seal" or (
-                    result.pipeline_type != "PP-StructureV3"
+                    result.pipeline_type
+                    not in {"PP-StructureV3", "PaddleOCR-VL-Document"}
                     and block_type in DISCARDED_BLOCK_TYPES
                 ):
                     continue

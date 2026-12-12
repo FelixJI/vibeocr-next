@@ -46,6 +46,7 @@ from vibeocr.runtime.jobs.staging import (
     StagedInput,
     StagingQuotaError,
 )
+from vibeocr.runtime.recognition.pipeline_contracts import VL_MODES, OCRPipeline
 from vibeocr.runtime_contracts import (
     TERMINAL_JOB_STATES,
     CancelMode,
@@ -160,14 +161,20 @@ def _freeze_paddle_request(
     from vibeocr.runtime.recognition.recognition_modes import RecognitionModeError
 
     try:
-        if pipeline_id == "PaddleOCR-VL-Region":
+        if pipeline_id in VL_MODES:
             from vibeocr.runtime.recognition.vl_adapter import (
                 VulkanUnavailable,
+                freeze_document,
                 freeze_region,
             )
 
             try:
-                return freeze_region(
+                freeze = (
+                    freeze_document
+                    if pipeline_id == OCRPipeline.VL_DOCUMENT.value
+                    else freeze_region
+                )
+                return freeze(
                     options,
                     settings,
                     check_active=lambda: _require_request_active(cancelled),
@@ -175,7 +182,7 @@ def _freeze_paddle_request(
             except VulkanUnavailable as exc:
                 raise RecognitionModeError(
                     "VALIDATION_ERROR",
-                    recognition_mode="paddle_region_vl",
+                    recognition_mode=VL_MODES[pipeline_id],
                     reason_code="vl_vulkan_unavailable",
                     detail={"reason": "vl_vulkan_unavailable"},
                 ) from exc
@@ -384,16 +391,19 @@ class SupervisorModule:
     ) -> JobRef:
         # Vulkan probing may launch a short-lived process. Keep it outside
         # the registry lock so unrelated jobs can cancel or shut down.
-        region_settings = None
+        vl_settings = None
         paddle_snapshot = None
-        if pipeline is not None and pipeline.pipeline_id == "PaddleOCR-VL-Region":
+        if pipeline is not None and pipeline.pipeline_id in VL_MODES:
             _require_request_active(cancelled)
-            if len(uploads) != 1:
+            if (
+                pipeline.pipeline_id == OCRPipeline.VL_REGION.value
+                and len(uploads) != 1
+            ):
                 raise ContractError("VL 区域识别每次只接受一张图片")
-            region_settings = self.settings()
+            vl_settings = self.settings()
             paddle_snapshot = _freeze_paddle_request(
                 dict(pipeline.options),
-                region_settings,
+                vl_settings,
                 pipeline.pipeline_id,
                 cancelled=cancelled,
             )
@@ -405,7 +415,7 @@ class SupervisorModule:
                 is_ort_environment,
             )
 
-            if region_settings is not None and region_settings is not self._settings:
+            if vl_settings is not None and vl_settings is not self._settings:
                 raise ContractError("VL 设置已变更，请重新提交")
             is_paddle_mode = pipeline is not None and (
                 pipeline.pipeline_id in {"TABLE_RECOGNITION", "PP-StructureV3"}
@@ -473,7 +483,7 @@ class SupervisorModule:
                 if paddle_snapshot is not None:
                     record.append_event(
                         "vl_snapshot"
-                        if paddle_snapshot.get("pipeline_id") == "PaddleOCR-VL-Region"
+                        if paddle_snapshot.get("pipeline_id") in VL_MODES
                         else "paddle_onnx_snapshot",
                         detail=paddle_snapshot,
                     )
@@ -829,13 +839,13 @@ class SupervisorModule:
                 if self._paddle_progress is None:
                     return status
                 _, stage, name, target = self._paddle_progress
-                is_vl = target == "PaddleOCR-VL-Region"
+                is_vl = target in VL_MODES
                 resource = "paddle-vl" if is_vl else "paddle"
                 others = tuple(e for e in status.entries if e.resource_id != resource)
                 active = ResidencyEntry(
                     pipeline=target if is_vl else "PaddleOCR",
                     resource_id=resource,
-                    recognition_mode="paddle_region_vl" if is_vl else None,
+                    recognition_mode=VL_MODES.get(target),
                     resource_kind=RecognitionResourceKind.PROCESS,
                     kind=ResidencyKind.IDLE,
                     active_leases=1,
@@ -914,7 +924,7 @@ class SupervisorModule:
                     _freeze_paddle_request(
                         {}, settings, pipeline, cancelled=cancellation_callback()
                     )
-                    if (pipeline in PIPELINES or pipeline == "PaddleOCR-VL-Region")
+                    if (pipeline in PIPELINES or pipeline in VL_MODES)
                     and is_ort_environment()
                     else None
                 )

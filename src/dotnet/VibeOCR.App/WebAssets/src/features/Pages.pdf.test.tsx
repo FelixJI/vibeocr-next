@@ -306,6 +306,40 @@ it("falls back to the old thumbnail without the page inspection capability", asy
   ).not.toBeInTheDocument();
 });
 
+it("exports a VL document page structure while keeping selected-page text-layer writes disabled", async () => {
+  const structured = {
+    url: "/page-70-structure.json",
+    mediaType: "application/json",
+    byteLength: 512,
+  };
+  const actions = setup({
+    canAddTextLayer: false,
+    pages: [
+      {
+        index: 69,
+        statusCode: "pdf.page.done",
+        structuredResult: structured,
+        canExportStructure: true,
+        structureEdited: true,
+      },
+    ],
+  });
+  expect(
+    screen.getByRole("button", { name: "添加选中页文字层" }),
+  ).toBeDisabled();
+  expect(screen.getByRole("button", { name: "识别选中页内容" })).toBeEnabled();
+  await actions.openDetail();
+  expect(screen.getByText("已校对的页面结构")).toBeVisible();
+  fireEvent.click(screen.getByText("导出页面结构"));
+  fireEvent.click(screen.getByText("导出 Markdown"));
+  expect(actions.run).toHaveBeenCalledWith({
+    ...pdfBinding,
+    type: "pdf.exportStructure",
+    resourceUri: structured.url,
+    format: "markdown",
+  });
+});
+
 it("labels retained structured results and copy as the original recognition revision", async () => {
   const actions = setup({
     pages: [

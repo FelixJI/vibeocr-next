@@ -53,6 +53,11 @@ interface BatchItemState {
   readonly name: string;
   readonly statusCode: string;
   readonly resultSummary?: string | null;
+  readonly selectedPageCount?: number | null;
+  readonly completedPageCount?: number;
+  readonly problem?: string | null;
+  readonly canEditTableCells?: boolean;
+  readonly canEditTableRanges?: boolean;
   readonly structuredResult?: ResourceReference | null;
 }
 
@@ -213,7 +218,21 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
                     <span className="batch-item-copy">
                       <strong>{item.name}</strong>
                       <small>{batchItemLabel(item.statusCode)}</small>
+                      {typeof item.selectedPageCount === "number" && (
+                        <small>
+                          已识别 {item.completedPageCount ?? 0}/
+                          {item.selectedPageCount} 页
+                        </small>
+                      )}
                       {item.resultSummary && <em>{item.resultSummary}</em>}
+                      {item.problem && <small>{item.problem}</small>}
+                      {!running &&
+                        typeof item.selectedPageCount === "number" &&
+                        (item.completedPageCount ?? 0) > 0 &&
+                        item.completedPageCount !== item.selectedPageCount &&
+                        item.statusCode !== "batch.item.ownershipunknown" && (
+                          <small>相同设置下再次开始识别，仅处理剩余页。</small>
+                        )}
                       {item.supportsPageRange === false ? (
                         <small>整篇解析；按页识别请先转换为 PDF</small>
                       ) : (
@@ -345,7 +364,8 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
                   appearance="subtle"
                   size="small"
                   disabled={
-                    completed === 0 ||
+                    (completed === 0 &&
+                      !booleanValue(state.hasExportableResults)) ||
                     !viewState.capabilities.includes("batch.export")
                   }
                   icon={<Download aria-hidden="true" size={14} />}
@@ -388,6 +408,31 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
             <StructuredResult
               key={inspectedStructured.url}
               source={inspectedText}
+              onUpdateTableCell={
+                !running && inspected.canEditTableCells === true
+                  ? (blockIndex, row, column, expectedOldText, newText) =>
+                      actions.run({
+                        type: "batch.updateStructureCell",
+                        resourceUri: inspectedStructured.url,
+                        blockIndex,
+                        row,
+                        column,
+                        expectedOldText,
+                        newText,
+                      })
+                  : undefined
+              }
+              onUpdateTableCells={
+                !running && inspected.canEditTableRanges === true
+                  ? (blockIndex, edits) =>
+                      actions.run({
+                        type: "batch.updateStructureCells",
+                        resourceUri: inspectedStructured.url,
+                        blockIndex,
+                        edits,
+                      })
+                  : undefined
+              }
               onCopy={(blockIndex, format) =>
                 actions.run({
                   type: "recognition.copyStructured",

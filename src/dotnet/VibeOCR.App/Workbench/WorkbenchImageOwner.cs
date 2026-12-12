@@ -512,7 +512,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     CurrentScreenshotSession(recognitionChannel),
     Import: Volatile.Read(ref recognitionImport.PendingDescriptor),
     RecognitionModes: BuildEditorModeEntries(),
-    StatusMessage: reasonCode == "vl_region_preference_invalid" ? statusMessage : null);
+    StatusMessage: reasonCode is "vl_region_preference_invalid" or "vl_document_preference_invalid" ? statusMessage : null);
 
   /// <summary>通道当前会话的 wire 投影；无会话时为 null。</summary>
   private RecognitionScreenshotSessionState? CurrentScreenshotSession(
@@ -1951,7 +1951,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     {
       string? effectiveId = explicitMode ? modeId : WorkbenchSelectionOwner.EffectiveModeIdOrDefault(snapshot, modeId, requireUsable: true);
       RecognitionModeOption? mode = effectiveId is null ? null : snapshot.Catalog.SelectRecognitionMode(effectiveId);
-      if (explicitMode && mode?.Availability != "ready")
+      if (explicitMode && mode?.Id != RecognitionModeCatalog.VlDocumentModeId && mode?.Availability != "ready")
         throw new RecognitionModeUnavailableException("当前运行环境未声明所选识别模式；请检查设置。");
       return new FrozenImageRecognitionSelection(mode?.Id,
         new RecognitionSubmitSelection(mode?.PipelineId ?? "OCR", mode?.Engine,
@@ -1973,14 +1973,14 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     if (catalog?.SupportsRecognitionModes is not true)
       throw new RecognitionModeUnavailableException("识别目录未就绪；请检查运行环境。");
     RecognitionModeOption mode = catalog.SelectRecognitionMode(selection.ModeId);
-    if (mode.Availability != "ready")
+    if (mode.Id != RecognitionModeCatalog.VlDocumentModeId && mode.Availability != "ready")
       throw new RecognitionModeUnavailableException("所选识别模式尚未就绪；请在设置中准备后重试。");
-    if (mode.Id == RecognitionModeCatalog.VlRegionModeId &&
+    if (RecognitionModeCatalog.UsesVlDevice(mode.Id) &&
       selection.Parameters.Options?.TryGetValue(VlRegionPreference.DeviceKey, out var device) == true &&
       device.GetString() is "vulkan" && !VlRegionPreference.SupportsVulkan(mode))
       throw new RecognitionModeUnavailableException(
-        VlRegionPreference.VulkanUnavailableMessage,
-        reasonCode: "vl_region_preference_invalid");
+        new VlRegionPreference(Device: "vulkan").ValidationError(mode)!,
+        reasonCode: mode.Id == RecognitionModeCatalog.VlDocumentModeId ? "vl_document_preference_invalid" : "vl_region_preference_invalid");
   }
 
   private static void ValidateImageRecognitionIntent(string? modeId, ScreenshotRecognitionIntent? intent)
@@ -3682,7 +3682,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       ? snapshot.MineruConfigFor(mode?.Id)
       : WorkbenchSelectionOwner.TryProjectMineruConfig(snapshot, mode?.Id, out MineruConfig? projected)
         ? projected : null;
-    VlRegionPreference? vlPreference = mode?.Id == RecognitionModeCatalog.VlRegionModeId
+    VlRegionPreference? vlPreference = mode is not null && RecognitionModeCatalog.UsesVlDevice(mode.Id)
       ? requireUsable ? WorkbenchSelectionOwner.GetVlPreferenceForSubmit(mode, snapshot) : snapshot.VlRegion
       : null;
     viewModel.SetRecognitionMode(mode, config, selectionPolicy.GetTaskModeOptions(mode, selectionPolicy.TaskModelPreset), vlPreference);

@@ -405,6 +405,10 @@ export function SettingsPage({ viewState, actions }: FeatureProps) {
     state.vlRegion && typeof state.vlRegion === "object"
       ? (state.vlRegion as Record<string, unknown>)
       : undefined;
+  const vlDocument =
+    state.vlDocument && typeof state.vlDocument === "object"
+      ? (state.vlDocument as Record<string, unknown>)
+      : undefined;
   return (
     <Workspace title="设置" className="reading-limited">
       <div className="settings-grid">
@@ -624,6 +628,65 @@ export function SettingsPage({ viewState, actions }: FeatureProps) {
                     }
                   >
                     释放 VL 进程
+                  </Button>
+                )}
+              </div>
+            </Panel>
+          )}
+          {vlDocument && (
+            <Panel title="VL 文档识别" className="settings-vl-region-panel">
+              <p className="form-note">
+                与 VL 区域识别共享计算设备和 VL 进程。页面结构由布局模型识别。
+              </p>
+              {vlDocument.availability !== "ready" && (
+                <p className="form-note">
+                  {modeAvailabilityLabel(
+                    stringValue(vlDocument.availability) ?? "unavailable",
+                    stringValue(vlDocument.reasonCode),
+                  )}
+                </p>
+              )}
+              <VlRegionOptionsEditor
+                key={JSON.stringify(vlDocument.device)}
+                id="settings-vl-document"
+                documentMode
+                savedDevice={vlDocument.device}
+                supportsVulkan={booleanValue(vlDocument.supportsVulkan)}
+                disabled={booleanValue(state.isBusy)}
+                save={actions.run}
+              />
+              {booleanValue(vlDocument.modelsMissing) && (
+                <p className="form-note">
+                  当前来源的布局或 VL 模型尚未准备，首次使用需要联网下载。
+                </p>
+              )}
+              <div className="button-row">
+                {booleanValue(vlDocument.isPreparing) ? (
+                  <Button
+                    onClick={() =>
+                      void actions.run({ type: "settings.cancelVlDocument" })
+                    }
+                  >
+                    取消文档模型准备
+                  </Button>
+                ) : booleanValue(vlDocument.canPrepare) ? (
+                  <Button
+                    disabled={booleanValue(state.isBusy)}
+                    onClick={() =>
+                      void actions.run({ type: "settings.prepareVlDocument" })
+                    }
+                  >
+                    准备文档模型
+                  </Button>
+                ) : null}
+                {booleanValue(vlDocument.canRelease) && (
+                  <Button
+                    disabled={booleanValue(state.isBusy)}
+                    onClick={() =>
+                      void actions.run({ type: "settings.releaseVlDocument" })
+                    }
+                  >
+                    释放共享 VL 进程
                   </Button>
                 )}
               </div>

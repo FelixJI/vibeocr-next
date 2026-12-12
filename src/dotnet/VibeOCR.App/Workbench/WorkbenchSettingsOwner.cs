@@ -15,7 +15,7 @@ namespace VibeOCR.App.Workbench;
 internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensureRuntimeReady, Func<bool>? inferenceAttached, Func<SettingsViewModel> settingsFactory, RecoverableLazy<ShellViewModel> shell, ShellActionDispatcher? shellActions, Func<string?> supervisorInstanceId, WorkbenchOperations operations, Func<CancellationToken, Task> refreshFeatureStates, PortableLayout? optionsLayout = null, Func<nint>? windowHandle = null)
 {
   public event Action? PinnedTextEnvironmentChanged;
-  internal bool Handles(WorkbenchCommand command) => command is SetWorkerIdleCommand or SetEditorPreferencesCommand or SetSelectionToolbarCommand or PickImageOutputDirectoryCommand or RefreshRuntimeCommand or SetRecognitionDeviceCommand or SetThemeCommand or SetStartupCommand or SetMinimizeToTrayCommand or BeginHotkeyRecordingCommand or EndHotkeyRecordingCommand or SetActionHotkeyCommand or ResetActionHotkeyCommand or SetFloatingToolbarEnabledCommand or SetFloatingToolbarLayoutCommand or SetFloatingToolbarPreferencesCommand or ShowFloatingToolbarCommand or HideFloatingToolbarCommand or SetDownloadSourceCommand or SetMineruConnectionCommand or SetMineruRecognitionCommand or SetDefaultRecognitionModeCommand or PrepareMineruConnectionCommand or PreparePaddleTextCommand or CancelPaddleTextCommand or SetVlRegionCommand or PrepareVlRegionCommand or CancelVlRegionCommand or ReleaseVlRegionCommand;
+  internal bool Handles(WorkbenchCommand command) => command is SetWorkerIdleCommand or SetEditorPreferencesCommand or SetSelectionToolbarCommand or PickImageOutputDirectoryCommand or RefreshRuntimeCommand or SetRecognitionDeviceCommand or SetThemeCommand or SetStartupCommand or SetMinimizeToTrayCommand or BeginHotkeyRecordingCommand or EndHotkeyRecordingCommand or SetActionHotkeyCommand or ResetActionHotkeyCommand or SetFloatingToolbarEnabledCommand or SetFloatingToolbarLayoutCommand or SetFloatingToolbarPreferencesCommand or ShowFloatingToolbarCommand or HideFloatingToolbarCommand or SetDownloadSourceCommand or SetMineruConnectionCommand or SetMineruRecognitionCommand or SetDefaultRecognitionModeCommand or PrepareMineruConnectionCommand or PreparePaddleTextCommand or CancelPaddleTextCommand or SetVlRegionCommand or PrepareVlRegionCommand or CancelVlRegionCommand or ReleaseVlRegionCommand or SetVlDeviceCommand or PrepareVlDocumentCommand or CancelVlDocumentCommand or ReleaseVlDocumentCommand;
 
   internal async ValueTask<WorkbenchState?> ExecuteAsync(WorkbenchCommand command, CancellationToken cancellationToken) => command switch
   {
@@ -53,8 +53,12 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
       defaultMode,
       cancellationToken),
     SetVlRegionCommand vl => await SetVlRegionAsync(vl.Preference, cancellationToken),
-    PrepareVlRegionCommand => await ChangeVlRegionResidencyAsync(prepare: true, cancellationToken),
-    ReleaseVlRegionCommand => await ChangeVlRegionResidencyAsync(prepare: false, cancellationToken),
+    SetVlDeviceCommand vl => await SetVlDeviceAsync(vl.Device, cancellationToken),
+    PrepareVlDocumentCommand => await ChangeVlResidencyAsync(document: true, prepare: true, cancellationToken),
+    ReleaseVlDocumentCommand => await ChangeVlResidencyAsync(document: true, prepare: false, cancellationToken),
+    CancelVlDocumentCommand => CancelModelPreparation(document: true),
+    PrepareVlRegionCommand => await ChangeVlResidencyAsync(document: false, prepare: true, cancellationToken),
+    ReleaseVlRegionCommand => await ChangeVlResidencyAsync(document: false, prepare: false, cancellationToken),
     CancelVlRegionCommand => CancelModelPreparation(isVlRegion: true),
     CancelPaddleTextCommand => CancelModelPreparation(isVlRegion: false),
     PreparePaddleTextCommand => await PreparePaddleTextAsync(cancellationToken),
@@ -322,18 +326,28 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
     return SettingsState(model);
   }
 
-  private async Task<SettingsWorkbenchState> ChangeVlRegionResidencyAsync(bool prepare, CancellationToken cancellationToken)
+  private async Task<SettingsWorkbenchState> SetVlDeviceAsync(string device, CancellationToken cancellationToken)
   {
     SettingsViewModel model = EnsureModel();
-    await model.ChangeVlRegionResidencyAsync(prepare, cancellationToken);
+    await model.SetVlDeviceAsync(device, cancellationToken);
     await RefreshRecognitionCatalogStatesAsync(cancellationToken);
     return SettingsState(model);
   }
 
-  private SettingsWorkbenchState CancelModelPreparation(bool isVlRegion)
+  private async Task<SettingsWorkbenchState> ChangeVlResidencyAsync(bool document, bool prepare, CancellationToken cancellationToken)
+  {
+    SettingsViewModel model = EnsureModel();
+    if (document) await model.ChangeVlDocumentResidencyAsync(prepare, cancellationToken);
+    else await model.ChangeVlRegionResidencyAsync(prepare, cancellationToken);
+    await RefreshRecognitionCatalogStatesAsync(cancellationToken);
+    return SettingsState(model);
+  }
+
+  private SettingsWorkbenchState CancelModelPreparation(bool isVlRegion = false, bool document = false)
   {
     var model = EnsureModel();
-    if (isVlRegion) model.CancelVlRegion();
+    if (document) model.CancelVlDocument();
+    else if (isVlRegion) model.CancelVlRegion();
     else model.CancelPaddleText();
     return SettingsState(model);
   }
@@ -530,6 +544,20 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
       model.IsPreparingVlRegion);
   }
 
+  private static SettingsVlDocumentState? ProjectVlDocument(SettingsViewModel model)
+  {
+    RecognitionSelectionSnapshot? selection = model.RecognitionSelection;
+    RecognitionModeOption? mode = selection?.Catalog.RecognitionModes
+      .FirstOrDefault(item => item.Id == RecognitionModeCatalog.VlDocumentModeId);
+    if (mode is null || selection?.VlRegion is not { } preference) return null;
+    return new SettingsVlDocumentState(
+      preference.Device, VlRegionPreference.SupportsVulkan(mode), mode.Availability, mode.ReasonCode,
+      model.PaddleModelsMissing(mode: mode.Id),
+      mode.IsUsable && mode.SupportsPreload && preference.ValidationError(mode) is null,
+      mode.Availability == "ready" && mode.SupportsRelease,
+      model.IsPreparingVlDocument);
+  }
+
   private SettingsWorkbenchState SettingsState(
     SettingsViewModel viewModel,
     string? toolbarError = null) => new(
@@ -581,7 +609,8 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
     DefaultTextModelsMissing: viewModel.PaddleModelsMissing(),
     IsPreparingPaddleText: viewModel.IsPreparingPaddleText,
     RecognitionDevice: viewModel.RecognitionDevice,
-    VlRegion: ProjectVlRegion(viewModel));
+    VlRegion: ProjectVlRegion(viewModel),
+    VlDocument: ProjectVlDocument(viewModel));
 
   private readonly object editorSettingsGate = new();
   private StoredEditorPreferences? editorSettings;

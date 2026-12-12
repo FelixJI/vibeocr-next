@@ -224,6 +224,14 @@ type NonDocumentAction =
   | Action<"batch.start" | "batch.cancel">
   | Action<"batch.exportAll", { format: ExportFormat }>
   | Action<
+      "batch.updateStructureCells",
+      Resource & { blockIndex: number; edits: readonly TableCellEdit[] }
+    >
+  | Action<
+      "batch.updateStructureCell",
+      Resource & TableCellEdit & { blockIndex: number }
+    >
+  | Action<
       "batch.setItemPageRange",
       { itemId: string; pageRange: string | null }
     >
@@ -232,7 +240,7 @@ type NonDocumentAction =
   | Action<`qrcode.${"copyImage" | "decode" | "decodeClipboard" | "cancel" | "clear" | "save"}`>
   | Action<"qrcode.openUrl", { url: string }>
   | Action<"about.openProject">
-  | Action<`settings.${"pickImageOutputDirectory" | "refreshRuntime" | "showFloatingToolbar" | "hideFloatingToolbar" | "prepareMineruConnection" | "preparePaddleText" | "cancelPaddleText" | "prepareVlRegion" | "cancelVlRegion" | "releaseVlRegion"}`>
+  | Action<`settings.${"pickImageOutputDirectory" | "refreshRuntime" | "showFloatingToolbar" | "hideFloatingToolbar" | "prepareMineruConnection" | "preparePaddleText" | "cancelPaddleText" | "prepareVlRegion" | "cancelVlRegion" | "releaseVlRegion" | "prepareVlDocument" | "cancelVlDocument" | "releaseVlDocument"}`>
   | Action<"settings.setEditorPreferences", { preferences: EditorPreferences }>
   | Action<"settings.setSelectionToolbar", { tools: readonly string[] }>
   | Action<
@@ -276,6 +284,7 @@ type NonDocumentAction =
         language: string;
       }
     >
+  | Action<"settings.setVlDevice", { device: VlRegionDevice }>
   | Action<
       "settings.setVlRegion",
       { task: VlRegionTask; device: VlRegionDevice }
@@ -350,6 +359,15 @@ export type PdfDocumentAction =
     >
   | SetTaskEngineAction<"pdf">
   | SetTaskModelPresetAction<"pdf">
+  | Action<"pdf.exportStructure", Resource & { format: ExportFormat }>
+  | Action<
+      "pdf.updateStructureCells",
+      Resource & { blockIndex: number; edits: readonly TableCellEdit[] }
+    >
+  | Action<
+      "pdf.updateStructureCell",
+      Resource & TableCellEdit & { blockIndex: number }
+    >
   | Action<"pdf.setWindow", { start: number }>;
 
 export type PdfBoundAction = PdfDocumentAction & {

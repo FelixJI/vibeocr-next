@@ -396,6 +396,12 @@ async def _selection_http_checks() -> None:
                 "base_runtime",
                 "process_keep_alive",
             ),
+            "paddle_vl_document": (
+                "PaddleOCR-VL-Document",
+                None,
+                "advanced_component",
+                "process_keep_alive",
+            ),
             "paddle_region_vl": (
                 "PaddleOCR-VL-Region",
                 None,

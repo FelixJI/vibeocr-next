@@ -24,6 +24,7 @@ from vibeocr.runtime.documents.models.pdf_document import (
     TextLayerInfo,
 )
 from vibeocr.runtime.documents.pdf_resource_graft import PageResourceGraft
+from vibeocr.runtime.documents.text_layer_policy import require_line_geometry
 from vibeocr.runtime.documents.utils.cjk_font_resolver import _CJK_RESOLVER
 from vibeocr.runtime.recognition.models.ocr_result import TextBlock
 
@@ -278,6 +279,9 @@ class PdfService:
         compress = getattr(settings, "compress_on_save", True)
         if copy_export and rebind_target:
             raise ValueError("copy export cannot rebind the target")
+        if rewrite_text_layers:
+            for info in pdf_document.pages:
+                require_line_geometry(blocks=info.ocr_text_blocks)
         if not overwrite and path is None:
             raise ValueError("no-clobber requires an explicit new target")
         if copy_export and (path is None or rewrite_text_layers):
@@ -919,17 +923,18 @@ class PdfService:
         from vibeocr.runtime.documents.models.pdf_ocr_options import PdfGlobalSettings
 
         settings = pdf_settings if pdf_settings is not None else PdfGlobalSettings()
+        require_line_geometry(ocr_result)
         preproc_angle = getattr(ocr_result, "preproc_angle", 0)
         text_blocks = list(getattr(ocr_result, "text_blocks", []))
 
-        # 防重复守卫：已有文字层时按 overwrite 决定跳过或先删后写
-        page_info = pdf_document.pages[page_index]
-        if page_info.has_text_layer:
-            if not overwrite:
-                logger.info("page %d 已有文字层，跳过（overwrite=False）", page_index)
-                return 0, 1
-            logger.info("page %d 已有文字层，overwrite=True，先删除再写入", page_index)
-            PdfService.delete_text_layers(doc, pdf_document, page_index)
+        # 旧入口可能只保留无来源的文字块。复用候选页事务，仅在写入成功后替换。
+        if overwrite:
+            return PdfService.rewrite_text_layer(
+                doc, pdf_document, page_index, text_blocks, preproc_angle, settings
+            )
+        if pdf_document.pages[page_index].has_text_layer:
+            logger.info("page %d 已有文字层，跳过（overwrite=False）", page_index)
+            return 0, 1
 
         written, skipped = PdfService._write_blocks_to_page(
             doc, page_index, text_blocks, preproc_angle, settings
@@ -1001,6 +1006,7 @@ class PdfService:
             if not isinstance(page_index, int) or not 0 <= page_index < doc.page_count:
                 raise ValueError("文字层页码越界")
             ocr_result_data = item["ocr_result"]
+            require_line_geometry(ocr_result_data)
             angle = ocr_result_data.get("preproc_angle")
             if type(angle) is not int or angle not in (0, 90, 180, 270):
                 invalid_pages[page_index] = (

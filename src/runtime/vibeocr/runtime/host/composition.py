@@ -405,7 +405,10 @@ def _build_recognition_mode_registry(
                 RecognitionModeAvailability.UNAVAILABLE,
                 reason_code="recognition_mode_retired",
             )
-        if definition.mode_id is RecognitionModeId.PADDLE_REGION_VL:
+        if definition.mode_id in (
+            RecognitionModeId.PADDLE_REGION_VL,
+            RecognitionModeId.PADDLE_VL_DOCUMENT,
+        ):
             from vibeocr.runtime.recognition.vl_server import server_available
 
             if is_ort_environment() and use_paddle and server_available():

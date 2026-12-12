@@ -6,12 +6,14 @@ using VibeOCR.Platform.Bootstrap;
 using VibeOCR.Platform.Inference;
 using Windows.Storage;
 using Windows.Storage.Pickers;
+using System.Text.Json;
+using Wire = VibeOCR.Runtime.Contracts.Generated.Wire;
 
 namespace VibeOCR.App.Workbench;
 
 internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Func<nint> windowHandle, WorkbenchSettingsOwner settingsOwner, WorkbenchResourcesOwner resources, WorkbenchSelectionOwner selectionPolicy, WorkbenchOperations operations)
 {
-  internal bool Handles(WorkbenchCommand command) => command is AddBatchFilesCommand or AddDroppedBatchFilesCommand or ExportBatchCommand or StartBatchCommand or CancelBatchCommand or ClearBatchCommand or MoveBatchItemCommand or RemoveBatchItemCommand or SetBatchItemPageRangeCommand or SetBatchWindowCommand or SetBatchTaskEngineCommand or SetBatchTaskModelPresetCommand;
+  internal bool Handles(WorkbenchCommand command) => command is AddBatchFilesCommand or AddDroppedBatchFilesCommand or ExportBatchCommand or StartBatchCommand or CancelBatchCommand or ClearBatchCommand or MoveBatchItemCommand or RemoveBatchItemCommand or SetBatchItemPageRangeCommand or SetBatchWindowCommand or SetBatchTaskEngineCommand or SetBatchTaskModelPresetCommand or EditBatchTableCommand;
 
   internal async ValueTask<WorkbenchState?> ExecuteAsync(WorkbenchCommand command, CancellationToken cancellationToken) => command switch
   {
@@ -20,6 +22,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
       dropped,
       cancellationToken),
     ExportBatchCommand export => await ExportBatchAsync(export, cancellationToken),
+    EditBatchTableCommand edit => await EditTableAsync(edit.Edit, cancellationToken),
     StartBatchCommand => await StartBatchAsync(cancellationToken),
     CancelBatchCommand => CancelBatch(),
     ClearBatchCommand => ClearBatch(),
@@ -58,6 +61,49 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
     batch ??= batchFactory();
     batch.AddFiles(command.Paths);
     return await BatchStateAsync(batch, cancellationToken);
+  }
+
+  private static bool CanEditStructure(BatchItemViewModel item) =>
+    item.PdfPages is not null || item.Result?.Pipeline == RecognitionModeCatalog.VlDocumentPipeline;
+
+  private async Task<BatchWorkbenchState> EditTableAsync(EditRecognitionTableCommand command, CancellationToken ct)
+  {
+    BatchViewModel model = batch ?? throw new InvalidOperationException("批量文件队列为空。");
+    var published = batchStructured.SingleOrDefault(entry => entry.Value.Reference.Url == command.ResourceUri);
+    BatchItemViewModel? target = model.Items.FirstOrDefault(item => item.Id == published.Key && CanEditStructure(item));
+    bool Current() => !model.IsRunning && batchPreparation is null && target is not null && model.Items.Contains(target) &&
+      ReferenceEquals(target.Result, published.Value.Result) &&
+      batchStructured.TryGetValue(target.Id, out var current) && current.Reference == published.Value.Reference &&
+      resources.IsResourceActive(current.Reference);
+    if (target is null || !Current()) throw new InvalidOperationException("该文件识别结果已变化，请刷新后重试。");
+
+    RuntimeSelectionService? catalog = settingsOwner.CurrentModel?.RecognitionSelection?.Catalog;
+    IReadOnlyList<Wire.TableCellChange> edits = command switch
+    {
+      UpdateRecognitionTableCellCommand cell when catalog?.SupportsTableCellEdit is true =>
+        new[] { new Wire.TableCellChange {
+          Row = cell.Row, Column = cell.Column, ExpectedOldText = cell.ExpectedOldText, NewText = cell.NewText,
+        } },
+      UpdateRecognitionTableCellsCommand cells when catalog?.SupportsTableRangeEdit is true => cells.Edits,
+      _ => throw new InvalidOperationException("当前运行时不支持表格编辑。"),
+    };
+    BatchViewModel.TableEdit edit = await model.PrepareTableEditAsync(
+      target, command.BlockIndex, edits, command is UpdateRecognitionTableCellsCommand, ct);
+    if (!Current()) throw new InvalidOperationException("该文件识别结果已变化，请刷新后重试。");
+    WorkbenchResourceReference candidate = await resources.PublishEditedTableAsync(
+      command.ResourceUri, command.BlockIndex, edit.UpdatedResult.ContentBlocks![command.BlockIndex], ct)
+      ?? throw new InvalidOperationException("无法发布编辑后的表格。");
+    if (ct.IsCancellationRequested || !Current())
+    {
+      resources.ReleaseResource(candidate);
+      ct.ThrowIfCancellationRequested();
+      throw new InvalidOperationException("该文件识别结果已变化，请刷新后重试。");
+    }
+    if (edit.PdfUpdate is { } update) target.PdfPages!.Succeeded[update.Page] = update.Result;
+    target.Result = edit.UpdatedResult;
+    RemoveStructuredResult(target.Id);
+    batchStructured[target.Id] = (edit.UpdatedResult, candidate);
+    return BatchState(model);
   }
 
   private async Task<BatchWorkbenchState> ExportBatchAsync(
@@ -114,6 +160,13 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
       if (generation != Volatile.Read(ref batchGeneration)) return;
       SynchronizeBatchMode(requireUsable: true);
       var model = batch!;
+      if (settingsOwner.CurrentModel is { } preparationSettings)
+        model.PdfRuntimeSettings = JsonSerializer.Serialize(new
+        {
+          preparationSettings.RecognitionDevice,
+          instanceId = preparationSettings.RecognitionSelection?.Catalog.Health.InstanceId,
+          sources = preparationSettings.Sources.Where(source => source.Selected).Select(source => source.Id).Order(StringComparer.Ordinal),
+        });
       void Publish(string message)
       {
         if (batchModelProgress == message || cancellationToken.IsCancellationRequested ||
@@ -121,10 +174,22 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
         batchModelProgress = message;
         operations.Publish(BatchState(model));
       }
+      void PublishProgress(object? sender, System.ComponentModel.PropertyChangedEventArgs change)
+      {
+        if (change.PropertyName == nameof(BatchViewModel.Progress) && !cancellationToken.IsCancellationRequested &&
+            generation == Volatile.Read(ref batchGeneration))
+          operations.Publish(BatchState(model));
+      }
       model.ModelProgress += Publish;
+      model.PropertyChanged += PublishProgress;
       try { await model.StartAsync(cancellationToken); }
-      finally { model.ModelProgress -= Publish; }
-      if (!cancellationToken.IsCancellationRequested && settingsOwner.CurrentModel is { HasMissingPaddleModels: true } settings)
+      finally
+      {
+        model.PropertyChanged -= PublishProgress;
+        model.ModelProgress -= Publish;
+      }
+      if (!cancellationToken.IsCancellationRequested && settingsOwner.CurrentModel is { } settings &&
+          (settings.HasMissingPaddleModels || batchModelProgress is not null))
         await settings.RefreshPaddleCacheAsync(cancellationToken);
     }
     catch (OperationCanceledException) { return; }
@@ -298,7 +363,10 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
     // 原生 Office 仅 flash 档可整篇解析：flash 可用性随配置一起冻结给
     // 批量任务，提交时按原生格式分组，不改 PDF/图片默认档。
     bool mineruFlashUsable = mode is not null && selection.IsMineruTierUsable(MineruTier.Flash);
-    batch.SetRecognitionMode(mode, config, selectionPolicy.GetTaskModeOptions(mode, batchTaskModelPreset), batchTaskEngine, mineruFlashUsable);
+    VlRegionPreference? vlPreference = requireUsable && mode?.Id == RecognitionModeCatalog.VlDocumentModeId
+      ? WorkbenchSelectionOwner.GetVlPreferenceForSubmit(mode, snapshot) : snapshot.VlRegion;
+    batch.SetRecognitionMode(mode, config, selectionPolicy.GetTaskModeOptions(mode, batchTaskModelPreset),
+      batchTaskEngine, mineruFlashUsable, vlPreference);
   }
 
   /// <summary>
@@ -325,6 +393,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
   private BatchWorkbenchState BatchState(BatchViewModel viewModel)
   {
     SynchronizeBatchMode();
+    RuntimeSelectionService? catalog = settingsOwner.CurrentModel?.RecognitionSelection?.Catalog;
     batchWindowStart = DesktopWorkbenchCommandHandler.ClampWindowStart(batchWindowStart, viewModel.Items.Count, 40);
     return new BatchWorkbenchState(
     viewModel.IsRunning || batchPreparation is not null,
@@ -343,18 +412,24 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
           : item.State is BatchItemState.Failed or BatchItemState.OwnershipUnknown && item.Error is not null
             ? DesktopWorkbenchCommandHandler.Truncate(item.Error, 120)
             : null,
-        item.State == BatchItemState.Completed &&
-          batchStructured.TryGetValue(item.Id, out var cached) && ReferenceEquals(cached.Result, item.Result)
+        batchStructured.TryGetValue(item.Id, out var cached) && ReferenceEquals(cached.Result, item.Result)
           ? cached.Reference
           : null,
         item.PageRange,
-        !BatchCommands.IsNativeOfficeDocument(item.Path)))
+        !BatchCommands.IsNativeOfficeDocument(item.Path),
+        item.PdfPages?.SelectedPages.Length,
+        item.PdfPages?.Succeeded.Count ?? 0,
+        item.Result is not null && item.Error is { } error
+          ? DesktopWorkbenchCommandHandler.Truncate(error, 120) : null,
+        CanEditStructure(item) && catalog?.SupportsTableCellEdit is true,
+        CanEditStructure(item) && catalog?.SupportsTableRangeEdit is true))
       .ToArray(),
     batchWindowStart,
     BatchEngines(),
     batchTaskEngine,
     batchExportIncomplete,
-    BatchInputKindNotice(viewModel), batchModelProgress);
+    BatchInputKindNotice(viewModel), batchModelProgress,
+    HasExportableResults: viewModel.Items.Any(item => item.Result is not null));
   }
 
   /// <summary>含 Word/Excel/PowerPoint 文档且为 MinerU 模式时的档位说明。</summary>
@@ -366,7 +441,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
       : null;
 
   /// <summary>
-  /// 可视窗口内已完成项的结构化结果发布：以 Result 对象身份为键缓存，
+  /// 可视窗口内可用的结构化结果发布：以 Result 对象身份为键缓存，
   /// 重跑/移除后旧引用不再复用；与单次/PDF 共用同一发布路径。
   /// </summary>
   private async Task<BatchWorkbenchState> BatchStateAsync(
@@ -399,7 +474,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
     foreach (BatchItemViewModel item in viewModel.Items.Skip(batchWindowStart).Take(40).ToArray())
     {
       if (!CurrentWindow()) break;
-      if (item.State != BatchItemState.Completed || item.Result is not { ContentBlocks.Length: > 0 } result)
+      if (item.Result is not { ContentBlocks.Length: > 0 } result)
       {
         RemoveStructuredResult(item.Id);
         continue;
@@ -415,7 +490,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
         cancellationToken,
         deferImages: true);
       if (!CurrentWindow() || cancellationToken.IsCancellationRequested ||
-        item.State != BatchItemState.Completed || !ReferenceEquals(item.Result, result) || !viewModel.Items.Contains(item))
+        !ReferenceEquals(item.Result, result) || !viewModel.Items.Contains(item))
       {
         if (reference is not null) resources.ReleaseResource(reference);
         cancellationToken.ThrowIfCancellationRequested();

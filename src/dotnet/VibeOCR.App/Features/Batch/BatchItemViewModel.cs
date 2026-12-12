@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using VibeOCR.Contracts.HttpV2;
 
 namespace VibeOCR.App.Features.Batch;
 
@@ -22,8 +23,11 @@ public sealed class BatchItemViewModel(string path) : INotifyPropertyChanged
 
     public string? PageRange { get => _pageRange; internal set => Set(ref _pageRange, value); }
 
+    internal BatchPdfPages? PdfPages { get; set; }
+
     internal void Reset()
     {
+        PdfPages = null;
         Result = null;
         Error = null;
         State = BatchItemState.Pending;
@@ -35,4 +39,17 @@ public sealed class BatchItemViewModel(string path) : INotifyPropertyChanged
         field = value;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
     }
+}
+
+internal sealed record BatchPdfSelection(string Pipeline, OcrEngine? Engine, string Options, string? RuntimeSettings);
+
+internal sealed class BatchPdfPages(BatchPdfSelection selection, int[] selectedPages, long? sourceBytes, DateTime? sourceWriteTime)
+{
+    internal BatchPdfSelection Selection { get; } = selection;
+    internal int[] SelectedPages { get; } = selectedPages;
+    internal SortedDictionary<int, RecognizeResponse> Succeeded { get; } = [];
+    internal bool ProjectionPending { get; set; }
+
+    internal bool Matches(BatchPdfSelection candidate, int[] pages, long? bytes, DateTime? writeTime) =>
+        Selection == candidate && sourceBytes == bytes && sourceWriteTime == writeTime && SelectedPages.SequenceEqual(pages);
 }

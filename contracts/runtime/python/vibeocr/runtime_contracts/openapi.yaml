@@ -3128,7 +3128,8 @@
           "TABLE_RECOGNITION",
           "FORMULA_RECOGNITION",
           "RAPID_TABLE",
-          "PaddleOCR-VL-Region"
+          "PaddleOCR-VL-Region",
+          "PaddleOCR-VL-Document"
         ]
       },
       "RecognitionModeAvailability": {
@@ -3160,7 +3161,8 @@
           "paddle_table",
           "paddle_formula",
           "rapid_table",
-          "paddle_region_vl"
+          "paddle_region_vl",
+          "paddle_vl_document"
         ]
       },
       "RecognitionModeLifecycleKind": {

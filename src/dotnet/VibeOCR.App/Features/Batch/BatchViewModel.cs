@@ -9,6 +9,7 @@ using VibeOCR.App.Features.Recognition;
 using VibeOCR.Contracts.HttpV2;
 using VibeOCR.Platform.Bootstrap;
 using VibeOCR.Platform.Inference;
+using Wire = VibeOCR.Runtime.Contracts.Generated.Wire;
 
 namespace VibeOCR.App.Features.Batch;
 
@@ -28,6 +29,8 @@ public sealed class BatchViewModel(
     private string? _taskModeId;
     private PaddleModeOptions? _options;
     private bool _mineruFlashTierAvailable;
+    private VlRegionPreference? _vlDocumentPreference;
+    internal string? PdfRuntimeSettings { get; set; }
 
     private sealed record BatchRun(CancellationTokenSource Cancellation)
     {
@@ -67,13 +70,14 @@ public sealed class BatchViewModel(
         MineruConfig? mineruConfig = null,
         PaddleModeOptions? options = null,
         string? taskModeId = null,
-        bool mineruFlashTierAvailable = false)
+        bool mineruFlashTierAvailable = false, VlRegionPreference? vlDocumentPreference = null)
     {
         _options = mode is null ? null : options;
         _recognitionMode = mode;
         _mineruConfig = mode is null ? null : mineruConfig;
         _taskModeId = taskModeId;
         _mineruFlashTierAvailable = mode is null ? false : mineruFlashTierAvailable;
+        _vlDocumentPreference = mode?.Id == RecognitionModeCatalog.VlDocumentModeId ? vlDocumentPreference ?? new() : null;
     }
 
     public void AddFiles(IEnumerable<string> paths)
@@ -130,7 +134,7 @@ public sealed class BatchViewModel(
         IReadOnlyDictionary<string, JsonElement>? options;
         try
         {
-            options = _options?.ToWire(mode!);
+            options = _vlDocumentPreference?.ToWire(mode!) ?? _options?.ToWire(mode!);
         }
         catch (ArgumentException error)
         {
@@ -144,6 +148,8 @@ public sealed class BatchViewModel(
             }
             return;
         }
+        var pdfSelection = new BatchPdfSelection(pipeline, engine,
+            JsonSerializer.Serialize(options?.OrderBy(option => option.Key, StringComparer.Ordinal)), PdfRuntimeSettings);
         BatchItemViewModel[] candidates = Items.Where(item => item.State is BatchItemState.Pending or BatchItemState.Failed or BatchItemState.Cancelled).ToArray();
         CompletedCount = Items.Count(item => item.State == BatchItemState.Completed);
         FailedCount = 0;
@@ -192,7 +198,15 @@ public sealed class BatchViewModel(
         {
             IsRunning = true;
             if (!IsCurrentRun()) return;
-            foreach (BatchItemViewModel item in pending) item.Reset();
+            foreach (BatchItemViewModel item in pending)
+            {
+                if (item.PdfPages?.Selection == pdfSelection)
+                {
+                    item.Error = null;
+                    item.State = BatchItemState.Pending;
+                }
+                else item.Reset();
+            }
             foreach (var group in groups)
             {
                 if (!IsCurrentRun()) return;
@@ -209,9 +223,14 @@ public sealed class BatchViewModel(
                     try
                     {
                         (InferenceUploadInput Input, int Page)[] prepared = await PrepareInputsAsync(
-                            item, pipeline, range, token);
+                            item, pdfSelection, range, token);
                         if (!IsCurrentRun()) return;
                         token.ThrowIfCancellationRequested();
+                        if (prepared.Length == 0)
+                        {
+                            FailItem(item, item.Error ?? "没有可识别的 PDF 页面。");
+                            continue;
+                        }
                         inputs.AddRange(prepared.Select(entry => entry.Input));
                         inputPages[item.Id] = prepared.Select(entry => (entry.Input.ClientItemKey, entry.Page)).ToArray();
                     }
@@ -227,6 +246,9 @@ public sealed class BatchViewModel(
                 if (inputs.Count == 0) continue;
 
                 var outcomes = new Dictionary<string, ItemOutcome>(StringComparer.Ordinal);
+                var byPageKey = inputPages.SelectMany(entry => entry.Value.Select(page => (Page: page, ItemId: entry.Key)))
+                    .ToDictionary(entry => entry.Page.Key, entry => (entry.ItemId, entry.Page.Page), StringComparer.Ordinal);
+                var byItemId = group.ToDictionary(input => input.Item.Id, input => input.Item);
                 InferenceJobRun job;
                 run.AwaitingJob = true;
                 try
@@ -240,18 +262,37 @@ public sealed class BatchViewModel(
                                 RecognitionOutcomeMapper.ModelProgress(snapshot) is { } message)
                                 ModelProgress?.Invoke(message);
                         },
-                        outcomeObserved: (key, outcome) => outcomes[key] = outcome);
+                        outcomeObserved: (key, outcome) =>
+                        {
+                            if (!IsCurrentRun()) return;
+                            var (id, page) = byPageKey[key];
+                            BatchItemViewModel item = byItemId[id];
+                            outcomes[key] = outcome;
+                            if (item.State != BatchItemState.Running) return;
+                            if (item.PdfPages is { } pdf && outcome.State == ItemState.Succeeded &&
+                                !pdf.Succeeded.ContainsKey(page))
+                            {
+                                try
+                                {
+                                    RecognizeResponse result = RecognitionOutcomeMapper.ToResponse(outcome, pipeline);
+                                    ValidatePageBlocks(result.ContentBlocks);
+                                    ValidatePageBlocks(result.RawBlocks);
+                                    pdf.Succeeded.Add(page, result);
+                                    pdf.ProjectionPending = true;
+                                }
+                                catch (Exception error) when (error is JsonException or InvalidOperationException)
+                                {
+                                    item.Error ??= $"第 {page + 1} 页：{nameof(HttpV2ErrorCode.ProtocolMismatch)}";
+                                }
+                                NotifyProgress();
+                            }
+                            if (inputPages[id].All(page => outcomes.ContainsKey(page.Key)))
+                                ApplyFileOutcomes(item, inputPages[id], outcomes, pipeline);
+                        });
                 }
                 finally
                 {
                     run.AwaitingJob = false;
-                    foreach (var input in group)
-                    {
-                        if (!IsCurrentRun()) break;
-                        if (inputPages.TryGetValue(input.Item.Id, out var pages) &&
-                            pages.All(page => outcomes.ContainsKey(page.Key)))
-                            ApplyFileOutcomes(input.Item, pages, outcomes, pipeline);
-                    }
                 }
                 if (!IsCurrentRun()) return;
                 if (job.Snapshot.State is JobState.Cancelled)
@@ -289,7 +330,11 @@ public sealed class BatchViewModel(
         finally
         {
             Interlocked.CompareExchange(ref _run, null, run);
-            if (IsCurrentRun()) IsRunning = false;
+            if (IsCurrentRun())
+            {
+                foreach (BatchItemViewModel item in pending) RefreshPdfResult(item);
+                IsRunning = false;
+            }
         }
     }
 
@@ -298,6 +343,17 @@ public sealed class BatchViewModel(
         IReadOnlyDictionary<string, ItemOutcome> available, string pipeline)
     {
         ItemOutcome[] outcomes = pages.Select(page => available[page.Key]).ToArray();
+        if (item.PdfPages is not null)
+        {
+            RefreshPdfResult(item);
+            var failed = pages.FirstOrDefault(page => available[page.Key].State == ItemState.Failed);
+            if (failed.Key is not null)
+                item.Error ??= $"第 {failed.Page + 1} 页：{DescribeFailure(available[failed.Key])}";
+            if (item.Error is { } error) FailItem(item, error);
+            else if (outcomes.Any(outcome => outcome.State == ItemState.Cancelled)) item.State = BatchItemState.Cancelled;
+            else { item.State = BatchItemState.Completed; IncrementCompleted(); }
+            return;
+        }
         ItemOutcome outcome = outcomes.FirstOrDefault(entry => entry.State != ItemState.Succeeded) ?? outcomes[0];
         if (outcome.State == ItemState.Cancelled)
         {
@@ -306,13 +362,12 @@ public sealed class BatchViewModel(
         }
         if (outcome.State != ItemState.Succeeded)
         {
-            FailItem(item, RecognitionOutcomeMapper.ModelFailure(outcome) ??
-                BatchCommands.DescribeFailure(outcome.ErrorCode, OutcomeReason(outcome)));
+            FailItem(item, DescribeFailure(outcome));
             return;
         }
         try
         {
-            item.Result = MergePageResults(outcomes, pages.Select(page => page.Page).ToArray(), pipeline);
+            item.Result = RecognitionOutcomeMapper.ToResponse(outcome, pipeline);
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException)
         {
@@ -322,6 +377,9 @@ public sealed class BatchViewModel(
         item.State = BatchItemState.Completed;
         IncrementCompleted();
     }
+
+    private static string DescribeFailure(ItemOutcome outcome) => RecognitionOutcomeMapper.ModelFailure(outcome) ??
+        BatchCommands.DescribeFailure(outcome.ErrorCode, OutcomeReason(outcome));
 
     private void FailItem(BatchItemViewModel item, string message)
     {
@@ -352,22 +410,40 @@ public sealed class BatchViewModel(
     }
 
     private async Task<(InferenceUploadInput Input, int Page)[]> PrepareInputsAsync(
-        BatchItemViewModel item, string pipeline, string range, CancellationToken token)
+        BatchItemViewModel item, BatchPdfSelection selection, string range, CancellationToken token)
     {
         string key = item.Id.ToString("N");
-        if (pipeline != "MinerU" && Path.GetExtension(item.Path).Equals(".pdf", StringComparison.OrdinalIgnoreCase))
+        if (selection.Pipeline != "MinerU" && Path.GetExtension(item.Path).Equals(".pdf", StringComparison.OrdinalIgnoreCase))
         {
+            var source = new FileInfo(item.Path);
+            long? sourceBytes = source.Exists ? source.Length : null;
+            DateTime? sourceWriteTime = source.Exists ? source.LastWriteTimeUtc : null;
             PdfSessionOpenResult session = await inference.OpenPdfSessionAsync(item.Path, null, token);
             try
             {
+                token.ThrowIfCancellationRequested();
                 int[] pages = PageRangeSelection.Resolve(range, session.PageCount);
+                if (item.PdfPages?.Matches(selection, pages, sourceBytes, sourceWriteTime) is not true)
+                {
+                    item.Result = null;
+                    item.PdfPages = new(selection, pages, sourceBytes, sourceWriteTime);
+                }
                 var inputs = new List<(InferenceUploadInput, int)>();
                 foreach (int page in pages)
                 {
                     token.ThrowIfCancellationRequested();
-                    byte[] image = await inference.RenderPdfPageAsync(session.SessionId, page, 2048, token);
-                    inputs.Add((new InferenceUploadInput($"{key}-page-{page}",
-                        $"{Path.GetFileNameWithoutExtension(item.Name)}-page-{page + 1}.png", "image/png", image), page));
+                    if (item.PdfPages.Succeeded.ContainsKey(page)) continue;
+                    try
+                    {
+                        byte[] image = await inference.RenderPdfPageAsync(session.SessionId, page, 2048, token);
+                        inputs.Add((new InferenceUploadInput($"{key}-page-{page}",
+                            $"{Path.GetFileNameWithoutExtension(item.Name)}-page-{page + 1}.png", "image/png", image), page));
+                    }
+                    catch (Exception error) when (IsJobFailure(error) || error is ArgumentException or InvalidDataException)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        item.Error ??= $"第 {page + 1} 页预览渲染失败：{JobFailureMessage(error)}";
+                    }
                 }
                 return [.. inputs];
             }
@@ -378,29 +454,85 @@ public sealed class BatchViewModel(
         return [(new InferenceUploadInput(key, item.Name, mediaType, data), -1)];
     }
 
-    private static RecognizeResponse MergePageResults(ItemOutcome[] outcomes, int[] pages, string pipeline)
+    private static void ValidatePageBlocks(JsonElement[]? blocks)
     {
-        RecognizeResponse[] results = outcomes.Select(outcome => RecognitionOutcomeMapper.ToResponse(outcome, pipeline)).ToArray();
-        if (pages is [-1]) return results[0];
-        JsonElement[] Blocks(Func<RecognizeResponse, JsonElement[]?> select) => results
-            .SelectMany((result, index) => (select(result) ?? []).Select(block =>
-            {
-                if (JsonNode.Parse(block.GetRawText()) is not JsonObject value)
-                    throw new JsonException("Expected a recognition result block object.");
-                value["page_idx"] = pages[index];
-                if (value["block_id"] is JsonValue id)
-                    value["block_id"] = $"page-{pages[index]}-{id.GetValue<string>()}";
-                return JsonSerializer.SerializeToElement(value);
-            })).ToArray();
-        string raw = string.Join("\n\n", results.Select(result => result.RawText ?? result.Text));
+        if (blocks?.Any(block => block.ValueKind != JsonValueKind.Object) is true)
+            throw new JsonException("Expected a recognition result block object.");
+    }
+
+    private static void RefreshPdfResult(BatchItemViewModel item)
+    {
+        if (item.PdfPages is not { ProjectionPending: true } pdf) return;
+        item.Result = MergePageResults(pdf.Succeeded, pdf.Selection.Pipeline);
+        pdf.ProjectionPending = false;
+    }
+
+    private static RecognizeResponse MergePageResults(
+        IEnumerable<KeyValuePair<int, RecognizeResponse>> pages, string pipeline)
+    {
+        var raw = new List<string>();
+        var markdown = new List<string>();
+        var html = new List<string>();
+        var content = new List<JsonElement>();
+        var lines = new List<JsonElement>();
+        foreach (var (page, result) in pages)
+        {
+            raw.Add(result.RawText ?? result.Text);
+            markdown.Add(result.MarkdownText ?? result.Text);
+            html.Add(result.HtmlText ?? System.Net.WebUtility.HtmlEncode(result.Text));
+            int offset = content.Count;
+            content.AddRange((result.ContentBlocks ?? []).Select(block => TagPage(block, page, offset)));
+            lines.AddRange((result.RawBlocks ?? []).Select(block => TagPage(block, page, offset)));
+        }
+        string text = string.Join("\n\n", raw);
         return new RecognizeResponse
         {
-            Text = raw, RawText = raw, Pipeline = pipeline,
-            MarkdownText = string.Join("\n\n", results.Select(result => result.MarkdownText ?? result.Text)),
-            HtmlText = string.Join("\n", results.Select(result => result.HtmlText ?? System.Net.WebUtility.HtmlEncode(result.Text))),
-            RawBlocks = Blocks(result => result.RawBlocks),
-            ContentBlocks = Blocks(result => result.ContentBlocks),
+            Text = text, RawText = text, Pipeline = pipeline,
+            MarkdownText = string.Join("\n\n", markdown), HtmlText = string.Join("\n", html),
+            RawBlocks = lines.ToArray(), ContentBlocks = content.ToArray(),
         };
+    }
+
+    private static JsonElement TagPage(JsonElement block, int page, int contentOffset)
+    {
+        var value = JsonNode.Parse(block.GetRawText())!.AsObject();
+        value["page_idx"] = page;
+        foreach (string name in new[] { "block_id", "content_id" })
+            if (value[name] is JsonValue id && id.TryGetValue<string>(out string? text))
+                value[name] = $"page-{page}-{text}";
+        if (value["content_index"] is JsonValue index && index.TryGetValue<int>(out int contentIndex) && contentIndex >= 0)
+            value["content_index"] = contentIndex + contentOffset;
+        return JsonSerializer.SerializeToElement(value);
+    }
+
+    internal sealed record TableEdit(RecognizeResponse UpdatedResult, (int Page, RecognizeResponse Result)? PdfUpdate = null);
+
+    internal async Task<TableEdit> PrepareTableEditAsync(BatchItemViewModel item, int blockIndex,
+        IReadOnlyList<Wire.TableCellChange> edits, bool range, CancellationToken ct)
+    {
+        if (item.PdfPages is not { } pdf)
+        {
+            var result = item.Result ?? throw new InvalidOperationException("该图片没有识别结果。");
+            return new(await RecognitionViewModel.PrepareTableEditAsync(
+                inference, result, blockIndex, edits, range, ct));
+        }
+        var pages = pdf.Succeeded.ToArray();
+        int offset = 0;
+        foreach (var (page, result) in pages)
+        {
+            int count = result.ContentBlocks?.Length ?? 0;
+            if (blockIndex < offset + count)
+            {
+                RecognizeResponse updated = await RecognitionViewModel.PrepareTableEditAsync(
+                    inference, result, blockIndex - offset, edits, range, ct);
+                ValidatePageBlocks(updated.ContentBlocks);
+                ValidatePageBlocks(updated.RawBlocks);
+                return new(MergePageResults(
+                    pages.Select(entry => entry.Key == page ? new(page, updated) : entry), pdf.Selection.Pipeline), (page, updated));
+            }
+            offset += count;
+        }
+        throw new InvalidOperationException("该页表格已失效，请刷新后重试。");
     }
 
     /// <summary>outcome 失败详情里的 message 字段（服务端 reason）。</summary>
@@ -445,22 +577,30 @@ public sealed class BatchViewModel(
         string jobId, string itemId, string assetId, CancellationToken cancellationToken) =>
         inference.FetchResultAssetAsync(jobId, itemId, assetId, cancellationToken);
 
-    public async Task<ExportResult> ExportAsync(Guid id, string outputPath, string format, bool overwrite, CancellationToken ct)
+    public Task<ExportResult> ExportAsync(Guid id, string outputPath, string format, bool overwrite, CancellationToken ct)
     {
-        BatchItemViewModel item = Items.Single(entry => entry.Id == id);
-        if (item.Result is null) throw new InvalidOperationException("The batch item has no result.");
-        return await inference.ExportAsync(new ExportRequest(item.Result.RawText ?? item.Result.Text, item.Result.MarkdownText ?? item.Result.Text, item.Result.HtmlText ?? item.Result.Text, outputPath, format, overwrite, item.Result.ContentBlocks), ct);
+        RecognizeResponse result = Items.Single(entry => entry.Id == id).Result
+            ?? throw new InvalidOperationException("The batch item has no result.");
+        return ExportResultAsync(result, outputPath, format, overwrite, ct);
     }
+
+    private Task<ExportResult> ExportResultAsync(
+        RecognizeResponse result, string outputPath, string format, bool overwrite, CancellationToken ct) =>
+        inference.ExportAsync(new ExportRequest(
+            result.RawText ?? result.Text, result.MarkdownText ?? result.Text, result.HtmlText ?? result.Text,
+            outputPath, format, overwrite, result.ContentBlocks,
+            result.Pipeline == RecognitionModeCatalog.VlDocumentPipeline ? result.Pipeline : null), ct);
 
     public async Task<IReadOnlyList<ExportResult>> ExportAllAsync(string directory, string format, CancellationToken ct)
     {
         Directory.CreateDirectory(directory);
         var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var exports = new List<ExportResult>();
-        foreach (BatchItemViewModel item in Items.Where(entry => entry.Result is not null))
+        var items = Items.Select(item => (item.Path, item.Result)).Where(item => item.Result is not null).ToArray();
+        foreach (var item in items)
         {
             string path = BatchCommands.UniqueOutputPath(directory, item.Path, format, reserved);
-            exports.Add(await ExportAsync(item.Id, path, format, false, ct));
+            exports.Add(await ExportResultAsync(item.Result!, path, format, false, ct));
         }
         return exports;
     }

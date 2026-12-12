@@ -154,6 +154,7 @@ public enum RecognitionMode
     [JsonStringEnumMemberName("paddle_formula")] PaddleFormula,
     [JsonStringEnumMemberName("rapid_table")] RapidTable,
     [JsonStringEnumMemberName("paddle_region_vl")] PaddleRegionVl,
+    [JsonStringEnumMemberName("paddle_vl_document")] PaddleVlDocument,
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<RecognitionResourceKind>))]

@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import base64
+import logging
 import sys
 import threading
+import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import replace
 from pathlib import Path
 
 from vibeocr.runtime.environments.document_models import document_models
 from vibeocr.runtime.environments.model_cache import (
     LocalModelsNotPrepared,
+    report_model_progress,
 )
 from vibeocr.runtime.jobs.budgets import AdapterCapability, InputItem
 from vibeocr.runtime.jobs.scheduler import DeviceScheduler
@@ -28,6 +33,7 @@ from vibeocr.runtime.recognition.paddle_onnx import (
     paddle_model_source,
     request_snapshot,
 )
+from vibeocr.runtime.recognition.pipeline_contracts import VL_MODES, OCRPipeline
 from vibeocr.runtime.recognition.vl_region import (
     MAX_TOKENS,
     PIPELINE,
@@ -52,6 +58,42 @@ class VulkanUnavailable(PaddleOnnxError):
 
 class VulkanStartError(PaddleOnnxError):
     reason = "vl_vulkan_start_failed"
+
+
+DOCUMENT = OCRPipeline.VL_DOCUMENT.value
+
+
+def freeze_document(
+    options: dict,
+    settings: SettingsSnapshot,
+    *,
+    check_active: Callable[[], None] | None = None,
+) -> dict:
+    from vibeocr.runtime.recognition.paddle_onnx import freeze_layout
+
+    # A desktop PDF selection may span several jobs. Keep the original
+    # selection even when the next group is submitted after a settings change.
+    if "vl_source" in options:
+        source = options["vl_source"]
+        settings = replace(
+            settings, download_source_ids=() if source == "default" else (source,)
+        )
+    # A page determines its prompts from its blocks, never the saved region task.
+    snap = freeze_region(
+        {**options, "vl_task": "text"}, settings, check_active=check_active
+    )
+    del snap["task"]
+    snap["pipeline_id"] = DOCUMENT
+    snap["layout"] = freeze_layout(
+        settings.download_source_ids,
+        options.get("layout_device", settings.recognition_device),
+    )
+    if snap["layout"]["source"] != snap["source"]:
+        raise PaddleModelPreparationError("VL 布局与识别来源不一致")
+    snap["models"] = {
+        a.local_name: a.revision for a in document_models("document", snap["source"])
+    }
+    return snap
 
 
 def freeze_region(
@@ -105,7 +147,9 @@ def vl_job(scheduler: DeviceScheduler, job_id: str, priority: JobPriority):
 
 
 @contextmanager
-def vl_device(device: str, is_cancelled: Callable[[], bool]):
+def vl_device(
+    device: str, is_cancelled: Callable[[], bool], *, accelerated_layout: bool = False
+):
     job = _job.get()
     if job is None:
         yield
@@ -113,7 +157,7 @@ def vl_device(device: str, is_cancelled: Callable[[], bool]):
     scheduler, job_id, priority = job
     lease = scheduler.acquire(
         job_id=job_id,
-        device="gpu:0" if device == "vulkan" else "cpu",
+        device="gpu:0" if device == "vulkan" or accelerated_layout else "cpu",
         priority=priority,
         cancelled=is_cancelled,
     )
@@ -133,6 +177,8 @@ class VLAdapter:
         from vibeocr.runtime.recognition.vl_server import VLServer
 
         self._server = VLServer()
+        self._layout_dir: Path | None = None
+        self._pipeline = PIPELINE
         self._last_consumer: str | None = None
         # Keep blocking hub I/O and the optional PaddleX imports out of the
         # supervisor. This worker is private to VL, never the user's OCR worker.
@@ -146,6 +192,7 @@ class VLAdapter:
         try:
             self._server.stop()
             self._key = None
+            self._layout_dir = None
         finally:
             self._worker.release_idle()
 
@@ -179,8 +226,8 @@ class VLAdapter:
         return ResidencyStatus(
             entries=(
                 ResidencyEntry(
-                    pipeline=PIPELINE,
-                    recognition_mode="paddle_region_vl",
+                    pipeline=self._pipeline,
+                    recognition_mode=VL_MODES[self._pipeline],
                     resource_kind=RecognitionResourceKind.PROCESS,
                     resource_id="paddle-vl",
                     kind=ResidencyKind.IDLE
@@ -193,8 +240,8 @@ class VLAdapter:
             )
         )
 
-    def capabilities(self) -> AdapterCapability:
-        return AdapterCapability(name=PIPELINE, real_batch=False, max_compute_batch=1)
+    def capabilities(self, pipeline: str = PIPELINE) -> AdapterCapability:
+        return AdapterCapability(name=pipeline, real_batch=False, max_compute_batch=1)
 
     def _cancelled(self) -> bool:
         return self._owner.closed or cancelled()
@@ -206,22 +253,35 @@ class VLAdapter:
     @contextmanager
     def _ready(self, snapshot: dict):
         source, device = snapshot["source"], snapshot["device"]
-        assets = document_models("region", source)
-        (asset,) = assets
-        if snapshot["models"] != {asset.local_name: asset.revision}:
+        document = snapshot["pipeline_id"] == DOCUMENT
+        assets = document_models("document" if document else "region", source)
+        asset = assets[-1]
+        if snapshot["models"] != {a.local_name: a.revision for a in assets}:
             raise PaddleModelPreparationError("VL 模型版本与任务快照不符")
         key = (source, device, asset.revision)
         model_dir = None
-        if self._key != key or not self._server.running:
+        needs_server = self._key != key or not self._server.running
+        layout_dir = self._layout_dir
+        needs_layout = document and (
+            needs_server or layout_dir is None or not layout_dir.is_dir()
+        )
+        if needs_server or needs_layout:
             try:
-                model_dir = self._worker.prepare_vl(snapshot)
+                if needs_layout:
+                    layout_dir = self._worker.prepare_vl_layout(snapshot)
+                if needs_server:
+                    model_dir = self._worker.prepare_vl(snapshot)
             finally:
                 self._worker.release_idle()
         self._check()
-        with vl_device(device, self._cancelled):
+        accelerated_layout = document and snapshot["layout"]["device"] == "directml"
+        with vl_device(device, self._cancelled, accelerated_layout=accelerated_layout):
             self._check()
             if model_dir is not None:
                 self._start(model_dir, device, key)
+            if document:
+                self._layout_dir = layout_dir
+            self._pipeline = snapshot["pipeline_id"]
             yield
 
     def _start(self, model_dir: Path, device: str, key: tuple[str, str, str]) -> None:
@@ -252,7 +312,7 @@ class VLAdapter:
             yield
 
     @contextmanager
-    def _operation(self):
+    def _operation(self, pipeline: str = PIPELINE):
         owner = self._owner
         acquired = False
         try:
@@ -261,7 +321,7 @@ class VLAdapter:
                 acquired = owner.operation_lock.acquire(timeout=0.1)
             owner.working()
             self._check()
-            snapshot = current_snapshot({"pipeline": PIPELINE})
+            snapshot = current_snapshot({"pipeline": pipeline})
             with self._worker_cancellation(snapshot), self._ready(snapshot):
                 with owner.lock:
                     job = _job.get()
@@ -283,15 +343,15 @@ class VLAdapter:
             if acquired and not self._server.running:
                 owner.stop("failed", force=True)
             owner.record_error(exc, "failed")
-            raise PaddleOnnxError(f"VL 区域识别失败：{exc}") from exc
+            raise PaddleOnnxError(f"VL 识别失败：{exc}") from exc
         finally:
             if acquired:
                 owner.operation_lock.release()
 
-    def preload(self) -> None:
+    def preload(self, pipeline: str = PIPELINE) -> None:
         release = self.reserve()
         try:
-            with self._operation():
+            with self._operation(pipeline):
                 pass
         except (VulkanStartError, VLModelError) as exc:
             from vibeocr.runtime.recognition.recognition_modes import (
@@ -300,17 +360,54 @@ class VLAdapter:
 
             raise RecognitionModeError(
                 "BACKEND_UNAVAILABLE",
-                recognition_mode="paddle_region_vl",
+                recognition_mode=VL_MODES[pipeline],
                 reason_code=exc.reason,
                 detail={"reason": exc.reason},
             ) from exc
         finally:
             release()
 
-    def recognize_many(self, items: list[InputItem]) -> list[dict]:
+    def _document(self, item: InputItem, snapshot: dict) -> dict:
+        if self._layout_dir is None:
+            raise PaddleModelPreparationError("VL 布局模型未准备")
+        from vibeocr.runtime.recognition.result_assets import rollback_item_assets
+
+        with rollback_item_assets(item.asset_dir, item.item_id):
+            started = time.monotonic()
+            plan = self._worker.plan_document(item, self._layout_dir, snapshot)
+            planned = time.monotonic()
+            regions = [region for region in plan["regions"] if region.get("png")]
+            size = 0
+            for index, region in enumerate(regions, 1):
+                self._check()
+                report_model_progress("vl_region", f"{index}/{len(regions)}")
+                png = base64.b64decode(region.pop("png"), validate=True)
+                size += len(png)
+                region["answer"] = self._server.recognize(
+                    png, PROMPTS[region["task"]], MAX_TOKENS, self._cancelled
+                )
+            self._check()
+            recognized = time.monotonic()
+            result = self._worker.finish_document(plan)
+            self._check()
+            logging.getLogger(__name__).info(
+                "VL document regions=%d png_bytes=%d plan_s=%.3f recognition_s=%.3f projection_s=%.3f",
+                len(regions),
+                size,
+                planned - started,
+                recognized - planned,
+                time.monotonic() - recognized,
+            )
+            return result
+
+    def recognize_many(
+        self, items: list[InputItem], pipeline: str = PIPELINE
+    ) -> list[dict]:
         if len(items) != 1:
-            raise PaddleOnnxError("VL 区域识别每次只接受一张图片")
-        with self._operation() as snapshot:
+            raise PaddleOnnxError("VL 每次推理只接受一张图片")
+        with self._operation(pipeline) as snapshot:
+            if pipeline == DOCUMENT:
+                return [self._document(items[0], snapshot)]
             png, size = region_png(items[0].data)
             task = snapshot["task"]
             answer = self._server.recognize(
