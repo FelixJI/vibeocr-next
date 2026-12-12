@@ -20,14 +20,20 @@ def main() -> None:
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         stream=sys.stderr,
     )
+    from vibeocr.runtime.environments.model_cache import model_progress
     from vibeocr.runtime.jobs.budgets import InputItem
     from vibeocr.runtime.recognition.ocr_service import OCRService
     from vibeocr.runtime.recognition.paddle_adapter import PaddlePipelineAdapter
+    from vibeocr.runtime.recognition.paddle_onnx import request_snapshot
     from vibeocr.runtime_contracts import (
         SettingsSnapshot,
         parse_pipeline_selection,
         parse_pipeline_spec,
     )
+
+    def progress(stage: str, name: str) -> None:
+        replies.write(json.dumps({"model_progress": stage, "model": name}) + "\n")
+        replies.flush()
 
     adapter = PaddlePipelineAdapter(service=OCRService())
     try:
@@ -46,9 +52,11 @@ def main() -> None:
                         for item in request["items"]
                     ]
                     options = parse_pipeline_selection(request["options"])
-                    from vibeocr.runtime.recognition.paddle_onnx import request_snapshot
 
-                    with request_snapshot(request.get("snapshot")):
+                    with (
+                        request_snapshot(request.get("snapshot")),
+                        model_progress(progress),
+                    ):
                         result = adapter.recognize_many(items, options=options)
                 elif operation == "capabilities":
                     result = asdict(
@@ -76,7 +84,12 @@ def main() -> None:
                     )
                     result = adapter.residency_status().to_payload()
                 elif operation == "preload":
-                    result = adapter.preload(tuple(request["pipelines"])).to_payload()
+                    result = adapter.residency_status().to_payload()
+                    for pipeline in request["pipelines"]:
+                        with request_snapshot(
+                            request.get("snapshots", {}).get(pipeline)
+                        ):
+                            result = adapter.preload((pipeline,)).to_payload()
                 elif operation == "release":
                     result = adapter.release_idle(request.get("pipeline")).to_payload()
                 elif operation == "status":

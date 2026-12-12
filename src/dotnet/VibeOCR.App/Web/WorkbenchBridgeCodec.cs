@@ -1206,6 +1206,12 @@ public static class WorkbenchBridgeCodec
         return ParseMineruRecognition(arguments);
       case ("settings", "setDefaultRecognitionMode"):
         return ParseDefaultRecognitionMode(arguments);
+      case ("settings", "cancelPaddleText"):
+        EnsureObjectWithFields(arguments, EmptyFields, "command arguments");
+        return new CancelPaddleTextCommand();
+      case ("settings", "preparePaddleText"):
+        EnsureObjectWithFields(arguments, EmptyFields, "command arguments");
+        return new PreparePaddleTextCommand();
       case ("settings", "prepareMineruConnection"):
         EnsureObjectWithFields(arguments, EmptyFields, "command arguments");
         return new PrepareMineruConnectionCommand();

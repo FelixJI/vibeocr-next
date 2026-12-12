@@ -299,7 +299,8 @@ public sealed class BatchViewModel(
         }
         if (outcome.State != ItemState.Succeeded)
         {
-            FailItem(item, BatchCommands.DescribeFailure(outcome.ErrorCode, OutcomeReason(outcome)));
+            FailItem(item, RecognitionOutcomeMapper.ModelFailure(outcome) ??
+                BatchCommands.DescribeFailure(outcome.ErrorCode, OutcomeReason(outcome)));
             return;
         }
         try

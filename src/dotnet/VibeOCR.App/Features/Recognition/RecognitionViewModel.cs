@@ -548,6 +548,28 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
                 options = selection.Options;
             }
 
+            IProgress<string> modelProgress = new Progress<string>(message =>
+            {
+                if (generation == Volatile.Read(ref _generation) && IsBusy && !run.IsCancellationRequested)
+                    Status = message;
+            });
+            string? lastStage = null;
+            void ReportProgress(JobSnapshot update)
+            {
+                if (update.Stage is not { } stage || stage == lastStage) return;
+                lastStage = stage;
+                string[] parts = stage.Split(':', 2);
+                if (parts.Length != 2) return;
+                string? message = parts[0] switch
+                {
+                    "model_preparing" => $"正在准备模型 {parts[1]}",
+                    "model_downloading" => $"正在下载模型 {parts[1]}",
+                    "model_ready" => "模型已就绪，正在识别",
+                    _ => null,
+                };
+                if (message is not null) modelProgress.Report(message);
+            }
+
             const string clientItemKey = "recognition-input";
             // 单输入提交前归一化：仅 PDF 输入保留非 all 页码范围；图片/
             // 截图等图像输入固定 all（上游对非 PDF 输入拒绝页码范围）。
@@ -568,7 +590,8 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
                 mineru: NormalizeMineruPageRange(
                     pipeline == "MinerU" ? mineru : null,
                     input.MediaType,
-                    input.DisplayName));
+                    input.DisplayName),
+                progress: ReportProgress);
             JobSnapshot snapshot = job.Snapshot;
 
             if (generation != Volatile.Read(ref _generation)) return;
@@ -579,19 +602,13 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
                 Status = "已取消";
                 return;
             }
-            if (snapshot.State is JobState.Failed)
-            {
-                TerminalState = JobState.Failed;
-                Status = "识别失败";
-                return;
-            }
-
             ItemOutcome outcome = job.OutcomesByClientItemKey[clientItemKey];
-            if (outcome.State is not ItemState.Succeeded)
+            if (snapshot.State is JobState.Failed || outcome.State is not ItemState.Succeeded)
             {
                 TerminalState = outcome.State is ItemState.Cancelled
                     ? JobState.Cancelled : JobState.Failed;
-                Status = TerminalState is JobState.Cancelled ? "已取消" : "识别失败";
+                Status = TerminalState is JobState.Cancelled ? "已取消" :
+                    RecognitionOutcomeMapper.ModelFailure(outcome) ?? "识别失败";
                 return;
             }
 

@@ -70,8 +70,46 @@ public sealed class RuntimeCandidateSmokeTests
         Assert.True(File.Exists(layout.RuntimeManifest), $"缺少运行时清单: {layout.RuntimeManifest}");
         Assert.True(File.Exists(layout.RuntimePython), $"缺少随包 Python：{layout.RuntimePython}");
         AssertIsUnder(productRoot, layout.RuntimePython, "product python");
+        using var manifest = JsonDocument.Parse(File.ReadAllBytes(layout.RuntimeManifest));
+        bool onDemand = !manifest.RootElement.TryGetProperty("paddle_model_pack", out var pack)
+            || pack.ValueKind == JsonValueKind.Null;
+        if (onDemand)
+            await RunSessionAsync(layout, imagePath, Scenario.EmptyOffline);
+        await RunSessionAsync(layout, imagePath, onDemand ? Scenario.FirstDownload : Scenario.Legacy);
+        if (onDemand)
+            await RunSessionAsync(layout, imagePath, Scenario.CachedOffline);
+    }
+
+    private enum Scenario { Legacy, EmptyOffline, FirstDownload, CachedOffline }
+
+    // This smoke runs alone in a dedicated testhost. Only the launched process
+    // inherits the blocked endpoints, and loopback Supervisor traffic stays local.
+    private static async Task<ProductRuntimeSession> StartSessionAsync(PortableLayout layout, bool offline)
+    {
+        if (!offline) return await ProductRuntimeSession.StartAsync(layout, TestContext.Current.CancellationToken);
+        var overrides = new Dictionary<string, string>
+        {
+            ["HTTP_PROXY"] = "http://127.0.0.1:1",
+            ["HTTPS_PROXY"] = "http://127.0.0.1:1",
+            ["NO_PROXY"] = "localhost,127.0.0.1,::1",
+            ["HF_HUB_OFFLINE"] = "1",
+        };
+        var original = overrides.Keys.ToDictionary(name => name, name => Environment.GetEnvironmentVariable(name));
+        try
+        {
+            foreach (var pair in overrides) Environment.SetEnvironmentVariable(pair.Key, pair.Value);
+            return await ProductRuntimeSession.StartAsync(layout, TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            foreach (var pair in original) Environment.SetEnvironmentVariable(pair.Key, pair.Value);
+        }
+    }
+
+    private static async Task RunSessionAsync(PortableLayout layout, string imagePath, Scenario scenario)
+    {
         IReadOnlySet<string> requiredCapabilities = RuntimeCapabilityRequirements.Read(layout.ComponentLock);
-        await using var session = await ProductRuntimeSession.StartAsync(layout, TestContext.Current.CancellationToken);
+        await using var session = await StartSessionAsync(layout, scenario is Scenario.EmptyOffline or Scenario.CachedOffline);
         InferenceHttpClient inference = session.Client;
         // health 必须是 wire 2,并真实上报组件锁要求的能力集。
         Wire.Health health = await inference.GetHealthAsync(
@@ -118,10 +156,11 @@ public sealed class RuntimeCandidateSmokeTests
             },
             recognition.Token);
 
+        var events = new List<StageEvent>();
         ItemOutcome outcome;
         try
         {
-            outcome = await ObserveTerminalOutcomeAsync(inference, referral, recognition.Token);
+            outcome = await ObserveTerminalOutcomeAsync(inference, referral, events, scenario, recognition.Token);
         }
         catch (OperationCanceledException) when (
             !TestContext.Current.CancellationToken.IsCancellationRequested)
@@ -129,7 +168,29 @@ public sealed class RuntimeCandidateSmokeTests
             throw new TimeoutException($"OCR 任务未在 {RecognitionTimeout} 内完成。");
         }
 
+        if (scenario == Scenario.EmptyOffline)
+        {
+            Assert.Equal(ItemState.Failed, outcome.State);
+            Assert.Equal("model_preparation_failed", outcome.ErrorDetail["reason"].GetString());
+            Assert.DoesNotContain(events, e => e.Stage == "model_ready");
+            return;
+        }
         Assert.Equal(ItemState.Succeeded, outcome.State);
+        if (scenario == Scenario.FirstDownload)
+        {
+            Assert.Contains(events, e => e.Stage == "model_downloading" &&
+                !string.IsNullOrEmpty(e.Detail?["model"].GetString()));
+            Assert.Contains(events, e => e.Stage == "model_ready");
+        }
+        if (scenario == Scenario.CachedOffline)
+        {
+            Assert.DoesNotContain(events, e => e.Stage == "model_downloading");
+            await inference.PreloadRuntimeAsync(new Wire.RuntimePreloadRequest
+            {
+                Pipelines = (string[])["OCR"],
+                RecognitionModes = (Wire.RecognitionModeId[])[Wire.RecognitionModeId.PaddleText],
+            }, recognition.Token);
+        }
         IDictionary<string, JsonElement>? payloadValue = outcome.Payload;
         Assert.NotNull(payloadValue);
         IDictionary<string, JsonElement> payload = payloadValue;
@@ -174,6 +235,8 @@ public sealed class RuntimeCandidateSmokeTests
     private static async Task<ItemOutcome> ObserveTerminalOutcomeAsync(
         InferenceHttpClient inference,
         JobRef referral,
+        List<StageEvent> events,
+        Scenario scenario,
         CancellationToken cancellationToken)
     {
         IReadOnlyDictionary<string, string> clientKeyByItemId = referral.Items
@@ -199,6 +262,7 @@ public sealed class RuntimeCandidateSmokeTests
             {
                 throw new InvalidOperationException("观察游标回退。");
             }
+            events.AddRange(update.Events);
             foreach (ItemOutcome delta in update.Outcomes)
             {
                 if (!clientKeyByItemId.TryGetValue(delta.ItemId, out string? clientKey) ||
@@ -231,7 +295,7 @@ public sealed class RuntimeCandidateSmokeTests
             await Task.Delay(ObservePollInterval, cancellationToken);
         }
 
-        if (terminalState is not JobState.Completed)
+        if (terminalState != (scenario == Scenario.EmptyOffline ? JobState.Failed : JobState.Completed))
         {
             string detail = outcome is { ErrorCode: { } code } ? $"({code})" : string.Empty;
             throw new InvalidOperationException(

@@ -1,4 +1,4 @@
-"""Small staged product with a real interpreter and a synthetic three-model pack."""
+"""Staged runtime with an optional legacy model archive for upgrade tests."""
 
 import json
 import os
@@ -7,7 +7,7 @@ import pytest
 
 
 @pytest.fixture
-def staged_runtime_product(tmp_path, monkeypatch):
+def staged_runtime_product(tmp_path, monkeypatch, request):
     import shutil
     import sys
     from importlib.metadata import version
@@ -15,6 +15,8 @@ def staged_runtime_product(tmp_path, monkeypatch):
 
     root = Path(__file__).resolve().parents[3]
     monkeypatch.syspath_prepend(str(root))
+    from vibeocr.runtime.environments.runtime_manifest import sha256_file
+
     from scripts.build_product_binding import build_bindings
     from scripts.build_runtime_manifest import build_runtime_manifest
     from scripts.build_runtime_pack import write_runtime_env_manifest
@@ -113,7 +115,6 @@ def staged_runtime_product(tmp_path, monkeypatch):
             "directml": config
             / "win-x64-paddle-ort-directml/requirements-win-x64-paddle-ort-directml.lock"
         },
-        paddle_model_pack=models,
         runtime_env_tree=tree,
         runtime_env_manifest=env_manifest,
         python_version=".".join(map(str, sys.version_info[:3])),
@@ -123,6 +124,15 @@ def staged_runtime_product(tmp_path, monkeypatch):
         build_workflow="synthetic",
         output_dir=backend,
     )
+    if getattr(request, "param", None) == "legacy-pack":
+        # Recreate the old distribution contract before generating its component lock.
+        legacy = shutil.copyfile(models, backend / models.name)
+        raw = json.loads(manifest.read_bytes())
+        raw["paddle_model_pack"] = {
+            "archive": legacy.name,
+            "sha256": sha256_file(legacy),
+        }
+        manifest.write_text(json.dumps(raw), encoding="utf-8")
     binding = product / "app/metadata/component-lock.json"
     build_bindings(
         backend,

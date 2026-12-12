@@ -403,6 +403,7 @@ def test_product_preparation_preserves_restricted_remote_recovery(
         module.shutdown_now()
 
 
+@pytest.mark.parametrize("staged_runtime_product", ["legacy-pack"], indirect=True)
 def test_product_prepare_imports_legacy_cache_and_fails_closed_on_wrong_interpreter(
     tmp_path, monkeypatch, staged_runtime_product
 ):

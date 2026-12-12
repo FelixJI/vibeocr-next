@@ -397,6 +397,22 @@ public sealed class RecognitionViewModelSupervisorTests
   }
 
   [Fact]
+  public async Task MissingModelReportsPreparationFailureInsteadOfRuntimeDamage()
+  {
+    var inference = new FakeInferenceClient("ignored", terminalState: JobState.Failed)
+    {
+      FailureReason = "model_preparation_failed",
+    };
+    var inputs = new StubInputService();
+    var model = new RecognitionViewModel(inference, inputs);
+    await model.RecognizeViaSupervisorAsync(ct => inputs.PickFileAsync(ct), TestContext.Current.CancellationToken);
+    Assert.Equal(JobState.Failed, model.TerminalState);
+    Assert.Contains("模型未准备", model.Status);
+    Assert.Contains("网络", model.Status);
+    Assert.False(model.HasResult);
+  }
+
+  [Fact]
   public async Task SupervisorPathReportsCancellationWhenJobCancelled()
   {
     // The fake returns a CANCELLED snapshot, modelling an honest terminal
@@ -676,6 +692,7 @@ public sealed class RecognitionViewModelSupervisorTests
   {
     private readonly string _text;
     private readonly bool _neverTerminal;
+    public string? FailureReason { get; init; }
     private readonly JobState _terminalState;
     private readonly InferenceClientException? _submitThrows;
     private readonly Queue<string> _queuedTexts = new();
@@ -785,6 +802,8 @@ public sealed class RecognitionViewModelSupervisorTests
                                 ["raw_text"] = JsonSerializer.SerializeToElement(_currentJobText),
                             }
                             : null,
+                        ErrorDetail = FailureReason is null ? new Dictionary<string, JsonElement>() :
+                            new Dictionary<string, JsonElement> { ["reason"] = JsonSerializer.SerializeToElement(FailureReason) },
                         ErrorCode = state is JobState.Failed ? "BACKEND_UNAVAILABLE" : null,
                     },
           ];

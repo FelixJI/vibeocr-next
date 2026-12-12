@@ -23,6 +23,26 @@ def test_worker_timeout_terminates_process_and_discards_late_reply():
     assert adapter._process is None
 
 
+def test_model_progress_preserves_final_response_and_rejects_wrong_model(monkeypatch):
+    from vibeocr.runtime.environments.model_cache import model_progress
+    from vibeocr.runtime.recognition.paddle_onnx import PaddleOnnxError
+
+    monkeypatch.setenv("VIBEOCR_PRODUCT_RUNTIME", "1")
+    adapter = PaddleProcessAdapter(Path(sys.executable))
+    adapter._process = MagicMock()
+    request = {"operation": "recognize", "snapshot": {"models": {"det": {}}}}
+    events = []
+    adapter._responses.put('{"model_progress":"downloading","model":"det"}')
+    adapter._responses.put('{"result":["text"]}')
+    with model_progress(lambda *args: events.append(args)):
+        assert adapter._exchange(request) == ["text"]
+    assert events == [("downloading", "det")]
+    adapter._responses.put('{"model_progress":"ready","model":"foreign"}')
+    with pytest.raises(PaddleOnnxError, match="progress"):
+        adapter._exchange(request)
+    assert adapter._process is None
+
+
 def test_worker_exit_is_failure_not_replayed():
     adapter = PaddleProcessAdapter(Path(sys.executable))
     process = MagicMock()
@@ -139,7 +159,8 @@ def test_onnx_worker_native_or_wire_failure_is_typed_and_discards_worker(
     assert adapter._process is None
 
 
-def test_onnx_cancellation_stops_worker_and_ignores_late_reply(monkeypatch):
+@pytest.mark.parametrize("operation", ["recognize", "preload"])
+def test_onnx_cancellation_stops_worker_and_ignores_late_reply(monkeypatch, operation):
     from vibeocr.runtime.recognition.paddle_onnx import (
         PaddleOnnxCancelled,
         request_snapshot,
@@ -155,7 +176,7 @@ def test_onnx_cancellation_stops_worker_and_ignores_late_reply(monkeypatch):
         request_snapshot(None, cancelled=lambda: True),
         pytest.raises(PaddleOnnxCancelled),
     ):
-        adapter._exchange({"operation": "recognize"})
+        adapter._exchange({"operation": operation})
     assert adapter._process is None
     assert adapter._responses.empty()
 

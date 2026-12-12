@@ -594,6 +594,52 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         PublishRecognitionSelection(selection, DefaultRecognitionMode);
     }
 
+    private CancellationTokenSource? _textPreparation;
+    public bool IsPreparingPaddleText => _textPreparation is not null;
+    public void CancelPaddleText() => _textPreparation?.Cancel();
+
+    public bool CanPreparePaddleText => Selection?.SupportsRecognitionModes is true &&
+        Selection.RecognitionModes.Any(mode => mode.Id == "paddle_text" &&
+            mode.Availability == "ready" && mode.SupportsPreload);
+
+    public async Task PreparePaddleTextAsync(CancellationToken cancellationToken)
+    {
+        if (!CanPreparePaddleText)
+        {
+            Status = "请先刷新识别服务，确认支持 Paddle 文字模型准备。";
+            return;
+        }
+        using var preparation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (Interlocked.CompareExchange(ref _textPreparation, preparation, null) is not null) return;
+        long generation = BeginBusy("正在准备 small 文字检测、识别和文档方向模型，首次使用需要下载。");
+        try
+        {
+            await _inference.PreloadRuntimeAsync(
+                new Wire.RuntimePreloadRequest
+                {
+                    Pipelines = (string[])["OCR"],
+                    RecognitionModes = (Wire.RecognitionModeId[])[Wire.RecognitionModeId.PaddleText],
+                }, preparation.Token);
+            preparation.Token.ThrowIfCancellationRequested();
+            if (generation == Volatile.Read(ref _generation))
+                Status = "Paddle 默认文字模型已准备好。";
+        }
+        catch (OperationCanceledException)
+        {
+            if (generation == Volatile.Read(ref _generation)) Status = "已取消";
+        }
+        catch (InferenceClientException)
+        {
+            if (generation == Volatile.Read(ref _generation))
+                Status = "文字模型准备失败，请检查模型来源、网络和磁盘空间后重试。";
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _textPreparation, null);
+            EndBusy(generation);
+        }
+    }
+
     /// <summary>
     /// 对已保存的远程 MinerU 配置执行真实准备：/v2/runtime/preload
     /// （pipelines=['MinerU']、recognition_modes=['mineru_document']），

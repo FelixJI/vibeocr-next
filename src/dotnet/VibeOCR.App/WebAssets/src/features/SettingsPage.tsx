@@ -565,6 +565,25 @@ export function SettingsPage({ viewState, actions }: FeatureProps) {
             />
           </Panel>
           <Panel title="模型来源" className="settings-download-panel">
+            {booleanValue(state.isPreparingPaddleText) ? (
+              <Button
+                onClick={() =>
+                  void actions.run({ type: "settings.cancelPaddleText" })
+                }
+              >
+                取消模型准备
+              </Button>
+            ) : booleanValue(state.canPreparePaddleText) &&
+              viewState.capabilities.includes("settings.selection") ? (
+              <Button
+                disabled={booleanValue(state.isBusy)}
+                onClick={() =>
+                  void actions.run({ type: "settings.preparePaddleText" })
+                }
+              >
+                准备默认文字模型
+              </Button>
+            ) : null}
             <SourceSelector
               sources={sources}
               loaded={sourcesLoaded}

@@ -45,6 +45,10 @@ DirectML 禁用 memory pattern、使用 sequential execution，包装层持锁�
 
 ## 模型、来源和完整性
 
+新版产品保留预构建解释器与原生依赖，模型按需准备。无模型时 Supervisor 仍可就绪，首次提交按冻结快照准备模型。设置中的显式准备使用 OCR 默认档位。旧产品若声明模型归档，仍校验并复用已有资产。模型准备失败时检查来源、网络和磁盘空间后重试。
+
+`document_models.py` 定义 Apache-2.0 的文档模型清单，沿用下述外部下载校验和同一个私有视图提交机制。layout 只取 V4，region 只取 VL 的 GGUF、视觉投影与模板，document 才合并两组。清单登记不启用识别入口。
+
 | preset | det | rec |
 | --- | --- | --- |
 | `tiny` / 轻量 | PP-OCRv6_tiny_det | PP-OCRv6_tiny_rec |

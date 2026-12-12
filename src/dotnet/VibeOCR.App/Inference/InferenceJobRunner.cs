@@ -368,6 +368,15 @@ internal sealed class InferenceJobRunner(
 
 internal static class RecognitionOutcomeMapper
 {
+    public static string? ModelFailure(ItemOutcome outcome) =>
+        outcome.ErrorDetail?.TryGetValue("reason", out JsonElement reason) == true &&
+        reason.ValueKind == JsonValueKind.String ? reason.GetString() switch
+        {
+            "model_preparation_failed" => "模型未准备好，请检查网络、模型来源和磁盘空间后重试。",
+            "local_models_not_prepared" => "本地模型未准备，请先在识别页面显式运行 Paddle OCR，或在设置中准备默认文字模型。",
+            _ => null,
+        } : null;
+
     public static RecognizeResponse ToResponse(ItemOutcome outcome, string pipeline)
     {
         if (outcome.State is not ItemState.Succeeded || outcome.Payload is null)

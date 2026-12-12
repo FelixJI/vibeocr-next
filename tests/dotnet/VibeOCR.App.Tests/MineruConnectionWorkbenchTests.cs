@@ -901,6 +901,31 @@ public sealed class MineruConnectionWorkbenchTests
   [Theory]
   [InlineData(false)]
   [InlineData(true)]
+  public async Task TextPreparationRequiresExplicitActionAndReportsFailure(bool fail)
+  {
+    var fake = new MineruInferenceClient
+    {
+      Health = MineruModeHealth(ready: true),
+      Settings = RemoteConnectionSnapshot(),
+      PreloadTask = fail ? Task.FromException<ResidencyStatus>(new InferenceClientException(
+        HttpV2ErrorCode.BackendUnavailable, "offline", retryable: true)) : null,
+    };
+    var viewModel = new SettingsViewModel(fake);
+    await viewModel.LoadSnapshotAsync(TestContext.Current.CancellationToken);
+    Assert.True(viewModel.CanPreparePaddleText);
+    Assert.Equal(0, fake.PreloadCalls);
+    await viewModel.PreparePaddleTextAsync(TestContext.Current.CancellationToken);
+    Assert.False(viewModel.IsBusy);
+    Assert.Equal(1, fake.PreloadCalls);
+    Assert.NotNull(fake.LastPreload);
+    Assert.Equal("OCR", Assert.Single(fake.LastPreload.Pipelines));
+    Assert.Equal(Wire.RecognitionModeId.PaddleText, Assert.Single(fake.LastPreload.RecognitionModes!));
+    Assert.Contains(fail ? "准备失败" : "已准备好", viewModel.Status);
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
   public async Task StaleRemotePreparationCannotReplaceNewerRead(bool fail)
   {
     var preload = new TaskCompletionSource<ResidencyStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -972,6 +997,31 @@ public sealed class MineruConnectionWorkbenchTests
         },
       ],
     };
+  }
+
+  [Fact]
+  public async Task CancelTextPreparationReleasesBusyStateForRetry()
+  {
+    var preload = new TaskCompletionSource<ResidencyStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var fake = new MineruInferenceClient
+    {
+      Health = MineruModeHealth(ready: true),
+      Settings = RemoteConnectionSnapshot(),
+      PreloadTask = preload.Task,
+    };
+    var model = new SettingsViewModel(fake);
+    await model.LoadSnapshotAsync(TestContext.Current.CancellationToken);
+    var first = model.PreparePaddleTextAsync(TestContext.Current.CancellationToken);
+    Assert.True(model.IsPreparingPaddleText);
+    model.CancelPaddleText();
+    await first.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+    Assert.False(model.IsBusy);
+    Assert.False(model.IsPreparingPaddleText);
+    Assert.Equal("已取消", model.Status);
+    preload.SetResult(new ResidencyStatus());
+    await model.PreparePaddleTextAsync(TestContext.Current.CancellationToken);
+    Assert.Equal(2, fake.PreloadCalls);
+    Assert.Contains("已准备好", model.Status);
   }
 
   private static void AssertMineruMode(
@@ -1067,7 +1117,7 @@ public sealed class MineruConnectionWorkbenchTests
       Lifecycle = new Wire.RecognitionModeLifecycle
       {
         Kind = lifecycle,
-        SupportsPreload = mineru,
+        SupportsPreload = mineru || id == Wire.RecognitionModeId.PaddleText,
         SupportsTtl = mineru,
         SupportsPinning = false,
         SupportsRelease = mineru,
@@ -1127,6 +1177,7 @@ public sealed class MineruConnectionWorkbenchTests
     public int HealthCalls { get; private set; }
 
     public int PreloadCalls { get; private set; }
+    public Wire.RuntimePreloadRequest? LastPreload { get; private set; }
 
     public Task<ResidencyStatus>? PreloadTask { get; init; }
 
@@ -1211,9 +1262,10 @@ public sealed class MineruConnectionWorkbenchTests
       Wire.RuntimePreloadRequest request,
       CancellationToken cancellationToken)
     {
+      LastPreload = request;
       PreloadCalls++;
       if (HealthAfterPreload is not null) Health = HealthAfterPreload;
-      return PreloadTask ?? Task.FromResult(new ResidencyStatus());
+      return PreloadTask?.WaitAsync(cancellationToken) ?? Task.FromResult(new ResidencyStatus());
     }
   }
 

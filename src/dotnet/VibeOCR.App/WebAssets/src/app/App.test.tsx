@@ -1357,6 +1357,7 @@ describe("AppShell", () => {
             features: {
               settings: {
                 ...settings,
+                canPreparePaddleText: true,
                 statusMessage: "默认 TTL 300s；已驻留管线 0 个",
                 sources: [
                   {
@@ -1377,6 +1378,11 @@ describe("AppShell", () => {
         ([action]) => action?.type === "settings.refreshRuntime",
       ),
     ).toHaveLength(1);
+    expect(run).not.toHaveBeenCalledWith({
+      type: "settings.preparePaddleText",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "准备默认文字模型" }));
+    expect(run).toHaveBeenCalledWith({ type: "settings.preparePaddleText" });
     unmount();
   });
 

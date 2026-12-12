@@ -19,6 +19,7 @@ from vibeocr.runtime.environments.model_cache import (
     ModelAsset,
     ModelFile,
     prepare_models,
+    report_model_progress,
 )
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,10 @@ _CANCELLED: ContextVar[Callable[[], bool]] = ContextVar(
 
 class PaddleOnnxError(RuntimeError):
     """Deterministic native/model failure; the submitted task must not replay."""
+
+
+class PaddleModelPreparationError(PaddleOnnxError):
+    """Model assets failed before provider or session initialization."""
 
 
 class PaddleOnnxCancelled(PaddleOnnxError):
@@ -601,12 +606,14 @@ def create_pipeline(request: str, *, local_models_only: bool = False, **flags):
     )
     try:
         prepared = prepare_models(assets, private, local_only=local_models_only)
+        for asset in assets:
+            report_model_progress("ready", asset.local_name)
     except LocalModelsNotPrepared:
         raise
     except Exception as exc:
         from vibeocr.runtime.environments.runtime_maintenance import safe_runtime_detail
 
-        raise PaddleOnnxError(safe_runtime_detail(str(exc))) from exc
+        raise PaddleModelPreparationError(safe_runtime_detail(str(exc))) from exc
     import onnxruntime as ort
 
     provider = snapshot["provider"]

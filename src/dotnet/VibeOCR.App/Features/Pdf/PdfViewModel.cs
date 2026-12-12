@@ -622,8 +622,8 @@ public sealed class PdfViewModel(
           if (outcome.State != ItemState.Succeeded)
           {
             failed++;
-            detail = outcome.ErrorDetail.TryGetValue("reason", out JsonElement reason) && reason.ValueKind == JsonValueKind.String && reason.GetString() == "local_models_not_prepared"
-              ? "；本地模型未准备，请先在识别页面显式运行 Paddle OCR 准备模型，或打开组件设置检查"
+            detail = RecognitionOutcomeMapper.ModelFailure(outcome) is { } modelFailure
+              ? $"；{modelFailure}"
               : $"；第 {index + 1} 页方向检测失败";
             Pages[index].State = PdfPageState.Failed;
           }

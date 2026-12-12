@@ -16,6 +16,8 @@ import re
 import shutil
 import zipfile
 from collections.abc import Callable, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from importlib.metadata import version
 from importlib.resources import files
@@ -28,9 +30,7 @@ from vibeocr.runtime.environments.runtime_maintenance import _atomic_json
 _logger = logging.getLogger(__name__)
 _SHARED_ENV = "VIBEOCR_SHARED_MODEL_CACHE"
 
-# 随产品 model pack 携带的默认 Paddle ONNX 模型：small 检测/识别（默认
-# preset）与默认文档方向分类。tiny/medium/表格/结构大模型不随包，
-# 按需走冻结清单下载。
+# 仅供读取旧版 model pack，新产品按已提交快照准备模型。
 BUNDLED_PADDLE_ONNX_MODELS = (
     "PP-OCRv6_small_det",
     "PP-OCRv6_small_rec",
@@ -202,6 +202,26 @@ class PreparedModels:
     root: Path
     reused_bytes: int
     downloaded_bytes: int | None
+
+
+_PROGRESS: ContextVar[Callable[[str, str], None] | None] = ContextVar(
+    "model_preparation_progress", default=None
+)
+
+
+@contextmanager
+def model_progress(report: Callable[[str, str], None]):
+    token = _PROGRESS.set(report)
+    try:
+        yield
+    finally:
+        _PROGRESS.reset(token)
+
+
+def report_model_progress(stage: str, name: str) -> None:
+    report = _PROGRESS.get()
+    if report is not None:
+        report(stage, name)
 
 
 def _asset_request(asset: ModelAsset) -> dict:
@@ -395,7 +415,13 @@ def _legacy_hf_manifest(asset: ModelAsset, legacy_roots: Sequence[Path]) -> dict
     return None
 
 
-def _manifest(root: Path, asset: ModelAsset, legacy_roots: Sequence[Path]) -> dict:
+def _manifest(
+    root: Path,
+    asset: ModelAsset,
+    legacy_roots: Sequence[Path],
+    *,
+    local_only: bool = False,
+) -> dict:
     receipt = root / "provider-files.json"
     if asset.files:
         value = _validate_manifest(
@@ -418,7 +444,13 @@ def _manifest(root: Path, asset: ModelAsset, legacy_roots: Sequence[Path]) -> di
             raise ModelCacheError("Saved provider listing is unreadable") from exc
         return _validate_manifest(value, asset)
     try:
-        value = _legacy_hf_manifest(asset, legacy_roots) or _remote_manifest(asset)
+        value = _legacy_hf_manifest(asset, legacy_roots)
+        if value is None:
+            if local_only:
+                raise LocalModelsNotPrepared("No local provider listing")
+            value = _remote_manifest(asset)
+    except LocalModelsNotPrepared:
+        raise
     except Exception as exc:
         raise ModelMetadataUnavailable(
             f"Provider model listing unavailable: {asset.source}/{asset.repo_id}"
@@ -484,6 +516,7 @@ def prepare_models(
     legacy_roots: Sequence[Path] = (),
     completion_marker: str | None = None,
     local_only: bool = False,
+    check_cancelled: Callable[[], None] = lambda: None,
 ) -> PreparedModels:
     """Prepare exactly the requested resources, then publish a private view.
 
@@ -491,6 +524,7 @@ def prepare_models(
     the native downloader. Old private views and incomplete candidates survive
     failure; no model/environment garbage collection runs here.
     """
+    check_cancelled()
     shared = shared_root or Path(os.environ[_SHARED_ENV])
     private_root = private_root.resolve()
     binding = private_root / "current.json"
@@ -506,10 +540,14 @@ def prepare_models(
         reused = 0
         downloaded = False
         for asset in assets:
+            check_cancelled()
             local_name = _relative(asset.local_name, empty=True)
+            model = local_name or asset.repo_id
+            report_model_progress("preparing", model)
             root = _asset_root(shared, asset)
-            manifest = _manifest(root, asset, legacy_roots)
+            manifest = _manifest(root, asset, legacy_roots, local_only=local_only)
             for entry in _selected_files(manifest, asset):
+                check_cancelled()
                 relative = str(PurePosixPath(local_name) / entry["path"])
                 payload = root / "payload" / entry["path"]
                 if not _valid_file(payload, entry):
@@ -526,7 +564,9 @@ def prepare_models(
                             raise LocalModelsNotPrepared(
                                 f"Local model is missing or damaged: {asset.repo_id}/{entry['path']}"
                             )
+                        report_model_progress("downloading", model)
                         imported = _download(root, asset, manifest, entry)
+                        check_cancelled()
                         downloaded = True
                         if not _valid_file(imported, entry):
                             raise ModelCacheError(
@@ -573,16 +613,19 @@ def prepare_models(
             if all(
                 _valid_file(candidate / relative, entry) for _, relative, entry in files
             ) and all(marker.is_file() for marker in markers(candidate)):
+                check_cancelled()
                 return PreparedModels(candidate, reused, None if downloaded else 0)
         generation = uuid4().hex
         candidate = private_root / "revisions" / generation
         candidate.mkdir(parents=True)
         for payload, relative, entry in files:
+            check_cancelled()
             destination = candidate / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(payload, destination)
         for marker in markers(candidate):
             marker.touch()
+        check_cancelled()
         _atomic_json(binding, {"generation": generation, "request": request})
         _logger.info(
             "Model preparation: reused_bytes=%d downloaded_bytes=%s private_root=%s",

@@ -219,9 +219,11 @@ class OCRService(metaclass=SingletonMeta):
         """
         pipeline_name = pipeline.value
 
-        # 检查是否已缓存（使用主锁保护 _pipelines）
+        # 产品预加载也须核对已提交的设备、来源和模型签名。
+        from vibeocr.runtime.recognition.paddle_onnx import is_ort_environment
+
         with cls._lock:
-            if pipeline_name in cls._pipelines:
+            if pipeline_name in cls._pipelines and not is_ort_environment():
                 with cls._preload_lock:
                     cls._preloaded_pipelines.add(pipeline_name)
                 return True
