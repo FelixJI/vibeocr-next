@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import type { AppViewState } from "../app/types";
 import { DiagnosticsPage } from "../features/DiagnosticsPage";
@@ -110,8 +110,18 @@ it.each(["inline", "snapshot"] as const)(
 
       const { rerender } = render(pages());
       expect(screen.getByLabelText("区域类型")).toHaveValue("table");
-      expect(screen.getByRole("option", { name: "Vulkan" })).toBeDisabled();
-      expect(screen.getByText(/VL 模型尚未准备/)).toBeVisible();
+      for (const label of ["VL 计算设备", "VL 文档计算设备"]) {
+        const device = screen.getByLabelText(label);
+        expect(
+          within(device).getByRole("option", { name: "Vulkan" }),
+        ).toBeDisabled();
+      }
+      expect(
+        screen.getByText(/当前 PaddleOCR 来源的 VL 模型尚未准备/),
+      ).toBeVisible();
+      expect(
+        screen.getByText(/当前来源的布局或 VL 模型尚未准备/),
+      ).toBeVisible();
       expect(screen.getByText(/"generation": 7/)).toHaveTextContent(
         '"state": "idle"',
       );

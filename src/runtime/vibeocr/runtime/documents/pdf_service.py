@@ -927,14 +927,14 @@ class PdfService:
         preproc_angle = getattr(ocr_result, "preproc_angle", 0)
         text_blocks = list(getattr(ocr_result, "text_blocks", []))
 
-        # 防重复守卫：已有文字层时按 overwrite 决定跳过或先删后写
-        page_info = pdf_document.pages[page_index]
-        if page_info.has_text_layer:
-            if not overwrite:
-                logger.info("page %d 已有文字层，跳过（overwrite=False）", page_index)
-                return 0, 1
-            logger.info("page %d 已有文字层，overwrite=True，先删除再写入", page_index)
-            PdfService.delete_text_layers(doc, pdf_document, page_index)
+        # 旧入口可能只保留无来源的文字块。复用候选页事务，仅在写入成功后替换。
+        if overwrite:
+            return PdfService.rewrite_text_layer(
+                doc, pdf_document, page_index, text_blocks, preproc_angle, settings
+            )
+        if pdf_document.pages[page_index].has_text_layer:
+            logger.info("page %d 已有文字层，跳过（overwrite=False）", page_index)
+            return 0, 1
 
         written, skipped = PdfService._write_blocks_to_page(
             doc, page_index, text_blocks, preproc_angle, settings

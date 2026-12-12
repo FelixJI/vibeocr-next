@@ -260,6 +260,19 @@ class BatchAddTextLayerPage(BaseModel):
 
 
 class AddTextLayerRequest(BatchAddTextLayerPage):
+    @model_validator(mode="after")
+    def check_overwrite(self) -> Self:
+        if (
+            self.overwrite
+            and "text_blocks" in self.ocr_result
+            and not any(
+                isinstance(block, dict) and block.get("bbox")
+                for block in (self.ocr_result.get("text_blocks") or [])
+            )
+        ):
+            raise ValueError("覆盖 PDF 文字层需要有效的 OCR 行定位")
+        return self
+
     pdf_settings: dict[str, Any] | None = None
     overwrite: bool = False
 

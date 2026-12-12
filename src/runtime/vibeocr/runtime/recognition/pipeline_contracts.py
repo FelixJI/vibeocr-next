@@ -211,13 +211,7 @@ _PIPELINE_METADATA: dict[OCRPipeline, dict[str, Any]] = {
         "heavy": True,
         "cache_kind": "paddle",
         "description": "将单张图片或选区作为一个文本、表格或公式区域识别。",
-        "supported_options": [
-            "vl_task",
-            "vl_device",
-            "vl_source",
-            "layout_device",
-            "local_models_only",
-        ],
+        "supported_options": ["vl_task", "vl_device", "local_models_only"],
     },
     OCRPipeline.PP_STRUCTURE_V3: {
         "display_name": "文档结构识别（PP-StructureV3）",

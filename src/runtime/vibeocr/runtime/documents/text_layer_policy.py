@@ -1,6 +1,12 @@
 """Keep layout-only results out of PDF text-layer writes, including old imports."""
 
+import re
 from collections.abc import Iterable, Mapping
+
+# Batch PDF projection namespaces each original block by physical page.
+_VL_BLOCK = re.compile(
+    r"(?:page-[0-9]+-)*vl-(?:doc|text|table|formula)-", re.IGNORECASE
+)
 
 
 def _field(obj: object, key: str) -> object:
@@ -44,9 +50,7 @@ def require_line_geometry(
             for block in group:
                 for key in ("content_id", "block_id"):
                     identifier = _field(block, key)
-                    if isinstance(identifier, str) and identifier.startswith(
-                        ("vl-doc-", "vl-text-", "vl-table-", "vl-formula-")
-                    ):
+                    if isinstance(identifier, str) and _VL_BLOCK.match(identifier):
                         raise ValueError(
                             "VL 结构区域不能写入 PDF 文字层，请使用文字识别获取行定位"
                         )

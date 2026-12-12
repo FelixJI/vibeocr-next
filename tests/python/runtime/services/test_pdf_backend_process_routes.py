@@ -465,6 +465,35 @@ class TestTextLayerRoutes:
         assert response.status_code == 200
         assert "hello" in session.doc[0].get_text()
 
+    def test_legacy_page_prefixed_blocks_cannot_replace_existing_text(
+        self, opened_session
+    ):
+        from pathlib import Path
+
+        client, backend, sid, path = opened_session
+        session = backend._get_registry().get(sid)
+        original = Path(path).read_bytes()
+        before = session.doc[0].get_text()
+        assert before
+        url = f"/session/{sid}/add_text_layer"
+        block = {"text": "layout", "bbox": None, "score": None, "page_idx": 0}
+        payload = {"page": 0, "overwrite": True, "ocr_result": {"text_blocks": [block]}}
+        for box in (None, [15, 10, 500, 900]):
+            block.update(content_id="page-0-vl-doc-3", bbox=box)
+            response = client.post(url, json=payload)
+            assert response.status_code == 422 and "VL" in response.text
+            assert session.doc[0].get_text() == before
+        # A legacy projection may have lost both pipeline and block IDs.
+        del block["content_id"]
+        block["bbox"] = None
+        response = client.post(url, json=payload)
+        assert response.status_code == 422
+        assert session.doc[0].get_text() == before
+        assert Path(path).read_bytes() == original
+        payload["ocr_result"] = self._ocr_result_dict()
+        response = client.post(url, json=payload)
+        assert response.status_code == 200 and "hello" in session.doc[0].get_text()
+
     def test_save_rejects_cached_layout_even_with_bbox(self, opened_session):
         from pathlib import Path
 

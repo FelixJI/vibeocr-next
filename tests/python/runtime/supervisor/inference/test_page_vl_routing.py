@@ -28,6 +28,19 @@ def _document():
     )
 
 
+def test_vl_catalog_advertises_only_supported_request_options():
+    from vibeocr.runtime.recognition.pipeline_contracts import (
+        OCRPipeline,
+        get_pipeline_option_specs,
+        get_pipeline_supported_options,
+    )
+
+    for pipeline in (OCRPipeline.VL_REGION, OCRPipeline.VL_DOCUMENT):
+        assert set(get_pipeline_supported_options(pipeline)) == set(
+            get_pipeline_option_specs(pipeline)
+        )
+
+
 def test_document_preserves_desktop_selection_between_pdf_submissions(monkeypatch):
     monkeypatch.setenv("VIBEOCR_PRODUCT_RUNTIME", "1")
     monkeypatch.setenv("PADDLE_PDX_MODEL_SOURCE", "modelscope")
