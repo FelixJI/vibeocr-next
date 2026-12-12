@@ -190,6 +190,76 @@ def paddle_model_source(source_ids: tuple[str, ...]) -> str:
     )
 
 
+def _freeze_ort_device(requested_device: str, default_device: str | None) -> dict:
+    default_device = default_device or os.environ.get(
+        "VIBEOCR_RECOGNITION_DEVICE", "auto"
+    )
+    # 省略与显式 auto 等价（docs 契约）：一律经 auto resolver 按真实
+    # 可用性解析（cpu 默认不探测；探测异常不吞）；显式 cpu/directml
+    # 保持原值，显式 directml 缺硬件仍明确失败。
+    if requested_device == "auto":
+        device, auto_device_fallback = _resolve_auto_device(
+            "directml" if default_device == "auto" else default_device
+        )
+        if auto_device_fallback:
+            logger.info(
+                "[PaddleOnnx] auto 设备回退 CPU：未发现可启用 DirectML 的硬件适配器"
+            )
+    else:
+        device = requested_device
+        auto_device_fallback = False
+    if not is_ort_environment() or device not in PROVIDERS:
+        raise PaddleOnnxError("Provider requires the product ONNX runtime")
+    device_id = 0
+    adapter = None
+    if device == "directml":
+        from vibeocr.runtime.recognition.directml_devices import hardware_adapters
+
+        adapters = hardware_adapters()
+        if not adapters:
+            raise PaddleOnnxError("DirectML hardware adapter unavailable")
+        adapter = adapters[0]
+        device_id = adapter["device_id"]
+    return {
+        "device": device,
+        "provider": PROVIDERS[device],
+        "auto_device_fallback": auto_device_fallback,
+        "device_id": device_id,
+        "adapter": adapter,
+    }
+
+
+def _official_source(source_ids: tuple[str, ...]) -> str:
+    source = paddle_model_source(source_ids)
+    if source not in {"huggingface", "modelscope"}:
+        raise UnsupportedPaddleSource(
+            "Paddle ONNX requires official Hugging Face or ModelScope assets"
+        )
+    return source
+
+
+def _layout_metadata(asset: ModelAsset) -> dict[str, str]:
+    return {
+        "model_name": _PP_STRUCTURE_LAYOUT_MODEL_NAME,
+        "asset_name": asset.local_name,
+        "namespace": asset.namespace,
+        "repo_id": asset.repo_id,
+        "revision": asset.revision,
+    }
+
+
+def freeze_layout(
+    source_ids: tuple[str, ...] = (), default_device: str | None = None
+) -> dict:
+    device = _freeze_ort_device("auto", default_device)
+    source = _official_source(source_ids)
+    return {
+        **device,
+        "source": source,
+        "layout_model": _layout_metadata(_layout_v4_asset(source)),
+    }
+
+
 def freeze_request(
     options: dict,
     source_ids: tuple[str, ...] = (),
@@ -204,31 +274,8 @@ def freeze_request(
     preset = options.get("model_preset", "small")
     if preset not in PRESETS:
         raise PaddleOnnxError("Unsupported Paddle ONNX model preset")
-    default_device = default_device or os.environ.get(
-        "VIBEOCR_RECOGNITION_DEVICE", "auto"
-    )
-    # 省略与显式 auto 等价（docs 契约）：一律经 auto resolver 按真实
-    # 可用性解析（cpu 默认不探测；探测异常不吞）；显式 cpu/directml
-    # 保持原值，显式 directml 缺硬件仍明确失败。
-    requested_device = options.get("device", "auto")
-    if requested_device == "auto":
-        device, auto_device_fallback = _resolve_auto_device(
-            "directml" if default_device == "auto" else default_device
-        )
-        if auto_device_fallback:
-            logger.info(
-                "[PaddleOnnx] auto 设备回退 CPU：未发现可启用 DirectML 的硬件适配器"
-            )
-    else:
-        device = requested_device
-        auto_device_fallback = False
-    if not is_ort_environment() or device not in PROVIDERS:
-        raise PaddleOnnxError("Provider requires the product ONNX runtime")
-    source = paddle_model_source(source_ids)
-    if source not in {"huggingface", "modelscope"}:
-        raise UnsupportedPaddleSource(
-            "Paddle ONNX requires official Hugging Face or ModelScope assets"
-        )
+    device = _freeze_ort_device(options.get("device", "auto"), default_device)
+    source = _official_source(source_ids)
     selections = {
         "use_doc_orientation_classify": options.get(
             "use_doc_orientation_classify", True
@@ -263,39 +310,17 @@ def freeze_request(
             )
         else:
             models_snapshot[name] = catalog[name]["sources"][source]
-    device_id = 0
-    adapter = None
-    if device == "directml":
-        from vibeocr.runtime.recognition.directml_devices import hardware_adapters
-
-        adapters = hardware_adapters()
-        if not adapters:
-            raise PaddleOnnxError("DirectML hardware adapter unavailable")
-        adapter = adapters[0]
-        device_id = adapter["device_id"]
     snapshot = {
         "pipeline_id": pipeline_id,
         "selections": selections,
         "model_preset": preset,
-        "device": device,
-        "provider": PROVIDERS[device],
-        # auto 回退可观察：显式设备恒为 False；auto 无 DML 硬件回退 CPU
-        # 时为 True，随快照冻结供诊断/验收区分“显式 CPU”与“回退 CPU”。
-        "auto_device_fallback": auto_device_fallback,
-        "device_id": device_id,
-        "adapter": adapter,
+        **device,
         "source": source,
         "models": models_snapshot,
     }
     if layout_v4 is not None:
-        snapshot["layout_model"] = {
-            "model_name": _PP_STRUCTURE_LAYOUT_MODEL_NAME,
-            "asset_name": layout_v4.local_name,
-            "namespace": layout_v4.namespace,
-            "repo_id": layout_v4.repo_id,
-            "revision": layout_v4.revision,
-        }
-    if device == "cpu" and pipeline_id == "OCR":
+        snapshot["layout_model"] = _layout_metadata(layout_v4)
+    if device["device"] == "cpu" and pipeline_id == "OCR":
         snapshot["intra_op_num_threads"] = _CPU_OCR_INTRA_OP_THREADS
     return snapshot
 
@@ -776,6 +801,117 @@ def _structure_config(snapshot, prepared):
     return config, expected
 
 
+def _onnx_engine_config(snapshot: dict) -> dict:
+    import onnxruntime as ort
+
+    provider = snapshot["provider"]
+    if provider not in ort.get_available_providers():
+        raise PaddleOnnxError(f"Requested provider unavailable: {provider}")
+    provider_options = (
+        {"device_id": str(snapshot["device_id"])} if snapshot["device"] != "cpu" else {}
+    )
+    engine_config = {"providers": [provider], "provider_options": [provider_options]}
+    # Older frozen requests retain the ORT default and their original cache key.
+    if "intra_op_num_threads" in snapshot:
+        engine_config["intra_op_num_threads"] = snapshot["intra_op_num_threads"]
+    if snapshot["device"] == "directml":
+        engine_config.update(enable_mem_pattern=False, execution_mode="sequential")
+    return engine_config
+
+
+def _validate_onnx_session(session, provider: str) -> list[str]:
+    actual = session.get_providers()
+    if not actual or actual[0] != provider:
+        raise PaddleOnnxError(f"Requested provider was not activated: {actual}")
+    if provider == "DmlExecutionProvider":
+        options = session.get_session_options()
+        import onnxruntime as ort
+
+        if (
+            options.enable_mem_pattern
+            or options.execution_mode != ort.ExecutionMode.ORT_SEQUENTIAL
+        ):
+            raise PaddleOnnxError(
+                "DirectML session options require sequential execution without memory patterns"
+            )
+    session.disable_fallback()
+    return actual
+
+
+@contextmanager
+def _capture_onnx_construction():
+    from paddlex.inference.models.runners.onnxruntime_runner import ONNXRuntimeRunner
+
+    # The locked upstream close() is empty, including partially built graphs.
+    # Capture runner ownership before initialization, including failures.
+    captured = []
+    with _CONSTRUCTION_LOCK:
+        original = ONNXRuntimeRunner.__init__
+        owner_thread = threading.get_ident()
+
+        def initialize(runner, *args, **kwargs):
+            if threading.get_ident() == owner_thread:
+                captured.append(runner)
+            original(runner, *args, **kwargs)
+
+        ONNXRuntimeRunner.__init__ = initialize
+        try:
+            yield
+        except Exception as exc:
+            for runner in captured:
+                runner.session = None
+            if isinstance(exc, PaddleOnnxError):
+                raise
+            raise PaddleOnnxError(str(exc)) from exc
+        finally:
+            ONNXRuntimeRunner.__init__ = original
+
+
+def create_layout_predictor(model_dir: Path, snapshot: dict):
+    """Create one prepared V4 predictor in the private native worker."""
+    if not is_ort_environment() or snapshot["provider"] != PROVIDERS.get(
+        snapshot["device"]
+    ):
+        raise PaddleOnnxError(
+            "Paddle worker received an invalid layout provider snapshot"
+        )
+    asset = _layout_v4_asset(snapshot["source"])
+    if snapshot["layout_model"] != _layout_metadata(asset) or not all(
+        (model_dir / filename).is_file() for filename in asset.required_paths
+    ):
+        raise PaddleOnnxError("Paddle worker received an invalid prepared layout model")
+    engine_config = _onnx_engine_config(snapshot)
+    os.environ["PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK"] = "True"
+
+    from paddlex.inference.models import create_predictor
+
+    with _capture_onnx_construction():
+        predictor = create_predictor(
+            model_name=_PP_STRUCTURE_LAYOUT_MODEL_NAME,
+            model_dir=model_dir,
+            engine="onnxruntime",
+            device="cpu",
+            engine_config=engine_config,
+            threshold=_PP_DOCLAYOUT_V4_THRESHOLD,
+            layout_nms=True,
+            layout_unclip_ratio=[1.0, 1.0],
+            layout_merge_bboxes_mode=dict(_PP_DOCLAYOUT_V4_MERGE_BBOXES_MODE),
+        )
+        providers = _validate_onnx_session(
+            predictor.runner.session, snapshot["provider"]
+        )
+        predictor.post_op = _MissingTableLayoutPostprocess(
+            predictor.post_op,
+            normalize_v4_labels=True,
+            track_v4_order=True,
+            fallback_labels=predictor.config.get("label_list", _PP_DOCLAYOUT_V4_LABELS),
+        )
+    logger.info(
+        "Paddle document layout provider=%s active=%s", snapshot["provider"], providers
+    )
+    return predictor
+
+
 class PaddleOnnxPipeline:
     def __init__(
         self, pipeline, snapshot: dict, expected_models: list[str] | None = None
@@ -794,23 +930,11 @@ class PaddleOnnxPipeline:
             raise PaddleOnnxError("Paddle ONNX session/model count mismatch")
         for runner in runners:
             session = runner.session
-            actual = session.get_providers()
-            if not actual or actual[0] != snapshot["provider"]:
+            try:
+                actual = _validate_onnx_session(session, snapshot["provider"])
+            except PaddleOnnxError:
                 self.close()
-                raise PaddleOnnxError(f"Requested provider was not activated: {actual}")
-            if snapshot["provider"] == "DmlExecutionProvider":
-                options = session.get_session_options()
-                import onnxruntime as ort
-
-                if (
-                    options.enable_mem_pattern
-                    or options.execution_mode != ort.ExecutionMode.ORT_SEQUENTIAL
-                ):
-                    self.close()
-                    raise PaddleOnnxError(
-                        "DirectML session options require sequential execution without memory patterns"
-                    )
-            session.disable_fallback()
+                raise
             self.sessions.append(
                 {
                     "model": str(runner.model_dir),
@@ -900,15 +1024,8 @@ def create_pipeline(request: str, *, local_models_only: bool = False, **flags):
         _layout_v4_asset(source) if snapshot.get("pipeline_id") != "OCR" else None
     )
     if layout_v4 is not None:
-        expected_layout_meta = {
-            "model_name": _PP_STRUCTURE_LAYOUT_MODEL_NAME,
-            "asset_name": layout_v4.local_name,
-            "namespace": layout_v4.namespace,
-            "repo_id": layout_v4.repo_id,
-            "revision": layout_v4.revision,
-        }
         if (
-            snapshot.get("layout_model") != expected_layout_meta
+            snapshot.get("layout_model") != _layout_metadata(layout_v4)
             or layout_v4.local_name not in snapshot["models"]
             or "PP-DocLayout_plus-L" in snapshot["models"]
         ):
@@ -951,23 +1068,9 @@ def create_pipeline(request: str, *, local_models_only: bool = False, **flags):
         from vibeocr.runtime.environments.runtime_maintenance import safe_runtime_detail
 
         raise PaddleModelPreparationError(safe_runtime_detail(str(exc))) from exc
-    import onnxruntime as ort
-
-    provider = snapshot["provider"]
-    if provider not in ort.get_available_providers():
-        raise PaddleOnnxError(f"Requested provider unavailable: {provider}")
-    provider_options = (
-        {"device_id": str(snapshot["device_id"])} if snapshot["device"] != "cpu" else {}
-    )
-    engine_config = {"providers": [provider], "provider_options": [provider_options]}
-    # Older frozen requests retain the ORT default and their original cache key.
-    if "intra_op_num_threads" in snapshot:
-        engine_config["intra_op_num_threads"] = snapshot["intra_op_num_threads"]
-    if snapshot["device"] == "directml":
-        engine_config.update(enable_mem_pattern=False, execution_mode="sequential")
+    engine_config = _onnx_engine_config(snapshot)
     os.environ["PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK"] = "True"
     import paddleocr
-    from paddlex.inference.models.runners.onnxruntime_runner import ONNXRuntimeRunner
 
     expected = None
     if snapshot["pipeline_id"] == "OCR":
@@ -997,33 +1100,12 @@ def create_pipeline(request: str, *, local_models_only: bool = False, **flags):
             else paddleocr.PPStructureV3
         )
         arguments = {"paddlex_config": config}
-    # The locked upstream close() is empty, including partially built graphs.
-    # Capture each runner before initialization so failed constructors release it too.
-    captured = []
-    with _CONSTRUCTION_LOCK:
-        original = ONNXRuntimeRunner.__init__
-        owner_thread = threading.get_ident()
-
-        def initialize(runner, *args, **kwargs):
-            if threading.get_ident() == owner_thread:
-                captured.append(runner)
-            original(runner, *args, **kwargs)
-
-        ONNXRuntimeRunner.__init__ = initialize
-        try:
-            pipeline = factory(
-                engine="onnxruntime",
-                device="cpu",
-                engine_config=engine_config,
-                **arguments,
-            )
-            _materialize_table_nodes(pipeline, snapshot)
-            return PaddleOnnxPipeline(pipeline, snapshot, expected)
-        except Exception as exc:
-            for runner in captured:
-                runner.session = None
-            if isinstance(exc, PaddleOnnxError):
-                raise
-            raise PaddleOnnxError(str(exc)) from exc
-        finally:
-            ONNXRuntimeRunner.__init__ = original
+    with _capture_onnx_construction():
+        pipeline = factory(
+            engine="onnxruntime",
+            device="cpu",
+            engine_config=engine_config,
+            **arguments,
+        )
+        _materialize_table_nodes(pipeline, snapshot)
+        return PaddleOnnxPipeline(pipeline, snapshot, expected)
