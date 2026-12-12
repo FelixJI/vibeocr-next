@@ -62,9 +62,9 @@ if ($sourceRoot.Equals($workRootPath, [System.StringComparison]::OrdinalIgnoreCa
     throw 'Runtime candidate smoke ProductRoot and WorkRoot must not nest'
 }
 
-$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+# Leave room for nested model revision paths in native Windows libraries.
 $smokeRoot = Join-Path $workRootPath `
-    "vibeocr-runtime-candidate-smoke-$stamp-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+    "ocr-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 if (Test-Path -LiteralPath $smokeRoot) {
     throw "Runtime candidate smoke root already exists: $smokeRoot"
 }

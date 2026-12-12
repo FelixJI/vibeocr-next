@@ -90,6 +90,17 @@ public sealed class RuntimeCandidateSmokeTests
 
     private enum Scenario { Legacy, EmptyOffline, FirstDownload, CachedOffline }
 
+    private static async Task SelectSourceAsync(InferenceHttpClient client, string source, CancellationToken token)
+    {
+        var current = await client.GetSettingsAsync(token);
+        var saved = await client.UpdateSettingsAsync(current with
+        {
+            DownloadSourceIds = (string[])[source, "mineru-modelscope"],
+        }, token);
+        Assert.Contains(source, saved.DownloadSourceIds!);
+        Assert.Contains("mineru-modelscope", saved.DownloadSourceIds!);
+    }
+
     // This smoke runs alone in a dedicated testhost. Only the launched process
     // inherits the blocked endpoints, and loopback Supervisor traffic stays local.
     private static async Task<ProductRuntimeSession> StartSessionAsync(PortableLayout layout, bool offline, string? proxy = null)
@@ -131,6 +142,7 @@ public sealed class RuntimeCandidateSmokeTests
         await using (var session = await StartSessionAsync(layout, true, $"http://{listener.LocalEndpoint}"))
         {
             var client = session.Client;
+            await SelectSourceAsync(client, "paddleocr-huggingface", token);
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
             var preparing = client.PreloadRuntimeAsync(preload, cancel.Token);
             var accepted = listener.AcceptTcpClientAsync(token).AsTask();
@@ -204,9 +216,17 @@ public sealed class RuntimeCandidateSmokeTests
             Pipelines = (string[])["OCR"],
             RecognitionModes = (Wire.RecognitionModeId[])[Wire.RecognitionModeId.PaddleText],
         };
+        if (scenario == Scenario.FirstDownload)
+            await SelectSourceAsync(inference, "paddleocr-huggingface", recognition.Token);
+        if (scenario == Scenario.CachedOffline)
+        {
+            var saved = await inference.GetSettingsAsync(recognition.Token);
+            Assert.Contains("paddleocr-huggingface", saved.DownloadSourceIds!);
+            Assert.Contains("mineru-modelscope", saved.DownloadSourceIds!);
+        }
         if (scenario == Scenario.EmptyOffline)
         {
-            _ = await inference.GetSettingsAsync(recognition.Token);
+            await SelectSourceAsync(inference, "paddleocr-modelscope", recognition.Token);
             var qr = await session.QrClient.GenerateAsync("VibeOCR 123", "qr", recognition.Token);
             Assert.NotEmpty(Convert.FromBase64String(qr.Base64Png));
             var cold = await inference.GetResidencyAsync(recognition.Token);
@@ -280,6 +300,17 @@ public sealed class RuntimeCandidateSmokeTests
             await inference.PreloadRuntimeAsync(preload, recognition.Token);
             var cached = await inference.GetResidencyAsync(recognition.Token);
             Assert.DoesNotContain(cached.Entries, entry => entry.ResourceId == "paddle_text_small" &&
+                entry.ModelsPrepared is false);
+        }
+        if (scenario == Scenario.CachedOffline)
+        {
+            await SelectSourceAsync(inference, "paddleocr-modelscope", recognition.Token);
+            var other = await inference.GetResidencyAsync(recognition.Token);
+            Assert.Contains(other.Entries, entry => entry.ResourceId == "paddle_text_small" &&
+                entry.ModelsPrepared is false);
+            await SelectSourceAsync(inference, "paddleocr-huggingface", recognition.Token);
+            var restored = await inference.GetResidencyAsync(recognition.Token);
+            Assert.DoesNotContain(restored.Entries, entry => entry.ResourceId == "paddle_text_small" &&
                 entry.ModelsPrepared is false);
         }
         IDictionary<string, JsonElement>? payloadValue = outcome.Payload;
@@ -392,10 +423,24 @@ public sealed class RuntimeCandidateSmokeTests
             string reason = outcome?.ErrorDetail?.TryGetValue("reason", out var value) is true &&
                 value.ValueKind == JsonValueKind.String ? value.GetString() ?? "unknown" : "unknown";
             var lastModel = events.LastOrDefault(e => e.Stage.StartsWith("model_", StringComparison.Ordinal));
-            string provider = Environment.GetEnvironmentVariable("PADDLE_PDX_MODEL_SOURCE") ?? "default";
+            var settings = await inference.GetSettingsAsync(cancellationToken);
+            string provider = settings.DownloadSourceIds?.FirstOrDefault(id =>
+                id.StartsWith("paddleocr-", StringComparison.Ordinal)) ?? "default";
+            // Only emit known diagnostic terms. Native errors may contain local paths or signed URLs.
+            string message = outcome?.ErrorDetail?.TryGetValue("message", out var diagnostic) is true &&
+                diagnostic.ValueKind == JsonValueKind.String ? diagnostic.GetString() ?? "" : "";
+            string[] terms = [
+                "worker exited", "deadline exceeded", "response is invalid", "request failed",
+                "unsupported", "provider", "DirectML", "CPUExecutionProvider", "Load model",
+                "No such file", "File doesn't exist", "cannot find", "path too long", "ONNXRuntimeError",
+                "INVALID_ARGUMENT", "INVALID_PROTOBUF", "DLL load failed", "out of memory",
+                "bad allocation", "permission denied", "WinError", "PaddleX", "session/model count mismatch",
+            ];
+            string hints = string.Join(", ", terms.Where(term =>
+                message.Contains(term, StringComparison.OrdinalIgnoreCase)));
             throw new InvalidOperationException(
                 $"OCR scenario={scenario} provider={provider} stage={lastModel?.Stage ?? "none"} " +
-                $"reason={reason} terminal={terminalState}{detail}");
+                $"reason={reason} terminal={terminalState}{detail} device={settings.RecognitionDevice} hints=[{hints}]");
         }
         if (outcome is null)
         {

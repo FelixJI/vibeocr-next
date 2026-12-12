@@ -565,6 +565,9 @@ export function SettingsPage({ viewState, actions }: FeatureProps) {
             />
           </Panel>
           <Panel title="模型来源" className="settings-download-panel">
+            <p className="form-note">
+              选择后自动保存。切换来源可能需要重新下载模型，已提交的任务仍使用原来的来源。
+            </p>
             {booleanValue(state.defaultTextModelsMissing) &&
               !booleanValue(state.isPreparingPaddleText) && (
                 <p className="form-note">
@@ -715,8 +718,14 @@ function SourceKindSelector({
       >
         <option value="">跟随识别服务默认</option>
         {sources.map((source) => (
-          <option key={source.id} value={source.id}>
-            {source.displayName}
+          <option
+            key={source.id}
+            value={source.id}
+            disabled={source.id === "paddleocr-bos"}
+          >
+            {source.id === "paddleocr-bos"
+              ? "百度 BOS（不支持当前 ONNX 模型）"
+              : source.displayName}
           </option>
         ))}
       </Select>

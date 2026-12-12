@@ -24,6 +24,12 @@ test("device setting uses the committed host value and keeps model sources indep
           },
           {
             kind: "paddleocr_model_registry",
+            id: "paddleocr-bos",
+            displayName: "百度 BOS",
+            selected: false,
+          },
+          {
+            kind: "paddleocr_model_registry",
             id: "paddleocr-huggingface",
             displayName: "Hugging Face",
             selected: false,
@@ -45,9 +51,10 @@ test("device setting uses the committed host value and keeps model sources indep
     action: "setRecognitionDevice",
     arguments: { device: "directml" },
   });
-  await page
-    .getByLabel("PaddleOCR 模型来源")
-    .selectOption("paddleocr-huggingface");
+  const paddle = page.getByLabel("PaddleOCR 模型来源");
+  await expect(paddle).toHaveValue("paddleocr-modelscope");
+  await expect(paddle.locator('option[value="paddleocr-bos"]')).toBeDisabled();
+  await paddle.selectOption("paddleocr-huggingface");
   await expectCommand(page, {
     scope: "settings",
     action: "setSource",

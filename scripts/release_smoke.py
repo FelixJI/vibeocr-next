@@ -354,9 +354,6 @@ def verify(artifacts: Path, version: str) -> None:
                     work,
                 ],
                 check=True,
-                # Exercise one pinned provider consistently on hosted runners.
-                # Only the isolated test process inherits this selection.
-                env={**os.environ, "PADDLE_PDX_MODEL_SOURCE": "huggingface"},
             )
         # pwsh 的有效 TEMP 必须与本进程实际解包目录一致（TMPDIR/TEMP
         # 可能指向不同根）；smoke 据此逐层校验复用树的精确归属。

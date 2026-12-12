@@ -596,7 +596,7 @@ def _configure_release_smoke_fixture(
                 raise subprocess.CalledProcessError(30, command)
         elif "smoke_runtime_candidate.ps1" in command[2]:
             assert kwargs["check"]
-            assert kwargs["env"]["PADDLE_PDX_MODEL_SOURCE"] == "huggingface"
+            assert "PADDLE_PDX_MODEL_SOURCE" not in kwargs.get("env", {})
             assert Path(command[command.index("-ProductRoot") + 1]).name == "current"
             assert not list(Path(command[command.index("-WorkRoot") + 1]).iterdir())
         elif "smoke_web_workbench.ps1" in command[2]:
