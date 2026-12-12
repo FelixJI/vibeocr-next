@@ -109,6 +109,9 @@ it.each(["inline", "snapshot"] as const)(
       await started;
 
       const { rerender } = render(pages());
+      expect(screen.getByLabelText("区域类型")).toHaveValue("table");
+      expect(screen.getByRole("option", { name: "Vulkan" })).toBeDisabled();
+      expect(screen.getByText(/VL 模型尚未准备/)).toBeVisible();
       expect(screen.getByText(/"generation": 7/)).toHaveTextContent(
         '"state": "idle"',
       );
