@@ -166,7 +166,8 @@ public sealed class RecognitionViewModelSupervisorTests
     var viewModel = new RecognitionViewModel(inference, inputs);
     var mode = new RecognitionModeOption("paddle_region_vl", "specialized", "PaddleOCR-VL-Region",
       null, "advanced_component", "ready", null, "paddleocr-ort-directml",
-      (string[])["vl_task", "vl_device", "local_models_only"], "process_keep_alive", true, false, false, true);
+      (string[])["vl_task", "vl_device", "local_models_only"], "process_keep_alive", true, false, false, true,
+      VlVulkanAvailable: true);
     viewModel.SetRecognitionMode(mode, vlPreference: new VlRegionPreference("table", "vulkan"));
 
     await viewModel.RecognizeViaSupervisorAsync(async ct =>

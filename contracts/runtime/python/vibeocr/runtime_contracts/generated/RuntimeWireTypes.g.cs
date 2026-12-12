@@ -1479,6 +1479,9 @@ public sealed record RecognitionModeDescriptor
     [JsonPropertyName("required_component")]
     public required string? RequiredComponent { get; init; }
 
+    [JsonPropertyName("vl_vulkan_available")]
+    public bool? VlVulkanAvailable { get; init; }
+
     [JsonPropertyName("supported_options")]
     public required IReadOnlyList<string> SupportedOptions { get; init; }
 

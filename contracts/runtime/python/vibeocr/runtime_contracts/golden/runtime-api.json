@@ -114,6 +114,7 @@
               "availability": "ready",
               "reason_code": null,
               "required_component": null,
+              "vl_vulkan_available": false,
               "supported_options": ["vl_task", "vl_device", "local_models_only"],
               "lifecycle": {"kind": "process_keep_alive", "supports_preload": true, "supports_ttl": false, "supports_pinning": false, "supports_release": true}
             },

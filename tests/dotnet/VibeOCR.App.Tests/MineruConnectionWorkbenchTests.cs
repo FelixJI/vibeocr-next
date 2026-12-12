@@ -1218,6 +1218,7 @@ public sealed class MineruConnectionWorkbenchTests
             Id = Wire.RecognitionModeId.PaddleRegionVl,
             PipelineId = Wire.ExecutionPipelineId.PaddleOCRVLRegion,
             SupportedOptions = (string[])["vl_device", "vl_task", "local_models_only"],
+            VlVulkanAvailable = true,
             Lifecycle = vl.Lifecycle with { SupportsPreload = true, SupportsRelease = true },
           }],
         },

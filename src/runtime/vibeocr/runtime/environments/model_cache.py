@@ -483,7 +483,9 @@ def _selected_files(manifest: dict, asset: ModelAsset) -> list[dict]:
             or entry["path"].startswith(prefix + "/")
         ]
         if not matching:
-            raise ModelCacheError(f"Provider listing misses required model path: {raw}")
+            raise ModelCacheError(
+                f"Provider listing misses required model path: {raw}", file_path=raw
+            )
         selected.update((entry["path"], entry) for entry in matching)
     if not selected:
         raise ModelCacheError("No model files were selected")
@@ -495,29 +497,47 @@ def _download(root: Path, asset: ModelAsset, manifest: dict, entry: dict) -> Pat
     local = root / "payload"
     if asset.source == "huggingface":
         from huggingface_hub import hf_hub_download
-
-        return Path(
-            hf_hub_download(
-                asset.repo_id,
-                entry["path"],
-                revision=manifest["revision"],
-                cache_dir=cache,
-                local_dir=local,
-                force_download=(local / entry["path"]).is_file(),
-            )
+        from huggingface_hub.errors import (
+            LocalEntryNotFoundError,
+            RemoteEntryNotFoundError,
         )
-    from modelscope_hub import HubApi
 
-    return HubApi().download_file(
-        asset.repo_id,
-        "model",
-        entry["path"],
-        revision=entry.get("revision") or manifest["revision"],
-        cache_dir=cache,
-        local_dir=local,
-        expected_sha256=entry["checksum"],
-        force=True,
-    )
+        try:
+            return Path(
+                hf_hub_download(
+                    asset.repo_id,
+                    entry["path"],
+                    revision=manifest["revision"],
+                    cache_dir=cache,
+                    local_dir=local,
+                    force_download=(local / entry["path"]).is_file(),
+                )
+            )
+        except LocalEntryNotFoundError as exc:
+            # A cache miss during a connection failure is not a remote 404.
+            raise ModelCacheError("Model source unavailable") from exc
+        except RemoteEntryNotFoundError as exc:
+            raise ModelCacheError(
+                "Missing provider file", file_path=entry["path"]
+            ) from exc
+    from modelscope_hub import HubApi
+    from modelscope_hub.errors import FileIntegrityError, NotExistError
+
+    try:
+        return HubApi().download_file(
+            asset.repo_id,
+            "model",
+            entry["path"],
+            revision=entry.get("revision") or manifest["revision"],
+            cache_dir=cache,
+            local_dir=local,
+            expected_sha256=entry["checksum"],
+            force=True,
+        )
+    except (FileIntegrityError, NotExistError) as exc:
+        raise ModelCacheError(
+            "Missing or invalid provider file", file_path=entry["path"]
+        ) from exc
 
 
 def prepare_models(
@@ -586,7 +606,12 @@ def prepare_models(
                                 file_path=entry["path"],
                             )
                         report_model_progress("downloading", model)
-                        imported = _download(root, asset, manifest, entry)
+                        try:
+                            imported = _download(root, asset, manifest, entry)
+                        except FileNotFoundError as exc:
+                            raise ModelCacheError(
+                                "Missing model file", file_path=entry["path"]
+                            ) from exc
                         check_cancelled()
                         downloaded = True
                         if not _valid_file(imported, entry):

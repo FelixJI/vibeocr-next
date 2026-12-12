@@ -233,9 +233,8 @@ public sealed class RuntimeSelectionServiceTests
             Wire.RecognitionModeProvisioning.AdvancedComponent,
             Wire.RecognitionModeLifecycleKind.ProcessKeepAlive, true, false, false, true) with
         {
-            SupportedOptions = supportsVulkan
-                ? ["vl_task", "local_models_only", "vl_device"]
-                : ["vl_task", "local_models_only"],
+            SupportedOptions = ["vl_task", "local_models_only", "vl_device"],
+            VlVulkanAvailable = supportsVulkan,
         };
         catalog = catalog with { Modes = [.. catalog.Modes, descriptor] };
         string modeId = RecognitionModeCatalog.VlRegionModeId;

@@ -3272,6 +3272,10 @@
             ],
             "minLength": 1
           },
+          "vl_vulkan_available": {
+            "type": "boolean",
+            "description": "True only when the local VL Vulkan provider is available. Absence means CPU only."
+          },
           "supported_options": {
             "type": "array",
             "uniqueItems": true,

@@ -513,6 +513,7 @@ class RecognitionModeDescriptor(TypedDict, total=False):
     availability: Required[RecognitionModeAvailability]
     reason_code: Required[str | None]
     required_component: Required[str | None]
+    vl_vulkan_available: NotRequired[bool]
     supported_options: Required[list[str]]
     lifecycle: Required[RecognitionModeLifecycle]
 

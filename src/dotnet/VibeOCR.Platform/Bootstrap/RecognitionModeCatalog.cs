@@ -22,7 +22,8 @@ public sealed record RecognitionModeOption(
     bool SupportsPreload,
     bool SupportsTtl,
     bool SupportsPinning,
-    bool SupportsRelease)
+    bool SupportsRelease,
+    bool VlVulkanAvailable = false)
 {
     public bool IsUsable => Availability == "ready" ||
         (Id != RecognitionModeCatalog.VlRegionModeId && Availability == "preparation_required");
@@ -138,6 +139,7 @@ public sealed record RecognitionModeCatalog(IReadOnlyList<RecognitionModeOption>
             {
                 if (!supportsVlRegion) continue;
                 if (!descriptor.SupportedOptions.Contains(VlRegionPreference.TaskKey, StringComparer.Ordinal) ||
+                    !descriptor.SupportedOptions.Contains(VlRegionPreference.DeviceKey, StringComparer.Ordinal) ||
                     !descriptor.SupportedOptions.Contains("local_models_only", StringComparer.Ordinal))
                 {
                     throw Invalid("VL region recognition is missing required supported options.");
@@ -159,7 +161,8 @@ public sealed record RecognitionModeCatalog(IReadOnlyList<RecognitionModeOption>
                 descriptor.Lifecycle.SupportsPreload,
                 descriptor.Lifecycle.SupportsTtl,
                 descriptor.Lifecycle.SupportsPinning,
-                descriptor.Lifecycle.SupportsRelease));
+                descriptor.Lifecycle.SupportsRelease,
+                descriptor.Id == Wire.RecognitionModeId.PaddleRegionVl && descriptor.VlVulkanAvailable is true));
         }
         if (Expected.Keys.Any(id =>
                 (id != Wire.RecognitionModeId.PaddleRegionVl || supportsVlRegion) && !ids.Contains(id)))

@@ -76,6 +76,7 @@ internal sealed class WorkbenchSelectionOwner(Func<CancellationToken, Task>? ens
           mode.SupportsPreload, mode.SupportsTtl, mode.SupportsPinning, mode.SupportsRelease,
           mode.Family, mode.SupportedOptions, GetProjectedOptions(mode), mode.ReasonCode,
           IsDefault: mode.Id == defaultId,
+          VlVulkanAvailable: mode.VlVulkanAvailable,
           TaskModelPreset: taskModelPreset,
           DefaultModelPreset: mode.SupportedOptions.Contains("model_preset", StringComparer.Ordinal)
             ? GetModeOptions(mode)?.ModelPreset ?? "small" : null))];

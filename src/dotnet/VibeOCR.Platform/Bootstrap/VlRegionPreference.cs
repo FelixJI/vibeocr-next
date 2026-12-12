@@ -23,7 +23,7 @@ public sealed record VlRegionPreference(string Task = "text", string Device = "c
     }
 
     public static bool SupportsVulkan(RecognitionModeOption mode) =>
-        mode.SupportedOptions.Contains(DeviceKey, StringComparer.Ordinal);
+        mode.VlVulkanAvailable;
 
     public IReadOnlyDictionary<string, JsonElement> ToWire() =>
         new Dictionary<string, JsonElement>(StringComparer.Ordinal)

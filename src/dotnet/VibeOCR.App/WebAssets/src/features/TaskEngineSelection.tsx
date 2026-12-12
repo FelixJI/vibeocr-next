@@ -166,9 +166,7 @@ export function TaskEngineSelector<Scope extends TaskScope>({
               (active.options as { vl_device?: unknown } | undefined)
                 ?.vl_device ?? "cpu"
             }
-            supportsVulkan={
-              active.supportedOptions?.includes("vl_device") === true
-            }
+            supportsVulkan={active.vlVulkanAvailable === true}
             disabled={!enabled}
             save={saveVlRegion}
           />

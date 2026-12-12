@@ -976,7 +976,8 @@ public sealed record RecognitionEngineChoice(
   string? ReasonCode = null,
   bool IsDefault = false,
   string? TaskModelPreset = null,
-  string? DefaultModelPreset = null);
+  string? DefaultModelPreset = null,
+  bool VlVulkanAvailable = false);
 
 public sealed record BatchWorkbenchState(
   bool IsRunning,

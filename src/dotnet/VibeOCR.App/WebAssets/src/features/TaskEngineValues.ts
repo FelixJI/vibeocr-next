@@ -14,6 +14,7 @@ export interface RecognitionEngineState {
   readonly supportsPinning?: boolean;
   readonly supportsRelease?: boolean;
   readonly supportedOptions?: readonly string[];
+  readonly vlVulkanAvailable?: boolean;
   readonly options?: unknown;
   readonly reasonCode?: string | null;
 }

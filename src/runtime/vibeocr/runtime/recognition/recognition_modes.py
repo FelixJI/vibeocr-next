@@ -99,13 +99,10 @@ class RecognitionModeDefinition:
         }
         if availability is not None:
             if self.mode_id is RecognitionModeId.PADDLE_REGION_VL:
-                if (
-                    availability.availability is not RecognitionModeAvailability.READY
-                    or not _catalog_has_vulkan()
-                ):
-                    payload["supported_options"] = [
-                        name for name in self.supported_options if name != "vl_device"
-                    ]
+                payload["vl_vulkan_available"] = (
+                    availability.availability == RecognitionModeAvailability.READY
+                    and _catalog_has_vulkan()
+                )
             payload.update(
                 {
                     "availability": availability.availability.value,

@@ -63,6 +63,22 @@ def test_vulkan_unavailable_provides_an_actionable_reason(monkeypatch):
     assert error.value.code_name == "VALIDATION_ERROR"
     assert error.value.detail["reason"] == "vl_vulkan_unavailable"
 
+    from vibeocr.runtime.recognition import recognition_modes as modes
+
+    monkeypatch.setattr(modes, "_probe_result", None)
+    registry = modes.RecognitionModeRegistry(
+        availability_probe=lambda _: modes.ModeAvailability("ready")
+    )
+    region = next(
+        m for m in registry.catalog_payload()["modes"] if m["pipeline_id"] == PIPELINE
+    )
+    assert "vl_device" in region["supported_options"]
+    assert region["vl_vulkan_available"] is False
+    assert (
+        _freeze_paddle_request({"vl_device": "cpu"}, settings, PIPELINE)["device"]
+        == "cpu"
+    )
+
 
 def test_vl_close_error_does_not_skip_other_workers(monkeypatch):
     engine, fallback, vl = Mock(), Mock(), Mock()
