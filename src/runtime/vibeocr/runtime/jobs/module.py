@@ -871,7 +871,10 @@ class SupervisorModule:
                     else nullcontext(),
                 ):
                     status = self._executor.preload((pipeline,))
-                self._remember_residency(status)
+                with self._lock:
+                    self._residency_snapshot = status
+                    if self._paddle_progress and self._paddle_progress[0] is owner:
+                        self._paddle_progress = None
             return status
         finally:
             with self._lock:
@@ -885,15 +888,16 @@ class SupervisorModule:
             self.residency().to_payload()
         )
         if os.environ.get("VIBEOCR_PRODUCT_RUNTIME") == "1":
-            from vibeocr.runtime.environments.model_cache import missing_text_presets
+            from vibeocr.runtime.environments.model_cache import missing_paddle_models
+            from vibeocr.runtime.recognition.paddle_onnx import paddle_model_source
 
-            source = model_source_environment(self.settings().download_source_ids)
-            for preset in missing_text_presets(source["PADDLE_PDX_MODEL_SOURCE"]):
+            source = paddle_model_source(self.settings().download_source_ids)
+            for mode, pipeline, role in missing_paddle_models(source):
                 payload["entries"].append(
                     ResidencyEntry(
-                        pipeline="OCR",
-                        recognition_mode="paddle_text",
-                        resource_id=f"paddle_text_{preset}",
+                        pipeline=pipeline,
+                        recognition_mode=mode,
+                        resource_id=f"{mode}_{role}",
                         resource_kind=RecognitionResourceKind.MODEL,
                         kind=ResidencyKind.EVICTED,
                         models_prepared=False,

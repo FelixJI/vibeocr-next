@@ -3672,8 +3672,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     try { await action(); }
     finally { model.ModelProgress -= Publish; }
     if (generation == Volatile.Read(ref recognitionChannel.Generation) && !token.IsCancellationRequested
-      && settingsOwner.CurrentModel is { } settings && (receivedProgress || settings.HasMissingTextModels))
-      await settings.RefreshTextCacheAsync(token);
+      && settingsOwner.CurrentModel is { } settings && (receivedProgress || settings.HasMissingPaddleModels))
+      await settings.RefreshPaddleCacheAsync(token);
   }
 
   private string RecognitionStatusCode(

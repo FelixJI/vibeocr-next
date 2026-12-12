@@ -228,13 +228,13 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             }
             try
             {
-                long read = BeginTextCacheRead();
+                long read = BeginPaddleCacheRead();
                 ResidencyStatus status = await _inference.GetResidencyAsync(cancellationToken);
                 if (generation != Volatile.Read(ref _generation)) return;
                 DefaultTtlSeconds = status.DefaultTtlSeconds;
                 VramTotalMb = status.VramTotalMb;
                 VramUsedMb = status.VramUsedMb;
-                ApplyTextCache(read, status);
+                ApplyPaddleCache(read, status);
                 ResidencyEntries.Clear(); foreach (var e in status.Entries) ResidencyEntries.Add(e);
                 ResidencyPipelines.Clear(); foreach (var p in status.Pipelines) ResidencyPipelines.Add(p);
                 PropertyChanged?.Invoke(this, new(nameof(DefaultTtlSeconds)));
@@ -312,7 +312,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     private void ResetSelection(bool clearCache)
     {
         Interlocked.Increment(ref _selectionGeneration);
-        if (clearCache) InvalidateTextCache();
+        if (clearCache) InvalidatePaddleCache();
         _selection = null;
         Volatile.Write(ref _recognitionSelection, null);
     }
@@ -366,10 +366,10 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                     cancellationToken);
                 _selectedSourceIds = updated.DownloadSourceIds ?? [];
                 Sources = ProjectSources(_selection, _selectedSourceIds);
-                InvalidateTextCache();
+                InvalidatePaddleCache();
                 if (CanPreparePaddleText && _selection.Health.Capabilities.Contains(
                     VibeOCR.Runtime.Contracts.Generated.RuntimeProtocol.RUNTIME_SETTINGS_V2, StringComparer.Ordinal))
-                    await RefreshTextCacheAsync(cancellationToken);
+                    await RefreshPaddleCacheAsync(cancellationToken);
                 Status = "已保存下载源偏好";
             }
             finally { _settingsGate.Release(); }
@@ -607,49 +607,53 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     private CancellationTokenSource? _textPreparation;
     public bool IsPreparingPaddleText => _textPreparation is not null;
     public void CancelPaddleText() => _textPreparation?.Cancel();
-    private IReadOnlyList<ResidencyEntry> _textCache = [];
-    internal bool TextModelsMissing(PaddleModeOptions? options = null)
+    private IReadOnlyList<ResidencyEntry> _paddleCache = [];
+    internal bool PaddleModelsMissing(PaddleModeOptions? options = null, string mode = "paddle_text")
     {
-        bool Missing(string role) => _textCache.Any(
-            e => e.ResourceId == $"paddle_text_{role}" && e.ModelsPrepared == false);
+        bool Missing(string role) => _paddleCache.Any(
+            e => e.ResourceId == $"{mode}_{role}" && e.ModelsPrepared == false);
+        bool tables = mode == "paddle_table" || (options?.UseTableRecognition ?? true);
         return Missing(options?.ModelPreset ?? "small")
+            || Missing("layout")
+            || tables && (Missing("tables") ||
+                (options?.UseTableOrientationClassify ?? true) && Missing("table_orientation"))
             || (options?.UseDocOrientationClassify ?? true) && Missing("doc_orientation")
             || options?.UseDocUnwarping is true && Missing("doc_unwarping")
             || options?.UseTextlineOrientation is true && Missing("textline_orientation");
     }
-    internal bool HasMissingTextModels => _textCache.Any(e => e.ModelsPrepared is false &&
-        e.ResourceId?.StartsWith("paddle_text_", StringComparison.Ordinal) == true);
+    internal bool HasMissingPaddleModels => _paddleCache.Any(e => e.ModelsPrepared is false &&
+        e.ResourceId?.StartsWith("paddle_", StringComparison.Ordinal) == true);
     private long _cacheReadGeneration;
-    private void InvalidateTextCache()
+    private void InvalidatePaddleCache()
     {
         lock (_busyGuard)
         {
             _cacheReadGeneration++;
-            _textCache = [];
+            _paddleCache = [];
         }
     }
 
-    private long BeginTextCacheRead()
+    private long BeginPaddleCacheRead()
     {
         lock (_busyGuard) return ++_cacheReadGeneration;
     }
 
-    private void ApplyTextCache(long read, ResidencyStatus status)
+    private void ApplyPaddleCache(long read, ResidencyStatus status)
     {
         lock (_busyGuard)
         {
-            if (read == _cacheReadGeneration) _textCache = status.Entries;
+            if (read == _cacheReadGeneration) _paddleCache = status.Entries;
         }
     }
 
-    internal async Task RefreshTextCacheAsync(CancellationToken token)
+    internal async Task RefreshPaddleCacheAsync(CancellationToken token)
     {
         if (!CanPreparePaddleText) return;
-        long generation = BeginTextCacheRead();
+        long generation = BeginPaddleCacheRead();
         try
         {
             var status = await _inference.GetResidencyAsync(token);
-            ApplyTextCache(generation, status);
+            ApplyPaddleCache(generation, status);
         }
         catch (Exception error) when (error is NotSupportedException or InferenceClientException ||
             error is OperationCanceledException && !token.IsCancellationRequested)
@@ -711,7 +715,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                 }
             }
             await loading;
-            await RefreshTextCacheAsync(preparation.Token);
+            await RefreshPaddleCacheAsync(preparation.Token);
             preparation.Token.ThrowIfCancellationRequested();
             if (generation == Volatile.Read(ref _generation))
                 Status = "Paddle 默认文字模型已准备好。";
@@ -874,8 +878,8 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                     StringComparer.Ordinal) == true)
             {
                 long beforeReadGeneration = Volatile.Read(ref _selectionGeneration);
-                InvalidateTextCache();
-                await RefreshTextCacheAsync(cancellationToken);
+                InvalidatePaddleCache();
+                await RefreshPaddleCacheAsync(cancellationToken);
                 return beforeReadGeneration == Volatile.Read(ref _selectionGeneration);
             }
             return loaded;

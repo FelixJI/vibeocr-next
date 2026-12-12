@@ -105,9 +105,9 @@ export function TaskEngineSelector<Scope extends TaskScope>({
           })}
         </Select>
       </div>
-      {active?.engine === "paddle_text" && active.requiresDownload && (
+      {activeIsPaddle && active?.requiresDownload && (
         <p className="form-note">
-          当前档位的文字模型未准备，首次使用需要联网下载。
+          当前模式所需的模型未准备，首次使用需要联网下载。
         </p>
       )}
       {!active?.isTaskOverride ? (

@@ -953,8 +953,8 @@ public sealed class MineruConnectionWorkbenchTests
     var viewModel = new SettingsViewModel(fake);
     await viewModel.LoadSnapshotAsync(TestContext.Current.CancellationToken);
     Assert.True(viewModel.CanPreparePaddleText);
-    Assert.True(viewModel.TextModelsMissing());
-    Assert.False(viewModel.TextModelsMissing(new() { ModelPreset = "medium" }));
+    Assert.True(viewModel.PaddleModelsMissing());
+    Assert.False(viewModel.PaddleModelsMissing(new() { ModelPreset = "medium" }));
     Assert.Equal(0, fake.PreloadCalls);
     await viewModel.PreparePaddleTextAsync(TestContext.Current.CancellationToken);
     Assert.False(viewModel.IsBusy);
@@ -978,7 +978,7 @@ public sealed class MineruConnectionWorkbenchTests
     await model.LoadSnapshotAsync(token);
     var delayed = new TaskCompletionSource<ResidencyStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
     fake.ResidencyTask = delayed.Task;
-    var previous = model.RefreshTextCacheAsync(token);
+    var previous = model.RefreshPaddleCacheAsync(token);
     fake.ResidencyTask = Task.FromResult(new ResidencyStatus
     {
       Entries = (ResidencyEntry[])[new ResidencyEntry
@@ -987,12 +987,12 @@ public sealed class MineruConnectionWorkbenchTests
         ModelsPrepared = false,
       }],
     });
-    await model.RefreshTextCacheAsync(token);
+    await model.RefreshPaddleCacheAsync(token);
     delayed.SetResult(new ResidencyStatus());
     await previous;
-    Assert.True(model.TextModelsMissing());
+    Assert.True(model.PaddleModelsMissing());
     model.ClearSelection();
-    Assert.False(model.TextModelsMissing());
+    Assert.False(model.PaddleModelsMissing());
   }
 
   [Fact]
@@ -1008,6 +1008,10 @@ public sealed class MineruConnectionWorkbenchTests
       {
         Entries = (ResidencyEntry[])[new ResidencyEntry
         {
+          Pipeline = "PP-StructureV3", ResourceId = "paddle_structure_tables", Kind = ResidencyKind.Evicted,
+          ModelsPrepared = false,
+        }, new ResidencyEntry
+        {
           Pipeline = "OCR", ResourceId = "paddle_text_doc_orientation", Kind = ResidencyKind.Evicted,
           ModelsPrepared = false,
         }],
@@ -1015,8 +1019,11 @@ public sealed class MineruConnectionWorkbenchTests
     };
     var model = new SettingsViewModel(fake);
     await model.LoadSnapshotAsync(TestContext.Current.CancellationToken);
-    Assert.True(model.TextModelsMissing());
-    Assert.False(model.TextModelsMissing(new() { UseDocOrientationClassify = false }));
+    Assert.True(model.PaddleModelsMissing());
+    Assert.False(model.PaddleModelsMissing(new() { UseDocOrientationClassify = false }));
+    Assert.True(model.PaddleModelsMissing(mode: "paddle_structure"));
+    Assert.False(model.PaddleModelsMissing(new() { UseTableRecognition = false }, "paddle_structure"));
+    Assert.False(model.PaddleModelsMissing(mode: "paddle_table"));
     fake.ResidencyTask = Task.FromException<ResidencyStatus>(new TaskCanceledException());
     var preparing = model.PreparePaddleTextAsync(TestContext.Current.CancellationToken);
     await fake.ProgressRequested.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
@@ -1024,7 +1031,7 @@ public sealed class MineruConnectionWorkbenchTests
     model.CancelPaddleText();
     await preparing;
     Assert.Contains("已取消", model.Status);
-    Assert.True(model.TextModelsMissing());
+    Assert.True(model.PaddleModelsMissing());
   }
 
   [Theory]

@@ -18,6 +18,7 @@ from vibeocr.runtime.environments.model_cache import (
     LocalModelsNotPrepared,
     ModelAsset,
     ModelFile,
+    paddle_model_groups,
     prepare_models,
     report_model_progress,
 )
@@ -85,6 +86,17 @@ def _resolve_auto_device(default_device: str) -> tuple[str, bool]:
     return "cpu", True
 
 
+def paddle_model_source(source_ids: tuple[str, ...]) -> str:
+    return next(
+        (
+            entry.removeprefix("paddleocr-")
+            for entry in source_ids
+            if entry.startswith("paddleocr-")
+        ),
+        os.environ.get("PADDLE_PDX_MODEL_SOURCE", "modelscope"),
+    )
+
+
 def freeze_request(
     options: dict,
     source_ids: tuple[str, ...] = (),
@@ -117,14 +129,7 @@ def freeze_request(
         auto_device_fallback = False
     if not is_ort_environment() or device not in PROVIDERS:
         raise PaddleOnnxError("Provider requires the product ONNX runtime")
-    source = next(
-        (
-            entry.removeprefix("paddleocr-")
-            for entry in source_ids
-            if entry.startswith("paddleocr-")
-        ),
-        os.environ.get("PADDLE_PDX_MODEL_SOURCE", "modelscope"),
-    )
+    source = paddle_model_source(source_ids)
     if source not in {"huggingface", "modelscope"}:
         raise PaddleOnnxError(
             "Paddle ONNX requires official Hugging Face or ModelScope assets"
@@ -140,33 +145,19 @@ def freeze_request(
             "use_table_orientation_classify", True
         ),
     }
-    names = [f"PP-OCRv6_{preset}_det", f"PP-OCRv6_{preset}_rec"]
+    groups = paddle_model_groups(pipeline_id, preset)
+    names = list(groups[preset])
     if selections["use_doc_orientation_classify"]:
-        names.append("PP-LCNet_x1_0_doc_ori")
+        names.extend(groups["doc_orientation"])
     if selections["use_doc_unwarping"]:
-        names.append("UVDoc")
+        names.extend(groups["doc_unwarping"])
     if selections["use_textline_orientation"]:
-        names.append(
-            "PP-LCNet_x1_0_textline_ori"
-            if pipeline_id == "PP-StructureV3"
-            else "PP-LCNet_x0_25_textline_ori"
-        )
-    if pipeline_id != "OCR":
-        names.append("PP-DocLayout_plus-L")
-        if pipeline_id == "PP-StructureV3":
-            names.append("PP-DocBlockLayout")
-        if pipeline_id == "TABLE_RECOGNITION" or selections["use_table_recognition"]:
-            names.extend(
-                (
-                    "PP-LCNet_x1_0_table_cls",
-                    "SLANeXt_wired",
-                    "SLANeXt_wireless",
-                    "RT-DETR-L_wired_table_cell_det",
-                    "RT-DETR-L_wireless_table_cell_det",
-                )
-            )
-            if selections["use_table_orientation_classify"]:
-                names.append("PP-LCNet_x1_0_doc_ori")
+        names.extend(groups["textline_orientation"])
+    names.extend(groups.get("layout", ()))
+    if pipeline_id == "TABLE_RECOGNITION" or selections["use_table_recognition"]:
+        names.extend(groups.get("tables", ()))
+        if selections["use_table_orientation_classify"]:
+            names.extend(groups.get("table_orientation", ()))
     catalog = model_catalog()
     device_id = 0
     adapter = None

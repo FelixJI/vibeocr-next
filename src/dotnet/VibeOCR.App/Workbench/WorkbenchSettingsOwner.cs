@@ -542,7 +542,7 @@ internal sealed class WorkbenchSettingsOwner(Func<CancellationToken, Task>? ensu
           mode.ReasonCode))]
       : null,
     CanPreparePaddleText: viewModel.CanPreparePaddleText,
-    DefaultTextModelsMissing: viewModel.TextModelsMissing(),
+    DefaultTextModelsMissing: viewModel.PaddleModelsMissing(),
     IsPreparingPaddleText: viewModel.IsPreparingPaddleText,
     RecognitionDevice: viewModel.RecognitionDevice);
 

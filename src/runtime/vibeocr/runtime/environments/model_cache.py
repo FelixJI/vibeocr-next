@@ -19,6 +19,7 @@ from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
+from functools import cache
 from importlib.metadata import version
 from importlib.resources import files
 from pathlib import Path, PurePosixPath
@@ -639,13 +640,41 @@ def prepare_models(
         return PreparedModels(candidate, reused, None if downloaded else 0)
 
 
-def missing_text_presets(source: str) -> tuple[str, ...]:
+def paddle_model_groups(pipeline: str, preset: str) -> dict[str, tuple[str, ...]]:
+    """The same model roles drive admission and read-only cache hints."""
+    groups: dict[str, tuple[str, ...]] = {
+        preset: (f"PP-OCRv6_{preset}_det", f"PP-OCRv6_{preset}_rec"),
+        "doc_orientation": ("PP-LCNet_x1_0_doc_ori",),
+        "doc_unwarping": ("UVDoc",),
+        "textline_orientation": (
+            "PP-LCNet_x1_0_textline_ori"
+            if pipeline == "PP-StructureV3"
+            else "PP-LCNet_x0_25_textline_ori",
+        ),
+    }
+    if pipeline != "OCR":
+        groups["layout"] = ("PP-DocLayout_plus-L",)
+        if pipeline == "PP-StructureV3":
+            groups["layout"] += ("PP-DocBlockLayout",)
+        groups["tables"] = (
+            "PP-LCNet_x1_0_table_cls",
+            "SLANeXt_wired",
+            "SLANeXt_wireless",
+            "RT-DETR-L_wired_table_cell_det",
+            "RT-DETR-L_wireless_table_cell_det",
+        )
+        groups["table_orientation"] = groups["doc_orientation"]
+    return groups
+
+
+def missing_paddle_models(source: str) -> tuple[tuple[str, str, str], ...]:
     """Negative cache hints only. Positive readiness requires real preparation."""
     shared = os.environ.get(_SHARED_ENV)
     if not shared or source not in {"modelscope", "huggingface"}:
         return ()
     catalog = _paddle_onnx_catalog()
 
+    @cache
     def missing(name: str) -> bool:
         if name not in catalog:
             return True
@@ -660,16 +689,21 @@ def missing_text_presets(source: str) -> tuple[str, ...]:
         except OSError:
             return True
 
-    auxiliary = {
-        "doc_orientation": "PP-LCNet_x1_0_doc_ori",
-        "doc_unwarping": "UVDoc",
-        "textline_orientation": "PP-LCNet_x0_25_textline_ori",
-    }
-    return tuple(
-        preset
-        for preset in ("tiny", "small", "medium")
-        if any(missing(f"PP-OCRv6_{preset}_{role}") for role in ("det", "rec"))
-    ) + tuple(role for role, name in auxiliary.items() if missing(name))
+    hints = []
+    for mode, pipeline in (
+        ("paddle_text", "OCR"),
+        ("paddle_table", "TABLE_RECOGNITION"),
+        ("paddle_structure", "PP-StructureV3"),
+    ):
+        groups = {}
+        for preset in ("tiny", "small", "medium"):
+            groups.update(paddle_model_groups(pipeline, preset))
+        hints.extend(
+            (mode, pipeline, role)
+            for role, names in groups.items()
+            if any(map(missing, names))
+        )
+    return tuple(hints)
 
 
 def paddle_text_models_prepared(cache_home: Path) -> bool:

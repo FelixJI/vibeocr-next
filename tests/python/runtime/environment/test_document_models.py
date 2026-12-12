@@ -99,7 +99,7 @@ def test_missing_text_presets_do_not_borrow_other_sources_or_sizes(
 ):
     monkeypatch.setenv("VIBEOCR_SHARED_MODEL_CACHE", str(tmp_path))
     catalog = cache._paddle_onnx_catalog()
-    assert "small" in cache.missing_text_presets("modelscope")
+    assert ("paddle_text", "OCR", "small") in cache.missing_paddle_models("modelscope")
     for role in ("det", "rec"):
         item = catalog[f"PP-OCRv6_small_{role}"]
         asset = cache.ModelAsset("paddlex-onnx-3.7.2", "modelscope", item["repo_id"])
@@ -108,14 +108,17 @@ def test_missing_text_presets_do_not_borrow_other_sources_or_sizes(
         for entry in item["sources"]["modelscope"]["files"]:
             with (payload / entry["path"]).open("wb") as stream:
                 stream.truncate(entry["size"])
-    assert cache.missing_text_presets("modelscope") == (
+    hints = cache.missing_paddle_models("modelscope")
+    assert {role for mode, _, role in hints if mode == "paddle_text"} == {
         "tiny",
         "medium",
         "doc_orientation",
         "doc_unwarping",
         "textline_orientation",
-    )
-    assert "small" in cache.missing_text_presets("huggingface")
+    }
+    assert ("paddle_table", "TABLE_RECOGNITION", "tables") in hints
+    assert ("paddle_structure", "PP-StructureV3", "layout") in hints
+    assert ("paddle_text", "OCR", "small") in cache.missing_paddle_models("huggingface")
 
 
 def test_local_only_never_looks_up_remote_metadata(tmp_path, monkeypatch):

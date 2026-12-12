@@ -335,6 +335,33 @@ def test_preload_exposes_transient_model_progress_and_clears_on_failure(tmp_path
     assert not mod.residency().entries
 
 
+def test_completed_paddle_preload_does_not_mask_next_pipeline(tmp_path: Path):
+    from vibeocr.runtime.environments.model_cache import report_model_progress
+    from vibeocr.runtime.recognition.recognition_modes import (
+        ModeAvailability,
+        RecognitionModeRegistry,
+    )
+
+    class Sequential(_NullExec):
+        def preload(self, pipelines):
+            if pipelines == ("OCR",):
+                report_model_progress("ready", "det")
+            else:
+                assert pipelines == ("MinerU",)
+                assert not mod.residency().entries
+            return ResidencyStatus()
+
+    mod = SupervisorModule(
+        options=SupervisorOptions(instance_id="multi"),
+        stager_root=tmp_path / "s",
+        executor=Sequential(),
+        recognition_mode_registry=RecognitionModeRegistry(
+            availability_probe=lambda _: ModeAvailability("ready")
+        ),
+    )
+    mod.preload(("OCR", "MinerU"), recognition_modes=("paddle_text", "mineru_document"))
+
+
 def test_residency_returns_cached_snapshot_while_preloading(tmp_path: Path) -> None:
     """When ``_preload_count > 0``, residency returns the cached snapshot
     instead of querying the executor (line 419-420)."""

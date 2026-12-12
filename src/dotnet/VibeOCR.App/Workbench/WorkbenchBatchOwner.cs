@@ -124,8 +124,8 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
       model.ModelProgress += Publish;
       try { await model.StartAsync(cancellationToken); }
       finally { model.ModelProgress -= Publish; }
-      if (!cancellationToken.IsCancellationRequested && settingsOwner.CurrentModel is { HasMissingTextModels: true } settings)
-        await settings.RefreshTextCacheAsync(cancellationToken);
+      if (!cancellationToken.IsCancellationRequested && settingsOwner.CurrentModel is { HasMissingPaddleModels: true } settings)
+        await settings.RefreshPaddleCacheAsync(cancellationToken);
     }
     catch (OperationCanceledException) { return; }
     catch (Exception error)
