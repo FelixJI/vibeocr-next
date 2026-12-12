@@ -132,3 +132,35 @@ def test_embedded_long_image_preserves_page_margins(tasks_server, name):
     end = json.loads(prepared.plan_json)["page_mappings"][0]["source_y_range_pt"][1]
     assert block["bbox"][0] == pytest.approx((100 + 0.1 * 64) / 600 * 1000)
     assert block["bbox"][1] == pytest.approx((50 + 0.1 * (end - 50)) / 900 * 1000)
+
+
+def test_mixed_pdf_keeps_passthrough_coordinates_despite_user_unit_rounding(tmp_path):
+    from pypdf.generic import FloatObject, NameObject
+    from vibeocr.runtime.recognition.mineru_pagination import (
+        PaginationError,
+        page_slices,
+    )
+
+    image = Image.new("RGB", (400, 2400), "white")
+    draw = ImageDraw.Draw(image)
+    for y in range(20, 2400, 100):
+        draw.text((50, y), str(y), fill="black")
+    long_page = BytesIO()
+    image.save(long_page, "PDF", resolution=72)
+    writer = PdfWriter()
+    first = writer.add_blank_page(width=800, height=841.89)
+    first[NameObject("/UserUnit")] = FloatObject(50.8)
+    writer.add_page(PdfReader(long_page).pages[0])
+    path = tmp_path / "mixed.pdf"
+    writer.write(path)
+    prepared = prepare_pdf_for_mineru(path.read_bytes())
+    assert prepared.paginated
+    slices = page_slices(prepared.plan_json, "all", path)
+    assert slices[0].page == 0 and {s.page for s in slices[1:]} == {1}
+    box = [0.1, 0.1, 0.9, 0.9]
+    assert slices[0].restore(box) == box
+
+    plan = json.loads(prepared.plan_json)
+    plan["page_mappings"][-1]["source_y_range_pt"][0] += 1
+    with pytest.raises(PaginationError, match="Discontinuous"):
+        page_slices(json.dumps(plan), "all", path)

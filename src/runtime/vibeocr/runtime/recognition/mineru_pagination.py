@@ -99,6 +99,16 @@ def page_slices(raw: str, page_range: str, path: Path) -> tuple[PageSlice, ...]:
                     raise PaginationError(
                         f"Discontinuous PDF slices on page {page + 1}"
                     )
+                if strategy == "passthrough":
+                    # PDFium 与 MuPDF 在缩放 UserUnit 时各自舍入为单精度。
+                    # 直通页没有分片变换，核对整页后保留原归一化坐标。
+                    if len(mappings) != 1 or not math.isclose(
+                        bottom, frame.height, rel_tol=1e-6, abs_tol=0.001
+                    ):
+                        raise PaginationError(f"Invalid passthrough page {page + 1}")
+                    slices.append(PageSlice(page, 0, 1, 1))
+                    expected = frame.height
+                    continue
                 slices.append(
                     PageSlice(
                         page,
