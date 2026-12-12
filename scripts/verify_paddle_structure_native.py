@@ -276,6 +276,22 @@ def _check_result(name, result, width, height):
         assert {"text", "image", "formula", "footer"} <= {
             b["type"] for b in result.content_list
         }, f"mixed content types: {[b['type'] for b in result.content_list]}"
+    elif "document_caption" in name:
+        blocks = result.content_list
+        captions = [
+            index
+            for index, block in enumerate(blocks)
+            if "SALES BY MONTH" in str(block.get("text", ""))
+        ]
+        assert len(captions) == 1, "caption lost or duplicated"
+        caption = captions[0]
+        assert len(tables) == 1 and any(
+            block.get("type") == "table" for block in blocks[:caption]
+        )
+        assert any(block.get("type") == "image" for block in blocks[:caption])
+        assert any(
+            "2244" in str(block.get("text", "")) for block in blocks[caption + 1 :]
+        )
     elif "document_columns" in name:
         text = "\n".join(str(b.get("text", "")) for b in result.content_list)
         markers = [
@@ -286,6 +302,7 @@ def _check_result(name, result, width, height):
             "RIGHT SECOND",
             "SPANNING FOOTER END OF DOCUMENT",
         ]
+        assert all(text.count(marker) == 1 for marker in markers), text
         offsets = [text.index(marker) for marker in markers]
         assert offsets == sorted(offsets)
         assert "SPANNING FOOTER END OF DOCUMENT" in result.raw_text
@@ -422,6 +439,7 @@ def main():
             "document_mixed.png",
             "document_columns.png",
             "document_columns_90.png",
+            "document_caption.png",
             "table_wireless_holdout.png",
             "document_table_merged_rotated.png",
         ]
@@ -488,10 +506,26 @@ def main():
                 "name": name,
                 "seconds": elapsed,
                 "blocks": len(result.content_list),
+                "reading_order": [block["type"] for block in result.content_list],
                 "passed": False,
             }
             try:
                 _check_result(name, result, width, height)
+                if args.mode == "PP-StructureV3":
+                    ranks = [b["v4_order_rank"] for b in result.content_list]
+                    assert len(set(ranks)) == len(ranks)
+                    assert all(
+                        b["order_source"].startswith("pp_doclayout_v4")
+                        for b in result.content_list
+                    )
+                    assert len(result.text_blocks) == len(ranks)
+                    for block in result.text_blocks:
+                        assert block.polygon and len(block.polygon) == 8
+                        assert all(
+                            0 <= value <= (width if i % 2 == 0 else height)
+                            for i, value in enumerate(block.polygon)
+                        ), block.polygon
+                    input_report["layout_ranks"] = ranks
                 _check_exports(result, args.output / name)
                 input_report["passed"] = True
             except (AssertionError, ValueError) as exc:

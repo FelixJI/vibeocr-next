@@ -1172,6 +1172,15 @@ def main() -> int:
     entries["table_wireless.png"] = draw_table(args.out, wireless=True)
     entries["formulas_multi.png"] = draw_formulas(args.out)
     entries["document_mixed.png"] = draw_document_mixed(args.out)
+    with Image.open(args.out / "document_mixed.png") as captioned:
+        ImageDraw.Draw(captioned).text(
+            (120, 1720), "Figure 1: SALES BY MONTH", fill="black", font=load_font(36)
+        )
+        captioned.save(args.out / "document_caption.png")
+    entries["document_caption.png"] = {
+        "purpose": "Mixed content reading order with a figure caption",
+        "tokens": ["GOAL103", "SALES BY MONTH", "2244"],
+    }
     entries["document_columns.png"] = draw_multicolumn(args.out, skip_pdf=args.skip_pdf)
     entries.update(draw_layout_validation(args.out))
     entries.update(draw_final_wireless_validation(args.out))

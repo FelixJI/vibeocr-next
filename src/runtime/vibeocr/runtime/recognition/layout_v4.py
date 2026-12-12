@@ -1,0 +1,170 @@
+"""Preserve PaddleX V4 reading order across PP-StructureV3 region assembly."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+
+def flatten_quad(quad: Any) -> tuple[float, ...] | None:
+    if quad is None:
+        return None
+    import numpy as np
+
+    values = np.asarray(quad, dtype=float)
+    if values.shape not in ((4, 2), (8,)) or not np.isfinite(values).all():
+        return None
+    return tuple(values.ravel().tolist())
+
+
+def _group_columns(blocks: list[Any]) -> None:
+    """Keep order within columns when V4 alternates between two parallel text runs.
+
+    Only consecutive prose participates. Headers, tables, figures, formulas,
+    spanning paragraphs and unranked blocks delimit independent runs.
+    """
+    if len(blocks) < 4:
+        return
+    left = min(b.bbox[0] for b in blocks)
+    right = max(b.bbox[2] for b in blocks)
+    middle = (left + right) / 2
+    margin = (right - left) * 0.02
+    start = 0
+    for i in range(len(blocks) + 1):
+        if i < len(blocks):
+            block = blocks[i]
+            x0, _, x1, _ = block.bbox
+            if (
+                block.label in ("text", "paragraph_title")
+                and block.v4_order_rank is not None
+                and (x1 <= middle - margin or x0 >= middle + margin)
+            ):
+                continue
+        run = blocks[start:i]
+        start = i + 1
+        if len(run) < 4:
+            continue
+        lhs = [b for b in run if b.bbox[2] < middle]
+        rhs = [b for b in run if b.bbox[0] > middle]
+        if min(len(lhs), len(rhs)) < 2:
+            continue
+
+        # Exclude marginal notes and isolated side labels. Both text columns
+        # must extend over the same vertical band with stacked paragraphs.
+        def column_span(column):
+            body = [
+                b.bbox
+                for b in column
+                if b.label == "text" and b.bbox[2] - b.bbox[0] >= (right - left) / 4
+            ]
+            if len(body) < 2 or min(b[3] for b in body) > max(b[1] for b in body):
+                return None
+            return min(b[1] for b in body), max(b[3] for b in body)
+
+        a, b = column_span(lhs), column_span(rhs)
+        if not a or not b or min(a[1], b[1]) <= max(a[0], b[0]):
+            continue
+        sides = [item.bbox[0] > middle for item in run]
+        if sum(x != y for x, y in zip(sides, sides[1:])) < 2:
+            continue
+        blocks[i - len(run) : i] = lhs + rhs
+        for item in run:
+            item.order_source = "pp_doclayout_v4_column_guarded"
+
+
+def install_reading_order(root: Any) -> None:
+    """Adapt only this pipeline instance. PaddleX 3.8 supplies keyword arguments."""
+    assemble = root.get_layout_parsing_objects
+    xycut = root.sort_layout_parsing_blocks
+
+    def assemble_with_layout(**kwargs):
+        page = assemble(**kwargs)
+        groups = kwargs["region_block_ocr_idx_map"]["region_to_block_map"]
+        boxes = kwargs["layout_det_res"]["boxes"]
+        # get_layout_parsing_objects skips empty regions in detection order.
+        indices = (
+            groups[i]
+            for i in range(len(kwargs["region_det_res"]["boxes"]))
+            if len(groups[i])
+        )
+        for region, group in zip(page.block_map.values(), indices, strict=True):
+            for block, index in zip(region.block_map.values(), group, strict=True):
+                box = boxes[index]
+                block.v4_order_rank = box.get("_v4_order_rank")
+                block.v4_raw_label = box.get("_v4_raw_label")
+                block.v4_quad = flatten_quad(box.get("quad"))
+        return page
+
+    def sort_blocks(page):
+        blocks = [
+            block
+            for region in page.block_map.values()
+            for block in region.block_map.values()
+        ]
+        ranked = sorted(
+            (block for block in blocks if block.v4_order_rank is not None),
+            key=lambda block: block.v4_order_rank,
+        )
+        for block in ranked:
+            block.order_source = "pp_doclayout_v4"
+        if len(ranked) == len(blocks):
+            _group_columns(ranked)
+            return ranked
+
+        # xycut can rewrite labels and boxes in place. Only borrow its positions
+        # for unranked items (e.g. a recovered table), never its geometry.
+        saved = [(block, list(block.bbox), block.label) for block in blocks]
+        try:
+            fallback = list(xycut(page))
+        except (ValueError, IndexError, RuntimeError):
+            logging.getLogger(__name__).warning("Layout xycut failed", exc_info=True)
+            fallback = []
+        finally:
+            for block, bbox, label in saved:
+                block.bbox, block.label = bbox, label
+        source = "xycut_fallback"
+        if len(fallback) != len(blocks) or set(map(id, fallback)) != set(
+            map(id, blocks)
+        ):
+            fallback = sorted(blocks, key=lambda b: (b.bbox[1], b.bbox[0]))
+            source = "geometry_fallback"
+        # Anchor each unranked block to its neighbours in the same region.
+        # Moving it to a global xycut index could split an unrelated figure.
+        positions = {id(block): i for i, block in enumerate(fallback)}
+        before: dict[int, list[Any]] = {}
+        after: dict[int, list[Any]] = {}
+        unanchored = []
+        for region in page.block_map.values():
+            group = sorted(region.block_map.values(), key=lambda b: positions[id(b)])
+            local = iter(
+                sorted(
+                    (b for b in group if b.v4_order_rank is not None),
+                    key=lambda b: b.v4_order_rank,
+                )
+            )
+            previous = None
+            pending = []
+            for block in group:
+                if block.v4_order_rank is None:
+                    block.order_source = source
+                    pending.append(block)
+                else:
+                    previous = next(local)
+                    before[id(previous)] = pending
+                    pending = []
+            if previous is None:
+                unanchored.extend(pending)
+            else:
+                after[id(previous)] = pending
+        result = []
+        for block in ranked:
+            result.extend(before[id(block)])
+            result.append(block)
+            result.extend(after.get(id(block), ()))
+        for block in sorted(unanchored, key=lambda b: positions[id(b)]):
+            result.insert(positions[id(block)], block)
+        _group_columns(result)
+        return result
+
+    root.get_layout_parsing_objects = assemble_with_layout
+    root.sort_layout_parsing_blocks = sort_blocks

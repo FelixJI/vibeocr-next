@@ -10,10 +10,12 @@ from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import asdict
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
+from vibeocr.runtime.environments.document_models import document_models
 from vibeocr.runtime.environments.model_cache import (
     LocalModelsNotPrepared,
     ModelAsset,
@@ -22,6 +24,7 @@ from vibeocr.runtime.environments.model_cache import (
     prepare_models,
     report_model_progress,
 )
+from vibeocr.runtime.recognition.layout_v4 import install_reading_order
 
 logger = logging.getLogger(__name__)
 # 统一推理闭包：directml 是唯一受管配方；设备层支持 DirectML EP 与
@@ -34,6 +37,50 @@ _CPU_OCR_INTRA_OP_THREADS = 4
 PRESETS = ("tiny", "small", "medium")
 PIPELINES = ("OCR", "TABLE_RECOGNITION", "PP-StructureV3")
 _RETIRED = ("use_formula_recognition", "use_seal_recognition", "use_chart_recognition")
+_PP_STRUCTURE_LAYOUT_MODEL_NAME = "PP-DocLayoutV4"
+_PP_DOCLAYOUT_V4_THRESHOLD = 0.3
+# 官方 PP-DocLayoutV4 25 类标签（inference.yml 字母序 0..24）对应的合并策略，
+# 对齐 PaddleX 3.8 PaddleOCR-VL-1.8.yaml，避免复用 plus-L 的 0..19 类索引错位。
+_PP_DOCLAYOUT_V4_LABELS: tuple[str, ...] = (
+    "abstract",
+    "algorithm",
+    "aside_text",
+    "chart",
+    "content",
+    "display_formula",
+    "doc_title",
+    "figure_title",
+    "footer",
+    "footer_image",
+    "footnote",
+    "formula_number",
+    "header",
+    "header_image",
+    "image",
+    "inline_formula",
+    "number",
+    "paragraph_title",
+    "reference",
+    "reference_content",
+    "seal",
+    "table",
+    "text",
+    "vertical_text",
+    "vision_footnote",
+)
+_PP_DOCLAYOUT_V4_LARGE_MERGE_LABELS = frozenset(
+    {"chart", "display_formula", "doc_title", "inline_formula", "paragraph_title"}
+)
+_PP_DOCLAYOUT_V4_MERGE_BBOXES_MODE: dict[int, str] = {
+    idx: ("large" if label in _PP_DOCLAYOUT_V4_LARGE_MERGE_LABELS else "union")
+    for idx, label in enumerate(_PP_DOCLAYOUT_V4_LABELS)
+}
+# V4 新增/细化标签归一化到 PP-StructureV3 消费契约，保留其余全部官方语义标签。
+_V4_LABEL_NORMALIZATION: dict[str, str] = {
+    "display_formula": "formula",
+    "inline_formula": "formula",
+    "vertical_text": "text",
+}
 _CONSTRUCTION_LOCK = threading.RLock()
 _SNAPSHOT: ContextVar[dict | None] = ContextVar("paddle_onnx_snapshot", default=None)
 _CANCELLED: ContextVar[Callable[[], bool]] = ContextVar(
@@ -71,6 +118,30 @@ def model_catalog() -> dict:
         .joinpath("paddle_onnx_models.json")
         .read_text(encoding="utf-8")
     )["models"]
+
+
+def normalize_layout_label(label: Any) -> str:
+    """将 PP-DocLayoutV4 官方标签归一化为 PP-StructureV3 下游一致语义标签。"""
+    text = str(label or "text").strip()
+    if not text:
+        return "text"
+    return _V4_LABEL_NORMALIZATION.get(text, text)
+
+
+def _layout_v4_asset(source: str) -> ModelAsset:
+    """复用 #447 的 document_models('layout', source) 固定清单，禁止重复声明。"""
+    (asset,) = document_models("layout", source)
+    return asset
+
+
+def _document_asset_listing(asset: ModelAsset, *, model_name: str) -> dict[str, Any]:
+    return {
+        "namespace": asset.namespace,
+        "repo_id": asset.repo_id,
+        "model_name": model_name,
+        "revision": asset.revision,
+        "files": [asdict(entry) for entry in asset.files],
+    }
 
 
 def _resolve_auto_device(default_device: str) -> tuple[str, bool]:
@@ -165,6 +236,15 @@ def freeze_request(
         if selections["use_table_orientation_classify"]:
             names.extend(groups.get("table_orientation", ()))
     catalog = model_catalog()
+    layout_v4 = _layout_v4_asset(source) if pipeline_id != "OCR" else None
+    models_snapshot: dict[str, Any] = {}
+    for name in names:
+        if layout_v4 is not None and name == layout_v4.local_name:
+            models_snapshot[name] = _document_asset_listing(
+                layout_v4, model_name=_PP_STRUCTURE_LAYOUT_MODEL_NAME
+            )
+        else:
+            models_snapshot[name] = catalog[name]["sources"][source]
     device_id = 0
     adapter = None
     if device == "directml":
@@ -187,8 +267,16 @@ def freeze_request(
         "device_id": device_id,
         "adapter": adapter,
         "source": source,
-        "models": {name: catalog[name]["sources"][source] for name in names},
+        "models": models_snapshot,
     }
+    if layout_v4 is not None:
+        snapshot["layout_model"] = {
+            "model_name": _PP_STRUCTURE_LAYOUT_MODEL_NAME,
+            "asset_name": layout_v4.local_name,
+            "namespace": layout_v4.namespace,
+            "repo_id": layout_v4.repo_id,
+            "revision": layout_v4.revision,
+        }
     if device == "cpu" and pipeline_id == "OCR":
         snapshot["intra_op_num_threads"] = _CPU_OCR_INTRA_OP_THREADS
     return snapshot
@@ -284,37 +372,183 @@ def owned_runners(pipeline) -> list:
     return runners
 
 
-class _MissingTableLayoutPostprocess:
-    """Only recover model table candidates when the normal layout has none."""
+def _resolve_table_class_id(
+    original: Any,
+    explicit: int | None = None,
+    *,
+    fallback_labels: Any = None,
+) -> int | None:
+    """从布局后处理器的官方 label_list 动态解析 'table' 类索引，禁止硬编码 cls_id=8。"""
+    if explicit is not None:
+        return int(explicit)
+    for labels in (getattr(original, "labels", None), fallback_labels):
+        if isinstance(labels, (list, tuple)):
+            for idx, name in enumerate(labels):
+                if str(name).strip().lower() == "table":
+                    return idx
+    return None
 
-    def __init__(self, original):
+
+def _is_table_box(box: dict[str, Any], table_cls_id: int | None) -> bool:
+    """优先依据语义标签判断表格，避免 V4 中 footer(cls_id=8) 误判为 table(cls_id=21)。"""
+    label = box.get("label")
+    if isinstance(label, str) and label.strip():
+        return label.strip().lower() == "table"
+    return table_cls_id is not None and box.get("cls_id") == table_cls_id
+
+
+def _clone_batch_outputs(batch_outputs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    cloned: list[dict[str, Any]] = []
+    for output in batch_outputs:
+        boxes = output.get("boxes")
+        if hasattr(boxes, "copy"):
+            cloned.append({**output, "boxes": boxes.copy()})
+        else:
+            cloned.append(dict(output))
+    return cloned
+
+
+def _filter_output_by_mask(output: dict[str, Any], mask: Any) -> dict[str, Any]:
+    """按布尔掩码同步切片 boxes 及 V4 伴随数组（quad/qi/masks/polygon_points）。"""
+    filtered = {**output, "boxes": output["boxes"][mask]}
+    for key in ("quad", "qi", "masks"):
+        values = output.get(key)
+        if values is not None:
+            filtered[key] = values[mask]
+    polygon_points = output.get("polygon_points")
+    if polygon_points is not None:
+        filtered["polygon_points"] = [
+            pt for pt, keep in zip(polygon_points, mask, strict=True) if keep
+        ]
+    return filtered
+
+
+class _MissingTableLayoutPostprocess:
+    """Only recover model table candidates when the normal layout has none.
+
+    同时在 PP-StructureV3 V4 路径中：
+    - 通过官方 label_list 动态识别 'table' 类 ID（V4=21, plus-L=8），杜绝 footer=8 误判；
+    - 同步切片 V4 伴随数组（quad/qi/masks/polygon_points），防止多数组长度失配；
+    - 可选标记 V4 阅读顺序 rank 并按官方标签表归一化，原图 coordinate/quad 保持不变。
+    """
+
+    def __init__(
+        self,
+        original: Any,
+        *,
+        normalize_v4_labels: bool = False,
+        track_v4_order: bool = False,
+        table_cls_id: int | None = None,
+        fallback_labels: Any = None,
+    ):
         self.original = original
+        self.normalize_v4_labels = normalize_v4_labels
+        self.track_v4_order = track_v4_order
+        self._fallback_labels = fallback_labels
+        self.table_cls_id = _resolve_table_class_id(
+            original, table_cls_id, fallback_labels=fallback_labels
+        )
+
+    @property
+    def labels(self):
+        return getattr(self.original, "labels", self._fallback_labels)
+
+    def _decorate_boxes(
+        self,
+        boxes: list[dict[str, Any]],
+        *,
+        v4_order: bool,
+        recovered_table: bool = False,
+    ) -> list[dict[str, Any]]:
+        decorated: list[dict[str, Any]] = []
+        for rank, box in enumerate(boxes):
+            item = dict(box)
+            if self.track_v4_order:
+                if recovered_table:
+                    item["_v4_order_rank"] = None
+                    item["_v4_order_source"] = "recovered_table"
+                elif v4_order:
+                    item["_v4_order_rank"] = rank
+                    item["_v4_order_source"] = "pp_doclayout_v4"
+                else:
+                    item["_v4_order_rank"] = None
+                    item["_v4_order_source"] = "fallback"
+            if self.normalize_v4_labels:
+                raw_label = item.get("label")
+                item["_v4_raw_label"] = raw_label
+                if raw_label is not None:
+                    item["label"] = normalize_layout_label(raw_label)
+            decorated.append(item)
+        return decorated
 
     def __call__(self, batch_outputs, datas, **kwargs):
-        baseline = self.original(batch_outputs, datas, **kwargs)
-        missing = [not any(box["cls_id"] == 8 for box in boxes) for boxes in baseline]
-        if not any(missing):
-            return baseline
-        table_outputs = [
-            {**output, "boxes": output["boxes"][output["boxes"][:, 0] == 8]}
-            for output in batch_outputs
-        ]
-        tables = self.original(
-            table_outputs,
-            datas,
-            **{
-                **kwargs,
-                "threshold": 0.1,
-                "layout_nms": True,
-                # Containment filtering is restricted to the recovery table
-                # candidates. Existing layout and all non-table blocks stay intact.
-                "layout_merge_bboxes_mode": "large",
-            },
+        table_cls_id = _resolve_table_class_id(
+            self.original, self.table_cls_id, fallback_labels=self._fallback_labels
         )
-        return [
-            original + table if recover else original
-            for original, table, recover in zip(baseline, tables, missing, strict=True)
+        baseline = self.original(_clone_batch_outputs(batch_outputs), datas, **kwargs)
+        missing = [
+            not any(_is_table_box(box, table_cls_id) for box in boxes)
+            for boxes in baseline
         ]
+        tables: list[list[dict[str, Any]]] | None = None
+        if any(missing) and table_cls_id is not None:
+            import numpy as np
+
+            table_outputs = []
+            for output in batch_outputs:
+                raw_boxes = output["boxes"]
+                if getattr(raw_boxes, "ndim", 0) == 2 and len(raw_boxes) > 0:
+                    mask = raw_boxes[:, 0] == table_cls_id
+                    # V4 emits multiple labels for one box. Filtering to tables
+                    # before NMS must not resurrect a losing class on prose.
+                    for index in np.flatnonzero(mask):
+                        candidate = raw_boxes[index]
+                        stronger = (~mask) & (raw_boxes[:, 1] > candidate[1])
+                        if np.any(
+                            np.all(raw_boxes[stronger, 2:6] == candidate[2:6], axis=1)
+                        ):
+                            mask[index] = False
+                else:
+                    mask = np.zeros(len(raw_boxes), dtype=bool)
+                table_outputs.append(_filter_output_by_mask(output, mask))
+            tables = self.original(
+                table_outputs,
+                datas,
+                **{
+                    **kwargs,
+                    "threshold": 0.1,
+                    "layout_nms": True,
+                    # Containment filtering is restricted to the recovery table
+                    # candidates. Existing layout and all non-table blocks stay intact.
+                    "layout_merge_bboxes_mode": "large",
+                },
+            )
+        if not self.normalize_v4_labels and not self.track_v4_order:
+            if tables is None:
+                return baseline
+            return [
+                list(original) + list(table) if recover else original
+                for original, table, recover in zip(
+                    baseline, tables, missing, strict=True
+                )
+            ]
+
+        result: list[list[dict[str, Any]]] = []
+        for idx, (output, original, recover) in enumerate(
+            zip(batch_outputs, baseline, missing, strict=True)
+        ):
+            has_v4_order = output.get("qi") is not None or any(
+                box.get("order") is not None for box in original
+            )
+            merged = self._decorate_boxes(original, v4_order=has_v4_order)
+            if recover and tables is not None:
+                merged.extend(
+                    self._decorate_boxes(
+                        tables[idx], v4_order=False, recovered_table=True
+                    )
+                )
+            result.append(merged)
+        return result
 
 
 def _install_lossless_doc_rotation(preprocessor):
@@ -368,15 +602,30 @@ def _materialize_table_nodes(pipeline, snapshot):
     preprocessor = getattr(root, "doc_preprocessor_pipeline", None)
     if preprocessor is not None:
         _install_lossless_doc_rotation(preprocessor)
+    is_v4_structure = snapshot["pipeline_id"] == "PP-StructureV3"
     if snapshot["pipeline_id"] == "TABLE_RECOGNITION":
         # Unlike PPStructure, table_v2 does not forward layout kwargs from its
-        # config. Set the official predictor options on this instance only.
+        # config. Set the official PP-DocLayoutV4 predictor options on this instance only.
+        root.layout_det_model.threshold = _PP_DOCLAYOUT_V4_THRESHOLD
         root.layout_det_model.layout_nms = True
-        root.layout_det_model.layout_merge_bboxes_mode = "union"
-    root.layout_det_model.post_op = _MissingTableLayoutPostprocess(
-        root.layout_det_model.post_op
+        root.layout_det_model.layout_unclip_ratio = [1.0, 1.0]
+        root.layout_det_model.layout_merge_bboxes_mode = dict(
+            _PP_DOCLAYOUT_V4_MERGE_BBOXES_MODE
+        )
+    layout_config = getattr(root.layout_det_model, "config", None)
+    fallback_labels = (
+        layout_config.get("label_list")
+        if isinstance(layout_config, dict)
+        else _PP_DOCLAYOUT_V4_LABELS
     )
-    if snapshot["pipeline_id"] == "PP-StructureV3":
+    root.layout_det_model.post_op = _MissingTableLayoutPostprocess(
+        root.layout_det_model.post_op,
+        normalize_v4_labels=True,
+        track_v4_order=is_v4_structure,
+        fallback_labels=fallback_labels,
+    )
+    if is_v4_structure:
+        install_reading_order(root)
         root = getattr(root, "table_recognition_pipeline", None)
         if root is None:
             return
@@ -440,15 +689,24 @@ def _structure_config(snapshot, prepared):
         if not selection["use_table_orientation_classify"]:
             modules.pop("TableOrientationClassify", None)
         for role, model in modules.items():
+            asset_name: str | None = None
             if role in ("TextDetection", "TextRecognition"):
                 model["model_name"] = (
                     f"PP-OCRv6_{snapshot['model_preset']}_{'det' if role == 'TextDetection' else 'rec'}"
                 )
             elif role == "LayoutDetection":
-                model["model_name"] = "PP-DocLayout_plus-L"
+                layout_asset = _layout_v4_asset(snapshot["source"])
+                model["model_name"] = _PP_STRUCTURE_LAYOUT_MODEL_NAME
+                model["threshold"] = _PP_DOCLAYOUT_V4_THRESHOLD
+                model["layout_nms"] = True
+                model["layout_unclip_ratio"] = [1.0, 1.0]
+                model["layout_merge_bboxes_mode"] = dict(
+                    _PP_DOCLAYOUT_V4_MERGE_BBOXES_MODE
+                )
+                asset_name = layout_asset.local_name
             elif role == "WirelessTableStructureRecognition":
                 model["model_name"] = "SLANeXt_wireless"
-            name = model["model_name"]
+            name = asset_name or model["model_name"]
             if name not in snapshot["models"]:
                 raise PaddleOnnxError(f"Unprepared model in Paddle ONNX graph: {name}")
             model["model_dir"] = str(prepared / name)
@@ -580,9 +838,33 @@ def create_pipeline(request: str, *, local_models_only: bool = False, **flags):
         raise PaddleOnnxError("Formula, seal and chart recognition are retired")
     catalog = model_catalog()
     source = snapshot["source"]
+    layout_v4 = (
+        _layout_v4_asset(source) if snapshot.get("pipeline_id") != "OCR" else None
+    )
+    if layout_v4 is not None:
+        expected_layout_meta = {
+            "model_name": _PP_STRUCTURE_LAYOUT_MODEL_NAME,
+            "asset_name": layout_v4.local_name,
+            "namespace": layout_v4.namespace,
+            "repo_id": layout_v4.repo_id,
+            "revision": layout_v4.revision,
+        }
+        if (
+            snapshot.get("layout_model") != expected_layout_meta
+            or layout_v4.local_name not in snapshot["models"]
+            or "PP-DocLayout_plus-L" in snapshot["models"]
+        ):
+            raise PaddleOnnxError("Paddle ONNX layout model snapshot changed")
     assets = []
     for name, listing in snapshot["models"].items():
-        if listing != catalog[name]["sources"][source]:
+        if layout_v4 is not None and name == layout_v4.local_name:
+            if listing != _document_asset_listing(
+                layout_v4, model_name=_PP_STRUCTURE_LAYOUT_MODEL_NAME
+            ):
+                raise PaddleOnnxError("Paddle ONNX model snapshot changed")
+            assets.append(layout_v4)
+            continue
+        if name not in catalog or listing != catalog[name]["sources"][source]:
             raise PaddleOnnxError("Paddle ONNX model snapshot changed")
         assets.append(
             ModelAsset(

@@ -84,11 +84,13 @@ C# `PaddleModeOptions` 是权威设置，TS 只展示 Runtime `supported_options
 
 ## 表格与文档结构的模型迁移
 
-独立表格定位改用官方 `PP-DocLayout_plus-L`（20 类、800 输入），不是旧 `PP-DocLayout-L`（23 类、640 输入）的等价替换。结构模式本来使用 plus-L，并继续使用 `PP-DocBlockLayout`。有线结构保持 `SLANeXt_wired`；两个模式的无线结构均使用官方 `SLANeXt_wireless`。PPStructure 从原 `SLANet_plus` 迁移权重，这是明确的模型变化，需要独立验证结构、文字关联和导出质量。表格分类、wired/wireless RT-DETR cell detector、表格方向和嵌套 OCR 均纳入完整准备与 session 验证；嵌套 OCR 的检测阈值为 .4，顶层 OCR 为 .6，不能共享实例。结构行方向使用 x1_0 模型，普通文字路径使用 x0_25。
+独立表格和文档结构识别使用官方 `PP-DocLayoutV4_onnx`。两者按提交时选择的模型源和固定 revision 复用同一份模型。普通文字模式无需下载版面模型。结构模式继续使用 `PP-DocBlockLayout` 划分逻辑区域。有线结构保持 `SLANeXt_wired`；两个模式的无线结构均使用官方 `SLANeXt_wireless`。PPStructure 从原 `SLANet_plus` 迁移权重，这是明确的模型变化，需要独立验证结构、文字关联和导出质量。表格分类、wired/wireless RT-DETR cell detector、表格方向和嵌套 OCR 均纳入完整准备与 session 验证；嵌套 OCR 的检测阈值为 .4，顶层 OCR 为 .6，不能共享实例。结构行方向使用 x1_0 模型，普通文字路径使用 x0_25。
 
 默认无线结果采用官方 `use_wireless_table_cells_trans_to_html=False`、`use_e2e_wireless_table_rec_model=False`：结构模型生成 HTML，RT-DETR 单元格框与 OCR 经官方匹配流程形成可编辑网格。无线结构与单元格检测模型均实际消费，逐角色要求目标 EP 执行证据；条件触发的嵌套 OCR 需要旋转表格输入覆盖。E2E/cellHTML 是内部 PaddleX 参数，当前公开 wire/UI 不暴露；验收脚本的 `--wireless-e2e` 仅用于内部路线诊断。
 
-独立 table_v2 未透传布局 NMS 配置，适配在该 layout 实例启用官方 NMS/union。两模式均先运行原布局后处理；原结果已有 table 时整页保持。仅零 table 时从同一次模型预测提取 table 类，按 .1 阈值、官方 NMS 和仅 table 集合的 large 包含过滤补救，非 table 输出保持。该迁移适配可能改变低置信表格召回，需保留无表负例、混合页和独立多表验证；不能称为旧模型等价输出。
+独立 table_v2 未透传布局 NMS 配置，适配在该 layout 实例使用 V4 的 25 类合框策略。V4 中 `footer` 的编号是 8，`table` 是 21。按标签定位表格，避免误用旧清单编号。两模式均先运行原布局后处理；原结果已有 table 时整页保持。仅零 table 时从同一次模型预测提取 table 类，按 .1 阈值、官方 NMS 和仅 table 集合的 large 包含过滤补救，非 table 输出保持。若同一个原始框有分数更高的非表格分类，补漏时排除该表格候选，避免将正文整段当作表格。
+
+结构结果的 `v4_order_rank` 是官方后处理输出中的从零开始的位置，包含页眉、页脚等未编号块。只有连续的双栏正文出现来回交错时才按栏调整，保留各栏内部顺序并标记 `pp_doclayout_v4_column_guarded`。缺少顺序的块按所属区域的 XY-cut 位置插入，无法取得完整排列时按纵横坐标稳定排序。四边形和外接框共用纠正图坐标系，沿用现有角度和尺寸映射回原页。
 
 结构管线的文档方向纠正对 0/90/180/270 度使用无损像素转置，避免上游仿射插值改变边缘、影响表头定位。适配仅绑定当前文档预处理实例，复用锁定 PaddleX 的原校验、批处理、来源字段与计时包装；方向分类和 UVDoc 各执行一次，其他角度沿用官方旋转。若上游调用边界不匹配则明确拒绝，不修改模块或其他实例。返回角度与纠正图尺寸继续用于真实坐标归一化，canonical 单元格像素坐标保持原值。
 
