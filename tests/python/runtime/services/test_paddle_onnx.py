@@ -57,6 +57,22 @@ def test_admission_snapshot_keeps_source_models_environment_and_device(monkeypat
     assert onnx.current_snapshot()["device"] == "cpu"
 
 
+def test_display_only_adapter_is_not_a_directml_device(monkeypatch):
+    import ctypes
+    from unittest.mock import Mock
+
+    from vibeocr.runtime.recognition import directml_devices
+
+    d3d = Mock()
+    d3d.D3D12CreateDevice.side_effect = [ctypes.c_int32(0x887A0004).value, 1, -1]
+    monkeypatch.setattr(ctypes, "WinDLL", lambda _name: d3d, raising=False)
+    adapter = ctypes.c_void_p(1)
+    assert not directml_devices._supports_d3d12(adapter)
+    assert directml_devices._supports_d3d12(adapter)
+    with pytest.raises(RuntimeError, match="D3D12 adapter probe failed"):
+        directml_devices._supports_d3d12(adapter)
+
+
 @pytest.mark.parametrize("device_option", [None, "auto"])
 def test_auto_resolves_to_cpu_without_dml_hardware_and_is_observable(
     monkeypatch, device_option

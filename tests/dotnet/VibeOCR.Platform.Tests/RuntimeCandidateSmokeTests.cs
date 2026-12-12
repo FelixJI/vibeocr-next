@@ -440,6 +440,7 @@ public sealed class RuntimeCandidateSmokeTests
             string message = outcome?.ErrorDetail?.TryGetValue("message", out var diagnostic) is true &&
                 diagnostic.ValueKind == JsonValueKind.String ? diagnostic.GetString() ?? "" : "";
             string[] terms = [
+                "Requested provider was not activated", "Requested provider unavailable",
                 "worker exited", "deadline exceeded", "response is invalid", "request failed",
                 "unsupported", "provider", "DirectML", "CPUExecutionProvider", "Load model",
                 "No such file", "File doesn't exist", "cannot find", "path too long", "ONNXRuntimeError",

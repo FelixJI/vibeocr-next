@@ -7,6 +7,23 @@ import os
 from uuid import UUID
 
 
+def _supports_d3d12(adapter: ctypes.c_void_p) -> bool:
+    # DXGI also enumerates display-only adapters on virtual desktops. Query
+    # D3D12 feature level 11_0 without creating or retaining a device.
+    create = ctypes.WinDLL("d3d12").D3D12CreateDevice
+    create.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
+    create.restype = ctypes.c_long
+    iid = (ctypes.c_byte * 16).from_buffer_copy(
+        UUID("189819f1-1db6-4b57-be54-1821339b85f7").bytes_le
+    )
+    result = create(adapter, 0xB000, ctypes.byref(iid), None)
+    if result & 0xFFFFFFFF == 0x887A0004:  # DXGI_ERROR_UNSUPPORTED
+        return False
+    if result < 0:
+        raise RuntimeError(f"D3D12 adapter probe failed: 0x{result & 0xFFFFFFFF:08X}")
+    return True  # S_FALSE is success for a null output pointer.
+
+
 def hardware_adapters() -> list[dict[str, int | str]]:
     if os.name != "nt":
         return []
@@ -60,7 +77,7 @@ def hardware_adapters() -> list[dict[str, int | str]]:
                     < 0
                 ):
                     raise RuntimeError("DXGI adapter description unavailable")
-                if not description.flags & 2:
+                if not description.flags & 2 and _supports_d3d12(adapter):
                     adapters.append(
                         {
                             "device_id": ordinal,
