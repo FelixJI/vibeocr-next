@@ -3123,6 +3123,7 @@
         "enum": [
           "OCR",
           "PP-StructureV3",
+          "PaddleOCR-VL-Region",
           "MinerU",
           "PaddleOCR-VL",
           "TABLE_RECOGNITION",
@@ -3154,6 +3155,7 @@
           "windows_text",
           "paddle_text",
           "paddle_structure",
+          "paddle_region_vl",
           "paddle_document_vl",
           "mineru_document",
           "paddle_table",

@@ -12,6 +12,8 @@ public enum ExecutionPipelineId
     OCR,
     [JsonStringEnumMemberName("PP-StructureV3")]
     PPStructureV3,
+    [JsonStringEnumMemberName("PaddleOCR-VL-Region")]
+    PaddleOCRVLRegion,
     [JsonStringEnumMemberName("MinerU")]
     MinerU,
     [JsonStringEnumMemberName("PaddleOCR-VL")]
@@ -283,6 +285,8 @@ public enum RecognitionModeId
     PaddleText,
     [JsonStringEnumMemberName("paddle_structure")]
     PaddleStructure,
+    [JsonStringEnumMemberName("paddle_region_vl")]
+    PaddleRegionVl,
     [JsonStringEnumMemberName("paddle_document_vl")]
     PaddleDocumentVl,
     [JsonStringEnumMemberName("mineru_document")]
