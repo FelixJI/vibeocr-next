@@ -236,7 +236,10 @@ class PaddleProcessAdapter:
                     line = responses.get(timeout=min(0.1, remaining))
                 except queue.Empty:
                     continue
-                if line is None or request.get("operation") != "recognize":
+                if line is None or request.get("operation") not in {
+                    "recognize",
+                    "preload",
+                }:
                     break
                 try:
                     frame = json.loads(line)
@@ -246,16 +249,38 @@ class PaddleProcessAdapter:
                 if not isinstance(frame, dict) or "model_progress" not in frame:
                     break
                 name = frame.get("model")
+                snapshots = (
+                    request.get("snapshots", {}).values()
+                    if request["operation"] == "preload"
+                    else (request.get("snapshot") or {},)
+                )
                 if (
                     set(frame) != {"model_progress", "model"}
                     or frame["model_progress"]
-                    not in ("preparing", "downloading", "ready")
+                    not in ("preparing", "downloading", "ready", "committing")
                     or not isinstance(name, str)
-                    or name not in (request.get("snapshot") or {}).get("models", {})
+                    or not any(
+                        name in snapshot.get("models", {}) for snapshot in snapshots
+                    )
                 ):
                     self._stop()
                     raise PaddleOnnxError("Invalid model progress response")
-                report_model_progress(frame["model_progress"], name)
+                if frame["model_progress"] == "committing":
+                    # Serial stdio makes this the final cancellation fence. The worker
+                    # cannot publish current.json until this request grants permission.
+                    if cancelled():
+                        self._stop()
+                        raise PaddleOnnxCancelled("Paddle ONNX task cancelled")
+                    try:
+                        process.stdin.write("commit\n")
+                        process.stdin.flush()
+                    except (OSError, ValueError) as exc:
+                        self._stop()
+                        raise PaddleOnnxError(
+                            "Model publication handshake failed"
+                        ) from exc
+                else:
+                    report_model_progress(frame["model_progress"], name)
         except queue.Empty as exc:
             self._stop()
             if is_ort_environment():

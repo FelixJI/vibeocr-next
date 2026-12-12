@@ -583,6 +583,10 @@ def _configure_release_smoke_fixture(
                 return subprocess.CompletedProcess(command, 0)
             if fail_bootstrapper:
                 raise subprocess.CalledProcessError(30, command)
+        elif "smoke_runtime_candidate.ps1" in command[2]:
+            assert kwargs["check"]
+            assert Path(command[command.index("-ProductRoot") + 1]).name == "current"
+            assert not list(Path(command[command.index("-WorkRoot") + 1]).iterdir())
         elif "smoke_web_workbench.ps1" in command[2]:
             assert kwargs["timeout"] == 300
             assert "-ReuseUnpackedProduct" in command
@@ -616,7 +620,8 @@ def test_release_smoke_executes_the_extracted_product_handshake(
 
     verify(artifacts, "1.2.3")
 
-    assert len(calls) == 13
+    assert len(calls) == 14
+    assert calls[-2][2].endswith("smoke_runtime_candidate.ps1")
     assert Path(calls[0][0]).parts[-4:] == (
         "runtime",
         "env",
@@ -861,7 +866,8 @@ def test_release_smoke_propagates_a_failed_web_ready_handshake(
     with pytest.raises(subprocess.CalledProcessError):
         verify(artifacts, "1.2.3")
 
-    assert len(calls) == 13
+    assert len(calls) == 14
+    assert calls[-2][2].endswith("smoke_runtime_candidate.ps1")
     # handshake 失败后复用解包树仍由 Python 的 TemporaryDirectory 清理。
     assert not unpack_roots[0].exists()
 

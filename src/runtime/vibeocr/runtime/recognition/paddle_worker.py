@@ -34,6 +34,8 @@ def main() -> None:
     def progress(stage: str, name: str) -> None:
         replies.write(json.dumps({"model_progress": stage, "model": name}) + "\n")
         replies.flush()
+        if stage == "committing" and sys.stdin.readline().strip() != "commit":
+            raise InterruptedError("model publication not authorized")
 
     adapter = PaddlePipelineAdapter(service=OCRService())
     try:
@@ -86,8 +88,11 @@ def main() -> None:
                 elif operation == "preload":
                     result = adapter.residency_status().to_payload()
                     for pipeline in request["pipelines"]:
-                        with request_snapshot(
-                            request.get("snapshots", {}).get(pipeline)
+                        with (
+                            request_snapshot(
+                                request.get("snapshots", {}).get(pipeline)
+                            ),
+                            model_progress(progress),
                         ):
                             result = adapter.preload((pipeline,)).to_payload()
                 elif operation == "release":

@@ -614,12 +614,43 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         long generation = BeginBusy("正在准备 small 文字检测、识别和文档方向模型，首次使用需要下载。");
         try
         {
-            await _inference.PreloadRuntimeAsync(
+            Task<ResidencyStatus> loading = _inference.PreloadRuntimeAsync(
                 new Wire.RuntimePreloadRequest
                 {
                     Pipelines = (string[])["OCR"],
                     RecognitionModes = (Wire.RecognitionModeId[])[Wire.RecognitionModeId.PaddleText],
                 }, preparation.Token);
+            while (!loading.IsCompleted && !preparation.IsCancellationRequested &&
+                generation == Volatile.Read(ref _generation))
+            {
+                if (await Task.WhenAny(loading, Task.Delay(500, preparation.Token)) == loading ||
+                    preparation.IsCancellationRequested) break;
+                try
+                {
+                    var snapshot = await _inference.GetResidencyAsync(preparation.Token);
+                    if (loading.IsCompleted || generation != Volatile.Read(ref _generation)) break;
+                    var worker = snapshot.Entries.FirstOrDefault(e => e.ResourceId == "paddle")?.Worker;
+                    if (worker is not null &&
+                        worker.TryGetValue("model_stage", out var stage) && stage.ValueKind == JsonValueKind.String &&
+                        worker.TryGetValue("model_name", out var model) && model.ValueKind == JsonValueKind.String)
+                    {
+                        Status = stage.GetString() switch
+                        {
+                            "downloading" => $"正在下载模型 {model.GetString()}",
+                            "preparing" => $"正在准备模型 {model.GetString()}",
+                            "ready" => "模型文件已就绪，正在加载文字识别管道。",
+                            _ => Status,
+                        };
+                    }
+                }
+                catch (OperationCanceledException) when (preparation.IsCancellationRequested) { break; }
+                catch (Exception error) when (error is InferenceClientException or NotSupportedException)
+                {
+                    AppLog.Warn($"Model progress unavailable: {error.GetType().Name}");
+                    break;
+                }
+            }
+            await loading;
             preparation.Token.ThrowIfCancellationRequested();
             if (generation == Volatile.Read(ref _generation))
                 Status = "Paddle 默认文字模型已准备好。";

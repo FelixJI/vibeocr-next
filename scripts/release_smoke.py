@@ -333,6 +333,22 @@ def verify(artifacts: Path, version: str) -> None:
         )
         _verify_runtime_code(product_root, version, python_lock["version"])
         _verify_bootstrapper(product_root)
+        # Run the real Supervisor against the extracted portable product before
+        # WebView initializes any mutable state. The copy gets a separate root.
+        with tempfile.TemporaryDirectory(prefix="vibeocr-ocr-") as work:
+            subprocess.run(
+                [
+                    "pwsh",
+                    "-File",
+                    str(root / "scripts/smoke_runtime_candidate.ps1"),
+                    "-ProductRoot",
+                    str(product_root),
+                    "-WorkRoot",
+                    work,
+                ],
+                check=True,
+                timeout=900,
+            )
         # pwsh 的有效 TEMP 必须与本进程实际解包目录一致（TMPDIR/TEMP
         # 可能指向不同根）；smoke 据此逐层校验复用树的精确归属。
         temp_parent = str(extracted.resolve().parent)
@@ -349,8 +365,7 @@ def verify(artifacts: Path, version: str) -> None:
             ],
             check=True,
             # 预构建树冷启动（解释器树首启 + WebView2 初始化）实测可超
-            # 120s。300s 是本入口的完整启动预算;CI release_smoke 步骤
-            # 另有 180s 外层进程树预算(run_ci_command.py),先于本值生效。
+            # 120s。WebView 启动预算与上面的模型准备预算独立。
             timeout=300,
             env=os.environ | {"TEMP": temp_parent, "TMP": temp_parent},
         )

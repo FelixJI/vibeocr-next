@@ -22,6 +22,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
+from vibeocr.runtime.environments.model_cache import model_progress
 from vibeocr.runtime.environments.product_job_leases import ProductJobLeases
 from vibeocr.runtime.environments.runtime_selection import (
     model_source_environment,
@@ -56,6 +57,9 @@ from vibeocr.runtime_contracts import (
     JobState,
     JobUpdate,
     PipelineSelection,
+    RecognitionResourceKind,
+    ResidencyEntry,
+    ResidencyKind,
     ResidencyStatus,
     ResultEntry,
     SettingsSnapshot,
@@ -245,6 +249,7 @@ class SupervisorModule:
             pipelines=self._settings.pipelines,
         )
         self._preload_count = 0
+        self._paddle_progress: tuple[object, str, str] | None = None
         configure = getattr(self._executor, "configure_settings", None)
         recover = getattr(self._executor, "configure_recovered_settings", None)
         if recovery_connection_valid is not None and callable(recover):
@@ -767,7 +772,25 @@ class SupervisorModule:
     def residency(self) -> ResidencyStatus:
         with self._lock:
             if self._preload_count > 0:
-                return self._residency_snapshot
+                status = self._residency_snapshot
+                if self._paddle_progress is None:
+                    return status
+                _, stage, name = self._paddle_progress
+                others = tuple(e for e in status.entries if e.resource_id != "paddle")
+                active = ResidencyEntry(
+                    pipeline="PaddleOCR",
+                    resource_id="paddle",
+                    resource_kind=RecognitionResourceKind.PROCESS,
+                    kind=ResidencyKind.IDLE,
+                    active_leases=1,
+                    worker={
+                        "owner": "PaddleOCR",
+                        "state": "busy",
+                        "model_stage": stage,
+                        "model_name": name,
+                    },
+                )
+                return replace(status, entries=(*others, active))
         status = self._executor.residency_status()
         return self._remember_residency(status)
 
@@ -809,6 +832,12 @@ class SupervisorModule:
         pipelines = self.recognition_mode_registry.resolve_preload(
             recognition_modes, pipelines
         )
+        owner = object()
+
+        def progress(stage: str, name: str) -> None:
+            with self._lock:
+                self._paddle_progress = (owner, stage, name)
+
         with self._lock:
             self._preload_count += 1
             status = self._residency_snapshot
@@ -817,12 +846,15 @@ class SupervisorModule:
             # boundary so every completed pipeline becomes observable while a
             # later heavy pipeline is still downloading or constructing.
             for pipeline in dict.fromkeys(pipelines):
-                status = self._executor.preload((pipeline,))
+                with model_progress(progress) if pipeline == "OCR" else nullcontext():
+                    status = self._executor.preload((pipeline,))
                 self._remember_residency(status)
             return status
         finally:
             with self._lock:
                 self._preload_count -= 1
+                if self._paddle_progress and self._paddle_progress[0] is owner:
+                    self._paddle_progress = None
 
     def residency_payload(self) -> dict[str, Any]:
         """返回带 Recognition Mode/物理资源身份的兼容 residency payload。"""

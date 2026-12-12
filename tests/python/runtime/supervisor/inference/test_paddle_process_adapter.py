@@ -43,6 +43,36 @@ def test_model_progress_preserves_final_response_and_rejects_wrong_model(monkeyp
     assert adapter._process is None
 
 
+@pytest.mark.parametrize("operation", ["preload", "recognize"])
+def test_cancel_between_progress_poll_and_publication_withholds_commit(
+    monkeypatch, operation
+):
+    from vibeocr.runtime.recognition.paddle_onnx import (
+        PaddleOnnxCancelled,
+        request_snapshot,
+    )
+
+    monkeypatch.setenv("VIBEOCR_PRODUCT_RUNTIME", "1")
+    adapter = PaddleProcessAdapter(Path(sys.executable))
+    process = MagicMock()
+    adapter._process = process
+    snapshot = {"models": {"det": {}}}
+    request = {
+        "operation": operation,
+        "snapshot": snapshot,
+        "snapshots": {"OCR": snapshot},
+    }
+    adapter._responses.put('{"model_progress":"committing","model":"det"}')
+    checks = iter((False, True))
+    with (
+        request_snapshot(None, cancelled=lambda: next(checks)),
+        pytest.raises(PaddleOnnxCancelled),
+    ):
+        adapter._exchange(request)
+    process.stdin.write.assert_called_once()
+    assert adapter._process is None
+
+
 def test_worker_exit_is_failure_not_replayed():
     adapter = PaddleProcessAdapter(Path(sys.executable))
     process = MagicMock()

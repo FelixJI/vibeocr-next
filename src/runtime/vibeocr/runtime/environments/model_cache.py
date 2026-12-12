@@ -626,6 +626,9 @@ def prepare_models(
         for marker in markers(candidate):
             marker.touch()
         check_cancelled()
+        # A managed worker waits for its owner to authorize this publication.
+        report_model_progress("committing", assets[-1].local_name or assets[-1].repo_id)
+        check_cancelled()
         _atomic_json(binding, {"generation": generation, "request": request})
         _logger.info(
             "Model preparation: reused_bytes=%d downloaded_bytes=%s private_root=%s",

@@ -523,6 +523,10 @@ public sealed class MineruConnectionWorkbenchTests
           """{"mode":"remote","apiUrl":"https://mineru.example.com"}"""),
         sessionId).Command);
     Assert.Null(unchangedKey.ApiKey);
+    Assert.IsType<PreparePaddleTextCommand>(
+      WorkbenchBridgeCodec.ParseCommand(Command("preparePaddleText", "{}"), sessionId).Command);
+    Assert.IsType<CancelPaddleTextCommand>(
+      WorkbenchBridgeCodec.ParseCommand(Command("cancelPaddleText", "{}"), sessionId).Command);
     Assert.IsType<PrepareMineruConnectionCommand>(
       WorkbenchBridgeCodec.ParseCommand(
         Command("prepareMineruConnection", "{}"), sessionId).Command);
@@ -569,6 +573,8 @@ public sealed class MineruConnectionWorkbenchTests
       "settings.ready",
       "cpu",
       false,
+      CanPreparePaddleText: true,
+      IsPreparingPaddleText: true,
       MineruConnection: new SettingsMineruConnectionState(
         true,
         "remote",
@@ -577,6 +583,8 @@ public sealed class MineruConnectionWorkbenchTests
     string payload = WorkbenchBridgeCodec.SerializeState(
       Guid.NewGuid(),
       new WorkbenchStateEnvelope(3, "settings", WorkbenchStateChange.Replace, state));
+    Assert.Contains("\"canPreparePaddleText\":true", payload);
+    Assert.Contains("\"isPreparingPaddleText\":true", payload);
     Assert.Contains(
       "\"mineruConnection\":{\"supported\":true,\"mode\":\"remote\","
         + "\"apiUrl\":\"https://mineru.example.com\",\"hasApiKey\":true}",
@@ -771,6 +779,30 @@ public sealed class MineruConnectionWorkbenchTests
         afterNavigation.States.Single(state => state.Scope == "batch").State);
       Assert.False(Assert.Single(batchAfterNavigation.Engines!,
         engine => engine.Engine == "mineru_document").IsTaskOverride);
+      Assert.True((await application.ExecuteAsync(
+        new WorkbenchCommandEnvelope(Guid.NewGuid(), new SetTaskEngineCommand("paddle_text")),
+        TestContext.Current.CancellationToken)).Ok);
+      fake.FailModelPreparation = true;
+      var failed = new TaskCompletionSource<RecognitionWorkbenchState>(
+        TaskCreationOptions.RunContinuationsAsynchronously);
+      bool showedDownload = false;
+      handler.StateChanged += state =>
+      {
+        if (state is not RecognitionWorkbenchState recognition) return;
+        if (recognition.IsBusy && recognition.StatusMessage == "正在下载模型 PP-OCRv6_small_det")
+          showedDownload = true;
+        if (recognition.StatusCode == "recognition.failed") failed.TrySetResult(recognition);
+      };
+      Assert.True((await application.ExecuteAsync(
+        new WorkbenchCommandEnvelope(Guid.NewGuid(), new SelectRecognitionImageCommand()),
+        TestContext.Current.CancellationToken)).Ok);
+      var failure = await failed.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+      Assert.True(showedDownload);
+      Assert.Contains("模型未准备", failure.StatusMessage);
+      using var envelope = JsonDocument.Parse(WorkbenchBridgeCodec.SerializeState(Guid.NewGuid(),
+        new WorkbenchStateEnvelope(4, "recognition", WorkbenchStateChange.Replace, failure)));
+      Assert.Equal(failure.StatusMessage, envelope.RootElement.GetProperty("payload")
+        .GetProperty("state").GetProperty("statusMessage").GetString());
     }
     finally
     {
@@ -1202,9 +1234,34 @@ public sealed class MineruConnectionWorkbenchTests
         ],
       });
 
+    public bool FailModelPreparation { get; set; }
+
     public override Task<JobUpdate> ObserveAsync(
       string jobId, int afterSequence, CancellationToken cancellationToken) =>
-      Task.FromResult(new JobUpdate
+      Task.FromResult(FailModelPreparation ? new JobUpdate
+      {
+        Snapshot = new JobSnapshot
+        {
+          JobId = jobId,
+          Kind = JobKind.Recognition,
+          Priority = JobPriority.Interactive,
+          State = afterSequence == 0 ? JobState.Running : JobState.Failed,
+          Stage = "model_downloading:PP-OCRv6_small_det",
+        },
+        Events = [],
+        Outcomes = afterSequence == 0 ? [] : (ItemOutcome[])[new ItemOutcome
+        {
+          ItemId = "it-0",
+          State = ItemState.Failed,
+          Attempt = 1,
+          ErrorCode = "BACKEND_UNAVAILABLE",
+          ErrorDetail = new Dictionary<string, JsonElement>
+          {
+            ["reason"] = JsonSerializer.SerializeToElement("model_preparation_failed"),
+          },
+        }],
+        ThroughSequence = afterSequence + 1,
+      } : new JobUpdate
       {
         Snapshot = new JobSnapshot
         {

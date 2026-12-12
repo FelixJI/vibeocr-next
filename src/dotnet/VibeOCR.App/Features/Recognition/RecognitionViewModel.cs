@@ -381,6 +381,8 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
     /// 按既有稳定状态码文案路径投影，不扩散任意底层异常信息。
     /// </summary>
     public string? CaptureRefusalStatusCode { get; private set; }
+    internal string? ModelPreparationFailure { get; private set; }
+    internal event Action<string>? ModelProgress;
     internal string? JobOwnershipIssue { get; private set; }
 
     public Task RecognizeViaSupervisorAsync(
@@ -404,6 +406,7 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
         Action<RecognitionInput>? stageLocalOutput = null)
     {
         ArgumentNullException.ThrowIfNull(loadInput);
+        ModelPreparationFailure = null;
         // 冷启动尚未绑定模式（目录未加载且无显式选择）时延迟冻结：输入先
         // 采集，提交参数在权威目录/已提交默认加载后才冻结；已有绑定则保持
         // 输入 await 前冻结契约，后续设置变更不影响本次提交。
@@ -548,11 +551,6 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
                 options = selection.Options;
             }
 
-            IProgress<string> modelProgress = new Progress<string>(message =>
-            {
-                if (generation == Volatile.Read(ref _generation) && IsBusy && !run.IsCancellationRequested)
-                    Status = message;
-            });
             string? lastStage = null;
             void ReportProgress(JobSnapshot update)
             {
@@ -567,7 +565,12 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
                     "model_ready" => "模型已就绪，正在识别",
                     _ => null,
                 };
-                if (message is not null) modelProgress.Report(message);
+                if (message is not null && generation == Volatile.Read(ref _generation) &&
+                    IsBusy && !run.IsCancellationRequested)
+                {
+                    Status = message;
+                    ModelProgress?.Invoke(message);
+                }
             }
 
             const string clientItemKey = "recognition-input";
@@ -607,8 +610,9 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
             {
                 TerminalState = outcome.State is ItemState.Cancelled
                     ? JobState.Cancelled : JobState.Failed;
+                ModelPreparationFailure = RecognitionOutcomeMapper.ModelFailure(outcome);
                 Status = TerminalState is JobState.Cancelled ? "已取消" :
-                    RecognitionOutcomeMapper.ModelFailure(outcome) ?? "识别失败";
+                    ModelPreparationFailure ?? "识别失败";
                 return;
             }
 

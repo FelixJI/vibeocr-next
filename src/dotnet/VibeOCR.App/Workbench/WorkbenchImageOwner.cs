@@ -566,7 +566,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       ResultImage: recognitionChannel.SessionResult is null ? null : resultImage,
       Import: Volatile.Read(ref recognitionImport.PendingDescriptor),
       RecognitionModes: BuildEditorModeEntries(),
-      StatusMessage: RecognitionOwnershipMessage(statusCode),
+      StatusMessage: RecognitionStatusMessage(statusCode),
       CanEditTableCells: CanEditTableCells,
       CanEditTableRanges: CanEditTableRanges);
 
@@ -2270,7 +2270,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       // 旧命令同样按冻结时解析出的模式复验，不读取等待期间的新任务选择。
       ValidateImageRecognitionSelection(selection);
       RecognitionViewModel viewModel = RecognitionVm;
-      await viewModel.RecognizeCapturedInputAsync(input, cancellationToken, selection.Parameters);
+      await WithModelProgressAsync(viewModel, generation, cancellationToken,
+        () => viewModel.RecognizeCapturedInputAsync(input, cancellationToken, selection.Parameters));
       if (generation != Volatile.Read(ref recognitionChannel.Generation))
       {
         return;
@@ -2914,7 +2915,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       ResultImage: result is null ? null : resultImage,
       Import: Volatile.Read(ref recognitionImport.PendingDescriptor),
       RecognitionModes: BuildEditorModeEntries(),
-      StatusMessage: RecognitionOwnershipMessage(statusCode),
+      StatusMessage: RecognitionStatusMessage(statusCode),
       CanEditTableCells: CanEditTableCells,
       CanEditTableRanges: CanEditTableRanges);
   }
@@ -3099,7 +3100,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     CancellationToken cancellationToken)
   {
     RecognitionViewModel viewModel = RecognitionVm;
-    await action(viewModel);
+    await WithModelProgressAsync(viewModel, generation, cancellationToken, () => action(viewModel));
     if (generation != Volatile.Read(ref recognitionChannel.Generation))
       return RecognitionState(viewModel.IsBusy, RecognitionStatusCode(viewModel));
     if (viewModel.JobOwnershipIssue is not null || viewModel.TerminalState == JobState.Cancelled)
@@ -3656,6 +3657,20 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     viewModel.SetRecognitionMode(mode, config, selectionPolicy.GetTaskModeOptions(mode, selectionPolicy.TaskModelPreset));
   }
 
+  private async Task WithModelProgressAsync(
+    RecognitionViewModel model, long generation, CancellationToken token, Func<Task> action)
+  {
+    void Publish(string message)
+    {
+      if (generation != Volatile.Read(ref recognitionChannel.Generation) || token.IsCancellationRequested) return;
+      operations.Publish(ScreenshotCaptureState(true, "recognition.running") with { StatusMessage = message });
+    }
+
+    model.ModelProgress += Publish;
+    try { await action(); }
+    finally { model.ModelProgress -= Publish; }
+  }
+
   private string RecognitionStatusCode(
     RecognitionViewModel viewModel, bool? isBusy = null) =>
     (isBusy ?? viewModel.IsBusy)
@@ -3671,8 +3686,12 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         _ => viewModel.HasResult ? "recognition.completed" : "recognition.ready",
       };
 
-  private string? RecognitionOwnershipMessage(string statusCode) =>
-    statusCode == "recognition.ownershipUnknown" ? recognitionChannel.ViewModel?.JobOwnershipIssue : null;
+  private string? RecognitionStatusMessage(string statusCode) => statusCode switch
+  {
+    "recognition.ownershipUnknown" => recognitionChannel.ViewModel?.JobOwnershipIssue,
+    "recognition.failed" => recognitionChannel.ViewModel?.ModelPreparationFailure,
+    _ => null,
+  };
 
   internal sealed class AnnotatedImageOperationCancelledException : Exception
   {
@@ -3699,7 +3718,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     operations.Publish(current with
     {
       StatusCode = statusCode,
-      StatusMessage = RecognitionOwnershipMessage(statusCode),
+      StatusMessage = RecognitionStatusMessage(statusCode),
       IsBusy = isBusy,
       Engines = selectionPolicy.RecognitionEngines(selectionPolicy.TaskModelPreset),
       TaskEngine = viewModel.TaskEngine,

@@ -312,6 +312,29 @@ def test_submit_request_rejects_unreferenced_attachment(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_preload_exposes_transient_model_progress_and_clears_on_failure(tmp_path: Path):
+    from vibeocr.runtime.environments.model_cache import report_model_progress
+
+    class Download(_NullExec):
+        def preload(self, pipelines):
+            report_model_progress("downloading", "det")
+            worker = mod.residency_payload()["entries"][0]["worker"]
+            assert (worker["model_stage"], worker["model_name"]) == (
+                "downloading",
+                "det",
+            )
+            raise ConnectionError("offline")
+
+    mod = SupervisorModule(
+        options=SupervisorOptions(instance_id="x"),
+        stager_root=tmp_path / "s",
+        executor=Download(),
+    )
+    with pytest.raises(ConnectionError):
+        mod.preload(("OCR",), recognition_modes=("paddle_text",))
+    assert not mod.residency().entries
+
+
 def test_residency_returns_cached_snapshot_while_preloading(tmp_path: Path) -> None:
     """When ``_preload_count > 0``, residency returns the cached snapshot
     instead of querying the executor (line 419-420)."""

@@ -1947,6 +1947,8 @@ public static class WorkbenchBridgeCodec
       settings.MineruIdleSeconds,
       workers = settings.Workers ?? [],
       settings.WorkerSettingsWarning,
+      settings.CanPreparePaddleText,
+      settings.IsPreparingPaddleText,
       settings.ServiceStatus,
       settings.RecognitionDevice,
       mineruConnection = settings.MineruConnection is null ? null : new
