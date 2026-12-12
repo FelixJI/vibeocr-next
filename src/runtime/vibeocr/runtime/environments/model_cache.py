@@ -60,7 +60,6 @@ def _bundled_models_seeded(
                     source,
                     catalog[name]["repo_id"],
                     name,
-                    revision=catalog[name]["sources"][source].get("revision", ""),
                 )
                 payload = _asset_root(shared_root, asset) / "payload" / entry["path"]
                 if not _valid_file(payload, entry):
@@ -144,9 +143,6 @@ def seed_bundled_paddle_onnx_models(
                             source,
                             catalog[name]["repo_id"],
                             name,
-                            revision=catalog[name]["sources"][source].get(
-                                "revision", ""
-                            ),
                         )
                         payload = (
                             _asset_root(shared_root, asset)
@@ -278,24 +274,13 @@ def _asset_root(shared: Path, asset: ModelAsset) -> Path:
     if len(asset.repo_id.split("/")) != 2:
         raise ModelCacheError("Provider repository must have an owner and name")
     root = shared / asset.namespace / asset.source / asset.repo_id
-    # Keep the first revision at its legacy location. Later pinned revisions
-    # must not overwrite an offline installation, even during a partial update.
-    if asset.revision:
-        try:
-            saved = json.loads(
-                (root / "provider-files.json").read_text(encoding="utf-8")
-            )
-        except FileNotFoundError:
-            return root
-        except (ValueError, OSError) as exc:
-            raise ModelCacheError("Saved provider listing is unreadable") from exc
-        if not isinstance(saved, dict):
-            raise ModelCacheError("Invalid provider listing")
-        if saved.get("revision") != asset.revision:
-            if not re.fullmatch(r"[0-9a-f]{40}", asset.revision):
-                raise ModelCacheError("Invalid pinned model revision")
-            return root / "revisions" / asset.revision
-    return root
+    # A legacy pack may have seeded payloads without a provider receipt.
+    # Never write a pinned download into the unversioned directory.
+    if not asset.revision:
+        return root
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", asset.revision):
+        raise ModelCacheError("Invalid pinned model revision")
+    return root / f"rev-{asset.revision}"
 
 
 def _valid_file(path: Path, entry: dict) -> bool:
@@ -574,6 +559,14 @@ def prepare_models(
                 relative = str(PurePosixPath(local_name) / entry["path"])
                 payload = root / "payload" / entry["path"]
                 if not _valid_file(payload, entry):
+                    # Reuse old packs and previously downloaded weights in place.
+                    # The pinned provider listing must match each legacy file.
+                    if asset.revision:
+                        legacy = root.parent / "payload" / entry["path"]
+                        if _valid_file(legacy, entry):
+                            reused += entry["size"]
+                            files.append((legacy, relative, entry))
+                            continue
                     imported = next(
                         (
                             old / relative
@@ -707,14 +700,21 @@ def missing_paddle_models(source: str) -> tuple[tuple[str, str, str], ...]:
             model["repo_id"],
             revision=model["sources"][source].get("revision", ""),
         )
-        try:
-            payload = _asset_root(Path(shared), asset) / "payload"
-            return any(
-                (payload / entry["path"]).stat().st_size != entry["size"]
-                for entry in model["sources"][source]["files"]
-            )
-        except (OSError, ModelCacheError):
-            return True
+        root = _asset_root(Path(shared), asset)
+        roots = (root, root.parent) if asset.revision else (root,)
+
+        def has_size(folder: Path, entry: dict) -> bool:
+            try:
+                return (folder / "payload" / entry["path"]).stat().st_size == entry[
+                    "size"
+                ]
+            except OSError:
+                return False
+
+        return any(
+            not any(has_size(folder, entry) for folder in roots)
+            for entry in model["sources"][source]["files"]
+        )
 
     hints = []
     for mode, pipeline in (

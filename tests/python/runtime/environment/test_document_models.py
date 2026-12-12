@@ -125,6 +125,38 @@ def test_missing_projector_cancel_and_concurrent_retry(tmp_path, monkeypatch):
     assert not calls
 
 
+def test_seed_without_receipt_survives_a_new_pinned_download(tmp_path, monkeypatch):
+    shared = tmp_path / "shared"
+    private = tmp_path / "private"
+    legacy = cache.ModelAsset("paddle", "modelscope", "fixture/det", "det")
+    root = cache._asset_root(shared, legacy)
+    seed = root / "payload" / "inference.onnx"
+    seed.parent.mkdir(parents=True)
+    seed.write_bytes(b"old")
+
+    def pinned(revision, content):
+        listing = cache.ModelFile(
+            seed.name, len(content), "sha256", hashlib.sha256(content).hexdigest()
+        )
+        return replace(
+            legacy, revision=revision, files=(listing,), required_paths=(seed.name,)
+        )
+
+    download = tmp_path / "download"
+    download.write_bytes(b"new")
+    monkeypatch.setattr(cache, "_download", lambda *_args: download)
+    result = cache.prepare_models(
+        (pinned("b" * 40, b"new"),), private, shared_root=shared
+    )
+    assert (result.root / "det" / seed.name).read_bytes() == b"new"
+    assert seed.read_bytes() == b"old"
+    assert not (root / "provider-files.json").exists()
+    old = cache.prepare_models(
+        (pinned("a" * 40, b"old"),), private, shared_root=shared, local_only=True
+    )
+    assert (old.root / "det" / seed.name).read_bytes() == b"old"
+
+
 def test_missing_text_presets_do_not_borrow_other_sources_or_sizes(
     tmp_path, monkeypatch
 ):
