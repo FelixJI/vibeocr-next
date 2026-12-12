@@ -228,12 +228,13 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             }
             try
             {
+                long read = BeginTextCacheRead();
                 ResidencyStatus status = await _inference.GetResidencyAsync(cancellationToken);
                 if (generation != Volatile.Read(ref _generation)) return;
                 DefaultTtlSeconds = status.DefaultTtlSeconds;
                 VramTotalMb = status.VramTotalMb;
                 VramUsedMb = status.VramUsedMb;
-                _textCache = status.Entries;
+                ApplyTextCache(read, status);
                 ResidencyEntries.Clear(); foreach (var e in status.Entries) ResidencyEntries.Add(e);
                 ResidencyPipelines.Clear(); foreach (var p in status.Pipelines) ResidencyPipelines.Add(p);
                 PropertyChanged?.Invoke(this, new(nameof(DefaultTtlSeconds)));
@@ -306,9 +307,12 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     public Task<bool> RefreshSelectionAsync(CancellationToken cancellationToken) =>
         LoadSelectionSerializedAsync(forceReload: true, cancellationToken);
 
-    public void ClearSelection()
+    public void ClearSelection() => ResetSelection(clearCache: true);
+
+    private void ResetSelection(bool clearCache)
     {
         Interlocked.Increment(ref _selectionGeneration);
+        if (clearCache) InvalidateTextCache();
         _selection = null;
         Volatile.Write(ref _recognitionSelection, null);
     }
@@ -615,16 +619,37 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     }
     internal bool HasMissingTextModels => _textCache.Any(e => e.ModelsPrepared is false &&
         e.ResourceId?.StartsWith("paddle_text_", StringComparison.Ordinal) == true);
-    internal void InvalidateTextCache() => _textCache = [];
+    private long _cacheReadGeneration;
+    private void InvalidateTextCache()
+    {
+        lock (_busyGuard)
+        {
+            _cacheReadGeneration++;
+            _textCache = [];
+        }
+    }
+
+    private long BeginTextCacheRead()
+    {
+        lock (_busyGuard) return ++_cacheReadGeneration;
+    }
+
+    private void ApplyTextCache(long read, ResidencyStatus status)
+    {
+        lock (_busyGuard)
+        {
+            if (read == _cacheReadGeneration) _textCache = status.Entries;
+        }
+    }
 
     internal async Task RefreshTextCacheAsync(CancellationToken token)
     {
         if (!CanPreparePaddleText) return;
-        long generation = Volatile.Read(ref _selectionGeneration);
+        long generation = BeginTextCacheRead();
         try
         {
             var status = await _inference.GetResidencyAsync(token);
-            if (generation == Volatile.Read(ref _selectionGeneration)) _textCache = status.Entries;
+            ApplyTextCache(generation, status);
         }
         catch (Exception error) when (error is NotSupportedException or InferenceClientException ||
             error is OperationCanceledException && !token.IsCancellationRequested)
@@ -839,7 +864,8 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             {
                 return true;
             }
-            if (forceReload) ClearSelection();
+            // LoadSnapshot has just read residency for this same generation.
+            if (forceReload) ResetSelection(clearCache: snapshotGeneration is null);
             if (SmokeBeforeSelectionRead is { } beforeRead) await beforeRead(cancellationToken);
             bool loaded = await LoadSelectionCoreAsync(cancellationToken);
             if (loaded && snapshotGeneration is null && CanPreparePaddleText &&

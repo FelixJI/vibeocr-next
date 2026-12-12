@@ -12,6 +12,38 @@ from vibeocr.runtime.recognition.paddle_process_adapter import (
 )
 
 
+def test_preload_after_device_only_change_uses_admitted_settings(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from vibeocr.runtime.jobs.module import SupervisorModule, SupervisorOptions
+    from vibeocr.runtime.recognition import directml_devices
+    from vibeocr.runtime.recognition.paddle_executor import PaddleExecutor
+
+    monkeypatch.setenv("VIBEOCR_PRODUCT_RUNTIME", "1")
+    monkeypatch.setenv("VIBEOCR_RECOGNITION_DEVICE", "auto")
+    monkeypatch.setattr(
+        directml_devices, "hardware_adapters", lambda: [{"device_id": 0}]
+    )
+    adapter = PaddleProcessAdapter(Path(sys.executable))
+    request = MagicMock()
+    monkeypatch.setattr(adapter, "_request", request)
+    module = SupervisorModule(
+        options=SupervisorOptions(instance_id="preload-device"),
+        stager_root=tmp_path,
+        executor=PaddleExecutor(lambda: adapter),
+    )
+    try:
+        old = module.settings()
+        assert old.recognition_device != "cpu"
+        module.update_settings(
+            replace(old, recognition_device="cpu"), prepared=(old, "cpu")
+        )
+        module.preload(("OCR",), recognition_modes=("paddle_text",))
+        assert request.call_args.kwargs["snapshots"]["OCR"]["device"] == "cpu"
+    finally:
+        adapter.close()
+
+
 def test_worker_timeout_terminates_process_and_discards_late_reply():
     adapter = PaddleProcessAdapter(Path(sys.executable))
     process = MagicMock()

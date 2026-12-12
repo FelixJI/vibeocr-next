@@ -829,6 +829,13 @@ class SupervisorModule:
         *,
         recognition_modes: tuple[str, ...] | None = None,
     ) -> ResidencyStatus:
+        from vibeocr.runtime.recognition.paddle_onnx import (
+            PIPELINES,
+            freeze_request,
+            is_ort_environment,
+            request_snapshot,
+        )
+
         pipelines = self.recognition_mode_registry.resolve_preload(
             recognition_modes, pipelines
         )
@@ -839,6 +846,7 @@ class SupervisorModule:
                 self._paddle_progress = (owner, stage, name)
 
         with self._lock:
+            settings = self._settings
             self._preload_count += 1
             status = self._residency_snapshot
         try:
@@ -846,7 +854,22 @@ class SupervisorModule:
             # boundary so every completed pipeline becomes observable while a
             # later heavy pipeline is still downloading or constructing.
             for pipeline in dict.fromkeys(pipelines):
-                with model_progress(progress) if pipeline == "OCR" else nullcontext():
+                snapshot = (
+                    freeze_request(
+                        {},
+                        settings.download_source_ids,
+                        pipeline_id=pipeline,
+                        default_device=settings.recognition_device,
+                    )
+                    if pipeline in PIPELINES and is_ort_environment()
+                    else None
+                )
+                with (
+                    request_snapshot(snapshot),
+                    model_progress(progress)
+                    if snapshot is not None or pipeline == "OCR"
+                    else nullcontext(),
+                ):
                     status = self._executor.preload((pipeline,))
                 self._remember_residency(status)
             return status

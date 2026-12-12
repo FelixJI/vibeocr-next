@@ -966,6 +966,36 @@ public sealed class MineruConnectionWorkbenchTests
   }
 
   [Fact]
+  public async Task OlderAvailabilityReadCannotOverwriteNewSourceHints()
+  {
+    var fake = new MineruInferenceClient
+    {
+      Health = MineruModeHealth(ready: true),
+      Settings = RemoteConnectionSnapshot(),
+    };
+    var model = new SettingsViewModel(fake);
+    var token = TestContext.Current.CancellationToken;
+    await model.LoadSnapshotAsync(token);
+    var delayed = new TaskCompletionSource<ResidencyStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+    fake.ResidencyTask = delayed.Task;
+    var previous = model.RefreshTextCacheAsync(token);
+    fake.ResidencyTask = Task.FromResult(new ResidencyStatus
+    {
+      Entries = (ResidencyEntry[])[new ResidencyEntry
+      {
+        Pipeline = "OCR", ResourceId = "paddle_text_small", Kind = ResidencyKind.Evicted,
+        ModelsPrepared = false,
+      }],
+    });
+    await model.RefreshTextCacheAsync(token);
+    delayed.SetResult(new ResidencyStatus());
+    await previous;
+    Assert.True(model.TextModelsMissing());
+    model.ClearSelection();
+    Assert.False(model.TextModelsMissing());
+  }
+
+  [Fact]
   public async Task ProgressTimeoutLeavesPreloadCancellableAndPreservesMissingRoles()
   {
     var preload = new TaskCompletionSource<ResidencyStatus>(TaskCreationOptions.RunContinuationsAsynchronously);

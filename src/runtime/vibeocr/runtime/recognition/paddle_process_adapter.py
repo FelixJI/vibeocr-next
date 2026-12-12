@@ -37,7 +37,6 @@ from vibeocr.runtime.recognition.paddle_onnx import (
     PaddleOnnxError,
     cancelled,
     current_snapshot,
-    freeze_request,
     is_ort_environment,
 )
 from vibeocr.runtime.recognition.worker_idle import WorkerIdleOwner
@@ -433,16 +432,8 @@ class PaddleProcessAdapter:
 
     def preload(self, pipelines: tuple[str, ...]) -> ResidencyStatus:
         if is_ort_environment():
-            with self._lock:
-                settings = self._settings
             snapshots = {
-                name: freeze_request(
-                    {},
-                    settings.download_source_ids,
-                    pipeline_id=name,
-                    default_device=settings.recognition_device,
-                )
-                for name in pipelines
+                name: current_snapshot({"pipeline": name}) for name in pipelines
             }
             self._request("preload", pipelines=pipelines, snapshots=snapshots)
         else:

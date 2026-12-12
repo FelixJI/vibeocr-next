@@ -34,6 +34,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
 
   private readonly Dictionary<Guid, (RecognizeResponse Result, WorkbenchResourceReference Reference)> batchStructured = [];
   private BatchViewModel? batch;
+  private string? batchModelProgress;
   private string? batchTaskEngine;
   private string? batchTaskModelPreset;
   private bool batchExportIncomplete;
@@ -113,13 +114,12 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
       if (generation != Volatile.Read(ref batchGeneration)) return;
       SynchronizeBatchMode(requireUsable: true);
       var model = batch!;
-      string? last = null;
       void Publish(string message)
       {
-        if (last == message || cancellationToken.IsCancellationRequested ||
+        if (batchModelProgress == message || cancellationToken.IsCancellationRequested ||
           generation != Volatile.Read(ref batchGeneration)) return;
-        last = message;
-        operations.Publish(BatchState(model) with { ModelProgress = message });
+        batchModelProgress = message;
+        operations.Publish(BatchState(model));
       }
       model.ModelProgress += Publish;
       try { await model.StartAsync(cancellationToken); }
@@ -136,7 +136,11 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
     finally
     {
       bool ownsPreparation = ReferenceEquals(batchPreparation, preparation);
-      if (ownsPreparation) batchPreparation = null;
+      if (ownsPreparation)
+      {
+        batchModelProgress = null;
+        batchPreparation = null;
+      }
       preparation.Dispose();
       if (ownsPreparation && !operations.IsDisposed) operations.PublishTerminal(BatchState(batch!));
     }
@@ -192,6 +196,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
   {
     batch ??= batchFactory();
     Interlocked.Increment(ref batchGeneration);
+    batchModelProgress = null;
     batch.ResetTemporaryQueue();
     batchExportIncomplete = false;
     batchWindowStart = 0;
@@ -347,7 +352,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
     BatchEngines(),
     batchTaskEngine,
     batchExportIncomplete,
-    BatchInputKindNotice(viewModel));
+    BatchInputKindNotice(viewModel), batchModelProgress);
   }
 
   /// <summary>含 Word/Excel/PowerPoint 文档且为 MinerU 模式时的档位说明。</summary>
