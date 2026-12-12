@@ -14,6 +14,7 @@ from typing import Any
 class OCRPipeline(Enum):
     OCR = "OCR"
     VL_REGION = "PaddleOCR-VL-Region"
+    VL_DOCUMENT = "PaddleOCR-VL-Document"
     PP_STRUCTURE_V3 = "PP-StructureV3"
     DOCUMENT_PARSING = "MinerU"
     PADDLEOCR_VL = "PaddleOCR-VL"
@@ -47,6 +48,7 @@ class RecognitionMode(StrEnum):
     PADDLE_FORMULA = "paddle_formula"
     RAPID_TABLE = "rapid_table"
     PADDLE_REGION_VL = "paddle_region_vl"
+    PADDLE_VL_DOCUMENT = "paddle_vl_document"
 
 
 class RecognitionModeFamily(StrEnum):
@@ -181,6 +183,15 @@ _PIPELINE_METADATA: dict[OCRPipeline, dict[str, Any]] = {
             "use_doc_unwarping",
             "use_textline_orientation",
         ],
+    },
+    OCRPipeline.VL_DOCUMENT: {
+        "display_name": "VL 文档解析（PaddleOCR-VL-1.8）",
+        "short_name": "VL 文档",
+        "preloadable": True,
+        "heavy": True,
+        "cache_kind": "paddle",
+        "description": "按版面区域识别文字、表格和公式，保留图像与阅读顺序。",
+        "supported_options": ["vl_device", "local_models_only"],
     },
     OCRPipeline.VL_REGION: {
         "display_name": "VL 区域识别（PaddleOCR-VL-1.8）",
@@ -387,6 +398,10 @@ _PIPELINE_OPTION_SPECS: dict[OCRPipeline, dict[str, PipelineOptionSpec]] = {
             "end_page_id", _INT, minimum=0, maximum=100000, nullable=True
         ),
     },
+    OCRPipeline.VL_DOCUMENT: {
+        "vl_device": PipelineOptionSpec("vl_device", _ENUM, choices=("cpu", "vulkan")),
+        "local_models_only": _bool_spec("local_models_only"),
+    },
     OCRPipeline.VL_REGION: {
         "vl_task": PipelineOptionSpec(
             "vl_task", _ENUM, choices=("text", "table", "formula")
@@ -497,6 +512,20 @@ _RECOGNITION_MODE_DEFINITIONS: dict[RecognitionMode, RecognitionModeDefinition] 
         description="识别单张图片或截图选区中的文字、表格或公式。",
         supported_options=tuple(
             _PIPELINE_METADATA[OCRPipeline.VL_REGION]["supported_options"]
+        ),
+    ),
+    RecognitionMode.PADDLE_VL_DOCUMENT: RecognitionModeDefinition(
+        mode=RecognitionMode.PADDLE_VL_DOCUMENT,
+        family=RecognitionModeFamily.DOCUMENT,
+        pipeline=OCRPipeline.VL_DOCUMENT,
+        engine=None,
+        provisioning=RecognitionModeProvisioning.ADVANCED_COMPONENT,
+        lifecycle=_PADDLE_WORKER_LIFECYCLE,
+        display_name="VL 文档解析（PaddleOCR-VL-1.8）",
+        short_name="VL 文档",
+        description="按版面区域识别文字、表格和公式，保留图像与阅读顺序。",
+        supported_options=tuple(
+            _PIPELINE_METADATA[OCRPipeline.VL_DOCUMENT]["supported_options"]
         ),
     ),
     RecognitionMode.PADDLE_STRUCTURE: RecognitionModeDefinition(

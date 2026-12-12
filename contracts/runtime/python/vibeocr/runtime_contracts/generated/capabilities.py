@@ -24,6 +24,7 @@ PDF_PREFETCH_PRESENCE_V1 = "pdf.prefetch-presence.v1"
 OCR_TABLE_CELL_EDIT_V1 = "ocr.table-cell-edit.v1"
 OCR_TABLE_RANGE_EDIT_V1 = "ocr.table-range-edit.v1"
 OCR_VL_REGION_V1 = "ocr.vl-region.v1"
+OCR_VL_DOCUMENT_V1 = "ocr.vl-document.v1"
 
 ALL_CAPABILITIES: tuple[str, ...] = (
     'ocr.recognition.v2',
@@ -49,6 +50,7 @@ ALL_CAPABILITIES: tuple[str, ...] = (
     'ocr.table-cell-edit.v1',
     'ocr.table-range-edit.v1',
     'ocr.vl-region.v1',
+    'ocr.vl-document.v1',
 )
 READY_ENVELOPE_VERSION = 1
 PROTOCOL_VERSION = 2

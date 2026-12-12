@@ -24,6 +24,7 @@
       "ocr.engine-selection.v1",
       "ocr.recognition-modes.v1",
       "ocr.vl-region.v1",
+      "ocr.vl-document.v1",
       "runtime.download-sources.v1",
       "runtime.component-selection.v1",
       "ocr.mineru-config.v1",
@@ -73,6 +74,14 @@
         "replacement": null
       },
       {
+        "name": "ocr.vl-document.v1",
+        "lifecycle": "active",
+        "introduced_in": "2.15.0",
+        "deprecated_in": null,
+        "sunset_at": null,
+        "replacement": null
+      },
+      {
         "name": "ocr.recognition-modes.v1",
         "lifecycle": "active",
         "introduced_in": "2.8.0",
@@ -116,6 +125,19 @@
               "required_component": null,
               "vl_vulkan_available": false,
               "supported_options": ["vl_task", "vl_device", "local_models_only"],
+              "lifecycle": {"kind": "process_keep_alive", "supports_preload": true, "supports_ttl": false, "supports_pinning": false, "supports_release": true}
+            },
+            {
+              "id": "paddle_vl_document",
+              "family": "document",
+              "pipeline_id": "PaddleOCR-VL-Document",
+              "engine": null,
+              "provisioning": "advanced_component",
+              "availability": "ready",
+              "reason_code": null,
+              "required_component": null,
+              "vl_vulkan_available": false,
+              "supported_options": ["vl_device", "local_models_only"],
               "lifecycle": {"kind": "process_keep_alive", "supports_preload": true, "supports_ttl": false, "supports_pinning": false, "supports_release": true}
             },
             {
