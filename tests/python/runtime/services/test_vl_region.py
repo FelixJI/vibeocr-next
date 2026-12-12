@@ -76,6 +76,52 @@ def test_vl_close_error_does_not_skip_other_workers(monkeypatch):
     fallback.close.assert_called_once()
 
 
+def test_vulkan_preload_waits_for_mineru_and_cancels_without_starting(monkeypatch):
+    from vibeocr.runtime.jobs.scheduler import DeviceScheduler
+    from vibeocr.runtime.recognition.vl_adapter import VLAdapter
+    from vibeocr.runtime_contracts import JobPriority
+
+    scheduler = DeviceScheduler(devices=["gpu:0", "cpu"])
+    mineru = scheduler.acquire(
+        job_id="mineru", device="gpu:0", priority=JobPriority.INTERACTIVE
+    )
+    assert mineru is not None
+    adapter = VLAdapter(scheduler)
+    ensure = Mock()
+    monkeypatch.setattr(adapter, "_ensure", ensure)
+    snapshot = {"pipeline_id": "PaddleOCR-VL-Region", "device": "vulkan"}
+    polls = 0
+
+    def cancel_while_waiting():
+        nonlocal polls
+        polls += 1
+        return polls > 1
+
+    try:
+        with (
+            request_snapshot(snapshot, cancelled=cancel_while_waiting),
+            pytest.raises(PaddleOnnxCancelled),
+        ):
+            adapter.preload()
+        ensure.assert_not_called()
+        assert scheduler.queue_depth() == 0
+        assert scheduler.busy_devices == ["gpu:0"]
+    finally:
+        scheduler.release(mineru)
+    try:
+
+        def start(_snapshot):
+            assert scheduler.busy_devices == ["gpu:0"]
+
+        ensure.side_effect = start
+        with request_snapshot(snapshot):
+            adapter.preload()
+        ensure.assert_called_once_with(snapshot)
+        assert not scheduler.busy_devices
+    finally:
+        adapter.close()
+
+
 def test_vulkan_model_load_failure_does_not_fall_back(monkeypatch, tmp_path):
     from vibeocr.runtime.recognition.recognition_modes import RecognitionModeError
     from vibeocr.runtime.recognition.vl_adapter import VLAdapter, VulkanStartError

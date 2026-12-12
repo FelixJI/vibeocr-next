@@ -176,6 +176,7 @@ def _build_paddle_executor(
                 if paddle_fallback
                 else None,
                 resolver=resolver,
+                scheduler=scheduler,
             )
 
         adapter_factory = routing_factory

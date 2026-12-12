@@ -733,7 +733,8 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             || options?.UseTextlineOrientation is true && Missing("textline_orientation");
     }
     internal bool HasMissingPaddleModels => _paddleCache.Any(e => e.ModelsPrepared is false &&
-        e.ResourceId?.StartsWith("paddle_", StringComparison.Ordinal) == true);
+        e.ResourceId?.StartsWith("paddle_", StringComparison.Ordinal) == true &&
+        e.ResourceId != $"{RecognitionModeCatalog.VlRegionModeId}_vl");
     private long _cacheReadGeneration;
     private void InvalidatePaddleCache()
     {

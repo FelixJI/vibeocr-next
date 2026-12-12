@@ -13,6 +13,7 @@ from vibeocr.runtime.environments.model_cache import (
     LocalModelsNotPrepared,
 )
 from vibeocr.runtime.jobs.budgets import AdapterCapability, InputItem
+from vibeocr.runtime.jobs.scheduler import DeviceScheduler
 from vibeocr.runtime.recognition.models import ocr_result_to_payload
 from vibeocr.runtime.recognition.paddle_onnx import (
     PaddleModelPreparationError,
@@ -35,6 +36,7 @@ from vibeocr.runtime.recognition.vl_region import (
 )
 from vibeocr.runtime.recognition.worker_idle import WorkerIdleOwner
 from vibeocr.runtime_contracts import (
+    JobPriority,
     RecognitionResourceKind,
     ResidencyEntry,
     ResidencyKind,
@@ -87,7 +89,8 @@ def freeze_region(
 
 
 class VLAdapter:
-    def __init__(self) -> None:
+    def __init__(self, scheduler: DeviceScheduler | None = None) -> None:
+        self._scheduler = scheduler
         from vibeocr.runtime.recognition.paddle_process_adapter import (
             PaddleProcessAdapter,
         )
@@ -234,7 +237,20 @@ class VLAdapter:
 
     def preload(self) -> None:
         release = self.reserve()
+        lease = None
+        scheduler = self._scheduler
         try:
+            snapshot = current_snapshot({"pipeline": PIPELINE})
+            if scheduler is not None and snapshot["device"] == "vulkan":
+                # Jobs already own the shared slot. Explicit preload has no job.
+                lease = scheduler.acquire(
+                    job_id=f"vl-preload-{threading.get_ident()}",
+                    device="gpu:0",
+                    priority=JobPriority.BACKGROUND,
+                    cancelled=self._cancelled,
+                )
+                if lease is None:
+                    raise PaddleOnnxCancelled("VL 已取消")
             with self._operation():
                 pass
         except (VulkanStartError, VLModelError) as exc:
@@ -249,6 +265,8 @@ class VLAdapter:
                 detail={"reason": exc.reason},
             ) from exc
         finally:
+            if scheduler is not None and lease is not None:
+                scheduler.release(lease)
             release()
 
     def recognize_many(self, items: list[InputItem]) -> list[dict]:

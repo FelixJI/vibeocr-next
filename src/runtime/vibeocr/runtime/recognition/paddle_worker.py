@@ -17,6 +17,7 @@ def _prepare_vl(snapshot: dict) -> str:
     from vibeocr.runtime.environments.model_cache import (
         ModelCacheError,
         prepare_models,
+        report_model_progress,
     )
     from vibeocr.runtime.recognition.paddle_onnx import VLModelError, VLProjectorError
 
@@ -37,6 +38,7 @@ def _prepare_vl(snapshot: dict) -> str:
         raise VLModelError("VL model preparation failed") from exc
     except Exception as exc:
         raise VLModelError("VL model preparation failed") from exc
+    report_model_progress("ready", asset.local_name)
     return str(prepared.root / asset.local_name)
 
 
