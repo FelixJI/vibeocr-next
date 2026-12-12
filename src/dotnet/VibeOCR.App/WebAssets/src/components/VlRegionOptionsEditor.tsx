@@ -89,6 +89,13 @@ export function VlRegionOptionsEditor({
       >
         保存参数
       </Button>
+      {canSave && (
+        <output>
+          {task === savedTask && device === savedDevice
+            ? "参数已保存"
+            : "参数尚未保存"}
+        </output>
+      )}
     </>
   );
 }
