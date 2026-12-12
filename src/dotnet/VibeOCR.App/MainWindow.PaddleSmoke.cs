@@ -282,6 +282,7 @@ public sealed partial class MainWindow
         return new { mode, reason = unavailable.ReasonCode, unavailable.Hint };
       }
     }
+    if (mode != "paddle_region_vl")
     {
       WorkbenchCommandReceipt selectedDefault = await application.ExecuteAsync(
         new WorkbenchCommandEnvelope(Guid.NewGuid(), new SetDefaultRecognitionModeCommand(mode)), CancellationToken.None);
@@ -321,7 +322,8 @@ public sealed partial class MainWindow
     {
       await SelectSmokeValueAsync(optionSelector, optionValue);
     }
-    await SelectSmokeValueAsync($"#{mode}-model-preset",
+    if (mode != "paddle_region_vl")
+      await SelectSmokeValueAsync($"#{mode}-model-preset",
         PaddleSmokeEnv("VIBEOCR_PADDLE_SMOKE_PRESET") ?? "small");
     await ClickWorkbenchSmokeButtonAsync("保存参数");
     await WaitForSmokeDomAsync(
@@ -365,6 +367,7 @@ public sealed partial class MainWindow
     submitsBefore = smokeSubmitAttempts();
     string recognitionButton = mode switch
     {
+      "paddle_region_vl" => "VL 区域识别",
       "paddle_table" => "表格识别",
       _ => "识别文字",
     };
@@ -1365,6 +1368,24 @@ public sealed partial class MainWindow
       if (!optionConsumed)
         throw new InvalidOperationException(
           $"Non-default option was not recorded on the job for {mode}: {optionName}={optionValue}.");
+      if (mode == "paddle_region_vl")
+      {
+        var snapshot = observed.Events.Single(e => e.Stage == "vl_snapshot").Detail
+          ?? throw new InvalidOperationException("Missing VL admission snapshot.");
+        if (snapshot["pipeline_id"].GetString() != expectedPipeline ||
+            snapshot["task"].GetString() != optionValue ||
+            snapshot["device"].GetString() != "cpu" ||
+            snapshot["source"].GetString() is not ("modelscope" or "huggingface") ||
+            snapshot["models"].EnumerateObject().Single().Name != "PaddleOCR-VL-1.8-GGUF")
+          throw new InvalidOperationException("Unexpected VL region model, device or task.");
+        var payload = observed.Outcomes.Single().Payload
+          ?? throw new InvalidOperationException("Missing VL region payload.");
+        var block = payload["text_blocks"].EnumerateArray().Single();
+        if (block.GetProperty("score").ValueKind != JsonValueKind.Null ||
+            block.GetProperty("bbox").ValueKind != JsonValueKind.Null ||
+            payload["content_list"].EnumerateArray().Single().GetProperty("table").ValueKind != JsonValueKind.Object)
+          throw new InvalidOperationException("Invalid VL region table or invented line metrics.");
+      }
       if (mode == "paddle_structure" && options is not null &&
           new[] { "use_formula_recognition", "use_seal_recognition", "use_chart_recognition" }.Any(options.ContainsKey))
         throw new InvalidOperationException("Retired structure options were submitted.");
@@ -1433,7 +1454,7 @@ public sealed partial class MainWindow
     {
       string selector = mode switch
       {
-        "paddle_table" => ".structured-result table td, .structured-result table th",
+        "paddle_table" or "paddle_region_vl" => ".structured-result table td, .structured-result table th",
         "paddle_structure" => ".structured-result > .structured-block, .structured-result > .structured-text",
         _ => ".result-document",
       };
@@ -1483,7 +1504,8 @@ public sealed partial class MainWindow
       ui["structured_blocks_count"] = int.Parse(
         blocksCount, System.Globalization.CultureInfo.InvariantCulture);
       await AssertPaddleStructureEvidenceAsync(mode, ui);
-      ui["copies"] = await ClickPaddleCopyButtonsAsync(tokens);
+      if (mode != "paddle_region_vl")
+        ui["copies"] = await ClickPaddleCopyButtonsAsync(tokens);
       paddleSmokePartialEvidence = new { job = jobEvidence, capture, ui };
       if (mode is "mineru_document")
       {
@@ -1572,6 +1594,7 @@ public sealed partial class MainWindow
   {
     switch (mode)
     {
+      case "paddle_region_vl":
       case "paddle_table":
         if (ui.GetValueOrDefault("structured_table_present") is not true)
           throw new InvalidOperationException(

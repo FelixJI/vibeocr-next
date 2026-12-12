@@ -33,6 +33,9 @@ type OptionalSessionRevision =
 type RecognitionSelection =
   { modeId?: string; intent?: never } | { modeId?: never; intent: 0 | 1 };
 
+export type VlRegionTask = "text" | "table" | "formula";
+export type VlRegionDevice = "cpu" | "vulkan";
+
 export type PaddleModeId = "paddle_text" | "paddle_table" | "paddle_structure";
 export type ModelPreset = "tiny" | "small" | "medium";
 export type PaddleOptions = {
@@ -229,7 +232,7 @@ type NonDocumentAction =
   | Action<`qrcode.${"copyImage" | "decode" | "decodeClipboard" | "cancel" | "clear" | "save"}`>
   | Action<"qrcode.openUrl", { url: string }>
   | Action<"about.openProject">
-  | Action<`settings.${"pickImageOutputDirectory" | "refreshRuntime" | "showFloatingToolbar" | "hideFloatingToolbar" | "prepareMineruConnection" | "preparePaddleText" | "cancelPaddleText"}`>
+  | Action<`settings.${"pickImageOutputDirectory" | "refreshRuntime" | "showFloatingToolbar" | "hideFloatingToolbar" | "prepareMineruConnection" | "preparePaddleText" | "cancelPaddleText" | "prepareVlRegion" | "releaseVlRegion"}`>
   | Action<"settings.setEditorPreferences", { preferences: EditorPreferences }>
   | Action<"settings.setSelectionToolbar", { tools: readonly string[] }>
   | Action<
@@ -272,6 +275,10 @@ type NonDocumentAction =
         pageRange: string;
         language: string;
       }
+    >
+  | Action<
+      "settings.setVlRegion",
+      { task: VlRegionTask; device: VlRegionDevice }
     >
   | Action<"settings.setDefaultRecognitionMode", { mode: string }>
   | Action<"update.check" | "update.download" | "update.cancel">

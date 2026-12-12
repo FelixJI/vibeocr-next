@@ -221,6 +221,66 @@ public sealed class RuntimeSelectionServiceTests
         Assert.Equal("process_keep_alive", mineru.LifecycleKind);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void VlRegionRequiresCapabilityAndNegotiatesVulkan(bool supportsVulkan)
+    {
+        Wire.RecognitionModeCatalog catalog = RecognitionCatalog();
+        Wire.RecognitionModeDescriptor descriptor = Mode(
+            Wire.RecognitionModeId.PaddleRegionVl, Wire.RecognitionModeFamily.Specialized,
+            Wire.ExecutionPipelineId.PaddleOCRVLRegion, null,
+            Wire.RecognitionModeProvisioning.AdvancedComponent,
+            Wire.RecognitionModeLifecycleKind.ProcessKeepAlive, true, false, false, true) with
+        {
+            SupportedOptions = supportsVulkan
+                ? ["vl_task", "local_models_only", "vl_device"]
+                : ["vl_task", "local_models_only"],
+        };
+        catalog = catalog with { Modes = [.. catalog.Modes, descriptor] };
+        string modeId = RecognitionModeCatalog.VlRegionModeId;
+        RuntimeSelectionService legacy = new(Health([RecognitionModesCapability], recognitionModes: catalog));
+        Assert.DoesNotContain(legacy.RecognitionModes, mode => mode.Id == modeId);
+        string[] capabilities = [RecognitionModesCapability, RecognitionModeCatalog.VlRegionCapability];
+
+        RuntimeSelectionService service = new(Health(capabilities, recognitionModes: catalog));
+        RecognitionModeOption selected = service.SelectRecognitionMode(modeId);
+        Assert.Equal("PaddleOCR-VL-Region", selected.PipelineId);
+        Assert.True(selected.SupportsPreload && selected.SupportsRelease);
+        Assert.Equal("process_keep_alive", selected.LifecycleKind);
+        Assert.Null(new VlRegionPreference().ValidationError(selected));
+        Assert.Equal(supportsVulkan, new VlRegionPreference("formula", "vulkan").ValidationError(selected) is null);
+        Assert.Contains("paddle_document_vl", RecognitionModeCatalog.RetiredModeIds);
+
+        Wire.RecognitionModeDescriptor preparation = descriptor with
+        {
+            Availability = Wire.RecognitionModeAvailability.PreparationRequired,
+        };
+        var unavailable = catalog with { Modes = [.. catalog.Modes.SkipLast(1), preparation] };
+        RuntimeSelectionService notReady = new(Health(capabilities, recognitionModes: unavailable));
+        Assert.Throws<RuntimeSelectionException>(() => notReady.SelectRecognitionMode(modeId));
+    }
+
+    [Fact]
+    public void VlRegionSettingsPreserveTheExistingSettingsAndFreezeCpuAsDefault()
+    {
+        SettingsSnapshot current = new()
+        {
+            Extra = new Dictionary<string, System.Text.Json.JsonElement>
+            {
+                ["keep"] = System.Text.Json.JsonSerializer.SerializeToElement(true),
+            },
+            PaddleIdleSeconds = 120,
+        };
+        Assert.Equal(new VlRegionPreference("text", "cpu"), VlRegionPreference.Read(current));
+        VlRegionPreference next = new("table", "vulkan");
+        SettingsSnapshot updated = next.Apply(current);
+        Assert.Single(current.Extra);
+        Assert.Equal(next, VlRegionPreference.Read(updated));
+        Assert.Equal(120, updated.PaddleIdleSeconds);
+        Assert.True(updated.Extra["keep"].GetBoolean());
+    }
+
     [Fact]
     public void RecognitionModeCapabilityAndExecutionMappingFailClosed()
     {

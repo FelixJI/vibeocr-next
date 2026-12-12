@@ -447,6 +447,7 @@ describe("editor export pixels and previews", () => {
   it.each([
     ["识别文字", "paddle_text"],
     ["表格识别", "paddle_table"],
+    ["VL 区域识别", "paddle_region_vl"],
   ])(
     "submits the completed image with the explicit %s mode",
     async (label, modeId) => {
@@ -462,6 +463,11 @@ describe("editor export pixels and previews", () => {
         {
           modeId: "paddle_table",
           displayName: "表格识别",
+          availability: "ready",
+        },
+        {
+          modeId: "paddle_region_vl",
+          displayName: "VL 区域识别",
           availability: "ready",
         },
       ];

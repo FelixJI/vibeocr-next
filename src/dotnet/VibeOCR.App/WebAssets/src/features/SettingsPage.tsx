@@ -1,4 +1,5 @@
 import { EditorPreferencesPanel } from "../components/EditorPreferencesPanel";
+import { VlRegionOptionsEditor } from "../components/VlRegionOptionsEditor";
 import { SelectionToolbarPanel } from "../components/SelectionToolbarPanel";
 import { editorPreferences } from "../components/editorPreferences";
 import {
@@ -30,7 +31,7 @@ import { feature, booleanValue } from "./FeatureValues";
 
 import { Panel } from "./FeaturePanels";
 
-import { statusLabel } from "./FeatureValues";
+import { modeAvailabilityLabel, statusLabel } from "./FeatureValues";
 
 interface SourceOptionState {
   readonly kind: string;
@@ -341,6 +342,10 @@ function WorkerIdleEditor({
         />
       </label>
       <p className="form-note">{status("PaddleOCR")}</p>
+      {states.some(
+        (entry: { worker?: { owner?: string } }) =>
+          entry?.worker?.owner === "PaddleOCR-VL",
+      ) && <p className="form-note">{status("PaddleOCR-VL")}</p>}
       {remote ? (
         <p className="form-note">MinerU：不管理远端进程。</p>
       ) : (
@@ -396,6 +401,10 @@ export function SettingsPage({ viewState, actions }: FeatureProps) {
   const serviceText = stringValue(state.serviceStatus) ?? "等待宿主同步";
   const mineru = mineruConnection(state.mineruConnection);
   const recognition = mineruRecognition(state.mineruRecognition);
+  const vlRegion =
+    state.vlRegion && typeof state.vlRegion === "object"
+      ? (state.vlRegion as Record<string, unknown>)
+      : undefined;
   return (
     <Workspace title="设置" className="reading-limited">
       <div className="settings-grid">
@@ -564,6 +573,54 @@ export function SettingsPage({ viewState, actions }: FeatureProps) {
               actions={actions}
             />
           </Panel>
+          {vlRegion && (
+            <Panel title="VL 区域识别" className="settings-vl-region-panel">
+              {vlRegion.availability !== "ready" && (
+                <p className="form-note">
+                  {modeAvailabilityLabel(
+                    stringValue(vlRegion.availability) ?? "unavailable",
+                    stringValue(vlRegion.reasonCode),
+                  )}
+                </p>
+              )}
+              <VlRegionOptionsEditor
+                key={JSON.stringify([vlRegion.task, vlRegion.device])}
+                id="settings-vl-region"
+                savedTask={vlRegion.task}
+                savedDevice={vlRegion.device}
+                supportsVulkan={booleanValue(vlRegion.supportsVulkan)}
+                disabled={booleanValue(state.isBusy)}
+                save={actions.run}
+              />
+              {booleanValue(vlRegion.modelsMissing) && (
+                <p className="form-note">
+                  当前 PaddleOCR 来源的 VL 模型尚未准备，准备模型需要联网下载。
+                </p>
+              )}
+              <div className="button-row">
+                {booleanValue(vlRegion.canPrepare) && (
+                  <Button
+                    disabled={booleanValue(state.isBusy)}
+                    onClick={() =>
+                      void actions.run({ type: "settings.prepareVlRegion" })
+                    }
+                  >
+                    准备 VL 模型
+                  </Button>
+                )}
+                {booleanValue(vlRegion.canRelease) && (
+                  <Button
+                    disabled={booleanValue(state.isBusy)}
+                    onClick={() =>
+                      void actions.run({ type: "settings.releaseVlRegion" })
+                    }
+                  >
+                    释放 VL 进程
+                  </Button>
+                )}
+              </div>
+            </Panel>
+          )}
           <Panel title="模型来源" className="settings-download-panel">
             <p className="form-note">
               选择后自动保存。切换来源可能需要重新下载模型，已提交的任务仍使用原来的来源。

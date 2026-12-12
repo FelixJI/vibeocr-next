@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Paddle 三种保留 ORT 模式的隔离候选实机冒烟。
+Paddle ORT 与可选 VL 区域模式的隔离候选实机冒烟。
 
 .DESCRIPTION
 只复制全新候选到新的隔离根（不删除/复用任何已有 state，不读取真实
@@ -21,7 +21,7 @@ Paddle 三种保留 ORT 模式的隔离候选实机冒烟。
 隔离工作根（不得与 ProductRoot 相互嵌套）。
 
 .PARAMETER Modes
-默认三种 retained Paddle ORT 模式；可用子集逐个交付。
+默认三种 Paddle ORT 模式。显式 -Modes paddle_region_vl 用 CPU 识别单张合成表格，Provider 只控制普通 OCR。
 
 .PARAMETER InputKinds
 额外真实输入入口：file/batch 使用表格模式，pdf 按 Modes 中的表格/文档结构模式分别验证两页（包括 ORT）；无匹配模式时沿用文档结构默认。
@@ -56,7 +56,7 @@ param(
     # 显式新尝试保留旧 health/导出；仅复用已验证目标设备的合成候选。
     [ValidatePattern("^[a-zA-Z0-9][a-zA-Z0-9-]{0,31}$")]
     [string]$Attempt,
-    [ValidateSet("paddle_text", "paddle_table", "paddle_structure")]
+    [ValidateSet("paddle_text", "paddle_table", "paddle_structure", "paddle_region_vl")]
     [string[]]$Modes = @(
         'paddle_text', 'paddle_table', 'paddle_structure'
     ),
@@ -154,6 +154,11 @@ $modeSpec = @{
         Fixture = 'text_zh_en.png'; Pipeline = 'OCR'
         Option = 'use_textline_orientation'; Value = 'true'; Kind = 'bool'
         Tokens = 'GOAL103|1120|2244'; Export = '导出 Markdown'
+    }
+    'paddle_region_vl' = @{
+        Fixture = 'table_merged_zh_en.png'; Pipeline = 'PaddleOCR-VL-Region'
+        Option = 'vl_task'; Value = 'table'; Kind = 'enum'
+        Tokens = 'GOAL103|1120'; Export = '导出 Excel|导出 Markdown'
     }
     'paddle_table' = @{
         Fixture = 'table_merged_zh_en.png'; Pipeline = 'TABLE_RECOGNITION'
@@ -435,7 +440,7 @@ try {
 }
 
 Write-Host ''
-Write-Host '==== Paddle 三模式冒烟汇总 ===='
+Write-Host '==== Paddle 模式冒烟汇总 ===='
 $results | Format-Table phase, mode, state, stage -AutoSize | Out-String | Write-Host
 Write-Host "隔离证据保留在: $smokeRoot （候选副本、fixtures、health JSON、UI 导出文件）"
 Write-Host "已请求设备: $Provider；模型档位: $ModelPreset。实际 session/EP 节点沿对应原生 profile 证据核对。"

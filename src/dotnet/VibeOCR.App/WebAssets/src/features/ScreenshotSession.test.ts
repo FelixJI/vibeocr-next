@@ -32,6 +32,18 @@ describe("imageRecognitionModes", () => {
     expect(imageRecognitionModes(readyModes)).toEqual(readyModes);
   });
 
+  it("accepts an explicit VL region action beside the retained actions", () => {
+    const modes = [
+      ...readyModes,
+      {
+        modeId: "paddle_region_vl",
+        displayName: "VL 区域识别",
+        availability: "ready",
+      },
+    ];
+    expect(imageRecognitionModes(modes)).toEqual(modes);
+  });
+
   it.each([
     undefined,
     {},
