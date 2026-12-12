@@ -93,6 +93,37 @@ def test_missing_projector_cancel_and_concurrent_retry(tmp_path, monkeypatch):
     assert prepare(local_only=True).root == left.root
     assert not calls
 
+    # Fail after both new weights have been staged, before the template.
+    # The prior complete view must still work offline.
+    payloads = {key: value + b"-new" for key, value in payloads.items()}
+    newer = replace(
+        region,
+        revision="b" * 40,
+        files=tuple(
+            cache.ModelFile(
+                key, len(value), "sha256", hashlib.sha256(value).hexdigest()
+            )
+            for key, value in payloads.items()
+        ),
+    )
+    missing = "chat_template.jinja"
+    failure = "missing"
+    with pytest.raises(ConnectionError):
+        cache.prepare_models((newer,), private, shared_root=shared)
+    assert calls == list(region.required_paths)
+    for key in region.required_paths:
+        if key.endswith(".gguf"):
+            assert (
+                cache._asset_root(shared, newer) / "payload" / key
+            ).read_bytes() == payloads[key]
+            assert (
+                cache._asset_root(shared, region) / "payload" / key
+            ).read_bytes() == key.encode()
+            assert (left.root / region.local_name / key).read_bytes() == key.encode()
+    calls.clear()
+    assert prepare(local_only=True).root == left.root
+    assert not calls
+
 
 def test_missing_text_presets_do_not_borrow_other_sources_or_sizes(
     tmp_path, monkeypatch
