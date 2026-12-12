@@ -19,6 +19,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from vibeocr.runtime.recognition.mineru_config import MineruConfigError
+from vibeocr.runtime.recognition.mineru_pagination import (
+    PageSlice,
+    PaginationError,
+    page_slices,
+)
 from vibeocr.runtime_contracts import ErrorCode, MineruConfig
 
 logger = logging.getLogger(__name__)
@@ -60,6 +65,7 @@ class MineruDocument:
     # 已物化的图片素材（相对路径 -> 字节）。SDK ``save(writer)`` 负责外置
     # 与校验；这里只保留产品投影需要的字节映射，不再持有上游 zip。
     images: dict[str, bytes] = field(default_factory=dict)
+    slices: tuple[PageSlice, ...] = ()
 
 
 def _load_api_parser() -> type:
@@ -145,7 +151,9 @@ class _MemoryDataWriter:
         self.entries[path] = data.encode("utf-8")
 
 
-def _materialize_document(result: object) -> MineruDocument:
+def _materialize_document(
+    result: object, page_range: str, path: Path
+) -> MineruDocument:
     """经公开 ``save(writer)`` 边界物化素材，再组装产品 DTO。"""
 
     writer = _MemoryDataWriter()
@@ -153,7 +161,9 @@ def _materialize_document(result: object) -> MineruDocument:
     # image_base64，因此不能只取 markdown()/to_dict()。
     result.save(writer)  # type: ignore[attr-defined]
     try:
+        plan = getattr(result, "pagination_plan_json", None)
         return MineruDocument(
+            slices=page_slices(plan, page_range, path) if plan is not None else (),
             markdown=writer.entries["markdown.md"].decode("utf-8"),
             structured_content=json.loads(
                 writer.entries["structured_content.json"].decode("utf-8")
@@ -165,6 +175,8 @@ def _materialize_document(result: object) -> MineruDocument:
                 if path not in _PROTOCOL_FILES
             },
         )
+    except PaginationError as exc:
+        raise MineruApiError(f"MinerU pagination: {exc}") from exc
     except (KeyError, ValueError, UnicodeDecodeError) as exc:
         raise MineruApiError(
             "MinerU SDK produced an incomplete result package"
@@ -311,7 +323,7 @@ class MineruApiClient:
                     )
                 # save() 同步物化；SDK 解包错误同样按单文件失败分类脱敏。
                 document: MineruDocument | MineruApiError = _materialize_document(
-                    result
+                    result, page_range, path
                 )
             except asyncio.CancelledError:
                 raise

@@ -985,6 +985,15 @@ public sealed class BatchCompletionWorkbenchTests
     public async ValueTask DisposeAsync()
     {
       subscriptionEnd.Cancel();
+      // 未调用 DrainAsync 的用例仍有首个 MoveNext 在等待，必须先结束再释放迭代器。
+      if (firstMove is { } pending)
+      {
+        try { await pending; }
+        catch (OperationCanceledException error) when (error.CancellationToken == subscriptionEnd.Token)
+        {
+          // 当前订阅已按预期取消。
+        }
+      }
       await subscription.DisposeAsync();
       await Application.DisposeAsync();
       await Handler.DisposeAsync();

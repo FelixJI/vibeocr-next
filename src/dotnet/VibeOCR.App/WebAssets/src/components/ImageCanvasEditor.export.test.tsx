@@ -175,7 +175,6 @@ function editorProps(overrides?: {
 describe("editor export pixels and previews", () => {
   it("coalesces a pen burst without losing its committed points and cancels stale frames", async () => {
     stubCanvasStack();
-    vi.stubGlobal("PointerEvent", MouseEvent);
     const frames = new Map<number, FrameRequestCallback>();
     let nextFrame = 0;
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
@@ -299,7 +298,6 @@ describe("editor export pixels and previews", () => {
 
   it("reuses committed pixel effects across drawing frames", async () => {
     stubCanvasStack();
-    vi.stubGlobal("PointerEvent", MouseEvent);
     let pending: FrameRequestCallback | undefined;
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
       pending = callback;

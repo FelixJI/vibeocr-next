@@ -46,6 +46,7 @@ VENV_DIR = ROOT / "build" / "mineru-sdk-contract-venv"
 # 无条件导入（4.1.3 无此链路）。
 DIRECT_DEPENDENCIES = [
     "docvortex",
+    "pymupdf-lite",
     "PyYAML",
     "filelock",
     "httpx",
@@ -102,7 +103,7 @@ def probe_imports(python: Path) -> bool:
         f"import sys\nif sys.version_info[:3] != {sys.version_info[:3]!r}: sys.exit(1)\n"
         "import mineru.parser.api_client, "
         "mineru.model.download, "
-        "onnxruntime, "
+        "onnxruntime, pymupdf, "
         "vibeocr.runtime.recognition.mineru_api, "
         "vibeocr.runtime.recognition.mineru_api_entry, "
         "vibeocr.runtime.environments.model_cache, pytest, pytest_asyncio"

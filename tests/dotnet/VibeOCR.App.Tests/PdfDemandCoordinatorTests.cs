@@ -948,7 +948,9 @@ public sealed class PdfDemandCoordinatorTests
       // 几何投递后，高清（更长边）档位的按需预览请求即可被调度（合成 PNG 仅
       // 证明档位/资源链路，真实清晰度由 runtime 渲染侧负责）。
       using var cleared = new StateObserver(fixture.Handler, state => state.SessionId == "doc-1" &&
+        // 预览和检查并发返回，首帧预览可能仍在等待检查结果。
         state.SelectedPage == 55 && state.PagePreview is not null &&
+        state.PageInspectStatusCode != "pdf.inspect.loading" &&
         client.PreviewRequests.Any(request => request.Page == 55 && request.MaxEdge == 2400));
       await fixture.CommandAsync(new SetPdfDemandCommand(55, (int[])[55], 160, 2400));
       PdfWorkbenchState highResolution = await cleared.Next.WaitAsync(Timeout, Ct);

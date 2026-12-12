@@ -179,11 +179,13 @@ def _product_tree(root: Path) -> Path:
     )
     app_lock_deps = dict(app_lock["dependencies"]["net10.0-windows10.0.17763"])
     app_lock_deps.update(app_lock["dependencies"]["net10.0-windows10.0.17763/win-x64"])
-    loader_pin = next(
-        item["resolved"]
-        for name, item in app_lock_deps.items()
-        if name.lower() == "microsoft.web.webview2"
-    )
+    pins = {
+        name.lower(): entry["resolved"]
+        for name, entry in app_lock_deps.items()
+        if "resolved" in entry
+    }
+    loader_pin = pins["microsoft.web.webview2"]
+    winui_pin = pins["microsoft.windowsappsdk.winui"]
     app = root / "app"
     (app / "metadata").mkdir(parents=True)
     boot_lock = json.loads(
@@ -225,8 +227,8 @@ def _product_tree(root: Path) -> Path:
     (app / "Microsoft.ui.xaml.dll").write_bytes(b"winui")
     target = ".NETCoreApp,Version=v10.0/win-x64"
     loader = f"Microsoft.Web.WebView2/{loader_pin}"
-    win_ml = "Microsoft.Windows.AI.MachineLearning/2.5.96"
-    war = "Microsoft.WindowsAppSDK/2.7.0"
+    win_ml = f"Microsoft.Windows.AI.MachineLearning/{pins['microsoft.windows.ai.machinelearning']}"
+    war = f"Microsoft.WindowsAppSDK/{pins['microsoft.windowsappsdk']}"
     clr = "runtimepack.Microsoft.NETCore.App.Runtime.win-x64/10.0.15"
     project = "VibeOCR.WinUI/0.9.0"
     (app / "VibeOCR.WinUI.deps.json").write_text(
@@ -262,7 +264,7 @@ def _product_tree(root: Path) -> Path:
                             },
                         },
                         war: {
-                            "dependencies": {"Microsoft.WindowsAppSDK.WinUI": "2.7.0"}
+                            "dependencies": {"Microsoft.WindowsAppSDK.WinUI": winui_pin}
                         },
                         clr: {"native": {"coreclr.dll": {}}},
                         project: {"runtime": {"VibeOCR.WinUI.dll": {}}},
@@ -292,7 +294,7 @@ def _product_tree(root: Path) -> Path:
                     ],
                     "MicrosoftWindowsAppSDKFiles": [
                         {
-                            "FullPath": "C:/nuget/packages/microsoft.windowsappsdk.winui/2.7.0/"
+                            "FullPath": f"C:/nuget/packages/microsoft.windowsappsdk.winui/{winui_pin}/"
                             "runtimes-framework/win-x64/native/Microsoft.ui.xaml.dll",
                             "RecursiveDir": "",
                         }

@@ -31,7 +31,7 @@ jobs:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: &uv_version "0.13.13"
+          version: &uv_version "0.13.14"
           activate-environment: true
           enable-cache: false
       - name: Plan repository gates
@@ -56,11 +56,11 @@ jobs:
           activate-environment: true
           enable-cache: true
           cache-dependency-glob: uv.lock
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         if: hashFiles('global.json') != ''
         with:
           global-json-file: global.json
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: hashFiles('src/dotnet/VibeOCR.App/WebAssets/package-lock.json') != ''
         with: &node_setup
           node-version-file: .node-version
@@ -73,7 +73,7 @@ jobs:
           if ("npm@$(npm --version)" -ceq $manager) { exit 0 }
           npm install --global $manager
           if ($LASTEXITCODE -ne 0) { throw 'Declared npm installation failed' }
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: hashFiles('sidecar/go.mod') != ''
         with:
           go-version-file: sidecar/go.mod
@@ -87,7 +87,7 @@ jobs:
           --event '${{ github.event_name }}'
           --source-sha '${{ github.sha }}'
       - name: Upload immutable candidate handoff
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-candidate-handoff
           path: ${{ needs.plan.outputs.handoff-paths }}
@@ -111,23 +111,23 @@ jobs:
           activate-environment: true
           enable-cache: ${{ matrix.uv == true }}
           cache-dependency-glob: uv.lock
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         if: matrix.dotnet == true && hashFiles('global.json') != ''
         with:
           global-json-file: global.json
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: matrix.node == true && hashFiles('src/dotnet/VibeOCR.App/WebAssets/package-lock.json') != ''
         with: *node_setup
       - name: Install declared npm version
         if: matrix.node == true && hashFiles('src/dotnet/VibeOCR.App/WebAssets/package-lock.json') != ''
         run: *install_npm
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: matrix.go == true && hashFiles('sidecar/go.mod') != ''
         with:
           go-version-file: sidecar/go.mod
           cache-dependency-path: sidecar/go.sum
       - name: Download immutable candidate handoff
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-candidate-handoff
           path: .
@@ -143,7 +143,7 @@ jobs:
           --source-sha '${{ github.sha }}'
       - name: Upload lane evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-lane-${{ matrix.name }}
           path: build/automation/lane-reports/${{ matrix.name }}.json
@@ -181,30 +181,30 @@ jobs:
           activate-environment: true
           enable-cache: ${{ needs.plan.outputs.sharded != 'true' }}
           cache-dependency-glob: uv.lock
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         if: needs.plan.outputs.sharded != 'true' && hashFiles('global.json') != ''
         with:
           global-json-file: global.json
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: needs.plan.outputs.sharded != 'true' && hashFiles('src/dotnet/VibeOCR.App/WebAssets/package-lock.json') != ''
         with: *node_setup
       - name: Install declared npm version
         if: needs.plan.outputs.sharded != 'true' && hashFiles('src/dotnet/VibeOCR.App/WebAssets/package-lock.json') != ''
         run: *install_npm
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: needs.plan.outputs.sharded != 'true' && hashFiles('sidecar/go.mod') != ''
         with:
           go-version-file: sidecar/go.mod
           cache-dependency-path: sidecar/go.sum
       - name: Download immutable candidate handoff
         if: needs.plan.outputs.sharded == 'true'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-candidate-handoff
           path: .
       - name: Download lane evidence
         if: needs.plan.outputs.sharded == 'true'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: ci-lane-*
           path: build/automation/lane-reports
@@ -233,7 +233,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload main release candidate
         if: github.event_name == 'push'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-candidate
           compression-level: 0 # ZIP 和 nupkg 已压缩
