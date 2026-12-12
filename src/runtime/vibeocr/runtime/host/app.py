@@ -1000,7 +1000,22 @@ def create_app(
         except Exception as e:
             raise _PdfBadRequest(str(e)) from e
         try:
-            return _strict_wire_payload(body, schema)
+            payload = _strict_wire_payload(body, schema)
+            if schema in (
+                wire.AddTextLayerRequest,
+                wire.BatchAddTextLayerRequest,
+                wire.RewriteTextLayerRequest,
+            ):
+                from vibeocr.runtime.documents.text_layer_policy import (
+                    require_line_geometry,
+                )
+
+                if schema is wire.RewriteTextLayerRequest:
+                    require_line_geometry(payload)
+                else:
+                    for page in payload.get("pages", [payload]):
+                        require_line_geometry(page["ocr_result"])
+            return payload
         except ValueError as exc:
             raise _PdfBadRequest(str(exc)) from exc
 

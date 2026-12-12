@@ -127,6 +127,12 @@ _UNMANAGED_LIFECYCLE = RecognitionModeLifecycle(
     supports_pinning=False,
     supports_release=False,
 )
+VL_MODES = {
+    OCRPipeline.VL_REGION.value: RecognitionMode.PADDLE_REGION_VL.value,
+    OCRPipeline.VL_DOCUMENT.value: RecognitionMode.PADDLE_VL_DOCUMENT.value,
+}
+
+
 # #270：paddle_document_vl / paddle_formula 已退役；RapidOCR/RapidTable
 # 全面转向 Paddle 后 rapid_text / rapid_table 同样退役。历史枚举值保留
 # 以便识别旧请求/旧记录并给出可诊断拒绝（及旧持久化设置的安全迁移）；

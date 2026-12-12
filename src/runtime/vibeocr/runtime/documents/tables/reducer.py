@@ -235,7 +235,8 @@ def build_result_projections(
     if discarded_types is None:
         discarded_types = (
             frozenset({"seal"})
-            if getattr(result, "pipeline_type", "") == "PP-StructureV3"
+            if getattr(result, "pipeline_type", "")
+            in {"PP-StructureV3", "PaddleOCR-VL-Document"}
             else DISCARDED_BLOCK_TYPES
         )
     text_blocks = getattr(result, "text_blocks", None)

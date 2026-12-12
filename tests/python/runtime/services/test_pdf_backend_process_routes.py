@@ -422,6 +422,71 @@ class TestTextLayerRoutes:
             ],
         }
 
+    @pytest.mark.parametrize(
+        "pipeline", ["PaddleOCR-VL-Document", "PaddleOCR-VL", "PaddleOCR-VL-Region"]
+    )
+    def test_layout_coordinates_never_replace_pdf_text(self, opened_session, pipeline):
+        from pathlib import Path
+
+        client, backend, sid, path = opened_session
+        session = backend._get_registry().get(sid)
+        original = Path(path).read_bytes()
+        before = [page.get_text() for page in session.doc]
+        assert before[0]
+        base = f"/session/{sid}"
+        result = {**self._ocr_result_dict(), "pipeline_type": pipeline}
+        bad = {"page": 1, "ocr_result": result}
+        good = {"page": 0, "ocr_result": self._ocr_result_dict()}
+        for operation, data in (
+            ("add_text_layer", {**bad, "overwrite": True}),
+            (
+                "add_text_layer_batch",
+                {"pages": [good, bad], "overwrite": True, "save": True},
+            ),
+            (
+                "rewrite_text_layer",
+                {
+                    "page": 0,
+                    "text_blocks": [
+                        {**result["text_blocks"][0], "content_id": "vl-doc-1"}
+                    ],
+                },
+            ),
+        ):
+            response = client.post(f"{base}/{operation}", json=data)
+            assert response.status_code == 422
+            assert "VL" in response.text
+            assert [page.get_text() for page in session.doc] == before
+            assert Path(path).read_bytes() == original
+
+        response = client.post(
+            f"{base}/add_text_layer_batch", json={"pages": [good], "overwrite": True}
+        )
+        assert response.status_code == 200
+        assert "hello" in session.doc[0].get_text()
+
+    def test_save_rejects_cached_layout_even_with_bbox(self, opened_session):
+        from pathlib import Path
+
+        from vibeocr.runtime.recognition.models.ocr_result import TextBlock
+
+        client, backend, sid, path = opened_session
+        session = backend._get_registry().get(sid)
+        original = Path(path).read_bytes()
+        before = session.doc[0].get_text()
+        session.pdf_document.pages[0].ocr_text_blocks = [
+            TextBlock(
+                text="layout", score=None, bbox=(5, 5, 500, 300), content_id="vl-doc-1"
+            )
+        ]
+        response = client.post(
+            f"/session/{sid}/save", json={"rewrite_text_layers": True}
+        )
+        assert response.status_code == 422
+        assert "VL" in response.text
+        assert session.doc[0].get_text() == before
+        assert Path(path).read_bytes() == original
+
     def test_add_text_layer(self, opened_session):
         client, _, sid, _ = opened_session
         resp = client.post(

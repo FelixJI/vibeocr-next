@@ -50,6 +50,8 @@ Python 旧生成/解码路由仍有内部契约消费者，本次保留为兼容
 
 `ProductRuntimeSession` 从产品 layout 和 component lock 定位运行时，验证随包解释器与 DLL，再通过既有启动 envelope 和 HTTP 握手绑定服务实例。`prepare_product_runtime` 验证同一份产品 manifest，再读取识别设置。旧注册表只作为已选择配置的迁入来源。[旧设置与路径](managed-environment-paths.md)
 
+文档模式 `paddle_vl_document` 需要 `ocr.vl-document.v1`。桌面按物理页渲染 PDF，以 `PaddleOCR-VL-Document` 提交图片。`recognition/vl_document_layout.py` 将分片还原到原图、合并跨片区域并修正阅读顺序。`vl_document.py` 复用 PaddleX 裁图和 OTSL 转换，图片交给任务资产存储，文字行保留空坐标。`vl_adapter.py` 对每页复用区域模式的受管服务。`documents/text_layer_policy.py` 在 PDF 改写前检查来源和内容标识。
+
 区域模式 `paddle_region_vl` 由 `ocr.vl-region.v1` 和模式目录协商，沿用 RECOGNITION 提交、观察和取消。阅读 `recognition/vl_adapter.py` 可跟踪独立进程租约、模型准备与释放。VL 专用 Paddle worker 负责下载和调用 PaddleX 的 OTSL 转换，`vl_server.py` 负责随包 mineru-llama-cpp 的单实例推理、回环连接归属和 Job Object。后端只接受单个区域，按 1024 个视觉 token 和最多 2048 个生成 token 控制预算，截断时返回失败。设备选择与 ORT 分开，显式选择 Vulkan 时重新探测，未通过时提示改用 CPU。`vl_region.py` 输出既有 OCRResult 和可编辑表格，保留未知分数与空行框。
 
 `jobs/module.py` 在提交任务时冻结设备与模型来源。设备更改先运行独立 ORT 探测，再在任务及 worker 空闲时提交。`product_job_leases.py` 在进程之间互斥设备变更与任务提交。模型由提供方按需准备，Paddle、MinerU、PDF 的进程取消和回收保持独立。

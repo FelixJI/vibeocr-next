@@ -75,7 +75,9 @@ def test_model_progress_preserves_final_response_and_rejects_wrong_model(monkeyp
     assert adapter._process is None
 
 
-@pytest.mark.parametrize("operation", ["preload", "recognize"])
+@pytest.mark.parametrize(
+    "operation", ["preload", "recognize", "prepare_vl_layout", "prepare_vl"]
+)
 def test_cancel_between_progress_poll_and_publication_withholds_commit(
     monkeypatch, operation
 ):

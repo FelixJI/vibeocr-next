@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 from vibeocr.runtime.documents.save_outcome import validate_save_outcome
+from vibeocr.runtime.documents.text_layer_policy import require_line_geometry
 from vibeocr.runtime.documents.wire_schemas import (
     AddTextLayerRequest,
     BatchAddTextLayerPage,
@@ -713,8 +714,11 @@ class PdfBackendClient:
     ) -> MutateResponse:
         from vibeocr.runtime.documents.wire_schemas import TextBlockMirror
 
+        require_line_geometry(blocks=text_blocks)
         blocks = [
-            TextBlockMirror(
+            TextBlockMirror.model_validate(b)
+            if isinstance(b, dict)
+            else TextBlockMirror(
                 text=b.text,
                 score=0.0 if b.score is None else b.score,
                 score_unknown=b.score is None,

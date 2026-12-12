@@ -16,6 +16,7 @@ from enum import StrEnum
 from typing import Annotated, Any, Self
 
 from pydantic import BaseModel, Field, model_validator
+from vibeocr.runtime.documents.text_layer_policy import require_line_geometry
 
 # ---- pdf.demand.v1 读上下文 --------------------------------------------
 
@@ -246,18 +247,21 @@ class PageListRequest(BaseModel):
     pages: list[int]
 
 
-class AddTextLayerRequest(BaseModel):
-    page: int
-    ocr_result: dict[str, Any]  # 序列化的 OCRResult(含 text_blocks)
-    pdf_settings: dict[str, Any] | None = None
-    overwrite: bool = False
-
-
 class BatchAddTextLayerPage(BaseModel):
     """批量加文字层的单页条目。"""
 
     page: int
-    ocr_result: dict[str, Any]  # 序列化的 OCRResult(含 text_blocks)
+    ocr_result: dict[str, Any]
+
+    @model_validator(mode="after")
+    def check_source(self) -> Self:
+        require_line_geometry(self.ocr_result)
+        return self
+
+
+class AddTextLayerRequest(BatchAddTextLayerPage):
+    pdf_settings: dict[str, Any] | None = None
+    overwrite: bool = False
 
 
 class BatchAddTextLayerRequest(BaseModel):
@@ -277,6 +281,12 @@ class BatchAddTextLayerRequest(BaseModel):
 
 
 class RewriteTextLayerRequest(BaseModel):
+    @model_validator(mode="before")
+    @classmethod
+    def check_source(cls, value: object) -> object:
+        require_line_geometry(value)
+        return value
+
     page: int
     text_blocks: list[TextBlockMirror]
     preproc_angle: int = 0

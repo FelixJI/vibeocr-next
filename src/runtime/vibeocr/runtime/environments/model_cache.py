@@ -775,6 +775,9 @@ def missing_paddle_models(source: str) -> tuple[tuple[str, str, str], ...]:
         missing_vl = True
     if missing_vl:
         hints.append(("paddle_region_vl", "PaddleOCR-VL-Region", "vl"))
+        hints.append(("paddle_vl_document", "PaddleOCR-VL-Document", "vl"))
+    if missing(layout_v4.local_name):
+        hints.append(("paddle_vl_document", "PaddleOCR-VL-Document", "layout"))
     for mode, pipeline in (
         ("paddle_text", "OCR"),
         ("paddle_table", "TABLE_RECOGNITION"),

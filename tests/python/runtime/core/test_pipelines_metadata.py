@@ -18,10 +18,11 @@ from vibeocr.runtime.recognition.pipeline_contracts import (
 
 
 def test_heavy_pipelines_includes_pp_v3_vl_mineru():
-    """重管道包括结构、旧 VL、区域 VL 与 MinerU。"""
+    """重管道包括结构、旧 VL、区域和文档 VL 与 MinerU。"""
     heavy = set(get_heavy_pipelines())
     assert OCRPipeline.PP_STRUCTURE_V3 in heavy
     assert OCRPipeline.VL_REGION in heavy
+    assert OCRPipeline.VL_DOCUMENT in heavy
     assert OCRPipeline.PADDLEOCR_VL in heavy
     assert OCRPipeline.DOCUMENT_PARSING in heavy
 
@@ -32,9 +33,9 @@ def test_ocr_is_not_heavy():
     assert OCRPipeline.OCR not in heavy
 
 
-def test_heavy_pipelines_count_is_four():
-    """恰好 4 个重管道。"""
-    assert len(get_heavy_pipelines()) == 4
+def test_heavy_pipelines_count_is_five():
+    """恰好 5 个重管道。"""
+    assert len(get_heavy_pipelines()) == 5
 
 
 def test_table_formula_not_heavy():
@@ -63,6 +64,7 @@ def test_generic_paddle_pipelines_exclude_routed_ocr() -> None:
         "PP-StructureV3",
         "PaddleOCR-VL",
         "PaddleOCR-VL-Region",
+        "PaddleOCR-VL-Document",
     }
 
 
@@ -121,6 +123,7 @@ def test_preloadable_pipelines_include_document_preparation() -> None:
     assert OCRPipeline.FORMULA_RECOGNITION not in preloadable
     assert preloadable == {
         OCRPipeline.VL_REGION,
+        OCRPipeline.VL_DOCUMENT,
         OCRPipeline.PP_STRUCTURE_V3,
         OCRPipeline.TABLE_RECOGNITION,
         OCRPipeline.DOCUMENT_PARSING,

@@ -24,7 +24,7 @@ def _prepare_vl(snapshot: dict) -> str:
     source = snapshot["source"]
     assets = document_models("region", source)
     (asset,) = assets
-    if snapshot["models"] != {asset.local_name: asset.revision}:
+    if snapshot["models"].get(asset.local_name) != asset.revision:
         raise VLModelError("VL model revision changed")
     try:
         prepared = prepare_models(
@@ -40,6 +40,32 @@ def _prepare_vl(snapshot: dict) -> str:
         raise VLModelError("VL model preparation failed") from exc
     report_model_progress("ready", asset.local_name)
     return str(prepared.root / asset.local_name)
+
+
+def _prepare_vl_layout(snapshot: dict) -> str:
+    from pathlib import Path
+
+    from vibeocr.runtime.environments.document_models import document_models
+    from vibeocr.runtime.environments.model_cache import (
+        prepare_models,
+        report_model_progress,
+    )
+    from vibeocr.runtime.recognition.paddle_onnx import PaddleModelPreparationError
+
+    source = snapshot["source"]
+    (asset,) = document_models("layout", source)
+    if snapshot["models"].get(asset.local_name) != asset.revision:
+        raise PaddleModelPreparationError("VL layout revision changed")
+    try:
+        view = prepare_models(
+            (asset,),
+            Path(os.environ["PADDLE_PDX_CACHE_HOME"]) / "vl-layout" / source,
+            local_only=snapshot["local_only"],
+        )
+    except Exception as exc:
+        raise PaddleModelPreparationError("VL layout preparation failed") from exc
+    report_model_progress("ready", asset.local_name)
+    return str(view.root / asset.local_name)
 
 
 def main() -> None:
@@ -92,6 +118,24 @@ def main() -> None:
                         model_progress(progress),
                     ):
                         result = adapter.recognize_many(items, options=options)
+                elif operation == "prepare_vl_layout":
+                    with model_progress(progress):
+                        result = _prepare_vl_layout(request["snapshot"])
+                elif operation == "plan_document":
+                    from pathlib import Path
+
+                    from vibeocr.runtime.recognition.vl_document import plan_document
+
+                    result = plan_document(
+                        base64.b64decode(request["data"], validate=True),
+                        Path(request["layout_dir"]),
+                        request["snapshot"],
+                        request["asset_dir"],
+                    )
+                elif operation == "finish_document":
+                    from vibeocr.runtime.recognition.vl_document import finish_document
+
+                    result = finish_document(request["plan"])
                 elif operation == "prepare_vl":
                     with model_progress(progress):
                         result = _prepare_vl(request["snapshot"])

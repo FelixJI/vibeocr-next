@@ -40,9 +40,11 @@ from vibeocr.runtime.recognition.mineru_api import MineruCancelled
 from vibeocr.runtime.recognition.mineru_config import MineruConfigError
 from vibeocr.runtime.recognition.ocr_engines import OcrEngineError
 from vibeocr.runtime.recognition.paddle_onnx import (
+    PaddleModelPreparationError,
     PaddleOnnxCancelled,
     PaddleOnnxError,
 )
+from vibeocr.runtime.recognition.pipeline_contracts import VL_MODES, OCRPipeline
 from vibeocr.runtime_contracts import (
     CancelMode,
     ErrorCode,
@@ -207,6 +209,21 @@ class AdapterExecutor:
                         policy=self._recovery_policy_factory(),
                     )
                 except PaddleOnnxError as exc:
+                    # Isolate an invalid page while retaining prior and later results.
+                    snapshot = getattr(record, "paddle_snapshot", None) or {}
+                    if snapshot.get(
+                        "pipeline_id"
+                    ) == OCRPipeline.VL_DOCUMENT.value and not isinstance(
+                        exc, PaddleModelPreparationError
+                    ):
+                        self._fail_items(
+                            record,
+                            valid,
+                            error_code=ErrorCode.BACKEND_UNAVAILABLE.value,
+                            error=str(exc),
+                            detail={"reason": exc.reason},
+                        )
+                        continue
                     # Native/provider failure ends this submission, including unstarted batches.
                     self._fail_items(
                         record,
@@ -222,7 +239,7 @@ class AdapterExecutor:
     @contextmanager
     def _batch_device(self, record: Any):
         snapshot = getattr(record, "paddle_snapshot", None) or {}
-        if snapshot.get("pipeline_id") == "PaddleOCR-VL-Region":
+        if snapshot.get("pipeline_id") in VL_MODES:
             from vibeocr.runtime.recognition.vl_adapter import vl_job
 
             with vl_job(self._scheduler, record.job_id, record.priority):
@@ -644,7 +661,7 @@ class PaddleExecutor(AdapterExecutor):
         super().__init__(adapter_factory, **coordinator_options)
 
     def preload(self, pipelines: tuple[str, ...]) -> ResidencyStatus:
-        if "PaddleOCR-VL-Region" not in pipelines:
+        if not any(p in VL_MODES for p in pipelines):
             return super().preload(pipelines)
         from vibeocr.runtime.recognition.vl_adapter import vl_job
         from vibeocr.runtime_contracts import JobPriority

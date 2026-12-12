@@ -48,6 +48,13 @@ EXPECTED_MODES = {
         "advanced_component",
         "process_keep_alive",
     ),
+    "paddle_vl_document": (
+        "document",
+        "PaddleOCR-VL-Document",
+        None,
+        "advanced_component",
+        "process_keep_alive",
+    ),
     "paddle_structure": (
         "document",
         "PP-StructureV3",
@@ -94,6 +101,7 @@ EXPECTED_LIFECYCLE = {
     "windows_text": ("unmanaged", False, False, False, False),
     "paddle_text": ("process_keep_alive", True, False, False, True),
     "paddle_region_vl": ("process_keep_alive", True, False, False, True),
+    "paddle_vl_document": ("process_keep_alive", True, False, False, True),
     "paddle_structure": ("process_keep_alive", True, False, False, True),
     "mineru_document": ("process_keep_alive", True, False, False, True),
     "paddle_table": ("process_keep_alive", True, False, False, True),
@@ -214,6 +222,7 @@ def test_recognition_modes_project_to_legacy_execution_without_lifecycle_ambigui
         "paddle_formula",
         "rapid_table",
         "paddle_region_vl",
+        "paddle_vl_document",
     )
     assert set(EXPECTED_MODES) | set(RETIRED_MODES) == {
         mode.value for mode in RecognitionMode
@@ -224,6 +233,7 @@ def test_recognition_modes_project_to_legacy_execution_without_lifecycle_ambigui
         "windows_text": "Windows OCR（系统内置）",
         "paddle_text": "通用 OCR（PaddleOCR）",
         "paddle_region_vl": "VL 区域识别（PaddleOCR-VL-1.8）",
+        "paddle_vl_document": "VL 文档解析（PaddleOCR-VL-1.8）",
         "paddle_structure": "文档结构识别（PP-StructureV3）",
         "paddle_document_vl": "视觉文档解析（PaddleOCR-VL，已退役）",
         "mineru_document": "深度文档解析（MinerU）",
