@@ -1486,14 +1486,16 @@ internal sealed class PinnedImageWindow : IDisposable
       textGeneration++;
       oldSnapshot = true;
     }
+    string unavailable = next is { Status: "textlayer.unavailable", StatusMessage: { Length: > 0 } message }
+      ? message : "旧快照：文字层已失效，可按钉图原图重新取字";
     if (ReferenceEquals(layer, valid))
     {
-      if (valid is null) status.Text = "旧快照：文字层已失效，可按钉图原图重新取字";
+      if (valid is null) status.Text = unavailable;
       return;
     }
     layer = valid;
     status.Text = valid is null
-      ? "旧快照：文字层已失效，可按钉图原图重新取字"
+      ? unavailable
       : detached || oldSnapshot
         ? "旧快照：可在钉图上选字复制"
         : string.Empty;
