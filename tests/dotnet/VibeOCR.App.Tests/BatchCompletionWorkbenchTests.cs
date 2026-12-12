@@ -20,6 +20,96 @@ namespace VibeOCR.App.Tests;
 
 public sealed class BatchCompletionWorkbenchTests
 {
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task PartialPdfPagesKeepTheirAssetsEditsAndExportsAcrossRetry(bool cancelAfterFirst)
+  {
+    Wire.Health health = ModeHealth();
+    var client = new PartialPdfClient(cancelAfterFirst)
+    {
+      Health = health with
+      {
+        Capabilities = (string[])[.. health.Capabilities, VibeOCR.Runtime.Contracts.Generated.RuntimeProtocol.OCR_TABLE_CELL_EDIT_V1],
+      },
+    };
+    await using var harness = await CompletionHarness.CreateAsync(client);
+    using var terminals = new BatchTerminalCounter(harness.Handler);
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    var progress = new TaskCompletionSource<BatchWorkbenchItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var published = new TaskCompletionSource<BatchWorkbenchItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+    harness.Handler.StateChanged += state =>
+    {
+      if (state is not BatchWorkbenchState batch || batch.Items?.SingleOrDefault() is not { } row) return;
+      if (batch.IsRunning && row.CompletedPageCount == 1) progress.TrySetResult(row);
+      if (!batch.IsRunning && row.StructuredResult is not null) published.TrySetResult(row);
+    };
+    async Task<WorkbenchCommandReceipt> SendAsync(WorkbenchCommand command) =>
+      await harness.Application.ExecuteAsync(new WorkbenchCommandEnvelope(Guid.NewGuid(), command), ct);
+
+    string input = Path.Combine(harness.Root, "selected.pdf");
+    Assert.True((await SendAsync(new AddDroppedBatchFilesCommand((string[])[input]))).Ok);
+    Guid itemId = Assert.Single(harness.Batch.Items).Id;
+    Assert.True((await SendAsync(new SetBatchItemPageRangeCommand(itemId, "1-3"))).Ok);
+    Assert.True((await harness.StartAsync(ct)).Ok);
+    Assert.Equal(3, (await progress.Task.WaitAsync(TimeSpan.FromSeconds(5), ct)).SelectedPageCount);
+    if (cancelAfterFirst) Assert.True((await SendAsync(new CancelBatchCommand())).Ok);
+    BatchWorkbenchState partialState = await terminals.NextTerminal(ct);
+    Assert.True(partialState.HasExportableResults);
+    Assert.Equal(0, partialState.CompletedCount);
+    Assert.Equal(cancelAfterFirst ? 0 : 1, partialState.FailedCount);
+    BatchWorkbenchItem partial = await published.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    Assert.Equal(cancelAfterFirst ? "batch.item.cancelled" : "batch.item.failed", partial.StatusCode);
+    Assert.Equal(cancelAfterFirst ? 1 : 2, partial.CompletedPageCount);
+    WorkbenchResourceReference resource = partial.StructuredResult!;
+    WorkbenchResourceReference image = await harness.PreviewReferenceAsync(resource, ct);
+    Assert.Empty(client.AssetReads);
+    Assert.Equal(InferenceClientStub.TestPng, await harness.ReadResourceAsync(image, ct));
+    Assert.Equal(("partial-pdf-1", "it-0", "page-0"), Assert.Single(client.AssetReads));
+    Assert.True(partial.CanEditTableCells);
+    Assert.True((await SendAsync(new EditBatchPdfTableCommand(
+      new UpdateRecognitionTableCellCommand(resource.Url, 1, 0, 0, "旧值", "校对后")))).Ok);
+    Assert.False((await SendAsync(new EditBatchPdfTableCommand(
+      new UpdateRecognitionTableCellCommand(resource.Url, 1, 0, 0, "旧值", "过期写入")))).Ok);
+
+    Assert.Single(await harness.Batch.ExportAllAsync(harness.Root, "markdown", ct));
+    Assert.Contains("校对后", client.ExportRequest!.MarkdownText);
+    Assert.Equal(cancelAfterFirst ? new[] { 0 } : new[] { 0, 2 },
+      client.ExportRequest.ContentBlocks!.Where(block => block.GetProperty("type").GetString() == "image")
+        .Select(block => block.GetProperty("page_idx").GetInt32()));
+    Assert.True((await harness.StartAsync(ct)).Ok);
+    BatchWorkbenchState retried = await terminals.NextTerminal(ct);
+    Assert.Equal(1, retried.CompletedCount);
+    Assert.Equal(0, retried.FailedCount);
+    Assert.Equal(3, Assert.Single(retried.Items!).CompletedPageCount);
+    Assert.Equal(cancelAfterFirst ? new[] { 0, 1, 2, 1, 2 } : new[] { 0, 1, 2, 1 }, client.RenderedPages);
+    await harness.Batch.ExportAsync(itemId, Path.Combine(harness.Root, "complete.md"), "markdown", false, ct);
+    Assert.Contains("校对后", client.ExportRequest!.MarkdownText);
+    var figures = client.ExportRequest.ContentBlocks!.Where(block => block.GetProperty("type").GetString() == "image").ToArray();
+    Assert.Equal(new[] { 0, 1, 2 }, figures.Select(block => block.GetProperty("page_idx").GetInt32()));
+    Assert.Equal("partial-pdf-1", figures[0].GetProperty("image").GetProperty("job_id").GetString());
+    Assert.Equal("partial-pdf-2", figures[1].GetProperty("image").GetProperty("job_id").GetString());
+  }
+
+  [Fact]
+  public async Task PdfRetryAfterChangingModeReplacesEveryPage()
+  {
+    var client = new PartialPdfClient(cancelAfterFirst: false);
+    var model = new BatchViewModel(client, new HarnessBatchFiles(null));
+    model.AddFiles((string[])[Path.Combine(Path.GetTempPath(), "synthetic-batch-retry.pdf")]);
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    await model.StartAsync(ct);
+    Assert.Equal(BatchItemState.Failed, Assert.Single(model.Items).State);
+    var mode = new RecognitionModeOption("paddle_structure", "document", "PP-StructureV3", null,
+      "advanced_component", "ready", null, null, Array.Empty<string>(), "process_keep_alive", true, true, true, true);
+    model.SetRecognitionMode(mode);
+    await model.StartAsync(ct);
+    Assert.Equal(new[] { 0, 1, 2, 0, 1, 2 }, client.RenderedPages);
+    Assert.Equal("PP-StructureV3", Assert.Single(model.Items).Result!.Pipeline);
+    Assert.All(model.Items[0].Result!.ContentBlocks!.Where(block => block.GetProperty("type").GetString() == "image"),
+      block => Assert.Equal("partial-pdf-2", block.GetProperty("image").GetProperty("job_id").GetString()));
+  }
+
   [Fact]
   public async Task PaddleTableDeviceOptionSubmitsOnBatchWire()
   {
@@ -1091,7 +1181,7 @@ public sealed class BatchCompletionWorkbenchTests
     }
   }
 
-  private sealed class BatchRunClient : InferenceClientStub
+  private class BatchRunClient : InferenceClientStub
   {
     private IReadOnlyList<JobItem> items = [];
 
@@ -1219,6 +1309,118 @@ public sealed class BatchCompletionWorkbenchTests
         await Task.Delay(10, cancellationToken);
       }
     }
+  }
+
+  private sealed class PartialPdfClient(bool cancelAfterFirst) : BatchRunClient
+  {
+    private JobRef? job;
+    private volatile bool cancelled;
+    public List<int> RenderedPages { get; } = [];
+    public List<(string Job, string Item, string Asset)> AssetReads { get; } = [];
+    public ExportRequest? ExportRequest { get; private set; }
+
+    public override Task<PdfSessionOpenResult> OpenPdfSessionAsync(string path, string? password, CancellationToken ct) =>
+      Task.FromResult(new PdfSessionOpenResult("test-pdf", 3, path));
+
+    public override Task<byte[]> RenderPdfPageAsync(string sessionId, int page, int size, CancellationToken ct)
+    {
+      RenderedPages.Add(page);
+      return Task.FromResult(TestPng);
+    }
+
+    public override Task ClosePdfSessionAsync(string sessionId, CancellationToken ct) => Task.CompletedTask;
+
+    public override async Task<JobRef> SubmitAsync(
+      SubmitRequest request, IReadOnlyDictionary<string, SubmitUpload> uploads, CancellationToken ct)
+    {
+      cancelled = false;
+      job = (await base.SubmitAsync(request, uploads, ct)) with { JobId = $"partial-pdf-{Submissions}" };
+      return job;
+    }
+
+    public override async Task<JobUpdate> ObserveAsync(string jobId, int afterSequence, CancellationToken ct)
+    {
+      IReadOnlyList<JobItem> items = job!.Items;
+      bool firstUpdate = Submissions == 1 && !cancelled && afterSequence == 0;
+      if (Submissions == 1 && cancelAfterFirst && !cancelled && !firstUpdate)
+        await Task.Delay(Timeout.Infinite, ct);
+      IReadOnlyList<JobItem> observed = firstUpdate ? items.Take(1).ToArray() :
+        Submissions == 1 && !cancelled ? items.Skip(1).Reverse().ToArray() : items.Reverse().ToArray();
+      return new JobUpdate
+      {
+        Snapshot = new JobSnapshot
+        {
+          JobId = jobId, Kind = JobKind.Recognition, Priority = JobPriority.Background,
+          State = firstUpdate ? JobState.Running : cancelled ? JobState.Cancelled :
+            Submissions == 1 ? JobState.CompletedWithErrors : JobState.Completed,
+          Items = items,
+        },
+        Events = [],
+        Outcomes = observed.Select(item =>
+        {
+          int page = int.Parse(item.ClientItemKey!.Split('-')[^1], System.Globalization.CultureInfo.InvariantCulture);
+          ItemState state = cancelled && page != 0 ? ItemState.Cancelled :
+            Submissions == 1 && page == 1 ? ItemState.Failed : ItemState.Succeeded;
+          return new ItemOutcome
+          {
+            ItemId = item.ItemId, Attempt = 1, State = state,
+            PayloadType = state == ItemState.Succeeded ? "ocr.v1" : null,
+            ErrorCode = state == ItemState.Failed ? "engine_failed" : null,
+            Payload = state == ItemState.Succeeded ? new Dictionary<string, JsonElement>
+            {
+              ["raw_text"] = JsonSerializer.SerializeToElement($"结果第 {page + 1} 页"),
+              ["content_list"] = JsonSerializer.SerializeToElement(new[] {
+                JsonSerializer.SerializeToElement(new { type = "image", block_id = "figure",
+                  image = new { job_id = jobId, item_id = item.ItemId, asset_id = $"page-{page}" } }),
+                Table("旧值"),
+              }),
+            } : null,
+          };
+        }).ToArray(),
+        ThroughSequence = afterSequence + 1,
+      };
+    }
+
+    public override Task<JobCommandResult> CommandAsync(JobCommand command, CancellationToken ct)
+    {
+      Assert.Equal(JobCommandKind.Cancel, command.Kind);
+      Assert.Equal(job!.JobId, command.JobId);
+      cancelled = true;
+      return Task.FromResult(new JobCommandResult(command.CommandId, command.Kind, CancelMode.Cooperative, null));
+    }
+
+    public override Task<byte[]> FetchResultAssetAsync(string jobId, string itemId, string assetId, CancellationToken ct)
+    {
+      AssetReads.Add((jobId, itemId, assetId));
+      return Task.FromResult(TestPng);
+    }
+
+    public override Task<Wire.TableCellEditResponse> EditTableCellAsync(Wire.TableCellEditRequest request, CancellationToken ct)
+    {
+      Assert.Equal(1, request.BlockIndex);
+      Assert.Equal("旧值", request.ExpectedOldText);
+      return Task.FromResult(new Wire.TableCellEditResponse
+      {
+        Block = Table(request.NewText).Deserialize<Dictionary<string, JsonElement>>()!, TextBlockIndex = null,
+        RawText = request.NewText, MarkdownText = $"| {request.NewText} |", HtmlText = $"<table>{request.NewText}</table>",
+      });
+    }
+
+    public override Task<ExportResult> ExportAsync(ExportRequest request, CancellationToken ct)
+    {
+      ExportRequest = request;
+      return Task.FromResult(new ExportResult(request.OutputPath, 1));
+    }
+
+    private static JsonElement Table(string text) => JsonSerializer.SerializeToElement(new
+    {
+      type = "table", block_id = "table", text,
+      table = new
+      {
+        schema_version = 1, row_count = 1, column_count = 1,
+        cells = new[] { new { row = 0, column = 0, rowspan = 1, colspan = 1, text } },
+      },
+    });
   }
 
   private static Wire.Health ModeHealth() => new()

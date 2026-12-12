@@ -552,6 +552,8 @@ public sealed record AddDroppedBatchFilesCommand(
 
 public sealed record ExportBatchCommand(string Format) : WorkbenchCommand;
 
+public sealed record EditBatchPdfTableCommand(EditRecognitionTableCommand Edit) : WorkbenchCommand;
+
 public sealed record StartBatchCommand : WorkbenchCommand;
 
 public sealed record CancelBatchCommand : WorkbenchCommand;
@@ -996,7 +998,8 @@ public sealed record BatchWorkbenchState(
   string? TaskEngine = null,
   bool ExportIncomplete = false,
   string? InputKindNotice = null,
-  string? ModelProgress = null) : WorkbenchState
+  string? ModelProgress = null,
+  bool HasExportableResults = false) : WorkbenchState
 {
   public override string Scope => "batch";
 }
@@ -1008,7 +1011,12 @@ public sealed record BatchWorkbenchItem(
   string? ResultSummary,
   WorkbenchResourceReference? StructuredResult = null,
   string? PageRange = null,
-  bool SupportsPageRange = true);
+  bool SupportsPageRange = true,
+  int? SelectedPageCount = null,
+  int CompletedPageCount = 0,
+  string? Problem = null,
+  bool CanEditTableCells = false,
+  bool CanEditTableRanges = false);
 
 public sealed record PdfWorkbenchState(
   bool IsBusy,

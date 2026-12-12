@@ -224,6 +224,14 @@ type NonDocumentAction =
   | Action<"batch.start" | "batch.cancel">
   | Action<"batch.exportAll", { format: ExportFormat }>
   | Action<
+      "batch.updateStructureCells",
+      Resource & { blockIndex: number; edits: readonly TableCellEdit[] }
+    >
+  | Action<
+      "batch.updateStructureCell",
+      Resource & TableCellEdit & { blockIndex: number }
+    >
+  | Action<
       "batch.setItemPageRange",
       { itemId: string; pageRange: string | null }
     >
