@@ -504,9 +504,23 @@ class TestTextLayerRoutes:
         session = backend._get_registry().get(sid)
         original = Path(path).read_bytes()
         before = session.doc[0].get_text()
-        result = self._ocr_result_dict()
-        for identifier in ("paddlocr-vl-block-0", "page-0-paddlocr-vl-table-1"):
-            result["text_blocks"][0]["content_id"] = identifier
+        for projection in (
+            {"content_id": "paddlocr-vl-block-0"},
+            {"content_id": "page-0-paddlocr-vl-table-1"},
+            # Legacy providers could supply opaque IDs for both text and tables.
+            {
+                "content_id": "page-0-provider-table-1",
+                "score": None,
+                "bbox": [15, 100, 850, 450],
+                "label": "table",
+                "text": "A\tB",
+            },
+            {"content_id": "42", "label": "text"},
+            {"content_index": 0},
+            {"label": "table", "score": None},
+        ):
+            result = self._ocr_result_dict()
+            result["text_blocks"][0].update(projection)
             page = {"page": 0, "ocr_result": result}
             for route, payload in (
                 ("add_text_layer", {**page, "overwrite": True}),

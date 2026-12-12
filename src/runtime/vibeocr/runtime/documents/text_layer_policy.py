@@ -1,14 +1,8 @@
 """Keep layout-only results out of PDF text-layer writes, including old imports."""
 
-import re
 from collections.abc import Iterable, Mapping
 
-# Batch PDF projection namespaces each original block by physical page.
-_VL_BLOCK = re.compile(
-    # The retired pipeline used the literal spelling "paddlocr".
-    r"(?:page-[0-9]+-)*(?:vl-(?:doc|text|table|formula)|paddlocr-vl-(?:block|table))-",
-    re.IGNORECASE,
-)
+_MESSAGE = "VL 等结构区域不能写入 PDF 文字层，请使用文字识别获取行定位"
 
 
 def _field(obj: object, key: str) -> object:
@@ -41,18 +35,20 @@ def require_line_geometry(
                 "paddle_region_vl",
             )
         ):
-            raise ValueError("VL 结构区域不能写入 PDF 文字层，请使用文字识别获取行定位")
+            raise ValueError(_MESSAGE)
 
+    # Plain OCR emits lines with no link to a structural content list.
+    # Legacy VL projections can carry arbitrary provider IDs, even for text.
     for group in (
         blocks,
         _field(result, "text_blocks"),
         _field(result, "content_list"),
     ):
-        if isinstance(group, Iterable):
-            for block in group:
-                for key in ("content_id", "block_id"):
-                    identifier = _field(block, key)
-                    if isinstance(identifier, str) and _VL_BLOCK.match(identifier):
-                        raise ValueError(
-                            "VL 结构区域不能写入 PDF 文字层，请使用文字识别获取行定位"
-                        )
+        if not isinstance(group, Iterable):
+            continue
+        for block in group:
+            if _field(block, "label") not in (None, "", "text") or any(
+                _field(block, key) not in (None, "")
+                for key in ("content_id", "content_index", "block_id")
+            ):
+                raise ValueError(_MESSAGE)
