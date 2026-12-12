@@ -804,7 +804,7 @@ public static class WorkbenchBridgeCodec
         return scope switch
         {
           "pdf" => new EditPdfStructureTableCommand(command),
-          "batch" => new EditBatchPdfTableCommand(command),
+          "batch" => new EditBatchTableCommand(command),
           _ => command,
         };
       }
@@ -822,7 +822,7 @@ public static class WorkbenchBridgeCodec
         return scope switch
         {
           "pdf" => new EditPdfStructureTableCommand(command),
-          "batch" => new EditBatchPdfTableCommand(command),
+          "batch" => new EditBatchTableCommand(command),
           _ => command,
         };
       }

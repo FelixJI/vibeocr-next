@@ -67,9 +67,9 @@ public sealed class BatchCompletionWorkbenchTests
     Assert.Equal(InferenceClientStub.TestPng, await harness.ReadResourceAsync(image, ct));
     Assert.Equal(("partial-pdf-1", "it-0", "page-0"), Assert.Single(client.AssetReads));
     Assert.True(partial.CanEditTableCells);
-    Assert.True((await SendAsync(new EditBatchPdfTableCommand(
+    Assert.True((await SendAsync(new EditBatchTableCommand(
       new UpdateRecognitionTableCellCommand(resource.Url, 1, 0, 0, "旧值", "校对后")))).Ok);
-    Assert.False((await SendAsync(new EditBatchPdfTableCommand(
+    Assert.False((await SendAsync(new EditBatchTableCommand(
       new UpdateRecognitionTableCellCommand(resource.Url, 1, 0, 0, "旧值", "过期写入")))).Ok);
 
     Assert.Single(await harness.Batch.ExportAllAsync(harness.Root, "markdown", ct));

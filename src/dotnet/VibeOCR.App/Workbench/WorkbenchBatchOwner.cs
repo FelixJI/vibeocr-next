@@ -13,7 +13,7 @@ namespace VibeOCR.App.Workbench;
 
 internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Func<nint> windowHandle, WorkbenchSettingsOwner settingsOwner, WorkbenchResourcesOwner resources, WorkbenchSelectionOwner selectionPolicy, WorkbenchOperations operations)
 {
-  internal bool Handles(WorkbenchCommand command) => command is AddBatchFilesCommand or AddDroppedBatchFilesCommand or ExportBatchCommand or StartBatchCommand or CancelBatchCommand or ClearBatchCommand or MoveBatchItemCommand or RemoveBatchItemCommand or SetBatchItemPageRangeCommand or SetBatchWindowCommand or SetBatchTaskEngineCommand or SetBatchTaskModelPresetCommand or EditBatchPdfTableCommand;
+  internal bool Handles(WorkbenchCommand command) => command is AddBatchFilesCommand or AddDroppedBatchFilesCommand or ExportBatchCommand or StartBatchCommand or CancelBatchCommand or ClearBatchCommand or MoveBatchItemCommand or RemoveBatchItemCommand or SetBatchItemPageRangeCommand or SetBatchWindowCommand or SetBatchTaskEngineCommand or SetBatchTaskModelPresetCommand or EditBatchTableCommand;
 
   internal async ValueTask<WorkbenchState?> ExecuteAsync(WorkbenchCommand command, CancellationToken cancellationToken) => command switch
   {
@@ -22,7 +22,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
       dropped,
       cancellationToken),
     ExportBatchCommand export => await ExportBatchAsync(export, cancellationToken),
-    EditBatchPdfTableCommand edit => await EditPdfTableAsync(edit.Edit, cancellationToken),
+    EditBatchTableCommand edit => await EditTableAsync(edit.Edit, cancellationToken),
     StartBatchCommand => await StartBatchAsync(cancellationToken),
     CancelBatchCommand => CancelBatch(),
     ClearBatchCommand => ClearBatch(),
@@ -63,11 +63,14 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
     return await BatchStateAsync(batch, cancellationToken);
   }
 
-  private async Task<BatchWorkbenchState> EditPdfTableAsync(EditRecognitionTableCommand command, CancellationToken ct)
+  private static bool CanEditStructure(BatchItemViewModel item) =>
+    item.PdfPages is not null || item.Result?.Pipeline == RecognitionModeCatalog.VlDocumentPipeline;
+
+  private async Task<BatchWorkbenchState> EditTableAsync(EditRecognitionTableCommand command, CancellationToken ct)
   {
     BatchViewModel model = batch ?? throw new InvalidOperationException("批量文件队列为空。");
     var published = batchStructured.SingleOrDefault(entry => entry.Value.Reference.Url == command.ResourceUri);
-    BatchItemViewModel? target = model.Items.FirstOrDefault(item => item.Id == published.Key && item.PdfPages is not null);
+    BatchItemViewModel? target = model.Items.FirstOrDefault(item => item.Id == published.Key && CanEditStructure(item));
     bool Current() => !model.IsRunning && batchPreparation is null && target is not null && model.Items.Contains(target) &&
       ReferenceEquals(target.Result, published.Value.Result) &&
       batchStructured.TryGetValue(target.Id, out var current) && current.Reference == published.Value.Reference &&
@@ -84,7 +87,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
       UpdateRecognitionTableCellsCommand cells when catalog?.SupportsTableRangeEdit is true => cells.Edits,
       _ => throw new InvalidOperationException("当前运行时不支持表格编辑。"),
     };
-    BatchViewModel.PdfTableEdit edit = await model.PreparePdfTableEditAsync(
+    BatchViewModel.TableEdit edit = await model.PrepareTableEditAsync(
       target, command.BlockIndex, edits, command is UpdateRecognitionTableCellsCommand, ct);
     if (!Current()) throw new InvalidOperationException("该文件识别结果已变化，请刷新后重试。");
     WorkbenchResourceReference candidate = await resources.PublishEditedTableAsync(
@@ -96,7 +99,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
       ct.ThrowIfCancellationRequested();
       throw new InvalidOperationException("该文件识别结果已变化，请刷新后重试。");
     }
-    target.PdfPages!.Succeeded[edit.Page] = edit.UpdatedPage;
+    if (edit.PdfUpdate is { } update) target.PdfPages!.Succeeded[update.Page] = update.Result;
     target.Result = edit.UpdatedResult;
     RemoveStructuredResult(target.Id);
     batchStructured[target.Id] = (edit.UpdatedResult, candidate);
@@ -418,8 +421,8 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
         item.PdfPages?.Succeeded.Count ?? 0,
         item.Result is not null && item.Error is { } error
           ? DesktopWorkbenchCommandHandler.Truncate(error, 120) : null,
-        item.PdfPages is not null && catalog?.SupportsTableCellEdit is true,
-        item.PdfPages is not null && catalog?.SupportsTableRangeEdit is true))
+        CanEditStructure(item) && catalog?.SupportsTableCellEdit is true,
+        CanEditStructure(item) && catalog?.SupportsTableRangeEdit is true))
       .ToArray(),
     batchWindowStart,
     BatchEngines(),

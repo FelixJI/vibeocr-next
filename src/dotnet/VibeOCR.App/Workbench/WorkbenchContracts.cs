@@ -552,7 +552,7 @@ public sealed record AddDroppedBatchFilesCommand(
 
 public sealed record ExportBatchCommand(string Format) : WorkbenchCommand;
 
-public sealed record EditBatchPdfTableCommand(EditRecognitionTableCommand Edit) : WorkbenchCommand;
+public sealed record EditBatchTableCommand(EditRecognitionTableCommand Edit) : WorkbenchCommand;
 
 public sealed record StartBatchCommand : WorkbenchCommand;
 

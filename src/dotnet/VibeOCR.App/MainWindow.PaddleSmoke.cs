@@ -533,6 +533,8 @@ public sealed partial class MainWindow
       $"查看 {Path.GetFileName(fixture)} 的结构化结果", mode);
     if (!inspected && mode is ("paddle_table" or "paddle_structure" or RecognitionModeCatalog.VlDocumentModeId))
       throw new InvalidOperationException($"Batch {mode} has no inspectable structured result.");
+    if (mode == RecognitionModeCatalog.VlDocumentModeId)
+      await EditVlDocumentTableAsync();
     Dictionary<string, object?> copies = inspected && mode != RecognitionModeCatalog.VlDocumentModeId
       ? await ClickPaddleCopyButtonsAsync([]) : new();
     if (mode == "paddle_table" && !copies.ContainsKey("复制表格 HTML / TSV"))
@@ -1934,6 +1936,8 @@ public sealed partial class MainWindow
     {
       string markdown = await File.ReadAllTextAsync(created.Single(path =>
         Path.GetFileNameWithoutExtension(path) == "document_mixed"));
+      if (!markdown.Contains(VlDocumentEditMarker, StringComparison.Ordinal))
+        throw new InvalidOperationException("Batch Markdown lost the corrected table cell.");
       string[] images = Directory.GetFiles(exportDir, "*.png", SearchOption.AllDirectories);
       if (images.Length < 2 || images.Any(image => new FileInfo(image).Length == 0 ||
           !markdown.Contains(Path.GetFileName(image), StringComparison.Ordinal)))
@@ -2004,6 +2008,8 @@ public sealed partial class MainWindow
       bytes = new FileInfo(target).Length, saved_via = "ui-file-save-picker" };
   }
 
+  private const string VlDocumentEditMarker = "VIBE OCR VL DOCUMENT VERIFIED";
+
   /// <summary>
   /// 真实公共 UI 导出：打开导出菜单并点击格式项后，只操作“被本实例主窗口直接 owned”
   /// 的 FileSavePicker（#32770，WinRT broker 独立进程承载）；归属不明立
@@ -2012,11 +2018,19 @@ public sealed partial class MainWindow
   /// </summary>
   private async Task<object> EditAndExportVlDocumentAsync(bool pdfStructure)
   {
-    const string marker = "VIBE OCR VL DOCUMENT VERIFIED";
+    const string marker = VlDocumentEditMarker;
     const string formulaSelector = ".structured-result .structured-formula code";
     await WaitForSmokeDomAsync($"!!document.querySelector('{formulaSelector}')?.textContent?.trim()",
       TimeSpan.FromSeconds(30));
     string latex = (await PaddleSmokeDomTextAsync(formulaSelector))!.Trim();
+    await EditVlDocumentTableAsync();
+    var exported = await RunPaddleUiExportAsync("导出 Markdown", pdfStructure, marker, latex);
+    return new { marker, latex, exported };
+  }
+
+  private async Task EditVlDocumentTableAsync()
+  {
+    const string marker = VlDocumentEditMarker;
     await WaitForSmokeDomAsync(
       "(() => { const cell = document.querySelector('.structured-result table :is(th,td)[tabindex]'); " +
       "if (!cell) return false; cell.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); return true; })()",
@@ -2029,8 +2043,6 @@ public sealed partial class MainWindow
       "[...document.querySelectorAll('.structured-result table :is(th,td)')]" +
       $".some(cell => cell.textContent?.trim() === {JsonSerializer.Serialize(marker)})",
       TimeSpan.FromSeconds(30));
-    var exported = await RunPaddleUiExportAsync("导出 Markdown", pdfStructure, marker, latex);
-    return new { marker, latex, exported };
   }
 
   private async Task<object> RunPaddleUiExportAsync(

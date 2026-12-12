@@ -505,12 +505,17 @@ public sealed class BatchViewModel(
         return JsonSerializer.SerializeToElement(value);
     }
 
-    internal sealed record PdfTableEdit(int Page, RecognizeResponse UpdatedPage, RecognizeResponse UpdatedResult);
+    internal sealed record TableEdit(RecognizeResponse UpdatedResult, (int Page, RecognizeResponse Result)? PdfUpdate = null);
 
-    internal async Task<PdfTableEdit> PreparePdfTableEditAsync(BatchItemViewModel item, int blockIndex,
+    internal async Task<TableEdit> PrepareTableEditAsync(BatchItemViewModel item, int blockIndex,
         IReadOnlyList<Wire.TableCellChange> edits, bool range, CancellationToken ct)
     {
-        BatchPdfPages pdf = item.PdfPages ?? throw new InvalidOperationException("该文件没有按页识别的 PDF 结果。");
+        if (item.PdfPages is not { } pdf)
+        {
+            var result = item.Result ?? throw new InvalidOperationException("该图片没有识别结果。");
+            return new(await RecognitionViewModel.PrepareTableEditAsync(
+                inference, result, blockIndex, edits, range, ct));
+        }
         var pages = pdf.Succeeded.ToArray();
         int offset = 0;
         foreach (var (page, result) in pages)
@@ -522,8 +527,8 @@ public sealed class BatchViewModel(
                     inference, result, blockIndex - offset, edits, range, ct);
                 ValidatePageBlocks(updated.ContentBlocks);
                 ValidatePageBlocks(updated.RawBlocks);
-                return new(page, updated, MergePageResults(
-                    pages.Select(entry => entry.Key == page ? new(page, updated) : entry), pdf.Selection.Pipeline));
+                return new(MergePageResults(
+                    pages.Select(entry => entry.Key == page ? new(page, updated) : entry), pdf.Selection.Pipeline), (page, updated));
             }
             offset += count;
         }
