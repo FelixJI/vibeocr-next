@@ -485,11 +485,12 @@ class TestTextLayerRoutes:
             assert session.doc[0].get_text() == before
         # A legacy projection may have lost both pipeline and block IDs.
         del block["content_id"]
-        block["bbox"] = None
-        response = client.post(url, json=payload)
-        assert response.status_code == 422
-        assert session.doc[0].get_text() == before
-        assert Path(path).read_bytes() == original
+        for box in (None, [15, 10, 15, 900]):
+            block["bbox"] = box
+            response = client.post(url, json=payload)
+            assert response.status_code == 422
+            assert session.doc[0].get_text() == before
+            assert Path(path).read_bytes() == original
         payload["ocr_result"] = self._ocr_result_dict()
         response = client.post(url, json=payload)
         assert response.status_code == 200 and "hello" in session.doc[0].get_text()

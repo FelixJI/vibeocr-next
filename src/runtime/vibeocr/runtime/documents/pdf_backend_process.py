@@ -954,13 +954,18 @@ def add_text_layer(sid: str, req: AddTextLayerRequest) -> MutateResponse:
         )
         with _fitz_op(s), s.fitz_lock:
             with _invalidate_block_edits(s, [req.page]):
-                PdfService.add_text_layer(
+                written, skipped = PdfService.add_text_layer(
                     s.doc,
                     s.pdf_document,
                     req.page,
                     ocr_result,
                     pdf_settings=_settings_from_dict(req.pdf_settings),
                     overwrite=req.overwrite,
+                )
+            if req.overwrite and written == 0:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"文字层未写入，已保留原内容（written=0, skipped={skipped}）",
                 )
             return MutateResponse(
                 diff=_diff_pages(
@@ -970,6 +975,8 @@ def add_text_layer(sid: str, req: AddTextLayerRequest) -> MutateResponse:
                     modified=True,
                 )
             )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"加文字层失败: {e}") from e
 
