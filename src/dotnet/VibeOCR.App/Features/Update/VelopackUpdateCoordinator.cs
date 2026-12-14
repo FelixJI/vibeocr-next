@@ -64,7 +64,7 @@ internal sealed class VelopackUpdateCoordinator : IUpdateCoordinator
             throw new NotSupportedException("当前更新通道不支持更改更新源。");
         }
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceId);
-        if (sourceId is not (ResolvedUpdateFeeds.DirectId or ResolvedUpdateFeeds.CustomId))
+        if (sourceId is not (ResolvedUpdateFeeds.AutoId or ResolvedUpdateFeeds.DirectId or ResolvedUpdateFeeds.CustomId))
         {
             throw new InvalidDataException($"未知更新源：{sourceId}。");
         }
@@ -114,10 +114,15 @@ internal sealed class VelopackUpdateCoordinator : IUpdateCoordinator
                         ExplicitChannel = Channel,
                         MaximumDeltasBeforeFallback = MaximumDeltasBeforeFallback,
                     });
+                using var scope = UpdateCancellationScope.Begin(cancellationToken);
                 UpdateInfo? update = await manager.CheckForUpdatesAsync()
                     .WaitAsync(cancellationToken);
                 lock (_sourceGate)
                 {
+                    if (!_feeds.Contains(feed))
+                    {
+                        return new UpdateCheckResult(UpdateCheckStatus.Error, ErrorMessage: "更新源已切换，请重新检查更新。");
+                    }
                     _selectedFeed = feed;
                     _selectedManager = manager;
                     _pendingUpdate = update;
@@ -137,7 +142,7 @@ internal sealed class VelopackUpdateCoordinator : IUpdateCoordinator
             }
             catch (Exception error) when (
                 error is HttpRequestException or IOException or NotInstalledException or
-                InvalidDataException)
+                InvalidDataException or TimeoutException or System.Text.Json.JsonException)
             {
                 lastError = error;
             }
@@ -202,6 +207,7 @@ internal sealed class VelopackUpdateCoordinator : IUpdateCoordinator
                 pending,
                 value => progress?.Report(value),
                 cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             manager.WaitExitThenApplyUpdates(
                 pending.TargetFullRelease,
                 silent: false,
@@ -222,7 +228,7 @@ internal sealed class VelopackUpdateCoordinator : IUpdateCoordinator
             return new UpdateApplyResult(UpdateApplyStatus.Failed, "更新包校验失败，请重试。");
         }
         catch (Exception error) when (
-            error is IOException or HttpRequestException or InvalidOperationException)
+            error is IOException or HttpRequestException or InvalidOperationException or TimeoutException or InvalidDataException)
         {
             return new UpdateApplyResult(UpdateApplyStatus.Failed, error.Message);
         }

@@ -143,6 +143,31 @@ describe("DiagnosticsPage 更新源选择", () => {
     },
   ];
 
+  it("自动回退分段：未选中时点击发出 update.setSource auto", async () => {
+    const { actions } = setup({
+      about: {},
+      update: {
+        isBusy: false,
+        statusCode: "update.unchecked",
+        sources: directSources,
+        detectionEndpoint:
+          "https://github.com/FelixJI/vibeocr-next/releases/latest/download/",
+      },
+      diagnostics: {},
+    });
+    const user = userEvent.setup();
+
+    expect(
+      screen.getByRole("radio", { name: "自动回退", checked: false }),
+    ).toBeEnabled();
+    await user.click(screen.getByRole("radio", { name: "自动回退" }));
+
+    expect(actions.run).toHaveBeenCalledExactlyOnceWith({
+      type: "update.setSource",
+      sourceId: "auto",
+    });
+  });
+
   it("展示检测地址与下载来源；未配置自定义源时只有官方直连可用", () => {
     setup({
       about: {},

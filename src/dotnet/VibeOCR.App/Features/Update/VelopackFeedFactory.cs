@@ -1,18 +1,33 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using VibeOCR.App.Services;
 using Velopack.Sources;
+using VibeOCR.App.Services;
 
 namespace VibeOCR.App.Features.Update;
 
-internal sealed record VelopackFeedEndpoint(Uri BaseUri, IFileDownloader Downloader)
+internal sealed record VelopackFeedEndpoint(
+    Uri BaseUri,
+    IFileDownloader Downloader,
+    IReadOnlyList<VelopackPackageEndpoint>? PackageDownloadEndpoints = null,
+    UpdateTransportOptions? TransportOptions = null)
 {
-    public SimpleWebSource CreateSource() => new(BaseUri, Downloader);
+    internal IReadOnlyList<VelopackPackageEndpoint> ResolvedPackageEndpoints =>
+        PackageDownloadEndpoints is { Count: > 0 }
+            ? PackageDownloadEndpoints
+            : (VelopackPackageEndpoint[])[new VelopackPackageEndpoint(BaseUri, Downloader, IsPublicMirror: false)];
+
+    public ResilientVelopackSource CreateSource() => new(
+        this,
+        ResolvedPackageEndpoints,
+        TransportOptions
+            ?? (Downloader as ResilientHttpFileDownloader)?.Options
+            ?? UpdateTransportOptions.IsolatedDefault);
 }
 
 /// <summary>
-/// 解析后的更新源：单选源对应的 feed + 用户可见目录。检查与下载始终绑定
-/// 同一选定源，不跨源静默回退。
+/// 解析后的更新源：单选源对应的 feed + 用户可见目录。
+/// 默认自动模式仅直连官方清单，仅对官方清单授权且携带 SHA-256 摘要的更新包
+/// 启用公共镜像下载回退；显式直连、自定义源与旧配置文件源严格隔离。
 /// </summary>
 internal sealed record ResolvedUpdateFeeds(
     VelopackFeedEndpoint Feed,
@@ -20,6 +35,7 @@ internal sealed record ResolvedUpdateFeeds(
     string DetectionEndpoint,
     string? Error = null)
 {
+    internal const string AutoId = "auto";
     internal const string DirectId = "direct";
     internal const string CustomId = "custom";
 }
@@ -29,28 +45,39 @@ internal static class VelopackFeedFactory
     internal const string DirectBaseUrl =
         "https://github.com/FelixJI/vibeocr-next/releases/latest/download/";
 
+    /// <summary>
+    /// 默认自动模式下用于官方清单授权更新包下载回退的公共镜像前缀。
+    /// 按顺序尝试，显式直连和自定义来源不使用这些前缀。
+    /// </summary>
+    internal static readonly IReadOnlyList<string> DefaultPublicMirrorPrefixes = (string[])
+    [
+        "https://gh-proxy.com/",
+        "https://ghfast.top/",
+    ];
+
     internal const string SelectedField = "selected";
     internal const string CustomField = "custom";
     internal const int MaximumUrlLength = 2048;
 
     /// <summary>
-    /// 解析配置为“单一选定源”：显式 <c>update.selected</c>（direct/custom）
-    /// 优先；无显式选择时沿用旧 <c>update.sources</c> 数组语义（跳过无效
-    /// 项，取第一个可用项；全部不可用或无配置回落官方直连）。
+    /// 解析配置为当前更新源：显式 <c>update.selected</c>（auto/direct/custom）
+    /// 优先；无显式选择时沿用旧 <c>update.sources</c> 数组语义（跳过无效项，
+    /// 取第一个可用项并保持隔离）；全部不可用或无配置采用默认自动模式。
     /// </summary>
     public static ResolvedUpdateFeeds Resolve(string configFile)
     {
+        UpdateSourceOption auto = AutoOption(selected: false);
         UpdateSourceOption direct = DirectOption(selected: false);
         if (!File.Exists(configFile))
         {
-            return new(Direct(), (UpdateSourceOption[])[direct with { Selected = true }], DirectBaseUrl);
+            return new(Auto(), (UpdateSourceOption[])[auto with { Selected = true }, direct], DirectBaseUrl);
         }
         try
         {
             using JsonDocument document = JsonDocument.Parse(File.ReadAllText(configFile));
             if (document.RootElement.ValueKind != JsonValueKind.Object)
             {
-                return new(Direct(), (UpdateSourceOption[])[direct with { Selected = true }], DirectBaseUrl);
+                return new(Auto(), (UpdateSourceOption[])[auto with { Selected = true }, direct], DirectBaseUrl);
             }
             JsonElement update = document.RootElement.TryGetProperty(
                 "update", out JsonElement node) && node.ValueKind == JsonValueKind.Object
@@ -58,9 +85,7 @@ internal static class VelopackFeedFactory
                 : default;
             if (update.ValueKind != JsonValueKind.Object)
             {
-                // 无 update 节点或非对象（null/数组等）：按无配置处理，
-                // 不把畸形配置当成硬错误阻断启动。
-                return new(Direct(), (UpdateSourceOption[])[direct with { Selected = true }], DirectBaseUrl);
+                return new(Auto(), (UpdateSourceOption[])[auto with { Selected = true }, direct], DirectBaseUrl);
             }
             string? selected = update.TryGetProperty(SelectedField, out JsonElement selectedNode) &&
                 selectedNode.ValueKind == JsonValueKind.String
@@ -72,29 +97,33 @@ internal static class VelopackFeedFactory
                     ReadCustomEntry(update);
                 if (custom is not null && option is not null)
                 {
-                    return new(custom, (UpdateSourceOption[])[direct, option], detection!);
+                    return new(custom, (UpdateSourceOption[])[auto, direct, option], detection!);
                 }
-                // 显式选择自定义但配置无效：回落官方直连并如实说明；
-                // 用户可在界面重新保存自定义源。
-                return new(Direct(), (UpdateSourceOption[])[direct with { Selected = true }], DirectBaseUrl,
+                // 显式选择自定义但配置无效：失败关闭回落官方直连并如实说明，
+                // 不静默启用公共镜像；用户可在界面重新保存自定义源。
+                return new(Direct(), (UpdateSourceOption[])[auto, direct with { Selected = true }], DirectBaseUrl,
                     "自定义更新源配置无效，当前使用官方直连；请重新保存自定义源。");
             }
             if (selected == ResolvedUpdateFeeds.DirectId)
             {
-                return new(Direct(), (UpdateSourceOption[])[direct with { Selected = true }], DirectBaseUrl);
+                return new(Direct(), (UpdateSourceOption[])[auto, direct with { Selected = true }], DirectBaseUrl);
+            }
+            if (selected == ResolvedUpdateFeeds.AutoId)
+            {
+                return new(Auto(), (UpdateSourceOption[])[auto with { Selected = true }, direct], DirectBaseUrl);
             }
             (VelopackFeedEndpoint? legacy, UpdateSourceOption? legacyOption, string? legacyDetection) =
                 ReadFirstLegacyEntry(update);
             if (legacy is not null && legacyOption is not null)
             {
-                return new(legacy, (UpdateSourceOption[])[direct, legacyOption], legacyDetection!);
+                return new(legacy, (UpdateSourceOption[])[auto, direct, legacyOption], legacyDetection!);
             }
-            return new(Direct(), (UpdateSourceOption[])[direct with { Selected = true }], DirectBaseUrl);
+            return new(Auto(), (UpdateSourceOption[])[auto with { Selected = true }, direct], DirectBaseUrl);
         }
         catch (Exception error) when (
             error is JsonException or IOException or UnauthorizedAccessException)
         {
-            return new(Direct(), (UpdateSourceOption[])[direct with { Selected = true }], DirectBaseUrl);
+            return new(Auto(), (UpdateSourceOption[])[auto with { Selected = true }, direct], DirectBaseUrl);
         }
     }
 
@@ -156,11 +185,11 @@ internal static class VelopackFeedFactory
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceId);
         JsonObject root = ReadForUpdate(configFile);
         JsonObject update = root["update"] as JsonObject ?? [];
-        if (sourceId == ResolvedUpdateFeeds.DirectId)
+        if (sourceId is ResolvedUpdateFeeds.AutoId or ResolvedUpdateFeeds.DirectId)
         {
-            update[SelectedField] = ResolvedUpdateFeeds.DirectId;
+            update[SelectedField] = sourceId;
         }
-        else
+        else if (sourceId == ResolvedUpdateFeeds.CustomId)
         {
             Uri? endpoint = ValidateCustomSource(kind, url);
             if (endpoint is null)
@@ -174,6 +203,10 @@ internal static class VelopackFeedFactory
                 ["kind"] = kind,
                 ["url"] = endpoint.AbsoluteUri,
             };
+        }
+        else
+        {
+            throw new InvalidDataException($"未知更新源：{sourceId}。");
         }
         root["update"] = update;
         AtomicFile.WriteAllText(configFile, root.ToJsonString(WriteOptions));
@@ -262,7 +295,7 @@ internal static class VelopackFeedFactory
     }
 
     /// <summary>当前源的实际检测地址：前缀拼接官方 Release 路径（脱敏），
-    /// 代理保持官方地址经代理下载。</summary>
+    /// 代理与默认自动模式保持官方直连地址。</summary>
     private static string DetectionEndpoint(string kind, Uri uri) => kind == "url_prefix"
         ? $"{DisplayEndpoint(uri).TrimEnd('/')}/{DirectBaseUrl}"
         : DirectBaseUrl;
@@ -295,6 +328,13 @@ internal static class VelopackFeedFactory
 
     private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
 
+    private static UpdateSourceOption AutoOption(bool selected) => new(
+        ResolvedUpdateFeeds.AutoId,
+        "auto",
+        "自动回退（官方直连校验，下载失败自动切换镜像）",
+        DirectBaseUrl,
+        selected);
+
     private static UpdateSourceOption DirectOption(bool selected) => new(
         ResolvedUpdateFeeds.DirectId,
         "direct",
@@ -302,17 +342,58 @@ internal static class VelopackFeedFactory
         DirectBaseUrl,
         selected);
 
-    internal static VelopackFeedEndpoint Direct() => new(
-        new Uri(DirectBaseUrl),
-        new HttpClientFileDownloader());
+    /// <summary>
+    /// 默认自动模式：官方直连获取权威清单（不默认信任第三方 feed），
+    /// 更新包下载优先官方直连并在失败时串行回退至验证可用的公共镜像。
+    /// </summary>
+    internal static VelopackFeedEndpoint Auto(UpdateTransportOptions? options = null)
+    {
+        UpdateTransportOptions effectiveOptions = options ?? UpdateTransportOptions.OfficialDefault;
+        var downloader = new ResilientHttpFileDownloader(effectiveOptions);
+        var directUri = new Uri(DirectBaseUrl);
+        var packageEndpoints = new List<VelopackPackageEndpoint>(1 + DefaultPublicMirrorPrefixes.Count)
+        {
+            new(directUri, downloader, IsPublicMirror: false),
+        };
+        foreach (string prefix in DefaultPublicMirrorPrefixes)
+        {
+            packageEndpoints.Add(new VelopackPackageEndpoint(
+                new Uri($"{prefix.TrimEnd('/')}/{DirectBaseUrl}"),
+                downloader,
+                IsPublicMirror: true));
+        }
+        return new VelopackFeedEndpoint(directUri, downloader, packageEndpoints, effectiveOptions);
+    }
 
-    internal static VelopackFeedEndpoint Prefix(Uri prefix) => new(
-        new Uri($"{prefix.AbsoluteUri.TrimEnd('/')}/{DirectBaseUrl}"),
-        new HttpClientFileDownloader());
+    internal static VelopackFeedEndpoint Direct(UpdateTransportOptions? options = null)
+    {
+        UpdateTransportOptions effectiveOptions = options ?? UpdateTransportOptions.OfficialDefault;
+        return new(
+            new Uri(DirectBaseUrl),
+            new ResilientHttpFileDownloader(effectiveOptions),
+            PackageDownloadEndpoints: null,
+            TransportOptions: effectiveOptions);
+    }
 
-    internal static VelopackFeedEndpoint ForwardProxy(Uri proxy) => new(
-        new Uri(DirectBaseUrl),
-        new ProxyFileDownloader(proxy));
+    internal static VelopackFeedEndpoint Prefix(Uri prefix, UpdateTransportOptions? options = null)
+    {
+        UpdateTransportOptions effectiveOptions = options ?? UpdateTransportOptions.IsolatedDefault;
+        return new(
+            new Uri($"{prefix.AbsoluteUri.TrimEnd('/')}/{DirectBaseUrl}"),
+            new ResilientHttpFileDownloader(effectiveOptions),
+            PackageDownloadEndpoints: null,
+            TransportOptions: effectiveOptions);
+    }
+
+    internal static VelopackFeedEndpoint ForwardProxy(Uri proxy, UpdateTransportOptions? options = null)
+    {
+        UpdateTransportOptions effectiveOptions = options ?? UpdateTransportOptions.IsolatedDefault;
+        return new(
+            new Uri(DirectBaseUrl),
+            new ProxyFileDownloader(proxy, options: effectiveOptions),
+            PackageDownloadEndpoints: null,
+            TransportOptions: effectiveOptions);
+    }
 
     private static Uri? CreateHttpUri(string? value)
     {
