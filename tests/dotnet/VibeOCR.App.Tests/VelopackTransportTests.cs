@@ -55,11 +55,19 @@ public sealed class VelopackTransportTests
 
                 ResolvedUpdateFeeds resolved = VelopackFeedFactory.Resolve(configFile);
 
-                UpdateSourceOption option = Assert.Single(resolved.Options);
-                Assert.Equal("direct", option.Id);
-                Assert.True(option.Selected);
+                // 无配置/未配置采用默认自动模式（官方直连清单 + 镜像仅作
+                // 官方授权包的下载回退），官方直连始终作为显式备选。
+                UpdateSourceOption option = Assert.Single(resolved.Options, item => item.Selected);
+                Assert.Equal("auto", option.Id);
+                Assert.Equal("auto", option.Kind);
+                Assert.Contains(resolved.Options, item => item.Id == "direct" && !item.Selected);
                 Assert.Equal(VelopackFeedFactory.DirectBaseUrl, resolved.DetectionEndpoint);
                 Assert.Null(resolved.Error);
+                Assert.Equal(3, resolved.Feed.ResolvedPackageEndpoints.Count);
+                Assert.False(resolved.Feed.ResolvedPackageEndpoints[0].IsPublicMirror);
+                Assert.All(
+                    resolved.Feed.ResolvedPackageEndpoints.Skip(1),
+                    item => Assert.True(item.IsPublicMirror));
             }
             finally
             {
@@ -198,9 +206,13 @@ public sealed class VelopackTransportTests
             ResolvedUpdateFeeds resolved = VelopackFeedFactory.Resolve(configFile);
 
             Assert.Equal(VelopackFeedFactory.DirectBaseUrl, resolved.Feed.BaseUri.AbsoluteUri);
-            UpdateSourceOption option = Assert.Single(resolved.Options);
+            UpdateSourceOption option = Assert.Single(resolved.Options, item => item.Selected);
             Assert.Equal("direct", option.Id);
             Assert.True(option.Selected);
+            // 显式直连保持仅直连：不注入任何公共镜像回退。
+            VelopackPackageEndpoint route = Assert.Single(resolved.Feed.ResolvedPackageEndpoints);
+            Assert.False(route.IsPublicMirror);
+            Assert.Equal(VelopackFeedFactory.DirectBaseUrl, route.BaseUri.AbsoluteUri);
         }
         finally
         {

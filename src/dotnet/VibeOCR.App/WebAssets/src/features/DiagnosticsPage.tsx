@@ -281,15 +281,15 @@ export function DiagnosticsPage({ viewState, actions }: FeatureProps) {
   );
 }
 
-// 镜像前缀模式的预置快捷填入清单：仅把常用 GitHub 加速前缀填入输入框，
-// 保存仍走宿主的 http/https 边界校验，默认选择保持官方直连，不因预置
-// 存在而静默切源或自动回退。
+// 镜像前缀模式的预置快捷填入清单：仅填入实测可用的常用 GitHub 加速前缀
+// （ghproxy.net 实测超时不纳入），保存仍走宿主的 http/https 边界校验。
 const PRESET_URL_PREFIX_MIRRORS = [
+  { label: "gh-proxy.com", url: "https://gh-proxy.com/" },
   { label: "ghfast.top", url: "https://ghfast.top/" },
 ] as const;
 
-// 更新源分段控制：官方直连/自定义源；自定义支持镜像前缀与正向代理，
-// 检查与下载始终绑定同一选定源；忙时禁止切换。
+// 更新源分段控制：自动回退（官方直连校验 + 下载失败镜像回退）/官方直连/自定义源；
+// 显式直连与自定义源保持严格隔离；忙时禁止切换。
 function UpdateSourceControl({
   connected,
   capabilities,
@@ -307,10 +307,17 @@ function UpdateSourceControl({
 }) {
   const canSelect = connected && capabilities.includes("update.selectSource");
   const configuredCustom = sources.find(
-    (source) => source.id !== "direct" && source.kind !== "direct",
+    (source) =>
+      source.id !== "auto" &&
+      source.id !== "direct" &&
+      source.kind !== "auto" &&
+      source.kind !== "direct",
   );
   const selectedSource = sources.find((source) => source.selected);
-  const customSelected = selectedSource?.id !== "direct" || false;
+  const autoSelected = selectedSource?.id === "auto";
+  const directSelected = selectedSource?.id === "direct";
+  const customSelected =
+    selectedSource !== undefined && !autoSelected && !directSelected;
   const [editorOpen, setEditorOpen] = useState(false);
   const [customKind, setCustomKind] = useState<"url_prefix" | "forward_proxy">(
     configuredCustom?.kind === "forward_proxy" ? "forward_proxy" : "url_prefix",
@@ -326,6 +333,10 @@ function UpdateSourceControl({
     setCustomUrl("");
     setPresetUrl("");
     setEditorOpen(true);
+  };
+  const selectAuto = () => {
+    setEditorOpen(false);
+    void actions.run({ type: "update.setSource", sourceId: "auto" });
   };
   const selectDirect = () => {
     setEditorOpen(false);
@@ -352,10 +363,19 @@ function UpdateSourceControl({
         >
           <Button
             role="radio"
-            aria-checked={!customSelected}
-            appearance={!customSelected ? "primary" : "secondary"}
+            aria-checked={autoSelected}
+            appearance={autoSelected ? "primary" : "secondary"}
             disabled={!canSelect || busy}
-            onClick={!customSelected ? undefined : selectDirect}
+            onClick={autoSelected ? undefined : selectAuto}
+          >
+            自动回退
+          </Button>
+          <Button
+            role="radio"
+            aria-checked={directSelected}
+            appearance={directSelected ? "primary" : "secondary"}
+            disabled={!canSelect || busy}
+            onClick={directSelected ? undefined : selectDirect}
           >
             官方直连
           </Button>
@@ -378,9 +398,11 @@ function UpdateSourceControl({
           下载来源：{selectedSource.displayName}
           {selectedSource.kind === "forward_proxy"
             ? `（经代理 ${selectedSource.endpoint} 下载）`
-            : selectedSource.endpoint
-              ? `（${selectedSource.endpoint}）`
-              : ""}
+            : selectedSource.kind === "auto"
+              ? ""
+              : selectedSource.endpoint
+                ? `（${selectedSource.endpoint}）`
+                : ""}
         </p>
       ) : null}
       {editorOpen && !busy ? (

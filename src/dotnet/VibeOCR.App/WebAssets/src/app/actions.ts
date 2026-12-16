@@ -293,7 +293,7 @@ type NonDocumentAction =
   | Action<"update.check" | "update.download" | "update.cancel">
   | Action<
       "update.setSource",
-      | { sourceId: "direct"; kind?: never; url?: never }
+      | { sourceId: "auto" | "direct"; kind?: never; url?: never }
       | {
           sourceId: "custom";
           kind: "url_prefix" | "forward_proxy";

@@ -794,7 +794,7 @@ public sealed record DownloadUpdateCommand : WorkbenchCommand;
 public sealed record CancelUpdateCommand : WorkbenchCommand;
 
 /// <summary>
-/// 选择应用更新源：SourceId 为 direct 或 custom；自定义源需携带
+/// 选择应用更新源：SourceId 为 auto、direct 或 custom；自定义源需携带
 /// Kind（url_prefix/forward_proxy）与 Url。切换后旧检查结果失效，
 /// 下载必须基于新源的重新检查；更新操作进行中拒绝切换。
 /// </summary>

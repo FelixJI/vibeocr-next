@@ -1708,17 +1708,17 @@ public static class WorkbenchBridgeCodec
   }
 
   /// <summary>
-  /// 解析更新源选择：sourceId 仅接受 direct/custom；custom 必须携带
-  /// kind（url_prefix/forward_proxy）与受长度限制的 url；direct 不得携带
+  /// 解析更新源选择：sourceId 仅接受 auto/direct/custom；custom 必须携带
+  /// kind（url_prefix/forward_proxy）与受长度限制的 url；auto/direct 不得携带
   /// 额外字段。URL 语义边界由宿主端 ValidateCustomSource fail closed。
   /// </summary>
   private static SetUpdateSourceCommand ParseSetUpdateSource(JsonElement arguments)
   {
     if (HasExactFields(arguments, SourceIdOnlyArgumentFields))
     {
-      string? directId = arguments.GetProperty("sourceId").GetString();
-      if (directId == "direct") return new SetUpdateSourceCommand(directId);
-      if (directId == "custom")
+      string? sourceIdOnly = arguments.GetProperty("sourceId").GetString();
+      if (sourceIdOnly is "auto" or "direct") return new SetUpdateSourceCommand(sourceIdOnly);
+      if (sourceIdOnly == "custom")
       {
         throw new WorkbenchBridgeProtocolException(
           "Workbench custom update source requires kind and url.");
