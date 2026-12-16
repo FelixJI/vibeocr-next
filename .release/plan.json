@@ -1,11 +1,11 @@
 {
-  "baseline_version": "0.9.6",
-  "bump": "minor",
-  "changelog_base_tag": "v0.9.6",
-  "prepared_from_sha": "55a0f62fb02aee48b7e226d95788b2dc5d4419ae",
+  "baseline_version": "0.10.0",
+  "bump": "patch",
+  "changelog_base_tag": "v0.10.0",
+  "prepared_from_sha": "984d36dd175456f33fef34333cc0f927d18e2f66",
   "release_branch": "automation/release",
   "schema_version": 1,
   "state": "pending",
-  "tag": "v0.10.0",
-  "version": "0.10.0"
+  "tag": "v0.10.1",
+  "version": "0.10.1"
 }
