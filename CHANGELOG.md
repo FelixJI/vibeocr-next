@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.1
+
+### Bug Fixes
+
+- **update:** 为 Velopack 增加分阶段超时和多镜像下载回退 (#457) (984d36d)
+
 ## 0.10.0
 
 ### Features
