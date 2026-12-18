@@ -61,16 +61,17 @@ export function useResultHistory(
       }
     | undefined
   >(undefined);
-  const [pending, setPending] = useState(false);
+  const [phase, setPhase] = useState<"idle" | "saving" | "publishing">("idle");
+  const pending = phase !== "idle";
   async function submit(
     edit: Edit,
     direction?: "undo" | "redo",
     onPublished?: () => void,
   ) {
-    if (!url || !origin || pending) return false;
+    if (!url || !origin || pending || saving.current) return false;
     const request = { origin, previousUrl: url, onPublished };
     saving.current = request;
-    setPending(true);
+    setPhase("saving");
     let applied = false;
     try {
       applied = await actions.run({ ...edit, resourceUri: url });
@@ -95,19 +96,21 @@ export function useResultHistory(
     } finally {
       if (saving.current === request) {
         if (!applied) saving.current = undefined;
-        setPending(false);
+        setPhase(applied ? "publishing" : "idle");
       }
     }
   }
   useEffect(() => {
     const request = saving.current;
-    if (!request || pending) return;
+    if (!request || phase !== "publishing") return;
     if (request.origin !== origin || !url) {
       saving.current = undefined;
+      setPhase("idle");
       return;
     }
     if (request.previousUrl === url) return;
     saving.current = undefined;
+    setPhase("idle");
     request.onPublished?.();
     const copy = request.copy;
     if (copy)
@@ -119,7 +122,7 @@ export function useResultHistory(
           : copy,
       );
     if (request.exportCommand) void actions.run(request.exportCommand);
-  }, [actions, origin, pending, url]);
+  }, [actions, origin, phase, url]);
 
   return {
     runAfterSave(command: AppAction) {

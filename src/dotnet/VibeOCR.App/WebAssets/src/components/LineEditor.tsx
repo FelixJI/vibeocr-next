@@ -26,6 +26,7 @@ export function LineEditor({
   const inline = useContext(InlineResultEditing);
   const composing = useRef(false);
   const saving = useRef(false);
+  const cancelled = useRef(false);
   const [draft, setDraft] = useState(initialDraft);
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -41,7 +42,14 @@ export function LineEditor({
     if (failed && !pending) textareaRef.current?.focus();
   }, [failed, pending]);
   const save = async () => {
-    if (saving.current || pending || tooLong || composing.current) return;
+    if (
+      cancelled.current ||
+      saving.current ||
+      pending ||
+      tooLong ||
+      composing.current
+    )
+      return;
     if (draft === initialText) {
       onCancel();
       return;
@@ -67,6 +75,8 @@ export function LineEditor({
         if (isImeCompositionEvent(event.nativeEvent)) return;
         if (event.key === "Escape" && !pending) {
           event.stopPropagation();
+          // 关闭单元格会将焦点还给表格，随之触发的失焦不能提交已取消的草稿。
+          cancelled.current = true;
           onCancel();
         } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
           event.preventDefault();

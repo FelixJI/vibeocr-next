@@ -590,6 +590,12 @@ describe("recognition page result actions", () => {
     finish(true);
     await waitFor(() => expect(editor).not.toBeInTheDocument());
     expect(run).toHaveBeenCalledTimes(1);
+    const undo = within(
+      screen.getByRole("toolbar", { name: "识别结果操作" }),
+    ).getByRole("button", { name: "撤销" });
+    expect(undo).toBeDisabled();
+    fireEvent.click(undo);
+    expect(run).toHaveBeenCalledTimes(1);
     const url = "https://resource.vibeocr/next-structured.json";
     view.rerender(
       <RecognitionPage
@@ -617,6 +623,7 @@ describe("recognition page result actions", () => {
         mode: "raw",
       }),
     );
+    expect(undo).toBeEnabled();
   });
 
   it("copies through the current layout mode with Ctrl+C when nothing is selected", async () => {
