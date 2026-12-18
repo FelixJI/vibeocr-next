@@ -50,12 +50,13 @@ export function useResultHistory(
     redo: [],
   });
   if (history.origin !== origin) setHistory({ origin, undo: [], redo: [] });
-  // 失焦提交与宿主发布新资源可按任意顺序完成。两者到齐前保留复制意图。
+  // 失焦提交与宿主发布新资源可按任意顺序完成。两者到齐前保留复制和导出请求。
   const saving = useRef<
     | {
         origin: string;
         previousUrl: string;
         copy?: AppAction;
+        exportCommand?: Extract<AppAction, { type: "recognition.export" }>;
       }
     | undefined
   >(undefined);
@@ -111,13 +112,16 @@ export function useResultHistory(
           ? { ...copy, resourceUri: url }
           : copy,
       );
+    if (request.exportCommand) void actions.run(request.exportCommand);
   }, [actions, origin, pending, url]);
 
   return {
-    copy(command: AppAction) {
+    runAfterSave(command: AppAction) {
       const request = saving.current;
       if (request && request.origin === origin) {
-        request.copy = command;
+        if (command.type === "recognition.export")
+          request.exportCommand = command;
+        else request.copy = command;
         return Promise.resolve(true);
       }
       return actions.run(command);

@@ -162,6 +162,7 @@ describe("recognition page result actions", () => {
   it.each([
     ["复制表格 HTML / TSV", "recognition.copyStructured"],
     ["复制所选单元格", "recognition.copyStructuredCells"],
+    ["导出", "recognition.export"],
   ])("%s 等待单元格保存确认并使用新资源", async (label, expected) => {
     const sourceCell = {
       row: 0,
@@ -214,6 +215,8 @@ describe("recognition page result actions", () => {
       newText: "更正",
     });
     fireEvent.click(screen.getByRole("button", { name: label }));
+    if (expected === "recognition.export")
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Excel" }));
     expect(run).toHaveBeenCalledTimes(1);
     function publishCell(text: string, revision: string) {
       sourceCell.text = text;
@@ -239,11 +242,13 @@ describe("recognition page result actions", () => {
     );
     expect(await screen.findByRole("cell", { name: "更正" })).toBeVisible();
     expect(run).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        type: expected,
-        resourceUri: "https://resource.vibeocr/structured-saved.json",
-        blockIndex: 0,
-      }),
+      expected === "recognition.export"
+        ? { type: expected, format: "xlsx" }
+        : expect.objectContaining({
+            type: expected,
+            resourceUri: "https://resource.vibeocr/structured-saved.json",
+            blockIndex: 0,
+          }),
     );
     const tools = within(screen.getByRole("toolbar", { name: "识别结果操作" }));
     const undo = tools.getByRole("button", { name: "撤销" });

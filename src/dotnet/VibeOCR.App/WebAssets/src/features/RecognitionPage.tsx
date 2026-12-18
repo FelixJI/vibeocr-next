@@ -338,7 +338,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
         viewState.capabilities.includes("recognition.results")
       ) {
         event.preventDefault();
-        void history.copy(
+        void history.runAfterSave(
           linesInfo?.hasLines && structured
             ? {
                 type: "recognition.copyLines",
@@ -676,7 +676,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                           }
                         : { type: "recognition.copy", format: "plain" }
                     }
-                    actions={{ run: history.copy }}
+                    actions={{ run: history.runAfterSave }}
                     icon={<Copy aria-hidden="true" size={16} />}
                   >
                     复制文本
@@ -713,7 +713,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                                 type: "recognition.export",
                                 format,
                               } satisfies AppAction;
-                              void actions.run(
+                              void history.runAfterSave(
                                 linesInfo?.hasLines && effectiveMode !== "raw"
                                   ? { ...command, textMode: effectiveMode }
                                   : command,
@@ -788,7 +788,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                       onHoverLine={setHoveredLine}
                       activateLineRequest={activateLineRequest}
                       onCopy={(blockIndex, format) =>
-                        history.copy({
+                        history.runAfterSave({
                           type: "recognition.copyStructured",
                           resourceUri: displayedTableResult.url,
                           blockIndex,
@@ -802,7 +802,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                         columnStart,
                         columnEnd,
                       ) =>
-                        history.copy({
+                        history.runAfterSave({
                           type: "recognition.copyStructuredCells",
                           resourceUri: displayedTableResult.url,
                           blockIndex,
