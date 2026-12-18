@@ -17,10 +17,22 @@ import {
   Square,
   PanelLeftClose,
   PanelLeftOpen,
+  Undo2,
+  Redo2,
   PenLine,
 } from "lucide-react";
 
-import { type CSSProperties, useEffect, useMemo, useState } from "react";
+import {
+  InlineResultEditing,
+  useResultHistory,
+} from "../components/resultHistory";
+import {
+  type CSSProperties,
+  useRef,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 
 import {
   hasTextSelection,
@@ -135,6 +147,22 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   const structured = resource(state.structuredResult);
   const structuredText = useResourceText(structured);
   const structuredUrl = structured?.url;
+  const history = useResultHistory(
+    actions,
+    structuredUrl,
+    state.resultEditOrigin,
+  );
+  const resultArea = useRef<HTMLDivElement>(null);
+  function applyHistory(direction: "undo" | "redo") {
+    const draft = resultArea.current?.querySelector<HTMLTextAreaElement>(
+      ".line-editor textarea",
+    );
+    if (draft) {
+      // 与 WebView2 的原生输入法、选区及键盘撤销栈保持一致。
+      draft.focus();
+      document.execCommand(direction);
+    } else history.apply(direction);
+  }
   const resultModel = useMemo(
     () => (structuredUrl ? projectStructuredResult(structuredText) : undefined),
     [structuredUrl, structuredText],
@@ -155,7 +183,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   ) => {
     if (!displayedTableResult || staleTable || !canEditTableCells)
       return Promise.resolve(false);
-    return actions.run({
+    return history.submit({
       type: "recognition.updateTableCell",
       resourceUri: displayedTableResult.url,
       blockIndex,
@@ -568,6 +596,32 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                 className="recognition-result-toolbar"
               >
                 <div className="result-action-row">
+                  {displayedTableResult && (
+                    <>
+                      <Button
+                        aria-label="撤销"
+                        title="撤销 (Ctrl+Z)"
+                        appearance="subtle"
+                        icon={<Undo2 size={16} />}
+                        disabled={
+                          editingResult ? history.pending : !history.canUndo
+                        }
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => applyHistory("undo")}
+                      />
+                      <Button
+                        aria-label="重做"
+                        title="重做 (Ctrl+Y)"
+                        appearance="subtle"
+                        icon={<Redo2 size={16} />}
+                        disabled={
+                          editingResult ? history.pending : !history.canRedo
+                        }
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => applyHistory("redo")}
+                      />
+                    </>
+                  )}
                   {linesInfo?.hasLines && structured ? (
                     <label className="result-mode-select">
                       排版模式{" "}
@@ -660,68 +714,93 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                 </div>
               </Toolbar>
               {displayedTableResult && (
-                <StructuredResult
-                  key={displayedTableResult.url}
-                  onEditingChange={setEditingLine}
-                  onTableEditingChange={(editing) =>
-                    setEditingTable(editing ? displayedTableResult : undefined)
-                  }
-                  model={displayedTableResult.model}
-                  mode={effectiveMode}
-                  highlightLineIndex={hoveredLine}
-                  onHoverLine={setHoveredLine}
-                  activateLineRequest={activateLineRequest}
-                  onCopy={(blockIndex, format) =>
-                    actions.run({
-                      type: "recognition.copyStructured",
-                      resourceUri: displayedTableResult.url,
-                      blockIndex,
-                      format,
-                    })
-                  }
-                  onCopyCells={(
-                    blockIndex,
-                    rowStart,
-                    rowEnd,
-                    columnStart,
-                    columnEnd,
-                  ) =>
-                    actions.run({
-                      type: "recognition.copyStructuredCells",
-                      resourceUri: displayedTableResult.url,
-                      blockIndex,
-                      rowStart,
-                      rowEnd,
-                      columnStart,
-                      columnEnd,
-                    })
-                  }
-                  onUpdateTableCells={
-                    !editingResult && state.canEditTableRanges === true
-                      ? (blockIndex, edits) =>
-                          actions.run({
-                            type: "recognition.updateTableCells",
-                            resourceUri: displayedTableResult.url,
-                            blockIndex,
-                            edits,
-                          })
-                      : undefined
-                  }
-                  onUpdateTableCell={
-                    !editingLine && (editingTable || canEditTableCells)
-                      ? updateTableCell
-                      : undefined
-                  }
-                  onUpdateLine={(lineIndex, expectedOldText, newText) =>
-                    actions.run({
-                      type: "recognition.updateLine",
-                      resourceUri: displayedTableResult.url,
-                      lineIndex,
-                      expectedOldText,
-                      newText,
-                    })
-                  }
-                />
+                <InlineResultEditing.Provider value={true}>
+                  <div
+                    ref={resultArea}
+                    className="inline-result"
+                    onKeyDown={(event) => {
+                      if (
+                        editingResult ||
+                        event.altKey ||
+                        !(event.ctrlKey || event.metaKey) ||
+                        !shouldRunDocumentCommand(event.nativeEvent) ||
+                        isEditableTarget(event.target)
+                      )
+                        return;
+                      const key = event.key.toLowerCase();
+                      if (key !== "z" && key !== "y") return;
+                      event.preventDefault();
+                      history.apply(
+                        key === "y" || event.shiftKey ? "redo" : "undo",
+                      );
+                    }}
+                  >
+                    <StructuredResult
+                      key={displayedTableResult.url}
+                      onEditingChange={setEditingLine}
+                      onTableEditingChange={(editing) =>
+                        setEditingTable(
+                          editing ? displayedTableResult : undefined,
+                        )
+                      }
+                      model={displayedTableResult.model}
+                      mode={effectiveMode}
+                      highlightLineIndex={hoveredLine}
+                      onHoverLine={setHoveredLine}
+                      activateLineRequest={activateLineRequest}
+                      onCopy={(blockIndex, format) =>
+                        actions.run({
+                          type: "recognition.copyStructured",
+                          resourceUri: displayedTableResult.url,
+                          blockIndex,
+                          format,
+                        })
+                      }
+                      onCopyCells={(
+                        blockIndex,
+                        rowStart,
+                        rowEnd,
+                        columnStart,
+                        columnEnd,
+                      ) =>
+                        actions.run({
+                          type: "recognition.copyStructuredCells",
+                          resourceUri: displayedTableResult.url,
+                          blockIndex,
+                          rowStart,
+                          rowEnd,
+                          columnStart,
+                          columnEnd,
+                        })
+                      }
+                      onUpdateTableCells={
+                        !editingResult && state.canEditTableRanges === true
+                          ? (blockIndex, edits) =>
+                              history.submit({
+                                type: "recognition.updateTableCells",
+                                resourceUri: displayedTableResult.url,
+                                blockIndex,
+                                edits,
+                              })
+                          : undefined
+                      }
+                      onUpdateTableCell={
+                        !editingLine && (editingTable || canEditTableCells)
+                          ? updateTableCell
+                          : undefined
+                      }
+                      onUpdateLine={(lineIndex, expectedOldText, newText) =>
+                        history.submit({
+                          type: "recognition.updateLine",
+                          resourceUri: displayedTableResult.url,
+                          lineIndex,
+                          expectedOldText,
+                          newText,
+                        })
+                      }
+                    />
+                  </div>
+                </InlineResultEditing.Provider>
               )}
               {result && !staleTable && (
                 <details open={!structured}>

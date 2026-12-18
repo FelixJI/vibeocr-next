@@ -79,6 +79,7 @@
   font: inherit;
   resize: none;
 }
+.result-line[tabindex],
 .result-raw-line[tabindex] {
   cursor: text;
 }

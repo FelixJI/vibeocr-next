@@ -1688,6 +1688,9 @@ public sealed partial class MainWindow : Window
     try
     {
       RecognitionTextLayerState? result = await entry.Task;
+      // 活动会话只返回启动回执；空回执不能阻止会话结束后按原图重新取字。
+      if (result is null && pinTextTasks.TryGetValue(key, out var pending) &&
+          ReferenceEquals(pending.Task, entry.Task)) RemovePinTextTask(key);
       if (result is not null &&
           result.ServiceInstance != (supervisorInstanceId?.Invoke() ?? string.Empty))
       {

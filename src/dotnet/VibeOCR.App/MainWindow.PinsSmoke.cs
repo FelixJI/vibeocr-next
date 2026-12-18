@@ -409,7 +409,8 @@ public sealed partial class MainWindow
         if (pinTextTasks.Count != 1) throw new InvalidOperationException("OCR cache accumulated before rebind.");
         await EnterPinEditAsync(first); await WaitForPinEditorAsync(first);
         await RotateSmokePinAsync(first); await RotateSmokePinAsync(first);
-        if (!await first.SaveEditAsync() || pinEditing is not null || pinTextTasks.Count != 0)
+        if (!await first.SaveEditAsync() || pinEditing is not null ||
+            pinTextTasks.Keys.Any(key => key != (first.SessionId, first.Revision)))
           throw new InvalidOperationException("Repeated text/edit/save leaked its old OCR task or editor slot.");
       }
       await VerifySmokePinTextAsync(first);
@@ -574,6 +575,13 @@ public sealed partial class MainWindow
       if (first.SmokePosition != firstBefore || second.SmokePosition.X != secondBefore.X + 30 ||
         second.SmokePosition.Y != secondBefore.Y - 20) throw new InvalidOperationException("Group movement did not use physical deltas.");
       first.SmokeInvokeMaximize();
+      first.SetPassThrough(true);
+      if (!first.PassThrough || !first.SmokeRestoreHint.Contains("Ctrl+Shift+F"))
+        throw new InvalidOperationException("No shortcut advertised for the pass-through pin.");
+      _ = PaddleSmokeNative.SendMessageW(first.Handle, 0x0312, 1, 0); // WM_HOTKEY
+      if (first.PassThrough || !string.IsNullOrEmpty(first.SmokeRestoreHint) ||
+          ((long)PaddleSmokeNative.GetWindowLongPtr(first.Handle, -20) & 0x20) != 0)
+        throw new InvalidOperationException("Pin hotkey did not restore native clickability.");
       first.SetPassThrough(true);
       ShowPinManagerFromTray();
       if (pinManager is null) throw new InvalidOperationException("Tray did not open the manager.");
@@ -889,7 +897,7 @@ public sealed partial class MainWindow
   private static async Task VerifySmokePinTextAsync(PinnedImageWindow pin)
   {
     if (pin.CurrentExcludeBoxes.Count == 0) throw new InvalidOperationException("Pin lost its OCR exclusions.");
-    await pin.SmokePrepareTextAsync();
+    await WaitForPinCheckAsync(() => Task.FromResult(pin.SmokeLayerTexts.Count > 0), "Pin did not automatically prepare its text.");
     if (pin.SmokeLayerTexts.Count != 1 || pin.SmokeLayerTexts[0] != "visible")
       throw new InvalidOperationException("Pin text layer resurrected an excluded line.");
   }
@@ -898,6 +906,7 @@ public sealed partial class MainWindow
     Guid session, long revision, string input, CancellationToken token)
   {
     PinnedImageWindow pin = pinnedImages.First(item => item.SessionId == session);
+    if (pin.CurrentExcludeBoxes.Count == 0) return null;
     if (input == pin.CurrentImagePath) throw new InvalidOperationException("OCR received the ordinary unmasked pin.");
     using var memory = new MemoryStream(await File.ReadAllBytesAsync(input, token));
     using var random = memory.AsRandomAccessStream();

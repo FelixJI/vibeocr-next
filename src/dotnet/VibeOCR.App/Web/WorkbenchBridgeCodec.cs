@@ -1913,6 +1913,7 @@ public static class WorkbenchBridgeCodec
       recognition.StatusMessage,
       recognition.CanEditTableCells,
       recognition.CanEditTableRanges,
+      recognition.ResultEditOrigin,
       recognitionModes = recognition.RecognitionModes ?? [],
       recognition.Input,
       recognition.Result,

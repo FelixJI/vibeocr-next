@@ -146,7 +146,7 @@ describe("recognition page result actions", () => {
       },
     });
     expect(screen.getByText(/取消编辑后显示最新结果/)).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    fireEvent.blur(editor);
     expect(await screen.findByRole("alert")).toHaveTextContent("草稿已保留");
     expect(editor).toHaveValue("留存\n草稿");
     expect(run).not.toHaveBeenCalled();
@@ -198,7 +198,7 @@ describe("recognition page result actions", () => {
         acknowledge = resolve;
       }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    fireEvent.blur(editor);
     expect(run).toHaveBeenCalledWith({
       type: "recognition.updateTableCell",
       resourceUri: "https://resource.vibeocr/structured.json",
@@ -212,6 +212,7 @@ describe("recognition page result actions", () => {
     view.rerender(
       page({
         ...initial,
+        resultEditOrigin: "https://resource.vibeocr/structured.json",
         structuredResult: {
           url: "https://resource.vibeocr/structured-saved.json",
           mediaType: "application/json",
@@ -221,10 +222,32 @@ describe("recognition page result actions", () => {
     );
     expect(editor).toBeDisabled();
     acknowledge(true);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("textbox", { name: "编辑第 1 行第 1 列" }),
+      ).toBeNull(),
+    );
     expect(await screen.findByRole("cell", { name: "更正" })).toBeVisible();
-    expect(
-      screen.queryByRole("textbox", { name: "编辑第 1 行第 1 列" }),
-    ).toBeNull();
+    const tools = within(screen.getByRole("toolbar", { name: "识别结果操作" }));
+    const undo = tools.getByRole("button", { name: "撤销" });
+    const redo = tools.getByRole("button", { name: "重做" });
+    expect(redo).toBeDisabled();
+    fireEvent.click(undo);
+    expect(run).toHaveBeenLastCalledWith({
+      type: "recognition.updateTableCell",
+      resourceUri: "https://resource.vibeocr/structured-saved.json",
+      blockIndex: 0,
+      row: 0,
+      column: 0,
+      expectedOldText: "更正",
+      newText: "原值",
+    });
+    await waitFor(() => expect(redo).toBeEnabled());
+    fireEvent.click(redo);
+    expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ expectedOldText: "原值", newText: "更正" }),
+    );
+    await waitFor(() => expect(undo).toBeEnabled());
     fireEvent.click(
       screen.getByRole("button", { name: "复制表格 HTML / TSV" }),
     );

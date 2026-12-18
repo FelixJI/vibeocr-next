@@ -1,6 +1,7 @@
 import { Button } from "@fluentui/react-components";
 import katex from "katex";
 import {
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -12,6 +13,7 @@ import { flushSync } from "react-dom";
 import "katex/dist/katex.min.css";
 import "./StructuredResult.css";
 import { hasTextSelection, shouldRunDocumentCommand } from "../app/keyboard";
+import { InlineResultEditing } from "./resultHistory";
 import { LineEditor } from "./LineEditor";
 import { prepareTablePaste, type TableCellEdit } from "./tableClipboardPaste";
 import { startEditOnEnterOrDoubleActivate } from "./lineEditorTrigger";
@@ -602,6 +604,31 @@ function LinesBlock({
    * 对应行滚动到视野并直接进入编辑；行下标越界时忽略。 */
   readonly activateLineRequest?: { index: number };
 }) {
+  const inline = useContext(InlineResultEditing);
+  const [caret, setCaret] = useState<number>();
+  function lineTrigger(index: number) {
+    const trigger = startEditOnEnterOrDoubleActivate(() => {
+      if (editing !== undefined) return;
+      setCaret(undefined);
+      setEditing(index);
+    });
+    if (!inline) return trigger;
+    return {
+      ...trigger,
+      onClick(event: MouseEvent<HTMLElement>) {
+        const selection = document.getSelection();
+        if (editing !== undefined || (selection && !selection.isCollapsed))
+          return;
+        const text = event.currentTarget.firstChild;
+        setCaret(
+          selection?.anchorNode === text
+            ? selection.anchorOffset
+            : lines[index]!.text.length,
+        );
+        setEditing(index);
+      },
+    };
+  }
   const [editing, setEditing] = useState<number | undefined>(undefined);
   const [consumedRequest, setConsumedRequest] = useState<
     { index: number } | undefined
@@ -640,6 +667,7 @@ function LinesBlock({
       activateLineRequest.index >= 0 &&
       activateLineRequest.index < lines.length
     ) {
+      setCaret(undefined);
       setEditing(activateLineRequest.index);
     }
   }
@@ -654,6 +682,7 @@ function LinesBlock({
     <LineEditor
       label={`编辑第 ${index + 1} 行`}
       initialText={line.text}
+      caret={caret}
       onSubmit={async (newText) => {
         const applied = await onUpdateLine!(index, line.text, newText);
         if (applied) setEditing(undefined);
@@ -676,11 +705,7 @@ function LinesBlock({
             const editable = onUpdateLine !== undefined;
             // 正在编辑的行不装触发器：编辑框事件不经父级 li。
             const trigger =
-              editable && editing !== index
-                ? startEditOnEnterOrDoubleActivate(() => {
-                    if (editing === undefined) setEditing(index);
-                  })
-                : undefined;
+              editable && editing !== index ? lineTrigger(index) : undefined;
             return (
               <li
                 key={index}
@@ -704,7 +729,7 @@ function LinesBlock({
                     {line.text}
                     {editable && (
                       <span className="result-line-hint">
-                        双击或 Enter 编辑
+                        {inline ? "单击或 Enter 编辑" : "双击或 Enter 编辑"}
                       </span>
                     )}
                   </>
@@ -728,9 +753,7 @@ function LinesBlock({
               <span
                 key={position}
                 {...(onUpdateLine && editing === undefined
-                  ? startEditOnEnterOrDoubleActivate(() =>
-                      setEditing(segment.lineIndex),
-                    )
+                  ? lineTrigger(segment.lineIndex)
                   : undefined)}
                 className={
                   highlightLineIndex === segment.lineIndex

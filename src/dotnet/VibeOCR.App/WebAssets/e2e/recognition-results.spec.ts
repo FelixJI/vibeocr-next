@@ -380,7 +380,7 @@ test("edits a merged anchor with multiline text and preserves a rejected draft",
   await editor.press("Control+Enter");
   await expect(page.getByText(/保存失败.*草稿已保留/)).toBeVisible();
   await expect(editor).toHaveValue("修正\n次行");
-  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await editor.blur();
   await expectCommand(page, {
     scope: "recognition",
     action: "updateTableCell",
@@ -545,9 +545,20 @@ test("image block keeps text within panel bounds; line editor keeps native Enter
   const line = page
     .locator(".result-lines-list .result-line")
     .filter({ hasText: "第一段行一" });
-  await line.dblclick();
+  await line.click();
   const editor = page.getByRole("textbox", { name: "编辑第 1 行" });
   await expect(editor).toBeFocused();
+  await expect(
+    page.getByRole("button", { name: "保存", exact: true }),
+  ).toHaveCount(0);
+  await editor.press("End");
+  await editor.press("a");
+  const toolbar = page.getByRole("toolbar", { name: "识别结果操作" });
+  await toolbar.getByRole("button", { name: "撤销" }).click();
+  await expect(editor).toHaveValue("第一段行一");
+  await toolbar.getByRole("button", { name: "重做" }).click();
+  await expect(editor).toHaveValue("第一段行一a");
+  await editor.selectText();
   await page.evaluate(() => {
     const scope = window as Pr225EventsWindow;
     scope.__pr225Events = [];
@@ -565,7 +576,7 @@ test("image block keeps text within panel bounds; line editor keeps native Enter
     ["keydown", false],
     ["dblclick", false],
   ]);
-  // 编辑框初始全选：Enter 默认行为把选区替换为换行符。
+  // 显式全选：Enter 默认行为把选区替换为换行符。
   await expect(editor).toHaveValue("\n");
 });
 
@@ -621,9 +632,9 @@ test("bbox proofreading edits through the frozen result image", async ({
   await expect(page.locator(".overlay-line-editor")).toHaveCount(0);
   await editor.fill("改后的行文本");
   await rejectNextCommand(page);
-  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await editor.blur();
   await expect(page.getByText(/保存失败/)).toBeVisible();
-  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await editor.blur();
   await expectCommand(page, {
     scope: "recognition",
     action: "updateLine",
