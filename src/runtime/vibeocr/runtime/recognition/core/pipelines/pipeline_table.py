@@ -630,6 +630,30 @@ def _normalize_match_text(text: str) -> str:
     return "".join(str(text).split()).casefold()
 
 
+def _backfill_html(
+    fragments: list[tuple[str, tuple[float, float, float, float] | None]],
+) -> str:
+    """同一行从左向右排，垂直不重叠的文字另起一行。无框时保留原顺序。"""
+    positioned = []
+    for text, box in fragments:
+        if box is None:
+            return html.escape(" ".join(value for value, _ in fragments))
+        positioned.append((box[1], box[0], box[3], text))
+
+    lines: list[list[tuple[float, str]]] = []
+    bottom = -math.inf
+    for top, left, end, text in sorted(positioned):
+        if top >= bottom:
+            lines.append([])
+            bottom = end
+        else:
+            bottom = min(bottom, end)
+        lines[-1].append((left, text))
+    return "<br>".join(
+        html.escape(" ".join(text for _, text in sorted(line))) for line in lines
+    )
+
+
 def _backfill_empty_table_cells(
     table_html: str,
     cell_box_list: list[Any] | None,
@@ -727,13 +751,15 @@ def _backfill_empty_table_cells(
         return table_html, set()
 
     def cluster_boundaries(
-        values: list[float], expected_count: int
+        values: list[float], expected_count: int, minimum_span: float
     ) -> tuple[list[float], float] | None:
         ordered = sorted(values)
         if not ordered or expected_count < 2:
             return None
         grid_step = (ordered[-1] - ordered[0]) / (expected_count - 1)
-        tolerance = max(grid_step * 0.15, 1e-6)
+        # 序号列、窄行可能比平均步长的容差还小。限制相邻边界的合并
+        # 半径，保留窄格两侧；仍要求边界数量和 HTML 跨格关系一致。
+        tolerance = min(max(grid_step * 0.15, 1e-6), minimum_span / 3)
         clusters: list[list[float]] = []
         for value in ordered:
             if (
@@ -750,10 +776,12 @@ def _backfill_empty_table_cells(
     x_grid = cluster_boundaries(
         [value for _, box in valid_boxes for value in (box[0], box[2])],
         logical_column_count + 1,
+        min(box[2] - box[0] for _, box in valid_boxes),
     )
     y_grid = cluster_boundaries(
         [value for _, box in valid_boxes for value in (box[1], box[3])],
         logical_row_count + 1,
+        min(box[3] - box[1] for _, box in valid_boxes),
     )
     if x_grid is None or y_grid is None:
         warning = f"{table_id}:cell-all:cell-mapping-unproven"
@@ -810,7 +838,9 @@ def _backfill_empty_table_cells(
         return table_html, set()
 
     # 几何匹配：OCR 文本中心落在任意单元格框内 → 吸收进该格。
-    cell_to_text: dict[int, list[str]] = {ci: [] for ci in candidate_boxes}
+    cell_to_text: dict[
+        int, list[tuple[str, tuple[float, float, float, float] | None]]
+    ] = {ci: [] for ci in candidate_boxes}
     consumed: set[int] = set()
     for i, item in enumerate(ocr_items):
         center = item.get("center")
@@ -833,7 +863,7 @@ def _backfill_empty_table_cells(
                     pair[0],
                 ),
             )
-            cell_to_text[ci].append(text)
+            cell_to_text[ci].append((text, _parse_cell_box(item.get("bbox"))))
             consumed.add(i)
 
     if not consumed:
@@ -841,8 +871,6 @@ def _backfill_empty_table_cells(
 
     # 空格直接回填；已有内容只追加尚未出现的 OCR 文本，既消除独立文本框，
     # 又避免结构模型漏字时静默丢失。
-    import html as _html
-
     replacements: list[tuple[int, int, str]] = []
     for ci, texts in cell_to_text.items():
         if not texts:
@@ -851,14 +879,14 @@ def _backfill_empty_table_cells(
         existing = all_cell_texts[ci]
         normalized_existing = _normalize_match_text(existing)
         additions = [
-            value
-            for value in texts
+            (value, box)
+            for value, box in texts
             if _normalize_match_text(value)
             and _normalize_match_text(value) not in normalized_existing
         ]
         if not additions:
             continue
-        escaped = _html.escape(" ".join(additions))
+        escaped = _backfill_html(additions)
         original = table_html[span_start:span_end]
         filled = f"{original}<br>{escaped}" if existing else escaped
         replacements.append((span_start, span_end, filled))

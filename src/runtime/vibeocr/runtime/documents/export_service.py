@@ -5,6 +5,7 @@
 
 import io
 import logging
+import math
 import ntpath
 import os
 import shutil
@@ -14,10 +15,12 @@ from contextlib import closing
 from copy import copy
 from dataclasses import dataclass
 from html import escape
+from itertools import pairwise
 from pathlib import Path
+from statistics import median
 
 from vibeocr.runtime.documents.tables.blocks import table_model_from_block
-from vibeocr.runtime.documents.tables.contracts import TableModelV1
+from vibeocr.runtime.documents.tables.contracts import CoordinateSpace, TableModelV1
 from vibeocr.runtime.documents.tables.reducer import (
     build_result_projections,
     figure_body_text,
@@ -34,6 +37,25 @@ from vibeocr.runtime.recognition.models.ocr_result import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _relative_column_widths(table: TableModelV1) -> list[float]:
+    """按逻辑列边界还原宽度。合并格只提供外边界，不均分内部列。"""
+    if table.coordinate_space == CoordinateSpace.UNKNOWN or not table.column_count:
+        return []
+    edges: list[list[float]] = [[] for _ in range(table.column_count + 1)]
+    for cell in table.cells:
+        if cell.bbox is not None:
+            edges[cell.column].append(cell.bbox[0])
+            edges[cell.column + cell.colspan].append(cell.bbox[2])
+    # 缺失或交叠的边界没有可靠比例，沿用 Office 原始布局。
+    if not all(edges) or any(max(a) >= min(b) for a, b in pairwise(edges)):
+        return []
+    boundaries = [median(edge) for edge in edges]
+    total = boundaries[-1] - boundaries[0]
+    if not math.isfinite(total) or total <= 0:
+        return []
+    return [(b - a) / total for a, b in pairwise(boundaries)]
 
 
 def _add_docx_picture(doc, data: bytes) -> bool:
@@ -554,6 +576,15 @@ class ExportService:
 
         # Table.cell() 每次都会遍历整张表。合并区域互不重叠，可先按原坐标定位。
         rows = [row.cells for row in table.rows]
+        widths = _relative_column_widths(table_model)
+        if widths:
+            available = sum(column.width or 0 for column in table.columns)
+            table.autofit = False
+            for index, ratio in enumerate(widths):
+                width = round(available * ratio)
+                table.columns[index].width = width
+                for row_cells in rows:
+                    row_cells[index].width = width
         for cell in table_model.cells:
             anchor = rows[cell.row][cell.column]
             if cell.rowspan > 1 or cell.colspan > 1:
@@ -706,11 +737,17 @@ class ExportService:
         无有效行时计数不变（也不创建空工作表）。
         """
         from openpyxl.styles import Alignment
+        from openpyxl.utils import get_column_letter
 
         if not table_model.row_count:
             return table_count
         table_count += 1
         ws = wb.create_sheet(title=f"表格 {table_count}")
+        # 比例映射到平均 15 字符的列宽，窄序号列与极宽备注列保留可读范围。
+        for index, ratio in enumerate(_relative_column_widths(table_model), 1):
+            ws.column_dimensions[get_column_letter(index)].width = min(
+                80, max(5, 15 * table_model.column_count * ratio)
+            )
         wrap = Alignment(wrap_text=True)
         multiline: dict[tuple[int, int], int] = {}
         for anchor in table_model.cells:
