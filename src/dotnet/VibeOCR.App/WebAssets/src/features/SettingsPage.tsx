@@ -326,7 +326,8 @@ function WorkerIdleEditor({
     <>
       <p className="form-note">
         按进程管理资源；默认 600 秒（10 分钟）。0
-        秒表示持久，不因空闲退出；下次识别会按需启动。
+        秒表示常驻。PaddleOCR 设为 0 后，下次启动将后台预载已缓存的通用文字和表格模型（small），
+        持续占用内存或显存。
       </p>
       <label>
         PaddleOCR 空闲秒数

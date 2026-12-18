@@ -889,11 +889,59 @@ class SupervisorModule:
         status = self._executor.release_idle(pipeline)
         return self._remember_residency(status)
 
+    def warm_resident_models(self, stopped: Callable[[], bool]) -> None:
+        """Warm only cached default models when process residency was opted into."""
+        from vibeocr.runtime.environments.model_cache import missing_paddle_models
+        from vibeocr.runtime.recognition.paddle_onnx import (
+            is_ort_environment,
+            paddle_model_source,
+            request_snapshot,
+        )
+
+        settings = self.settings()
+        if settings.paddle_idle_seconds != 0 or not is_ort_environment():
+            return
+        try:
+            source = paddle_model_source(settings.download_source_ids)
+            missing = missing_paddle_models(source)
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "Cannot inspect cached models for warmup"
+            )
+            return
+        roles = {"small", "doc_orientation", "layout", "tables", "table_orientation"}
+        for mode, pipeline in (
+            ("paddle_text", "OCR"),
+            ("paddle_table", "TABLE_RECOGNITION"),
+        ):
+            if any(name == mode and role in roles for name, _, role in missing):
+                continue
+            with self._lock:
+                if (
+                    stopped()
+                    or self._settings is not settings
+                    or self._preload_count
+                    or any(
+                        job.state not in TERMINAL_JOB_STATES for job in self.registry
+                    )
+                ):
+                    return
+            try:
+                with request_snapshot(None, cancelled=stopped):
+                    self.preload(
+                        (pipeline,), recognition_modes=(mode,), cache_only=True
+                    )
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "Cached warmup unavailable for %s", mode
+                )
+
     def preload(
         self,
         pipelines: tuple[str, ...],
         *,
         recognition_modes: tuple[str, ...] | None = None,
+        cache_only: bool = False,
     ) -> ResidencyStatus:
         from vibeocr.runtime.recognition.paddle_onnx import (
             PIPELINES,
@@ -928,6 +976,12 @@ class SupervisorModule:
                     and is_ort_environment()
                     else None
                 )
+                if cache_only:
+                    if snapshot is None or pipeline not in PIPELINES:
+                        raise ValueError(
+                            "Cached warmup requires a Paddle ONNX snapshot"
+                        )
+                    snapshot["_cache_only"] = True
                 with (
                     request_snapshot(snapshot),
                     model_progress(progress)

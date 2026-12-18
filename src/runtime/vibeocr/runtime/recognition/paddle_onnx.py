@@ -372,7 +372,9 @@ def constructor_kwargs(options: Any) -> dict:
         )
     }
     values["pipeline"] = getattr(values["pipeline"], "value", values["pipeline"])
-    snapshot = current_snapshot(values)
+    snapshot = current_snapshot(values).copy()
+    # The supervisor may request a cache-only warmup via the private worker snapshot.
+    cache_only = snapshot.pop("_cache_only", False)
     return {
         "_onnx_request": json.dumps(snapshot, sort_keys=True),
         **{
@@ -383,7 +385,7 @@ def constructor_kwargs(options: Any) -> dict:
                 "use_textline_orientation",
             )
         },
-        "local_models_only": getattr(options, "local_models_only", False),
+        "local_models_only": cache_only or getattr(options, "local_models_only", False),
     }
 
 

@@ -323,6 +323,9 @@ def create_app(
             max_workers=1, thread_name_prefix="sup-retention"
         ) as pool:
             cleanup = asyncio.create_task(sweep(pool))
+            warmup = asyncio.create_task(
+                asyncio.to_thread(module.warm_resident_models, stop.is_set)
+            )
             try:
                 yield
             finally:
@@ -330,7 +333,7 @@ def create_app(
                 # The host stops the worker and closes staging after lifespan exits.
                 if pdf_writes:
                     await asyncio.wait(pdf_writes)
-                await cleanup
+                await asyncio.gather(cleanup, warmup)
 
     app = FastAPI(
         title="VibeOCR Inference Supervisor", version="2.0.0", lifespan=lifespan
