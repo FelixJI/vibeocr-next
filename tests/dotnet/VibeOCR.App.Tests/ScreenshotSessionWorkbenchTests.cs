@@ -3729,6 +3729,40 @@ public sealed class ScreenshotSessionWorkbenchTests
   }
 
   [Fact]
+  public async Task StableSelectionUsesLocalModelsWithoutReplacingTheWorkbenchResult()
+  {
+    string root = TemporaryRoot();
+    try
+    {
+      var token = TestContext.Current.CancellationToken;
+      var inference = new TextLayerRecognitionClient { OrtTextReady = true };
+      var inputs = new SelectionActionCaptureInput(ScreenshotSelectionAction.Edit);
+      var recognition = new RecognitionViewModel(inference, inputs);
+      var settings = new SettingsViewModel(inference);
+      await settings.LoadSelectionAsync(token);
+      using var broker = new WorkbenchResourceBroker(root);
+      using var annotations = new WorkbenchAnnotationStore(root);
+      await using var handler = CreateHandler(recognition, root, broker, annotations, settings,
+        inferenceAttached: () => true, supervisorInstanceId: () => "selection",
+        textLayerRecognitionFactory: () => new RecognitionViewModel(inference, inputs),
+        ensureRuntimeReady: _ => throw new Xunit.Sdk.XunitException("Unexpected runtime startup"));
+      await handler.ExecuteAsync(new SetTaskEngineCommand("paddle_text"), token);
+      using var captured = new RecognitionStateAwaiter(handler,
+        state => !state.IsBusy && state.ScreenshotSession is not null);
+      await handler.ExecuteAsync(new CaptureScreenshotSessionCommand(), token);
+      await captured.Task;
+      var read = inputs.ReceivedActions!.ReadText!;
+      var lines = await read(CaptureBytes, token);
+      Assert.Equal((string[])["你好", "world"], lines!.Select(line => line.Text));
+      Assert.True(Assert.Single(inference.Requests).Pipeline.Options["local_models_only"].GetBoolean());
+      Assert.Equal("image/bmp", Assert.Single(inference.UploadedMediaTypes));
+      Assert.False(recognition.HasResult);
+      await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read(CaptureBytes, new CancellationToken(true)));
+    }
+    finally { Directory.Delete(root, recursive: true); }
+  }
+
+  [Fact]
   public async Task OrdinaryCaptureSendsLoadedHostCatalogProjectionToSelectionActions()
   {
     string root = TemporaryRoot();

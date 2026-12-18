@@ -1286,7 +1286,17 @@ public sealed class ScreenRegionPicker(
       Canvas.SetLeft(panelBorder, Math.Clamp(left, 0, Math.Max(0, w - pw)));
       Canvas.SetTop(panelBorder, rect is null ? Math.Max(0, h - ph - 20) :
           bottom + ph + 12 <= h ? bottom + 12 : Math.Max(0, top - ph - 12));
-      sizeBadge.MaxWidth = shortcutBar.MaxWidth = Math.Max(1, w - 16);
+      // 虚拟桌面下沿可能跨越显示器间的空白区域。按指针所在屏幕居中。
+      double x = (lastPoint?.X ?? left) / Math.Max(sx, double.Epsilon) + desktop.X;
+      double y = (lastPoint?.Y ?? top) / Math.Max(sy, double.Epsilon) + desktop.Y;
+      var monitors = frozenLayout?.Monitors;
+      var monitor = monitors?.FirstOrDefault(m => x >= m.X && x < m.X + m.Width &&
+        y >= m.Y && y < m.Y + m.Height) ?? monitors?.FirstOrDefault(m => m.IsPrimary);
+      double screenLeft = monitor is null ? 0 : (monitor.X - desktop.X) * sx;
+      double screenTop = monitor is null ? 0 : (monitor.Y - desktop.Y) * sy;
+      double screenWidth = monitor is null ? w : monitor.Width * sx;
+      double screenBottom = screenTop + (monitor is null ? h : monitor.Height * sy);
+      sizeBadge.MaxWidth = shortcutBar.MaxWidth = Math.Max(1, screenWidth - 16);
       sizeBadge.Measure(new Windows.Foundation.Size(w, h));
       Canvas.SetLeft(sizeBadge, Math.Clamp(left, 0, Math.Max(0, w - sizeBadge.DesiredSize.Width)));
       double panelY = Canvas.GetTop(panelBorder);
@@ -1298,16 +1308,16 @@ public sealed class ScreenRegionPicker(
       panelBorder.Visibility = session.IsDragging ? Visibility.Collapsed : Visibility.Visible;
       shortcutBar.Measure(new Windows.Foundation.Size(w, h));
       double barHeight = shortcutBar.DesiredSize.Height;
-      double barY = Math.Max(0, h - barHeight - 12);
+      double barY = Math.Max(screenTop, screenBottom - barHeight - 12);
       if (panelY + ph + 8 > barY || bottom > barY)
       {
-        barY = 12;
+        barY = screenTop + 12;
         if (barY + barHeight > panelY) barY = panelY + ph + 8;
         if (barY < badgeY + badgeHeight && barY + barHeight > badgeY)
           barY = badgeY + badgeHeight + 8;
       }
-      Canvas.SetLeft(shortcutBar, Math.Max(0, (w - shortcutBar.DesiredSize.Width) / 2));
-      Canvas.SetTop(shortcutBar, barY);
+      Canvas.SetLeft(shortcutBar, screenLeft + Math.Max(0, (screenWidth - shortcutBar.DesiredSize.Width) / 2));
+      Canvas.SetTop(shortcutBar, Math.Clamp(barY, screenTop, Math.Max(screenTop, screenBottom - barHeight)));
       if (lastPoint is { } point) UpdateMagnifier(point);
     }
     void UpdateGesture(Windows.Foundation.Point point)

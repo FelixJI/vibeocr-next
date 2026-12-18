@@ -2503,6 +2503,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   private async Task<IReadOnlyList<RecognitionTextLayerLine>?> ReadSelectionTextAsync(
     byte[] bmp, CancellationToken cancellationToken)
   {
+    cancellationToken.ThrowIfCancellationRequested();
     if (inferenceAttached?.Invoke() == false ||
         FindReadyLocalTextMode(out _) is not { } mode || NeedsModelDownload(mode)) return null;
     var input = new RecognitionInput(bmp, "image/bmp", "selection.bmp", "screenshot-text");
