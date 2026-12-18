@@ -13,6 +13,27 @@ namespace VibeOCR.App;
 
 public sealed partial class MainWindow
 {
+  // 在 Activate 之前订阅，避免错过早到的首帧。冷启动和场景操作共享外层
+  // 30 秒进程预算，订阅任务存在本身并不表示首次快照已经发完。
+  internal async Task ActivatePinSmokeAsync()
+  {
+    var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    void Observe(string state)
+    {
+      CaptureUiSmokeTrace.Stage($"pins.host.{state}");
+      if (state == "bridge-ready") ready.TrySetResult();
+    }
+    webHost.StateChanged += Observe;
+    try
+    {
+      Activate();
+      await ready.Task;
+      if (!webHost.HasSubscription)
+        throw new InvalidOperationException("Pin workbench subscription ended during bootstrap.");
+    }
+    finally { webHost.StateChanged -= Observe; }
+  }
+
   internal async Task ShutdownPinsSmokeAsync(bool verifyBrowserExit)
   {
     CoreWebView2? core = verifyBrowserExit ? WorkbenchWebView.CoreWebView2 : null;
@@ -245,13 +266,13 @@ public sealed partial class MainWindow
     finally { stop.Cancel(); }
   }
 
-  internal async Task VerifyPinsSelfCheckAsync(bool lifecycle)
+  internal async Task VerifyPinsSelfCheckAsync(bool lifecycle, Task bridgeReady)
   {
     CaptureUiSmokeTrace.Stage("pins.main-ready");
     if (!lifecycle) await VerifyPinPhysicalClientAsync();
+    await bridgeReady;
     Features.Recognition.PinnedImageWindow.SmokeFilterEvents.Clear();
     Features.Recognition.PinnedImageWindow.SmokeFilterRecording = true;
-    await WaitForPinCheckAsync(() => Task.FromResult(webHost.HasSubscription), "Main bridge was not ready.");
     if (commandHandler.InitialStates.OfType<PinEditWorkbenchState>().Single().History is not { Enabled: false })
       throw new InvalidOperationException("History must be available and disabled without an editing session.");
     await application.ExecuteAsync(new(Guid.NewGuid(), new NavigateWorkbenchCommand(WorkbenchRoute.ImageEdit)), CancellationToken.None);

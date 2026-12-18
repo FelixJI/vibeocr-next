@@ -5162,12 +5162,14 @@ public sealed class ScreenshotSessionWorkbenchTests
       // 信号订阅，测试观察到收尾时窗口账目已更新。
       var lifecycle = new ScreenshotCaptureLifecycle();
       int restores = 0, finishedCount = 0;
+      var secondFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
       var thirdFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
       handler.ScreenshotCaptureStarting += () => lifecycle.Starting();
       handler.ScreenshotCaptureFinished += () =>
       {
         lifecycle.Finished(() => restores++);
-        if (++finishedCount == 3) thirdFinished.TrySetResult();
+        if (++finishedCount == 2) secondFinished.TrySetResult();
+        else if (finishedCount == 3) thirdFinished.TrySetResult();
       };
       var secondGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
       var reentered = new TaskCompletionSource<Task<WorkbenchCommandOutcome>>(
@@ -5228,6 +5230,10 @@ public sealed class ScreenshotSessionWorkbenchTests
         secondGate.TrySetResult();
         await secondTerminal.Task;
       }
+      // 终态发布早于 finally 中的 Finished。第四次属于独立周期，必须先观察
+      // 第二次恢复窗口，否则两次可能合法地共享同一轮恢复。
+      await secondFinished.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+      Assert.Equal(1, restores);
       inputs.Enqueue(ct => Task.FromResult<RecognitionInput?>(CapturedInput(CaptureBytes)));
       using (var fourthTerminal = new RecognitionStateAwaiter(handler,
         state => state.IsTerminal && state.ScreenshotSession is not null))
