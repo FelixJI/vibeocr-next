@@ -29,6 +29,7 @@ import {
 import {
   type CSSProperties,
   useRef,
+  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -140,6 +141,11 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   const [activateLineRequest, setActivateLineRequest] = useState<
     { index: number; caret?: number; origin?: string } | undefined
   >(undefined);
+  // 跳转只交给实际打开目标行的编辑器一次。后续校对会更换资源并重挂结果树。
+  const editingChanged = useCallback((editing: boolean) => {
+    setEditingLine(editing);
+    if (editing) setActivateLineRequest(undefined);
+  }, []);
   const nextLine = useRef<{ index: number; caret: number } | undefined>(
     undefined,
   );
@@ -770,7 +776,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                   >
                     <StructuredResult
                       key={displayedTableResult.url}
-                      onEditingChange={setEditingLine}
+                      onEditingChange={editingChanged}
                       onTableEditingChange={(editing) =>
                         setEditingTable(
                           editing ? displayedTableResult : undefined,
@@ -782,7 +788,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                       onHoverLine={setHoveredLine}
                       activateLineRequest={activateLineRequest}
                       onCopy={(blockIndex, format) =>
-                        actions.run({
+                        history.copy({
                           type: "recognition.copyStructured",
                           resourceUri: displayedTableResult.url,
                           blockIndex,
@@ -796,7 +802,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                         columnStart,
                         columnEnd,
                       ) =>
-                        actions.run({
+                        history.copy({
                           type: "recognition.copyStructuredCells",
                           resourceUri: displayedTableResult.url,
                           blockIndex,

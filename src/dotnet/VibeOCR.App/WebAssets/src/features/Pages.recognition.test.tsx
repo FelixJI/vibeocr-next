@@ -159,7 +159,10 @@ describe("recognition page result actions", () => {
     ).toHaveValue("合并值");
   });
 
-  it("shows the republished cell after the host acknowledges a save following its resource update", async () => {
+  it.each([
+    ["复制表格 HTML / TSV", "recognition.copyStructured"],
+    ["复制所选单元格", "recognition.copyStructuredCells"],
+  ])("%s 等待单元格保存确认并使用新资源", async (label, expected) => {
     const sourceCell = {
       row: 0,
       column: 0,
@@ -189,7 +192,9 @@ describe("recognition page result actions", () => {
       />
     );
     const view = render(page(initial));
-    fireEvent.dblClick(await screen.findByRole("cell", { name: "原值" }));
+    const cell = await screen.findByRole("cell", { name: "原值" });
+    fireEvent.click(cell);
+    fireEvent.dblClick(cell);
     const editor = screen.getByRole("textbox", { name: "编辑第 1 行第 1 列" });
     fireEvent.change(editor, { target: { value: "更正" } });
     let acknowledge!: (value: boolean) => void;
@@ -208,18 +213,23 @@ describe("recognition page result actions", () => {
       expectedOldText: "原值",
       newText: "更正",
     });
-    sourceCell.text = "更正";
-    view.rerender(
-      page({
-        ...initial,
-        resultEditOrigin: "https://resource.vibeocr/structured.json",
-        structuredResult: {
-          url: "https://resource.vibeocr/structured-saved.json",
-          mediaType: "application/json",
-          byteLength: 4,
-        },
-      }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    expect(run).toHaveBeenCalledTimes(1);
+    function publishCell(text: string, revision: string) {
+      sourceCell.text = text;
+      view.rerender(
+        page({
+          ...initial,
+          resultEditOrigin: "https://resource.vibeocr/structured.json",
+          structuredResult: {
+            url: `https://resource.vibeocr/structured-${revision}.json`,
+            mediaType: "application/json",
+            byteLength: 4,
+          },
+        }),
+      );
+    }
+    publishCell("更正", "saved");
     expect(editor).toBeDisabled();
     acknowledge(true);
     await waitFor(() =>
@@ -228,6 +238,13 @@ describe("recognition page result actions", () => {
       ).toBeNull(),
     );
     expect(await screen.findByRole("cell", { name: "更正" })).toBeVisible();
+    expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: expected,
+        resourceUri: "https://resource.vibeocr/structured-saved.json",
+        blockIndex: 0,
+      }),
+    );
     const tools = within(screen.getByRole("toolbar", { name: "识别结果操作" }));
     const undo = tools.getByRole("button", { name: "撤销" });
     const redo = tools.getByRole("button", { name: "重做" });
@@ -242,18 +259,26 @@ describe("recognition page result actions", () => {
       expectedOldText: "更正",
       newText: "原值",
     });
+    publishCell("原值", "undo");
+    await screen.findByRole("cell", { name: "原值" });
     await waitFor(() => expect(redo).toBeEnabled());
     fireEvent.click(redo);
     expect(run).toHaveBeenLastCalledWith(
-      expect.objectContaining({ expectedOldText: "原值", newText: "更正" }),
+      expect.objectContaining({
+        resourceUri: "https://resource.vibeocr/structured-undo.json",
+        expectedOldText: "原值",
+        newText: "更正",
+      }),
     );
+    publishCell("更正", "redo");
+    await screen.findByRole("cell", { name: "更正" });
     await waitFor(() => expect(undo).toBeEnabled());
     fireEvent.click(
       screen.getByRole("button", { name: "复制表格 HTML / TSV" }),
     );
     expect(run).toHaveBeenCalledWith({
       type: "recognition.copyStructured",
-      resourceUri: "https://resource.vibeocr/structured-saved.json",
+      resourceUri: "https://resource.vibeocr/structured-redo.json",
       blockIndex: 0,
       format: "table",
     });
@@ -489,6 +514,45 @@ describe("recognition page result actions", () => {
     expect(
       screen.queryByRole("img", { name: "识别结果参考图" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("跨行跳转只触发一次，下一次保存后不重开编辑器", async () => {
+    const { viewState, actions, run } = setup(false);
+    const page = (suffix: string) => (
+      <RecognitionPage
+        actions={actions}
+        viewState={{
+          ...viewState,
+          features: {
+            recognition: {
+              ...feature(viewState, "recognition"),
+              resultEditOrigin: "https://resource.vibeocr/structured.json",
+              structuredResult: {
+                url: "https://resource.vibeocr/structured" + suffix + ".json",
+                mediaType: "application/json",
+                byteLength: 4,
+              },
+            },
+          },
+        }}
+      />
+    );
+    const view = render(page(""));
+    fireEvent.click(await screen.findByText("第一段行一"));
+    const editor = screen.getByRole("textbox", { name: "编辑第 1 行" });
+    fireEvent.change(editor, { target: { value: "第一行修改" } });
+    const row = screen.getByText("第一段行二");
+    fireEvent.mouseDown(row, { button: 0 });
+    fireEvent.blur(editor);
+    view.rerender(page("-1"));
+    const second = await screen.findByRole("textbox", { name: "编辑第 2 行" });
+    fireEvent.change(second, { target: { value: "第二行修改" } });
+    fireEvent.blur(second);
+    await waitFor(() => expect(second).not.toBeInTheDocument());
+    expect(run).toHaveBeenCalledTimes(2);
+    view.rerender(page("-2"));
+    await screen.findByText(/共 2 行/);
+    expect(screen.queryByRole("textbox", { name: /编辑第/ })).toBeNull();
   });
 
   it("失焦后立即复制会等待保存成功和同一结果的新资源", async () => {

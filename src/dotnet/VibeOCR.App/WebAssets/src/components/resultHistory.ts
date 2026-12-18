@@ -105,7 +105,9 @@ export function useResultHistory(
     const copy = request.copy;
     if (copy)
       void actions.run(
-        copy.type === "recognition.copyLines"
+        copy.type === "recognition.copyLines" ||
+          copy.type === "recognition.copyStructured" ||
+          copy.type === "recognition.copyStructuredCells"
           ? { ...copy, resourceUri: url }
           : copy,
       );
