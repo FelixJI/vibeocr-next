@@ -138,8 +138,11 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   // 双击左侧 bbox 的跳转编辑请求：每次双击生成新对象触发结果区行进入
   // 编辑并滚动到位；行编辑随后由结果区 LinesBlock 承载。
   const [activateLineRequest, setActivateLineRequest] = useState<
-    { index: number } | undefined
+    { index: number; caret?: number; origin?: string } | undefined
   >(undefined);
+  const nextLine = useRef<{ index: number; caret: number } | undefined>(
+    undefined,
+  );
   const state = feature(viewState, "recognition");
   const input = resource(state.input);
   const result = resource(state.result);
@@ -202,7 +205,12 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   if (hoverBinding !== hoverBindingKey) {
     setHoverBinding(hoverBindingKey);
     if (hoveredLine !== undefined) setHoveredLine(undefined);
-    if (activateLineRequest !== undefined) setActivateLineRequest(undefined);
+    if (
+      activateLineRequest &&
+      (!activateLineRequest.origin ||
+        activateLineRequest.origin !== state.resultEditOrigin)
+    )
+      setActivateLineRequest(undefined);
   }
   // 识别时真实冻结的参考图（随结果原子替换/失效）：校对视图唯一图源；
   // 缺失时不渲染 bbox，不用会话基准图冒充。
@@ -324,7 +332,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
         viewState.capabilities.includes("recognition.results")
       ) {
         event.preventDefault();
-        void actions.run(
+        void history.copy(
           linesInfo?.hasLines && structured
             ? {
                 type: "recognition.copyLines",
@@ -343,6 +351,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     result,
     structured,
     staleTable,
+    history,
     linesInfo,
     effectiveMode,
   ]);
@@ -661,7 +670,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                           }
                         : { type: "recognition.copy", format: "plain" }
                     }
-                    actions={actions}
+                    actions={{ run: history.copy }}
                     icon={<Copy aria-hidden="true" size={16} />}
                   >
                     复制文本
@@ -718,6 +727,30 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                   <div
                     ref={resultArea}
                     className="inline-result"
+                    onMouseDownCapture={(event) => {
+                      // 失焦提交会轮换资源并重挂编辑器，先记下鼠标落点。
+                      nextLine.current = undefined;
+                      if (
+                        !editingLine ||
+                        event.button !== 0 ||
+                        !(event.target instanceof Element)
+                      )
+                        return;
+                      const row =
+                        event.target.closest<HTMLElement>("[data-result-line]");
+                      if (!row) return;
+                      const point = document.caretPositionFromPoint?.(
+                        event.clientX,
+                        event.clientY,
+                      );
+                      nextLine.current = {
+                        index: Number(row.dataset.resultLine),
+                        caret:
+                          point?.offsetNode === row.firstChild
+                            ? point.offset
+                            : (row.firstChild?.textContent?.length ?? 0),
+                      };
+                    }}
                     onKeyDown={(event) => {
                       if (
                         editingResult ||
@@ -789,15 +822,30 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                           ? updateTableCell
                           : undefined
                       }
-                      onUpdateLine={(lineIndex, expectedOldText, newText) =>
-                        history.submit({
+                      onUpdateLine={async (
+                        lineIndex,
+                        expectedOldText,
+                        newText,
+                      ) => {
+                        const target = nextLine.current;
+                        nextLine.current = undefined;
+                        const applied = await history.submit({
                           type: "recognition.updateLine",
                           resourceUri: displayedTableResult.url,
                           lineIndex,
                           expectedOldText,
                           newText,
-                        })
-                      }
+                        });
+                        if (applied && target)
+                          setActivateLineRequest({
+                            ...target,
+                            origin:
+                              typeof state.resultEditOrigin === "string"
+                                ? state.resultEditOrigin
+                                : structuredUrl,
+                          });
+                        return applied;
+                      }}
                     />
                   </div>
                 </InlineResultEditing.Provider>

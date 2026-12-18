@@ -512,6 +512,18 @@ test("oversized sparse tables degrade to export guidance without clipboard copy"
   });
 });
 
+test("单击下一行提交当前草稿并继续编辑", async ({ page }) => {
+  await mountRecognitionResults(page);
+  await page.getByRole("combobox", { name: "排版模式" }).selectOption("line");
+  const rows = page.locator(".result-lines-list .result-line");
+  await rows.first().click();
+  await page.getByRole("textbox", { name: "编辑第 1 行" }).fill("第一行校对");
+  await rows.nth(1).click();
+  await expect(
+    page.getByRole("textbox", { name: "编辑第 2 行" }),
+  ).toBeFocused();
+});
+
 test("image block keeps text within panel bounds; line editor keeps native Enter", async ({
   page,
 }, testInfo) => {

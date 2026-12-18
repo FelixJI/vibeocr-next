@@ -491,6 +491,54 @@ describe("recognition page result actions", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("失焦后立即复制会等待保存成功和同一结果的新资源", async () => {
+    const { viewState, actions, run } = setup(false);
+    let finish!: (ok: boolean) => void;
+    const saved = new Promise<boolean>((resolve) => {
+      finish = resolve;
+    });
+    run.mockReturnValueOnce(saved);
+    const view = render(
+      <RecognitionPage viewState={viewState} actions={actions} />,
+    );
+    fireEvent.click(await screen.findByText("第一段行一"));
+    const editor = screen.getByRole("textbox", { name: "编辑第 1 行" });
+    fireEvent.change(editor, { target: { value: "校对结果" } });
+    fireEvent.blur(editor);
+    fireEvent.click(screen.getByRole("button", { name: "复制文本" }));
+    expect(run).toHaveBeenCalledTimes(1);
+    finish(true);
+    await waitFor(() => expect(editor).not.toBeInTheDocument());
+    expect(run).toHaveBeenCalledTimes(1);
+    const url = "https://resource.vibeocr/next-structured.json";
+    view.rerender(
+      <RecognitionPage
+        viewState={{
+          ...viewState,
+          features: {
+            recognition: {
+              ...feature(viewState, "recognition"),
+              resultEditOrigin: "https://resource.vibeocr/structured.json",
+              structuredResult: {
+                url,
+                mediaType: "application/json",
+                byteLength: 4,
+              },
+            },
+          },
+        }}
+        actions={actions}
+      />,
+    );
+    await waitFor(() =>
+      expect(run).toHaveBeenLastCalledWith({
+        type: "recognition.copyLines",
+        resourceUri: url,
+        mode: "raw",
+      }),
+    );
+  });
+
   it("copies through the current layout mode with Ctrl+C when nothing is selected", async () => {
     const { viewState, actions } = setup(true);
     render(<RecognitionPage viewState={viewState} actions={actions} />);

@@ -1,4 +1,4 @@
-import { createContext, useRef, useState } from "react";
+import { createContext, useEffect, useRef, useState } from "react";
 import type { AppAction } from "../app/actions";
 import type { AppActions } from "../app/types";
 
@@ -50,14 +50,24 @@ export function useResultHistory(
     redo: [],
   });
   if (history.origin !== origin) setHistory({ origin, undo: [], redo: [] });
-  const busy = useRef(false);
+  // 失焦提交与宿主发布新资源可按任意顺序完成。两者到齐前保留复制意图。
+  const saving = useRef<
+    | {
+        origin: string;
+        previousUrl: string;
+        copy?: AppAction;
+      }
+    | undefined
+  >(undefined);
   const [pending, setPending] = useState(false);
   async function submit(edit: Edit, direction?: "undo" | "redo") {
-    if (!url || busy.current) return false;
-    busy.current = true;
+    if (!url || !origin || pending) return false;
+    const request = { origin, previousUrl: url };
+    saving.current = request;
     setPending(true);
+    let applied = false;
     try {
-      const applied = await actions.run({ ...edit, resourceUri: url });
+      applied = await actions.run({ ...edit, resourceUri: url });
       if (applied)
         setHistory((current) => {
           if (current.origin !== origin) return current;
@@ -77,11 +87,39 @@ export function useResultHistory(
         });
       return applied;
     } finally {
-      busy.current = false;
-      setPending(false);
+      if (saving.current === request) {
+        if (!applied) saving.current = undefined;
+        setPending(false);
+      }
     }
   }
+  useEffect(() => {
+    const request = saving.current;
+    if (!request || pending) return;
+    if (request.origin !== origin || !url) {
+      saving.current = undefined;
+      return;
+    }
+    if (request.previousUrl === url) return;
+    saving.current = undefined;
+    const copy = request.copy;
+    if (copy)
+      void actions.run(
+        copy.type === "recognition.copyLines"
+          ? { ...copy, resourceUri: url }
+          : copy,
+      );
+  }, [actions, origin, pending, url]);
+
   return {
+    copy(command: AppAction) {
+      const request = saving.current;
+      if (request && request.origin === origin) {
+        request.copy = command;
+        return Promise.resolve(true);
+      }
+      return actions.run(command);
+    },
     submit,
     pending,
     canUndo: !pending && !!history.undo.length,

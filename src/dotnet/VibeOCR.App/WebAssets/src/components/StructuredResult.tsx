@@ -602,7 +602,7 @@ function LinesBlock({
   readonly onHoverLine?: (index: number | undefined) => void;
   /** 左侧 bbox 双击的跳转编辑请求（宿主行下标）：每次新对象触发一次，
    * 对应行滚动到视野并直接进入编辑；行下标越界时忽略。 */
-  readonly activateLineRequest?: { index: number };
+  readonly activateLineRequest?: { index: number; caret?: number };
 }) {
   const inline = useContext(InlineResultEditing);
   const [caret, setCaret] = useState<number>();
@@ -615,6 +615,7 @@ function LinesBlock({
     if (!inline) return trigger;
     return {
       ...trigger,
+      "data-result-line": index,
       onClick(event: MouseEvent<HTMLElement>) {
         const selection = document.getSelection();
         if (editing !== undefined || (selection && !selection.isCollapsed))
@@ -667,7 +668,7 @@ function LinesBlock({
       activateLineRequest.index >= 0 &&
       activateLineRequest.index < lines.length
     ) {
-      setCaret(undefined);
+      setCaret(activateLineRequest.caret);
       setEditing(activateLineRequest.index);
     }
   }
@@ -752,7 +753,7 @@ function LinesBlock({
             ) : (
               <span
                 key={position}
-                {...(onUpdateLine && editing === undefined
+                {...(onUpdateLine && (inline || editing === undefined)
                   ? lineTrigger(segment.lineIndex)
                   : undefined)}
                 className={
@@ -826,7 +827,7 @@ export function StructuredResult({
   readonly highlightLineIndex?: number;
   readonly onHoverLine?: (index: number | undefined) => void;
   /** 左侧 bbox 双击的跳转编辑请求（仅 lines 块消费，见 LinesBlock）。 */
-  readonly activateLineRequest?: { index: number };
+  readonly activateLineRequest?: { index: number; caret?: number };
   /** 页级排版模式（lines 块展示形态；非 lines 块不受影响）。 */
   readonly mode?: ResultTextMode;
 } & (
