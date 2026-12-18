@@ -835,22 +835,26 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                       ) => {
                         const target = nextLine.current;
                         nextLine.current = undefined;
-                        const applied = await history.submit({
-                          type: "recognition.updateLine",
-                          resourceUri: displayedTableResult.url,
-                          lineIndex,
-                          expectedOldText,
-                          newText,
-                        });
-                        if (applied && target)
-                          setActivateLineRequest({
-                            ...target,
-                            origin:
-                              typeof state.resultEditOrigin === "string"
-                                ? state.resultEditOrigin
-                                : structuredUrl,
-                          });
-                        return applied;
+                        return history.submit(
+                          {
+                            type: "recognition.updateLine",
+                            resourceUri: displayedTableResult.url,
+                            lineIndex,
+                            expectedOldText,
+                            newText,
+                          },
+                          undefined,
+                          target
+                            ? () =>
+                                setActivateLineRequest({
+                                  ...target,
+                                  origin:
+                                    typeof state.resultEditOrigin === "string"
+                                      ? state.resultEditOrigin
+                                      : structuredUrl,
+                                })
+                            : undefined,
+                        );
                       }}
                     />
                   </div>

@@ -521,44 +521,55 @@ describe("recognition page result actions", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("跨行跳转只触发一次，下一次保存后不重开编辑器", async () => {
-    const { viewState, actions, run } = setup(false);
-    const page = (suffix: string) => (
-      <RecognitionPage
-        actions={actions}
-        viewState={{
-          ...viewState,
-          features: {
-            recognition: {
-              ...feature(viewState, "recognition"),
-              resultEditOrigin: "https://resource.vibeocr/structured.json",
-              structuredResult: {
-                url: "https://resource.vibeocr/structured" + suffix + ".json",
-                mediaType: "application/json",
-                byteLength: 4,
+  it.each([true, false])(
+    "跨行跳转只触发一次，下一次保存后不重开编辑器（回执先到 %s）",
+    async (receiptFirst) => {
+      const { viewState, actions, run } = setup(false);
+      const page = (suffix: string) => (
+        <RecognitionPage
+          actions={actions}
+          viewState={{
+            ...viewState,
+            features: {
+              recognition: {
+                ...feature(viewState, "recognition"),
+                resultEditOrigin: "https://resource.vibeocr/structured.json",
+                structuredResult: {
+                  url: "https://resource.vibeocr/structured" + suffix + ".json",
+                  mediaType: "application/json",
+                  byteLength: 4,
+                },
               },
             },
-          },
-        }}
-      />
-    );
-    const view = render(page(""));
-    fireEvent.click(await screen.findByText("第一段行一"));
-    const editor = screen.getByRole("textbox", { name: "编辑第 1 行" });
-    fireEvent.change(editor, { target: { value: "第一行修改" } });
-    const row = screen.getByText("第一段行二");
-    fireEvent.mouseDown(row, { button: 0 });
-    fireEvent.blur(editor);
-    view.rerender(page("-1"));
-    const second = await screen.findByRole("textbox", { name: "编辑第 2 行" });
-    fireEvent.change(second, { target: { value: "第二行修改" } });
-    fireEvent.blur(second);
-    await waitFor(() => expect(second).not.toBeInTheDocument());
-    expect(run).toHaveBeenCalledTimes(2);
-    view.rerender(page("-2"));
-    await screen.findByText(/共 2 行/);
-    expect(screen.queryByRole("textbox", { name: /编辑第/ })).toBeNull();
-  });
+          }}
+        />
+      );
+      const view = render(page(""));
+      fireEvent.click(await screen.findByText("第一段行一"));
+      const editor = screen.getByRole("textbox", { name: "编辑第 1 行" });
+      fireEvent.change(editor, { target: { value: "第一行修改" } });
+      const row = screen.getByText("第一段行二");
+      fireEvent.mouseDown(row, { button: 0 });
+      fireEvent.blur(editor);
+      if (receiptFirst) {
+        await waitFor(() => expect(editor).not.toBeInTheDocument());
+        expect(
+          screen.queryByRole("textbox", { name: "编辑第 2 行" }),
+        ).toBeNull();
+      }
+      view.rerender(page("-1"));
+      const second = await screen.findByRole("textbox", {
+        name: "编辑第 2 行",
+      });
+      fireEvent.change(second, { target: { value: "第二行修改" } });
+      fireEvent.blur(second);
+      await waitFor(() => expect(second).not.toBeInTheDocument());
+      expect(run).toHaveBeenCalledTimes(2);
+      view.rerender(page("-2"));
+      await screen.findByText(/共 2 行/);
+      expect(screen.queryByRole("textbox", { name: /编辑第/ })).toBeNull();
+    },
+  );
 
   it("失焦后立即复制会等待保存成功和同一结果的新资源", async () => {
     const { viewState, actions, run } = setup(false);

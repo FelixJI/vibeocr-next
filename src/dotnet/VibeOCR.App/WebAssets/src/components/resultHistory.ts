@@ -55,15 +55,20 @@ export function useResultHistory(
     | {
         origin: string;
         previousUrl: string;
+        onPublished?: () => void;
         copy?: AppAction;
         exportCommand?: Extract<AppAction, { type: "recognition.export" }>;
       }
     | undefined
   >(undefined);
   const [pending, setPending] = useState(false);
-  async function submit(edit: Edit, direction?: "undo" | "redo") {
+  async function submit(
+    edit: Edit,
+    direction?: "undo" | "redo",
+    onPublished?: () => void,
+  ) {
     if (!url || !origin || pending) return false;
-    const request = { origin, previousUrl: url };
+    const request = { origin, previousUrl: url, onPublished };
     saving.current = request;
     setPending(true);
     let applied = false;
@@ -103,6 +108,7 @@ export function useResultHistory(
     }
     if (request.previousUrl === url) return;
     saving.current = undefined;
+    request.onPublished?.();
     const copy = request.copy;
     if (copy)
       void actions.run(

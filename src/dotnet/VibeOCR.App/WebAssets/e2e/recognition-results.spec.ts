@@ -3,6 +3,7 @@ import {
   expectCommand,
   mountHost,
   rejectNextCommand,
+  sendState,
   snapshot,
 } from "./workbench-host";
 
@@ -519,6 +520,23 @@ test("单击下一行提交当前草稿并继续编辑", async ({ page }) => {
   await rows.first().click();
   await page.getByRole("textbox", { name: "编辑第 1 行" }).fill("第一行校对");
   await rows.nth(1).click();
+  await expect(page.getByRole("textbox", { name: "编辑第 1 行" })).toHaveCount(
+    0,
+  );
+  await page.route("/corrected.json", (route) =>
+    route.fulfill({ json: structuredPayload }),
+  );
+  await sendState(page, "recognition", {
+    isBusy: false,
+    statusCode: "recognition.completed",
+    resultEditOrigin: STRUCTURED_URL,
+    result: { url: RESULT_URL, mediaType: "text/plain", byteLength: 8 },
+    structuredResult: {
+      url: "/corrected.json",
+      mediaType: "application/json",
+      byteLength: 8,
+    },
+  });
   await expect(
     page.getByRole("textbox", { name: "编辑第 2 行" }),
   ).toBeFocused();
