@@ -1,3 +1,4 @@
+import { isRecord } from "../../app/valueGuards";
 import { parseComposition, type CanvasComposition } from "../canvasComposition";
 import type {
   AnnotationStyle,
@@ -197,10 +198,6 @@ export const PROJECT_OPEN_DEADLINE_MS = 30_000;
 export const SPOTLIGHT_MAX_REGIONS = 16;
 export const WIRE_MAGNIFIER_ZOOM_MIN = 1.5;
 export const WIRE_MAGNIFIER_ZOOM_MAX = 8;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function finiteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);

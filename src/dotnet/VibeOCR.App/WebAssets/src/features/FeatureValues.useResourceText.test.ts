@@ -63,7 +63,7 @@ describe("useResourceText binds text to the resource url", () => {
     await act(async () => {});
     rerender(reference(url));
     expect(request).toHaveBeenCalledTimes(1);
-    expect(result.current).toBe("结果A");
+    expect(result.current.text).toBe("结果A");
   });
 
   it("never renders the previous resource text while the new one loads (A→B)", async () => {
@@ -73,7 +73,7 @@ describe("useResourceText binds text to the resource url", () => {
     const seen: string[] = [];
     const { rerender } = renderHook(
       (ref: ResourceReference | undefined) => {
-        const text = useResourceText(ref);
+        const { text } = useResourceText(ref);
         seen.push(text);
         return text;
       },
@@ -100,7 +100,7 @@ describe("useResourceText binds text to the resource url", () => {
     const seen: string[] = [];
     const { rerender } = renderHook(
       (ref: ResourceReference | undefined) => {
-        const text = useResourceText(ref);
+        const { text } = useResourceText(ref);
         seen.push(text);
         return text;
       },
@@ -123,12 +123,12 @@ describe("useResourceText binds text to the resource url", () => {
     await act(async () => {
       deferred.respond("https://host/b.json", "结果B");
     });
-    expect(result.current).toBe("结果B");
+    expect(result.current.text).toBe("结果B");
     // A 的响应迟到（晚于 B 完成）：不得覆写 B 的文本。
     await act(async () => {
       deferred.respond("https://host/a.json", "迟到A");
     });
-    expect(result.current).toBe("结果B");
+    expect(result.current.text).toBe("结果B");
   });
 
   it("ignores a late failure of a replaced resource", async () => {
@@ -145,6 +145,30 @@ describe("useResourceText binds text to the resource url", () => {
     await act(async () => {
       deferred.fail("https://host/a.json");
     });
-    expect(result.current).toBe("结果B");
+    expect(result.current.text).toBe("结果B");
   });
+});
+
+it("distinguishes empty, loading and failed results without interpreting document text as an error", async () => {
+  const deferred = deferredFetch();
+  const a = reference("https://host/empty");
+  const { result, rerender } = renderHook(useResourceText, { initialProps: a });
+  expect(result.current.status).toBe("loading");
+  await act(async () => deferred.respond(a.url, ""));
+  expect(result.current).toEqual({ status: "ready", text: "" });
+
+  const b = reference("https://host/expired");
+  rerender(b);
+  await act(async () => deferred.fail(b.url));
+  expect(result.current.status).toBe("failed");
+  expect(result.current.text).toBe("");
+
+  const c = reference("https://host/real-text");
+  rerender(c);
+  expect(result.current.status).toBe("loading");
+  await act(async () =>
+    deferred.respond(c.url, "结果资源已失效，请重新识别。"),
+  );
+  expect(result.current.status).toBe("ready");
+  expect(result.current.text).toBe("结果资源已失效，请重新识别。");
 });

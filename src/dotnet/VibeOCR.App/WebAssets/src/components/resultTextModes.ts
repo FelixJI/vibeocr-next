@@ -1,3 +1,5 @@
+import { isRecord } from "../app/valueGuards";
+
 /**
  * 纯文本行结果的排版模式（与 Classic keep/merge/smart 对齐）。各模式的
  * 拼接文本由宿主在发布 lines 区块时预计算（modes，拼接权威）：raw 为
@@ -38,16 +40,14 @@ function isFiniteNumber(value: unknown): value is number {
 export function parseResultLines(value: unknown): readonly ResultTextLine[] {
   if (!Array.isArray(value)) return [];
   const lines: ResultTextLine[] = [];
-  for (const entry of value) {
-    if (entry === null || typeof entry !== "object") continue;
-    const candidate = entry as {
-      text?: unknown;
-      score?: unknown;
-      bbox?: unknown;
-      is_manually_edited?: unknown;
-    };
-    if (typeof candidate.text !== "string" || candidate.text.length === 0)
-      continue;
+  for (const candidate of value) {
+    // 校对命令按宿主行号提交。跳过坏行会把后续修改写入错误的行。
+    if (
+      !isRecord(candidate) ||
+      typeof candidate.text !== "string" ||
+      !candidate.text
+    )
+      return [];
     const raw = candidate.bbox;
     const bbox =
       Array.isArray(raw) &&

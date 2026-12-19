@@ -1,3 +1,4 @@
+import { isRecord } from "../app/valueGuards";
 import type {
   AppAction,
   AppActions,
@@ -615,10 +616,6 @@ function projectEvent(
     features,
     runtimeLabel: runtimeLabel(features),
   };
-}
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function isAppRoute(value: unknown): value is AppRoute {

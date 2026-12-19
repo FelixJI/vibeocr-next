@@ -21,6 +21,7 @@
 | 宿主：窗口、单实例与跨产品互斥、热键、剪贴板/文件授权 | C#/WinUI（`VibeOCR.App`、`VibeOCR.Platform`） | WinUI/Win32 原生；剪贴板/文件命令经 `App/Workbench` 暴露给 Web | 系统级集成与权限仲裁只能在原生层 |
 | 桌面工作流、应用权威状态与更新 | C#（`src/dotnet/VibeOCR.App/Features`、ViewModels） | ViewModel → Platform typed client；更新走 Velopack feed | 权威状态单点，UI 不复制协议/进程细节 |
 | Workbench 展示与局部编辑 | React/TypeScript（`WebAssets/src` 的 `features`/`components`） | WebView2 消息桥：`WebAssets/src/bridge` ↔ `App/Web` codec ↔ `App/Workbench` handler | 富交互迭代快；浏览器内容无直接系统/Runtime 权限 |
+| 批量识别 | C# `BatchViewModel` 持有文件、页级进度与结果，`WorkbenchBatchOwner` 管理操作与预览 | `BatchPage` 保留页码草稿，收到宿主保存回执后再启动任务 | 只与图像转换共享文件描述 `QueuedFile` 和队列控件 `QueueControls`，两者的授权与结果相互独立 |
 | 图像转换（独立文件队列） | C# `WorkbenchImageConversionOwner` 持有输入授权与队列，WIC 定向解码、缩放并编码；React `ImageConversionExport` 负责预设和进度 | `imageConversion` 命令只传批次、条目与预设，宿主校验授权并提交文件 | 与批量 OCR 队列隔离，不启动识别运行环境；复用既有输出预设与不覆盖原图的保存规则 |
 | 二维码/条码生成、本地解码与 PNG/JPEG 保存 | C#（`VibeOCR.App/Features/QrCode`、`VibeOCR.App/Inference/LocalQrCodeClient`） | WebView 命令 → 本地 ZXing.Net 与 Windows 图片编码/BitmapDecoder（≤4096 有界缩放，有界趟次）；不等待 Supervisor | 无需识别运行环境即可生成与解码，文件授权留在宿主 |
 | OCR/MinerU 推理、PDF/表格/导出、二维码兼容生成/解码 route | Python/CPython（`runtime/recognition`、`documents`、`codes`） | Desktop↔Runtime 唯一 v2 内部 HTTP wire（`contracts/runtime` + `VibeOCR.Runtime.Client`）；桌面已不消费解码 route | 直接消费 OCR/PDF 生态；worker 隔离与引擎生命周期同源；保留的兼容 wire 面不构成桌面依赖；本地 MinerU 4 无 language 上行通道，OCR 恒用内置 ch 模型（覆盖中英） |
@@ -123,6 +124,9 @@ WebAssets 不直接连接 Backend；bridge 是浏览器内容与桌面权限之�
 `WorkbenchSettingsOwner`、`WorkbenchSystemOwner` 持有。PDF owner 同时持有文档绑定门和保存/恢复上下文；共享文件授权与
 资源 lease 进入 `WorkbenchResourcesOwner`，模式选择进入 `WorkbenchSelectionOwner`。`WorkbenchOperations` 只共享
 应用生命周期、状态发布和既有后台操作追踪。阅读某功能时沿它的 owner 进入 ViewModel，不经整个 facade 读取其他功能字段。
+
+批量识别按宿主返回的 `windowStart` 和 `windowSize` 展示队列。普通队列每组最多 40 项，含 PDF 时最多 20 项，图像转换每组最多 50 项。
+工作台只为可见组保留结构化结果和长文本预览的资源引用。长文本在首次读取时生成，切换分组时释放移出视图的资源，重新读取时可由宿主从已有结果续发过期引用。
 
 PDF 的 `pdf.demand.v1` 路径由 `Workbench/PdfDemandCoordinator` 统一调度当前页、真实视口和有界邻近需求，
 持有读取槽位、按页身份/内容代次/尺寸区分的缓存与资源回收。它不同于准备 Runtime 的 `Inference/RuntimeDemandCoordinator`。

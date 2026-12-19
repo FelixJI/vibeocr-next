@@ -1,3 +1,4 @@
+import { isCount, isRecord } from "../app/valueGuards";
 import { renderWorkEnd, renderWorkStart } from "./renderWorkProbe";
 import {
   parseResultLines,
@@ -5,62 +6,6 @@ import {
   type ResultTextLine,
   type ResultTextModes,
 } from "./resultTextModes";
-
-/** 宿主发布的结构化区块（形状宽松：type/text/table/lines/modes/image）。 */
-export interface Block {
-  type?: unknown;
-  text?: unknown;
-  table?: {
-    schema_version: number;
-    row_count: number;
-    column_count: number;
-    coordinate_space?: unknown;
-    cells: Cell[];
-  };
-  lines?: unknown;
-  modes?: unknown;
-  image?: {
-    available?: boolean;
-    reason?: string;
-    resource?: { url: string; mediaType: string; byteLength?: number };
-  };
-}
-
-interface BlockEntry {
-  readonly block: Block;
-  /** 宿主原始数组下标：所有剪贴板/编辑命令的稳定标识。 */
-  readonly index: number;
-  readonly table?: {
-    readonly cells: readonly Cell[];
-    readonly ordinal: number;
-  };
-}
-
-/**
- * 解析结构化结果并保留宿主原始下标：无效条目不渲染但仍占位，避免
- * table/formula/lines 的 blockIndex 相对宿主数组漂移。
- */
-function blocksFrom(value: string): readonly BlockEntry[] {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(value);
-  } catch {
-    return [];
-  }
-  if (!Array.isArray(parsed)) return [];
-  const entries: BlockEntry[] = [];
-  parsed.forEach((item, index) => {
-    if (item !== null && typeof item === "object" && !Array.isArray(item)) {
-      if (
-        !["seal", "retired"].includes(
-          String((item as Block).type).toLowerCase(),
-        )
-      )
-        entries.push({ block: item as Block, index });
-    }
-  });
-  return entries;
-}
 
 export interface Cell {
   row: number;
@@ -72,37 +17,136 @@ export interface Cell {
   bbox?: unknown;
 }
 
-function tableCells(block: Block): Cell[] {
-  const table = block.table;
+export interface Block {
+  type: string;
+  text?: string;
+  table?: {
+    row_count: number;
+    column_count: number;
+    coordinate_space?: string;
+    cells: readonly Cell[];
+  };
+  lines?: unknown;
+  modes?: unknown;
+  image?: {
+    reason?: string;
+    resource?: { url: string; mediaType: string; byteLength?: number };
+  };
+}
+
+interface BlockEntry {
+  readonly block: Block;
+  /** 原始下标供宿主复制与编辑，跳过无效区块不改变后续下标。 */
+  readonly index: number;
+  readonly ordinal?: number;
+}
+
+function parseTable(value: unknown): Block["table"] {
+  if (!isRecord(value) || value.schema_version !== 1) return undefined;
+  const { row_count, column_count, coordinate_space, cells } = value;
   if (
-    !table ||
-    table.schema_version !== 1 ||
-    !Number.isSafeInteger(table.row_count) ||
-    !Number.isSafeInteger(table.column_count) ||
-    table.row_count < 1 ||
-    table.column_count < 1 ||
-    !Array.isArray(table.cells)
+    !isCount(row_count) ||
+    row_count === 0 ||
+    !isCount(column_count) ||
+    column_count === 0 ||
+    !Array.isArray(cells)
   )
-    return [];
-  return table.cells.filter(
-    (cell) =>
-      cell !== null &&
-      typeof cell === "object" &&
-      Number.isSafeInteger(cell.row) &&
-      Number.isSafeInteger(cell.column) &&
-      Number.isSafeInteger(cell.rowspan) &&
-      Number.isSafeInteger(cell.colspan) &&
-      cell.row >= 0 &&
-      cell.column >= 0 &&
-      cell.rowspan >= 1 &&
-      cell.colspan >= 1 &&
-      cell.row + cell.rowspan <= table.row_count &&
-      cell.column + cell.colspan <= table.column_count &&
-      typeof cell.text === "string",
-  );
+    return undefined;
+  const valid: Cell[] = [];
+  for (const item of cells) {
+    if (!isRecord(item)) continue;
+    const { row, column, rowspan, colspan, text, is_header, bbox } = item;
+    if (
+      !isCount(row) ||
+      !isCount(column) ||
+      !isCount(rowspan) ||
+      !isCount(colspan) ||
+      !rowspan ||
+      !colspan ||
+      row + rowspan > row_count ||
+      column + colspan > column_count ||
+      typeof text !== "string"
+    )
+      continue;
+    valid.push({
+      row,
+      column,
+      rowspan,
+      colspan,
+      text,
+      is_header: is_header === true,
+      bbox,
+    });
+  }
+  if (!valid.length) return undefined;
+  return {
+    row_count,
+    column_count,
+    coordinate_space:
+      typeof coordinate_space === "string" ? coordinate_space : undefined,
+    cells: valid,
+  };
+}
+
+function parseImage(value: unknown): Block["image"] {
+  if (!isRecord(value)) return undefined;
+  const { resource, reason } = value;
+  if (isRecord(resource)) {
+    const { url, mediaType, byteLength } = resource;
+    if (
+      typeof url === "string" &&
+      url &&
+      typeof mediaType === "string" &&
+      mediaType.startsWith("image/") &&
+      (byteLength === undefined || isCount(byteLength))
+    )
+      return { resource: { url, mediaType, byteLength } };
+  }
+  return { reason: typeof reason === "string" ? reason : undefined };
+}
+
+function blocksFrom(value: string): readonly BlockEntry[] | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parsed)) return undefined;
+  const entries: BlockEntry[] = [];
+  let ordinal = 0;
+  parsed.forEach((item: unknown, index) => {
+    if (
+      !isRecord(item) ||
+      typeof item.type !== "string" ||
+      ["seal", "retired"].includes(item.type.toLowerCase())
+    )
+      return;
+    const { type, lines, modes } = item;
+    const text = typeof item.text === "string" ? item.text : undefined;
+    const table = type === "table" ? parseTable(item.table) : undefined;
+    const image = parseImage(item.image);
+    if (
+      !table &&
+      !image &&
+      !text &&
+      type !== "image" &&
+      type !== "chart" &&
+      type !== "lines" &&
+      type !== "table"
+    )
+      return;
+    entries.push({
+      block: { type, text, lines, modes, image, table },
+      index,
+      ordinal: table ? ++ordinal : undefined,
+    });
+  });
+  return entries;
 }
 
 export interface StructuredResultModel {
+  readonly valid: boolean;
   readonly entries: readonly BlockEntry[];
   readonly linesInfo: {
     readonly hasLines: boolean;
@@ -113,22 +157,19 @@ export interface StructuredResultModel {
 
 export function projectStructuredResult(source: string): StructuredResultModel {
   const started = renderWorkStart();
-  let ordinal = 0;
-  const entries = blocksFrom(source).map((entry): BlockEntry => {
-    if (entry.block.type !== "table") return entry;
-    const cells = tableCells(entry.block);
-    return cells.length
-      ? { ...entry, table: { cells, ordinal: ++ordinal } }
-      : entry;
-  });
-  const linesBlock = entries.find(
-    ({ block }) => block.type === "lines" && Array.isArray(block.lines),
-  )?.block;
+  const parsed = blocksFrom(source);
+  // 行编辑没有区块下标，只有宿主发布的唯一、完整的行列表能安全参与校对。
+  const lineBlocks =
+    parsed?.filter(({ block }) => block.type === "lines") ?? [];
+  const linesBlock = lineBlocks.length === 1 ? lineBlocks[0]?.block : undefined;
+  const lines = parseResultLines(linesBlock?.lines);
+  const valid =
+    parsed !== undefined && (!lineBlocks.length || lines.length > 0);
   const linesInfo = {
-    hasLines: linesBlock !== undefined,
-    lines: parseResultLines(linesBlock?.lines),
+    hasLines: lines.length > 0,
+    lines,
     modes: parseResultModes(linesBlock?.modes),
   };
   renderWorkEnd("result.parse", started);
-  return { entries, linesInfo };
+  return { valid, entries: valid ? parsed : [], linesInfo };
 }

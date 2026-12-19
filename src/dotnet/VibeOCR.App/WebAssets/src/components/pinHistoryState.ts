@@ -1,3 +1,4 @@
+import { isRecord } from "../app/valueGuards";
 /** #238 宿主 pinEdit.history 投影的严格形状解析（camelCase）；
  * 畸形输入整体忽略（fail closed，不渲染半份列表）。 */
 
@@ -18,10 +19,6 @@ export interface PinHistory {
   readonly maximumEntries: number;
   readonly maximumBytes: number;
   readonly entries: readonly PinHistoryEntry[];
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function parsePinHistory(value: unknown): PinHistory | undefined {

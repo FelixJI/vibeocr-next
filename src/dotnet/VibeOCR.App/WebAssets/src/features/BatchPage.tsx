@@ -1,7 +1,6 @@
 import {
   Badge,
   Button,
-  Input,
   Menu,
   MenuItem,
   MenuList,
@@ -9,113 +8,160 @@ import {
   MenuTrigger,
   ProgressBar,
 } from "@fluentui/react-components";
-
 import {
-  ArrowDown,
-  ArrowUp,
+  CheckCircle2,
+  CircleAlert,
+  CircleDashed,
+  CircleHelp,
+  CircleStop,
+  Clock,
   Download,
   FilePlus2,
   Play,
   Square,
   Trash2,
 } from "lucide-react";
-
-import { useState } from "react";
-
+import { useMemo, useState } from "react";
 import { CapabilityGate } from "../components/CapabilityGate";
-
-import { StructuredResult } from "../components/StructuredResult";
-
 import { EmptyStage, Workspace } from "../components/Workspace";
-
-import type { ResourceReference } from "./FeatureValues";
-
-import { resource } from "./FeatureValues";
-
-import type { FeatureProps } from "./FeatureValues";
-
-import { feature, booleanValue, numberValue } from "./FeatureValues";
-
-import { useResourceText } from "./FeatureValues";
-
-import { stringValue } from "./FeatureValues";
-
+import { BatchPageRange, PAGE_RANGE_HINT } from "./BatchPageRange";
+import { DocumentResult, TextResult } from "./DocumentResult";
 import { Panel } from "./FeaturePanels";
-
-import { recognitionEngines } from "./TaskEngineValues";
-
+import {
+  booleanValue,
+  feature,
+  type FeatureProps,
+  stringValue,
+} from "./FeatureValues";
+import { batchItems, type BatchItem, countValue } from "./fileQueues";
+import { FileActions, QueuePagination } from "./QueueControls";
 import { TaskEngineSelector } from "./TaskEngineSelection";
+import { recognitionEngines } from "./TaskEngineValues";
+import { useBatchPageRanges } from "./useBatchPageRanges";
 
-interface BatchItemState {
-  readonly pageRange?: string | null;
-  readonly supportsPageRange?: boolean;
-  readonly id: string;
-  readonly name: string;
-  readonly statusCode: string;
-  readonly resultSummary?: string | null;
-  readonly selectedPageCount?: number | null;
-  readonly completedPageCount?: number;
-  readonly problem?: string | null;
-  readonly canEditTableCells?: boolean;
-  readonly canEditTableRanges?: boolean;
-  readonly structuredResult?: ResourceReference | null;
+const statusIcon = {
+  "batch.item.pending": Clock,
+  "batch.item.running": CircleDashed,
+  "batch.item.completed": CheckCircle2,
+  "batch.item.failed": CircleAlert,
+  "batch.item.ownershipunknown": CircleHelp,
+  "batch.item.cancelled": CircleStop,
+};
+
+function hasPreview(item: BatchItem) {
+  return !!(
+    item.structuredResult ||
+    item.textResult ||
+    item.resultSummary ||
+    item.statusCode === "batch.item.completed"
+  );
 }
 
-function batchItems(value: unknown): readonly BatchItemState[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((entry): entry is BatchItemState => {
-    if (entry === null || typeof entry !== "object" || Array.isArray(entry))
-      return false;
-    const item = entry as Partial<BatchItemState>;
-    return (
-      typeof item.id === "string" &&
-      typeof item.name === "string" &&
-      typeof item.statusCode === "string" &&
-      (item.resultSummary === undefined ||
-        item.resultSummary === null ||
-        typeof item.resultSummary === "string") &&
-      (item.structuredResult === undefined ||
-        item.structuredResult === null ||
-        resource(item.structuredResult) !== undefined)
-    );
-  });
+function BatchProgress({
+  state,
+  total,
+  running,
+  cancelling,
+}: {
+  state: Readonly<Record<string, unknown>>;
+  total: number;
+  running: boolean;
+  cancelling: boolean;
+}) {
+  const completed = countValue(state.completedCount);
+  const failed = countValue(state.failedCount);
+  const cancelled = countValue(state.cancelledCount);
+  const unconfirmed = countValue(state.unconfirmedCount);
+  const processed = Math.min(total, completed + failed);
+  const done = total > 0 && completed === total;
+  function statusLabel() {
+    if (cancelling) return "取消中";
+    if (running) return "正在识别";
+    if (done) return "全部完成";
+    if (unconfirmed) return `${unconfirmed} 项未确认`;
+    if (failed) return failed === total ? "识别失败" : "部分失败";
+    if (cancelled) return "已取消";
+    return "等待开始";
+  }
+  return (
+    <div className="batch-progress">
+      <div className="queue-summary">
+        <span>
+          {processed || running || cancelled || unconfirmed ? (
+            <>
+              已处理{" "}
+              <b>
+                {processed}/{total}
+              </b>
+            </>
+          ) : (
+            <>{total} 个文件</>
+          )}
+        </span>
+        <Badge
+          color={
+            done
+              ? "success"
+              : !running && (unconfirmed || failed)
+                ? "warning"
+                : "informative"
+          }
+          appearance="tint"
+        >
+          {statusLabel()}
+        </Badge>
+      </div>
+      <ProgressBar
+        aria-label="批量识别进度"
+        value={processed / total}
+        aria-valuetext={`已处理 ${processed}/${total}，成功 ${completed}，失败 ${failed}`}
+        color={done ? "success" : failed && !running ? "warning" : "brand"}
+      />
+      {(failed > 0 || cancelled > 0 || unconfirmed > 0) && (
+        <p className="batch-counts">
+          成功 {completed} · 失败 {failed}
+          {cancelled > 0 && ` · 已取消 ${cancelled}`}
+          {unconfirmed > 0 && "。部分任务状态未确认，请先检查后台任务。"}
+        </p>
+      )}
+    </div>
+  );
 }
-
-function batchItemLabel(statusCode: string): string {
-  const labels: Readonly<Record<string, string>> = {
-    "batch.item.pending": "等待",
-    "batch.item.running": "处理中",
-    "batch.item.completed": "完成",
-    "batch.item.failed": "失败",
-    "batch.item.ownershipunknown": "后台状态未确认",
-    "batch.item.cancelled": "已取消",
-  };
-  return labels[statusCode] ?? "未知";
-}
-
-const PAGE_RANGE_HINT =
-  "页码从 1 开始；留空沿用 MinerU 默认范围，其他管道默认全部。图片按单页处理。";
 
 export function BatchPage({ viewState, actions }: FeatureProps) {
   const state = feature(viewState, "batch");
-  const itemCount = numberValue(state.itemCount);
-  const completed = numberValue(state.completedCount);
-  const failed = numberValue(state.failedCount);
+  const count = countValue(state.itemCount);
+  const completed = countValue(state.completedCount);
   const running = booleanValue(state.isRunning);
-  const queueLocked = running;
-  const items = batchItems(state.items);
-  const windowStart = Math.max(0, numberValue(state.windowStart));
-  const engines = recognitionEngines(state.engines);
-  const exportIncomplete = booleanValue(state.exportIncomplete);
-  const inputKindNotice =
-    typeof state.inputKindNotice === "string" && state.inputKindNotice
-      ? state.inputKindNotice
-      : null;
-  // 单选待检查项：仅挂载所选结构化结果，避免窗口内几十项同时拉取。
-  const [inspectId, setInspectId] = useState<string | null>(null);
-  const inspected = items.find((item) => item.id === inspectId);
-  const inspectedStructured = resource(inspected?.structuredResult);
-  const inspectedText = useResourceText(inspectedStructured);
+  const cancelling = booleanValue(state.isCancelling);
+  const ranges = useBatchPageRanges(actions);
+  const items = useMemo(() => batchItems(state.items), [state.items]);
+  const start = countValue(state.windowStart);
+  const [inspectId, setInspectId] = useState<string>();
+  const inspected =
+    items.find((item) => item.id === inspectId && hasPreview(item)) ??
+    items.find(hasPreview);
+  const [editingUrl, setEditingUrl] = useState<string>();
+  const editing =
+    !!editingUrl && editingUrl === inspected?.structuredResult?.url;
+  const busy = running || cancelling || ranges.submitting || editing;
+  const canRun = viewState.capabilities.includes("batch.run");
+  const canExport =
+    viewState.capabilities.includes("batch.export") &&
+    (state.hasExportableResults === undefined
+      ? completed > 0
+      : booleanValue(state.hasExportableResults));
+  const hasWork = count > completed + countValue(state.unconfirmedCount);
+  const canEdit =
+    canRun && !running && !ranges.hasChanges && !ranges.submitting;
+  const refresh = canRun
+    ? () => ranges.run({ type: "batch.setWindow", start })
+    : undefined;
+  const exported = countValue(state.exportedCount);
+  const hasPdf = items.some((item) => item.kind === "pdf");
+  const problem = stringValue(state.problem);
+  const notice = stringValue(state.inputKindNotice);
+  const modelProgress = running ? stringValue(state.modelProgress) : undefined;
   return (
     <Workspace
       className="batch-workspace"
@@ -127,7 +173,8 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
             capability="batch.add"
             capabilities={viewState.capabilities}
             action={{ type: "batch.addFiles" }}
-            actions={actions}
+            actions={ranges}
+            disabled={busy}
             icon={<FilePlus2 aria-hidden="true" size={16} />}
           >
             添加文件
@@ -137,8 +184,8 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
             capability="batch.run"
             capabilities={viewState.capabilities}
             action={{ type: "batch.start" }}
-            actions={actions}
-            disabled={itemCount === 0 || queueLocked}
+            actions={ranges}
+            disabled={busy || (!hasWork && !ranges.hasChanges)}
             icon={<Play aria-hidden="true" size={16} />}
           >
             开始识别
@@ -148,7 +195,9 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
             capabilities={viewState.capabilities}
             action={{ type: running ? "batch.cancel" : "batch.clear" }}
             actions={actions}
-            disabled={itemCount === 0}
+            disabled={
+              !count || cancelling || editing || (!running && ranges.submitting)
+            }
             icon={
               running ? (
                 <Square aria-hidden="true" size={16} />
@@ -157,218 +206,171 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
               )
             }
           >
-            {running ? "取消全部" : "清空队列"}
+            {cancelling ? "正在取消" : running ? "取消全部" : "清空队列"}
           </CapabilityGate>
         </>
       }
     >
       <TaskEngineSelector
-        engines={engines}
+        engines={recognitionEngines(state.engines)}
         taskEngine={stringValue(state.taskEngine)}
-        enabled={
-          viewState.capabilities.includes("recognition.engine") && !queueLocked
-        }
+        enabled={viewState.capabilities.includes("recognition.engine") && !busy}
         actions={actions}
         scope="batch"
       />
       <div className="collection-workspace">
         <Panel title="文件队列">
-          <div className="queue-summary">
-            <span>{itemCount} 个文件</span>
-            <Badge appearance="tint">
-              {running
-                ? `正在处理 · ${completed}/${itemCount}`
-                : failed > 0
-                  ? `${failed} 项失败`
-                  : itemCount > 0
-                    ? "队列已就绪"
-                    : "等待输入"}
-            </Badge>
-          </div>
-          <p className="capability-note" id="batch-page-range-hint">
-            {PAGE_RANGE_HINT}
-          </p>
-          {running && stringValue(state.modelProgress) && (
-            <p role="status" className="batch-scheduling-note">
-              {stringValue(state.modelProgress)}
+          {count > 0 && (
+            <BatchProgress
+              state={state}
+              total={count}
+              running={running}
+              cancelling={cancelling}
+            />
+          )}
+          {problem && (
+            <p role="alert" className="batch-problem">
+              {problem}
             </p>
           )}
-          {inputKindNotice && (
+          {modelProgress && (
             <p role="status" className="batch-scheduling-note">
-              {inputKindNotice}
+              {modelProgress}
             </p>
           )}
-          {itemCount === 0 ? (
+          {notice && (
+            <p role="status" className="batch-scheduling-note">
+              {notice}
+            </p>
+          )}
+          {hasPdf && !running && (
+            <p className="batch-range-hint" id="batch-page-range-hint">
+              {PAGE_RANGE_HINT}
+            </p>
+          )}
+          {!count ? (
             <EmptyStage
               title="队列为空"
-              detail="添加图片或文档后可调整顺序并开始识别。"
+              detail="添加或拖入图片和文档，确认顺序与页码后开始识别。"
             />
           ) : (
             <>
-              <ProgressBar
-                aria-label="批量识别进度"
-                value={itemCount > 0 ? completed / itemCount : 0}
-              />
-              <ol className="batch-queue" aria-label="批量文件队列">
-                {items.map((item, index) => (
-                  <li className="batch-item" key={item.id}>
-                    <span className="batch-position">
-                      {String(windowStart + index + 1).padStart(2, "0")}
-                    </span>
-                    <span className="batch-item-copy">
-                      <strong>{item.name}</strong>
-                      <small>{batchItemLabel(item.statusCode)}</small>
-                      {typeof item.selectedPageCount === "number" && (
-                        <small>
-                          已识别 {item.completedPageCount ?? 0}/
-                          {item.selectedPageCount} 页
-                        </small>
-                      )}
-                      {item.resultSummary && <em>{item.resultSummary}</em>}
-                      {item.problem && <small>{item.problem}</small>}
-                      {!running &&
-                        typeof item.selectedPageCount === "number" &&
-                        (item.completedPageCount ?? 0) > 0 &&
-                        item.completedPageCount !== item.selectedPageCount &&
-                        item.statusCode !== "batch.item.ownershipunknown" && (
-                          <small>相同设置下再次开始识别，仅处理剩余页。</small>
+              <ol
+                className="batch-queue"
+                aria-label="批量文件队列"
+                start={start + 1}
+              >
+                {items.map((item, index) => {
+                  const Icon = statusIcon[item.statusCode];
+                  const selected = inspected?.id === item.id;
+                  const position = start + index;
+                  const unknown =
+                    item.statusCode === "batch.item.ownershipunknown";
+                  return (
+                    <li
+                      className="batch-item"
+                      key={item.id}
+                      data-selected={selected}
+                      data-status={item.statusCode}
+                    >
+                      <span className="batch-position" aria-hidden="true">
+                        {String(position + 1).padStart(2, "0")}
+                      </span>
+                      <div className="batch-item-copy">
+                        {hasPreview(item) ? (
+                          <button
+                            type="button"
+                            aria-pressed={selected}
+                            aria-label={`查看 ${item.name} 的${item.structuredResult ? "结构化" : "文本"}结果`}
+                            title={`查看结果 · ${item.name}`}
+                            disabled={editing}
+                            onClick={() => setInspectId(item.id)}
+                          >
+                            {item.name}
+                          </button>
+                        ) : (
+                          <strong title={item.name}>{item.name}</strong>
                         )}
-                      {item.supportsPageRange === false ? (
-                        <small>整篇解析；按页识别请先转换为 PDF</small>
-                      ) : (
-                        <Input
-                          key={`${item.id}-${item.pageRange ?? ""}`}
-                          size="small"
-                          aria-label={`${item.name} 的页码范围`}
-                          aria-describedby="batch-page-range-hint"
-                          title={PAGE_RANGE_HINT}
-                          placeholder="默认页码（all 或 1,3-5）"
-                          defaultValue={item.pageRange ?? ""}
-                          disabled={queueLocked}
-                          onBlur={(event) => {
-                            const pageRange = event.currentTarget.value.trim();
-                            if (pageRange !== (item.pageRange ?? "")) {
-                              void actions.run({
-                                type: "batch.setItemPageRange",
-                                itemId: item.id,
-                                pageRange,
-                              });
-                            }
-                          }}
+                        <div className="batch-item-meta">
+                          <small className="batch-status">
+                            <Icon size={14} aria-hidden="true" />
+                            {item.status}
+                          </small>
+                          {item.selectedPageCount > 0 && (
+                            <small>
+                              已识别 {item.completedPageCount}/
+                              {item.selectedPageCount} 页
+                            </small>
+                          )}
+                        </div>
+                      </div>
+                      {!running && (
+                        <FileActions
+                          scope="batch"
+                          item={item}
+                          position={position}
+                          count={count}
+                          run={actions.run}
+                          disabled={busy || !canRun}
                         />
                       )}
-                    </span>
-                    <span className="batch-item-actions">
-                      {resource(item.structuredResult) && (
-                        <Button
-                          appearance="subtle"
-                          size="small"
-                          aria-label={`查看 ${item.name} 的结构化结果`}
-                          onClick={() => setInspectId(item.id)}
-                        >
-                          查看结果
-                        </Button>
+                      {item.kind === "pdf" && running && item.pageRange && (
+                        <small className="batch-file-note">
+                          页码 {item.pageRange}
+                        </small>
                       )}
-                      <Button
-                        appearance="subtle"
-                        aria-label={`上移 ${item.name}`}
-                        disabled={queueLocked || windowStart + index === 0}
-                        onClick={() =>
-                          actions.run({
-                            type: "batch.moveItem",
-                            itemId: item.id,
-                            delta: -1,
-                          })
-                        }
-                      >
-                        <ArrowUp aria-hidden="true" size={15} />
-                      </Button>
-                      <Button
-                        appearance="subtle"
-                        aria-label={`下移 ${item.name}`}
-                        disabled={
-                          queueLocked || windowStart + index >= itemCount - 1
-                        }
-                        onClick={() =>
-                          actions.run({
-                            type: "batch.moveItem",
-                            itemId: item.id,
-                            delta: 1,
-                          })
-                        }
-                      >
-                        <ArrowDown aria-hidden="true" size={15} />
-                      </Button>
-                      <Button
-                        appearance="subtle"
-                        aria-label={`移除 ${item.name}`}
-                        disabled={queueLocked}
-                        onClick={() =>
-                          actions.run({
-                            type: "batch.removeItem",
-                            itemId: item.id,
-                          })
-                        }
-                      >
-                        <Trash2 aria-hidden="true" size={15} />
-                      </Button>
-                    </span>
-                  </li>
-                ))}
+                      {item.kind === "pdf" && !running && (
+                        <div className="batch-range">
+                          <BatchPageRange
+                            item={item}
+                            ranges={ranges}
+                            disabled={busy || !canRun || unknown}
+                          />
+                        </div>
+                      )}
+                      {item.kind === "office" && !running && (
+                        <small className="batch-file-note">
+                          整篇解析；按页识别请先转换为 PDF
+                        </small>
+                      )}
+                      {item.problem && (
+                        <small className="batch-problem">{item.problem}</small>
+                      )}
+                      {!running &&
+                        item.completedPageCount > 0 &&
+                        item.completedPageCount < item.selectedPageCount &&
+                        !unknown && (
+                          <small className="batch-file-note">
+                            使用相同设置再次开始识别，仅处理剩余页。
+                          </small>
+                        )}
+                    </li>
+                  );
+                })}
               </ol>
-              {itemCount > items.length && (
-                <div
-                  className="collection-pagination"
-                  aria-label="批量队列分页"
-                >
-                  <Button
-                    disabled={windowStart === 0}
-                    onClick={() =>
-                      actions.run({
-                        type: "batch.setWindow",
-                        start: Math.max(0, windowStart - 40),
-                      })
-                    }
-                  >
-                    上一组
-                  </Button>
-                  <span>
-                    {windowStart + 1}–
-                    {Math.min(itemCount, windowStart + items.length)} /{" "}
-                    {itemCount}
-                  </span>
-                  <Button
-                    disabled={windowStart + items.length >= itemCount}
-                    onClick={() =>
-                      actions.run({
-                        type: "batch.setWindow",
-                        start: windowStart + 40,
-                      })
-                    }
-                  >
-                    下一组
-                  </Button>
-                </div>
-              )}
+              <QueuePagination
+                scope="batch"
+                disabled={editing || ranges.submitting || !canRun}
+                run={ranges.run}
+                start={start}
+                count={count}
+                visible={items.length}
+                windowSize={countValue(state.windowSize)}
+              />
             </>
           )}
         </Panel>
-        {/* 多格式导出收纳进菜单：仅在存在可导出结果时可用，命令与原按钮
-            一致；结果预览优先，不再用整列承载低频导出设置。 */}
         <Panel
           title="结果预览"
+          className="batch-preview"
           actions={
             <Menu>
               <MenuTrigger disableButtonEnhancement>
                 <Button
                   appearance="subtle"
                   size="small"
-                  disabled={
-                    (completed === 0 &&
-                      !booleanValue(state.hasExportableResults)) ||
-                    !viewState.capabilities.includes("batch.export")
-                  }
-                  icon={<Download aria-hidden="true" size={14} />}
+                  disabled={busy || !canExport || ranges.hasChanges}
+                  icon={<Download aria-hidden="true" size={15} />}
                 >
                   导出全部
                 </Button>
@@ -380,15 +382,14 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
                       ["markdown", "Markdown"],
                       ["docx", "Word"],
                       ["xlsx", "Excel"],
+                      ["text", "纯文本"],
+                      ["html", "HTML"],
                     ] as const
                   ).map(([format, label]) => (
                     <MenuItem
                       key={format}
                       onClick={() =>
-                        void actions.run({
-                          type: "batch.exportAll",
-                          format,
-                        })
+                        void ranges.run({ type: "batch.exportAll", format })
                       }
                     >
                       {label}
@@ -399,53 +400,84 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
             </Menu>
           }
         >
-          {exportIncomplete && (
+          {ranges.exporting ? (
+            <p role="status" className="batch-scheduling-note">
+              正在选择目录或导出文件…
+            </p>
+          ) : exported > 0 ? (
+            <p role="status" className="batch-scheduling-note">
+              已确认导出 {exported} 个文件。
+            </p>
+          ) : (
+            !running &&
+            canExport &&
+            completed < count && (
+              <p className="batch-scheduling-note">
+                仅导出有结果的文件。未完成的 PDF 只导出已识别的页面。
+              </p>
+            )
+          )}
+          {!ranges.exporting && booleanValue(state.exportIncomplete) && (
             <p role="alert" className="form-note">
-              文件已保存，但部分图片缺失或目标格式无法容纳图片；请检查原始结果。
+              文件已保存，部分图片缺失或目标格式无法保存图片。请检查导出文件。
             </p>
           )}
-          {inspected && inspectedStructured ? (
-            <StructuredResult
-              key={inspectedStructured.url}
-              source={inspectedText}
-              onUpdateTableCell={
-                !running && inspected.canEditTableCells === true
-                  ? (blockIndex, row, column, expectedOldText, newText) =>
-                      actions.run({
-                        type: "batch.updateStructureCell",
-                        resourceUri: inspectedStructured.url,
-                        blockIndex,
-                        row,
-                        column,
-                        expectedOldText,
-                        newText,
-                      })
-                  : undefined
-              }
-              onUpdateTableCells={
-                !running && inspected.canEditTableRanges === true
-                  ? (blockIndex, edits) =>
-                      actions.run({
-                        type: "batch.updateStructureCells",
-                        resourceUri: inspectedStructured.url,
-                        blockIndex,
-                        edits,
-                      })
-                  : undefined
-              }
-              onCopy={(blockIndex, format) =>
-                actions.run({
-                  type: "recognition.copyStructured",
-                  resourceUri: inspectedStructured.url,
-                  blockIndex,
-                  format,
-                })
-              }
-            />
+          {inspected ? (
+            <>
+              <div className="batch-preview-title" title={inspected.name}>
+                当前文件 · {inspected.name}
+              </div>
+              {editing && (
+                <p className="batch-scheduling-note" role="status">
+                  请先保存或取消表格编辑，再切换文件或导出。
+                </p>
+              )}
+              {inspected.structuredResult ? (
+                <DocumentResult
+                  scope="batch"
+                  resource={inspected.structuredResult}
+                  refresh={refresh}
+                  run={actions.run}
+                  canEditCells={canEdit && inspected.canEditTableCells}
+                  canEditRanges={canEdit && inspected.canEditTableRanges}
+                  onEditingChange={(value) => {
+                    const url = inspected.structuredResult?.url;
+                    if (value) {
+                      // 固定自动选中的文件，避免先前文件的预览晚到时切走草稿。
+                      setInspectId(inspected.id);
+                      setEditingUrl(url);
+                    } else {
+                      // 新结果可能先于旧保存回执到达，只有原编辑可以解除锁定。
+                      setEditingUrl((current) =>
+                        current === url ? undefined : current,
+                      );
+                    }
+                  }}
+                />
+              ) : inspected.textResult ? (
+                <TextResult resource={inspected.textResult} refresh={refresh} />
+              ) : inspected.resultSummary ? (
+                <pre className="result-document">{inspected.resultSummary}</pre>
+              ) : (
+                <p role="status" className="form-note">
+                  该文件未识别出文字。
+                </p>
+              )}
+            </>
           ) : (
             <EmptyStage
-              title="尚无结果预览"
-              detail="从队列中选择带结构化结果的项目，检查表格、公式与版面区块；完成后可导出全部。"
+              title={
+                countValue(state.failedCount) > 0 && !running
+                  ? "暂无可预览的结果"
+                  : "等待识别结果"
+              }
+              detail={
+                running
+                  ? "文件识别完成后，结果会自动显示在这里。"
+                  : countValue(state.failedCount) > 0
+                    ? "请查看队列中的失败原因，检查文件或调整设置后重试。"
+                    : "完成识别后，点击队列中的文件名查看文字、表格或公式。"
+              }
             />
           )}
         </Panel>

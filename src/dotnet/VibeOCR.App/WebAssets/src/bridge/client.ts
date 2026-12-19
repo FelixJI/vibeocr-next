@@ -1,3 +1,4 @@
+import { isRecord } from "../app/valueGuards";
 import {
   isCaptureScene,
   type CaptureScene,
@@ -765,8 +766,4 @@ function hasExactFields(
     actual.length === expected.length &&
     expected.every((field) => field in value)
   );
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }

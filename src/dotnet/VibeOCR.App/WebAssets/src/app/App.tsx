@@ -518,6 +518,8 @@ function commandProblemLabel(messageKey: string): string {
       "VibeOCR 随包运行组件损坏；请通过应用内更新或重新获取完整安装包修复。应用不会在线安装依赖。",
     "workbench.error.stateSyncFailed":
       "界面状态同步中断。重新同步后可继续操作，未保存的本地编辑会保留。",
+    "workbench.error.batchPageRangeInvalid":
+      "页码范围未保存。请填写 1,3-5 或 all，r1 表示最后一页。",
     "workbench.error.clipboardBusy": "剪贴板被占用，请稍后重试复制。",
     "workbench.error.desktopCommandFailed":
       "原生操作执行失败。请检查当前输入和运行时状态后重试。",
