@@ -37,8 +37,17 @@ public sealed class BatchViewModel(
         public bool AwaitingJob { get; set; }
     }
 
+    // 仅跟踪未返回的输入。取消时会从序号 0 再次观察同一作业，已收过的页不能重复结算。
+    private sealed class PendingFile(BatchItemViewModel item, int pages)
+    {
+        internal BatchItemViewModel Item { get; } = item;
+        internal int Remaining { get; set; } = pages;
+        internal bool Cancelled { get; set; }
+        internal (int Page, string Message)? FirstFailure { get; set; }
+    }
+
     /// <summary>队列中是否存在原生 Office 文档（决定是否需要 flash 组）。</summary>
-    public bool HasNativeOfficeInputs => Items.Any(item => BatchCommands.IsNativeOfficeDocument(item.Path));
+    public bool HasNativeOfficeInputs => Items.Any(item => item.Kind == QueuedFileKind.Office);
 
     /// <summary>当前绑定模式是否为 MinerU 文档解析。</summary>
     public bool IsMineruDocumentMode => _recognitionMode?.PipelineId == "MinerU";
@@ -82,34 +91,48 @@ public sealed class BatchViewModel(
 
     public void AddFiles(IEnumerable<string> paths)
     {
-        var known = Items.Select(item => item.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (string path in paths.Select(Path.GetFullPath)) if (known.Add(path)) Items.Add(new BatchItemViewModel(path));
+        foreach (QueuedFile file in QueuedFile.NewFiles(paths, Items.Select(item => item.Path)))
+            Items.Add(new BatchItemViewModel(file));
         NotifyQueue();
     }
 
-    public void SetPageRange(Guid id, string? range)
+    public bool SetPageRange(Guid id, string? range)
     {
         if (IsRunning) throw new InvalidOperationException("识别期间不能修改页码范围。");
         BatchItemViewModel item = Items.Single(entry => entry.Id == id);
         string? selected = string.IsNullOrWhiteSpace(range) ? null : PageRangeSelection.Validate(range);
-        if (BatchCommands.IsNativeOfficeDocument(item.Path) && selected is not (null or "all"))
+        if (item.Kind == QueuedFileKind.Office && selected is not (null or "all"))
             throw new ArgumentException("Office 文档由 MinerU 整篇解析；如需按页识别，请先转换为 PDF。");
-        if (item.PageRange == selected) return;
+        if (item.PageRange == selected) return false;
+        if (item.State == BatchItemState.OwnershipUnknown) return false;
         item.PageRange = selected;
-        if (item.State == BatchItemState.OwnershipUnknown) return;
         item.Reset();
-        CompletedCount = Items.Count(entry => entry.State == BatchItemState.Completed);
-        FailedCount = Items.Count(entry => entry.State == BatchItemState.Failed);
-        NotifyQueue();
+        RecountAndNotify();
+        return true;
     }
 
     public async Task PickFilesAsync(CancellationToken cancellationToken) => AddFiles(await files.PickFilesAsync(cancellationToken));
-    public void Move(Guid id, int delta) { int from = Items.ToList().FindIndex(item => item.Id == id); int to = Math.Clamp(from + delta, 0, Items.Count - 1); if (from >= 0 && from != to) Items.Move(from, to); }
+    public void Move(Guid id, int delta)
+    {
+        for (int from = 0; from < Items.Count; from++)
+        {
+            if (Items[from].Id != id) continue;
+            int to = Math.Clamp(from + delta, 0, Items.Count - 1);
+            if (from != to) Items.Move(from, to);
+            return;
+        }
+    }
+
     public void Remove(Guid id)
     {
         BatchItemViewModel? item = Items.FirstOrDefault(entry => entry.Id == id);
         if (item is null || item.State == BatchItemState.Running) return;
         Items.Remove(item);
+        RecountAndNotify();
+    }
+
+    private void RecountAndNotify()
+    {
         CompletedCount = Items.Count(entry => entry.State == BatchItemState.Completed);
         FailedCount = Items.Count(entry => entry.State == BatchItemState.Failed);
         NotifyQueue();
@@ -159,11 +182,11 @@ public sealed class BatchViewModel(
         List<(BatchItemViewModel Item, string Range, bool Pdf, bool Office)> runnable = [];
         foreach (BatchItemViewModel item in candidates)
         {
-            bool pdf = Path.GetExtension(item.Path).Equals(".pdf", StringComparison.OrdinalIgnoreCase);
-            bool office = BatchCommands.IsNativeOfficeDocument(item.Path);
+            bool pdf = item.Kind == QueuedFileKind.Pdf;
+            bool office = item.Kind == QueuedFileKind.Office;
             string range = item.PageRange ?? (pipeline == "MinerU" && pdf ? mineru?.PageRange : null) ?? "all";
             string? rejection = BatchCommands.DescribeInputRejection(
-                item.Path,
+                item,
                 pipeline,
                 office && flashAvailable ? MineruTier.Flash : mineru?.Tier,
                 range);
@@ -214,7 +237,7 @@ public sealed class BatchViewModel(
                 MineruConfig? config = group.Key.Office ? WithFlashTier(mineru) : mineru;
                 if (config is not null) config = config with { PageRange = group.Key.Range };
                 var inputs = new List<InferenceUploadInput>();
-                var inputPages = new Dictionary<Guid, (string Key, int Page)[]>();
+                var outstanding = new Dictionary<string, (PendingFile File, int Page)>(StringComparer.Ordinal);
                 foreach (var (item, range, _, _) in group)
                 {
                     if (!IsCurrentRun()) return;
@@ -231,69 +254,43 @@ public sealed class BatchViewModel(
                             FailItem(item, item.Error ?? "没有可识别的 PDF 页面。");
                             continue;
                         }
-                        inputs.AddRange(prepared.Select(entry => entry.Input));
-                        inputPages[item.Id] = prepared.Select(entry => (entry.Input.ClientItemKey, entry.Page)).ToArray();
+                        var file = new PendingFile(item, prepared.Length);
+                        foreach (var (input, page) in prepared)
+                        {
+                            inputs.Add(input);
+                            outstanding.Add(input.ClientItemKey, (file, page));
+                        }
                     }
                     catch (Exception error) when (IsJobFailure(error) ||
-                        error is ArgumentException or InvalidDataException or UnauthorizedAccessException)
+                        error is ArgumentException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
                     {
                         if (!IsCurrentRun()) return;
                         token.ThrowIfCancellationRequested();
-                        FailItem(item, error is IOException or ArgumentException or InvalidDataException or
-                            UnauthorizedAccessException ? error.Message : JobFailureMessage(error));
+                        FailItem(item, InputFailureMessage(error));
                     }
                 }
                 if (inputs.Count == 0) continue;
+                NotifyProgress();
+                if (!IsCurrentRun()) return;
+                token.ThrowIfCancellationRequested();
 
-                var outcomes = new Dictionary<string, ItemOutcome>(StringComparer.Ordinal);
-                var byPageKey = inputPages.SelectMany(entry => entry.Value.Select(page => (Page: page, ItemId: entry.Key)))
-                    .ToDictionary(entry => entry.Page.Key, entry => (entry.ItemId, entry.Page.Page), StringComparer.Ordinal);
-                var byItemId = group.ToDictionary(input => input.Item.Id, input => input.Item);
-                InferenceJobRun job;
                 run.AwaitingJob = true;
-                try
-                {
-                    job = await _jobs.RunRecognitionAsync(
-                        pipeline, JobPriority.Background, inputs, options, token, engine,
-                        mineru: pipeline == "MinerU" ? config : null,
-                        progress: snapshot =>
-                        {
-                            if (IsCurrentRun() && !token.IsCancellationRequested &&
-                                RecognitionOutcomeMapper.ModelProgress(snapshot) is { } message)
-                                ModelProgress?.Invoke(message);
-                        },
-                        outcomeObserved: (key, outcome) =>
-                        {
-                            if (!IsCurrentRun()) return;
-                            var (id, page) = byPageKey[key];
-                            BatchItemViewModel item = byItemId[id];
-                            outcomes[key] = outcome;
-                            if (item.State != BatchItemState.Running) return;
-                            if (item.PdfPages is { } pdf && outcome.State == ItemState.Succeeded &&
-                                !pdf.Succeeded.ContainsKey(page))
-                            {
-                                try
-                                {
-                                    RecognizeResponse result = RecognitionOutcomeMapper.ToResponse(outcome, pipeline);
-                                    ValidatePageBlocks(result.ContentBlocks);
-                                    ValidatePageBlocks(result.RawBlocks);
-                                    pdf.Succeeded.Add(page, result);
-                                    pdf.ProjectionPending = true;
-                                }
-                                catch (Exception error) when (error is JsonException or InvalidOperationException)
-                                {
-                                    item.Error ??= $"第 {page + 1} 页：{nameof(HttpV2ErrorCode.ProtocolMismatch)}";
-                                }
-                                NotifyProgress();
-                            }
-                            if (inputPages[id].All(page => outcomes.ContainsKey(page.Key)))
-                                ApplyFileOutcomes(item, inputPages[id], outcomes, pipeline);
-                        });
-                }
-                finally
-                {
-                    run.AwaitingJob = false;
-                }
+                InferenceJobRun job = await _jobs.RunRecognitionAsync(
+                    pipeline, JobPriority.Background, inputs, options, token, engine,
+                    mineru: pipeline == "MinerU" ? config : null,
+                    progress: snapshot =>
+                    {
+                        if (IsCurrentRun() && !token.IsCancellationRequested &&
+                            RecognitionOutcomeMapper.ModelProgress(snapshot) is { } message)
+                            ModelProgress?.Invoke(message);
+                    },
+                    outcomeObserved: (key, outcome) =>
+                    {
+                        if (!IsCurrentRun()) return;
+                        if (outstanding.Remove(key, out var entry))
+                            ApplyOutcome(entry.File, entry.Page, outcome, pipeline);
+                    });
+                run.AwaitingJob = false;
                 if (!IsCurrentRun()) return;
                 if (job.Snapshot.State is JobState.Cancelled)
                 {
@@ -327,34 +324,77 @@ public sealed class BatchViewModel(
                 foreach (BatchItemViewModel item in pending.Where(item => item.State == BatchItemState.Running))
                     FailItem(item, JobFailureMessage(error));
         }
+        catch
+        {
+            // 未知异常仍上报宿主。尚未提交的文件可以重试，提交后的作业不能假定已停止。
+            if (IsCurrentRun())
+            {
+                foreach (BatchItemViewModel item in pending.Where(item => item.State == BatchItemState.Running))
+                {
+                    if (run.AwaitingJob)
+                    {
+                        item.Error = "无法确认后台任务是否结束，请先检查任务状态。";
+                        item.State = BatchItemState.OwnershipUnknown;
+                    }
+                    else FailItem(item, "读取文件时发生异常，任务未提交，请检查文件后重试。");
+                }
+            }
+            throw;
+        }
         finally
         {
             Interlocked.CompareExchange(ref _run, null, run);
             if (IsCurrentRun())
             {
-                foreach (BatchItemViewModel item in pending) RefreshPdfResult(item);
-                IsRunning = false;
+                try { foreach (BatchItemViewModel item in pending) RefreshPdfResult(item); }
+                finally { IsRunning = false; }
             }
         }
     }
 
-    private void ApplyFileOutcomes(
-        BatchItemViewModel item, (string Key, int Page)[] pages,
-        IReadOnlyDictionary<string, ItemOutcome> available, string pipeline)
+    private void ApplyOutcome(PendingFile file, int page, ItemOutcome outcome, string pipeline)
     {
-        ItemOutcome[] outcomes = pages.Select(page => available[page.Key]).ToArray();
-        if (item.PdfPages is not null)
+        BatchItemViewModel item = file.Item;
+        if (item.State != BatchItemState.Running) return;
+        if (item.PdfPages is { } pdf)
         {
+            switch (outcome.State)
+            {
+                case ItemState.Succeeded:
+                    try
+                    {
+                        RecognizeResponse result = RecognitionOutcomeMapper.ToResponse(outcome, pipeline);
+                        ValidatePageBlocks(result.ContentBlocks);
+                        ValidatePageBlocks(result.RawBlocks);
+                        pdf.Succeeded.Add(page, result);
+                        pdf.ProjectionPending = true;
+                    }
+                    catch (Exception error) when (error is JsonException or InvalidOperationException)
+                    {
+                        item.Error ??= $"第 {page + 1} 页：{nameof(HttpV2ErrorCode.ProtocolMismatch)}";
+                    }
+                    break;
+                case ItemState.Cancelled:
+                    file.Cancelled = true;
+                    break;
+                case ItemState.Failed:
+                    if (file.FirstFailure is null || page < file.FirstFailure.Value.Page)
+                        file.FirstFailure = (page, DescribeFailure(outcome));
+                    break;
+            }
+            if (--file.Remaining > 0)
+            {
+                if (outcome.State == ItemState.Succeeded) NotifyProgress();
+                return;
+            }
             RefreshPdfResult(item);
-            var failed = pages.FirstOrDefault(page => available[page.Key].State == ItemState.Failed);
-            if (failed.Key is not null)
-                item.Error ??= $"第 {failed.Page + 1} 页：{DescribeFailure(available[failed.Key])}";
-            if (item.Error is { } error) FailItem(item, error);
-            else if (outcomes.Any(outcome => outcome.State == ItemState.Cancelled)) item.State = BatchItemState.Cancelled;
+            if (file.FirstFailure is { } failure)
+                item.Error ??= $"第 {failure.Page + 1} 页：{failure.Message}";
+            if (item.Error is { } problem) FailItem(item, problem);
+            else if (file.Cancelled) item.State = BatchItemState.Cancelled;
             else { item.State = BatchItemState.Completed; IncrementCompleted(); }
             return;
         }
-        ItemOutcome outcome = outcomes.FirstOrDefault(entry => entry.State != ItemState.Succeeded) ?? outcomes[0];
         if (outcome.State == ItemState.Cancelled)
         {
             item.State = BatchItemState.Cancelled;
@@ -393,6 +433,17 @@ public sealed class BatchViewModel(
             TimeoutException or OperationCanceledException { InnerException: TimeoutException } or
             ObjectDisposedException or InferenceClientNotAttachedException;
 
+    // 文件系统异常的原文可能包含完整路径。只将已知的页码校验提示返回工作台。
+    private static string InputFailureMessage(Exception error) => error switch
+    {
+        FileNotFoundException or DirectoryNotFoundException => "找不到文件，请重新添加。",
+        UnauthorizedAccessException => "没有读取权限，请检查文件权限后重试。",
+        InvalidDataException => "无法读取文件，请确认格式受支持且文件不超过 256 MiB。",
+        InferenceClientNotAttachedException or ObjectDisposedException => JobFailureMessage(error),
+        IOException or InvalidOperationException or ArgumentException or NotSupportedException => "无法读取文件，请检查文件是否被占用或已损坏。",
+        _ => JobFailureMessage(error),
+    };
+
     private static string JobFailureMessage(Exception error) => error switch
     {
         InferenceClientException clientError => RecognitionOutcomeMapper.SourceFailure(clientError) ??
@@ -409,21 +460,40 @@ public sealed class BatchViewModel(
                 item.State = BatchItemState.Cancelled;
     }
 
+    private static int[] ResolvePages(BatchItemViewModel item, string range, int pageCount)
+    {
+        try { return PageRangeSelection.Resolve(range, pageCount); }
+        catch (ArgumentException error)
+        {
+            item.Error = error.Message;
+            return [];
+        }
+    }
+
     private async Task<(InferenceUploadInput Input, int Page)[]> PrepareInputsAsync(
         BatchItemViewModel item, BatchPdfSelection selection, string range, CancellationToken token)
     {
         string key = item.Id.ToString("N");
-        if (selection.Pipeline != "MinerU" && Path.GetExtension(item.Path).Equals(".pdf", StringComparison.OrdinalIgnoreCase))
+        if (selection.Pipeline != "MinerU" && item.Kind == QueuedFileKind.Pdf)
         {
             var source = new FileInfo(item.Path);
             long? sourceBytes = source.Exists ? source.Length : null;
             DateTime? sourceWriteTime = source.Exists ? source.LastWriteTimeUtc : null;
+            // 源文件已经更换时，即使打开新版失败，也不能继续展示或导出旧文件的页面。
+            if (item.PdfPages is { } prior && !prior.MatchesSource(sourceBytes, sourceWriteTime))
+                item.ClearResults();
             PdfSessionOpenResult session = await inference.OpenPdfSessionAsync(item.Path, null, token);
             try
             {
                 token.ThrowIfCancellationRequested();
-                int[] pages = PageRangeSelection.Resolve(range, session.PageCount);
-                if (item.PdfPages?.Matches(selection, pages, sourceBytes, sourceWriteTime) is not true)
+                int[] pages = ResolvePages(item, range, session.PageCount);
+                if (pages.Length == 0)
+                {
+                    item.ClearResults();
+                    return [];
+                }
+                if (item.PdfPages is not { } previous || previous.Selection != selection ||
+                    !previous.SelectedPages.SequenceEqual(pages))
                 {
                     item.Result = null;
                     item.PdfPages = new(selection, pages, sourceBytes, sourceWriteTime);
@@ -449,7 +519,7 @@ public sealed class BatchViewModel(
             }
             finally { await inference.ClosePdfSessionAsync(session.SessionId, CancellationToken.None); }
         }
-        if (!BatchCommands.IsDocument(item.Path)) _ = PageRangeSelection.Resolve(range, 1);
+        if (item.Kind == QueuedFileKind.Image && ResolvePages(item, range, 1).Length == 0) return [];
         (byte[] data, string mediaType) = await files.ReadAsync(item.Path, token);
         return [(new InferenceUploadInput(key, item.Name, mediaType, data), -1)];
     }
@@ -591,18 +661,20 @@ public sealed class BatchViewModel(
             outputPath, format, overwrite, result.ContentBlocks,
             result.Pipeline == RecognitionModeCatalog.VlDocumentPipeline ? result.Pipeline : null), ct);
 
-    public async Task<IReadOnlyList<ExportResult>> ExportAllAsync(string directory, string format, CancellationToken ct)
+    internal async IAsyncEnumerable<ExportResult> ExportAllAsync(
+        string directory, string format, [EnumeratorCancellation] CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         Directory.CreateDirectory(directory);
         var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var exports = new List<ExportResult>();
-        var items = Items.Select(item => (item.Path, item.Result)).Where(item => item.Result is not null).ToArray();
-        foreach (var item in items)
+        // 宿主在导出期间锁定队列，逐份上报已确认写入的结果。中断时不重复提交。
+        foreach (BatchItemViewModel item in Items)
         {
+            ct.ThrowIfCancellationRequested();
+            if (item.Result is not { } result) continue;
             string path = BatchCommands.UniqueOutputPath(directory, item.Path, format, reserved);
-            exports.Add(await ExportResultAsync(item.Result!, path, format, false, ct));
+            yield return await ExportResultAsync(result, path, format, false, ct);
         }
-        return exports;
     }
 
     private void NotifyQueue() { PropertyChanged?.Invoke(this, new(nameof(TotalCount))); NotifyProgress(); }

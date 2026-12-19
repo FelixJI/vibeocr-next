@@ -694,6 +694,7 @@ public sealed record SetImageConversionWindowCommand(int Start) : WorkbenchComma
 public sealed record ImageConversionItem(Guid Id, string Name);
 public sealed record ImageConversionWorkbenchState(int ItemCount, IReadOnlyList<ImageConversionItem> Items, int WindowStart = 0) : WorkbenchState
 {
+  public int WindowSize { get; init; }
   public override string Scope => "imageConversion";
   public Guid? BatchId { get; init; }
 }
@@ -1000,8 +1001,15 @@ public sealed record BatchWorkbenchState(
   bool ExportIncomplete = false,
   string? InputKindNotice = null,
   string? ModelProgress = null,
-  bool HasExportableResults = false) : WorkbenchState
+  bool HasExportableResults = false,
+  bool IsCancelling = false,
+  int CancelledCount = 0,
+  int UnconfirmedCount = 0,
+  string? Problem = null) : WorkbenchState
 {
+  public int ExportedCount { get; init; }
+  internal const int DefaultWindowSize = 40;
+  public int WindowSize { get; init; } = DefaultWindowSize;
   public override string Scope => "batch";
 }
 
@@ -1012,12 +1020,16 @@ public sealed record BatchWorkbenchItem(
   string? ResultSummary,
   WorkbenchResourceReference? StructuredResult = null,
   string? PageRange = null,
-  bool SupportsPageRange = true,
+  string InputKind = "image",
   int? SelectedPageCount = null,
   int CompletedPageCount = 0,
   string? Problem = null,
   bool CanEditTableCells = false,
-  bool CanEditTableRanges = false);
+  bool CanEditTableRanges = false,
+  WorkbenchResourceReference? TextResult = null)
+{
+  public bool SupportsPageRange => InputKind == "pdf";
+}
 
 public sealed record PdfWorkbenchState(
   bool IsBusy,

@@ -11,7 +11,7 @@ using Windows.Storage.Pickers;
 
 namespace VibeOCR.App.Workbench;
 
-internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDecision>> confirmPdfClose, Func<string, Task<bool>>? flushPdfPreview, PortableLayout? optionsLayout, Func<PdfViewModel> pdfFactory, Func<Task<string?>>? pickPdfFolder, Func<Task<string?>>? pickPdfSavePath, Func<nint> windowHandle, WorkbenchSettingsOwner settingsOwner, WorkbenchResourcesOwner resources, WorkbenchSelectionOwner selectionPolicy, WorkbenchOperations operations, IResultActionPlatform resultActionPlatform)
+internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDecision>> confirmPdfClose, Func<string, Task<bool>>? flushPdfPreview, PortableLayout? optionsLayout, Func<PdfViewModel> pdfFactory, Func<Task<string?>> pickExportFolder, Func<Task<string?>>? pickPdfSavePath, Func<nint> windowHandle, WorkbenchSettingsOwner settingsOwner, WorkbenchResourcesOwner resources, WorkbenchSelectionOwner selectionPolicy, WorkbenchOperations operations, IResultActionPlatform resultActionPlatform)
 {
   internal WorkbenchCommand BindCommand(WorkbenchCommand command)
   {
@@ -648,14 +648,7 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
   {
     if (pdfWorkspace.Documents.Any(entry => entry.Model.HasSession && !entry.Model.CanCopyExport)) throw new InvalidOperationException("当前 Runtime 不支持副本导出");
     PdfExportItem[] plan = pdfWorkspace.CreateExportPlan(command.ModifiedOnly, command.Retry);
-    string? directory;
-    if (pickPdfFolder is not null) directory = await pickPdfFolder();
-    else
-    {
-      var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
-      picker.FileTypeFilter.Add("*"); WinRT.Interop.InitializeWithWindow.Initialize(picker, windowHandle());
-      directory = (await picker.PickSingleFolderAsync())?.Path;
-    }
+    string? directory = await pickExportFolder();
     if (directory is null || ActivePdf is null) return ActivePdf is { } model ? PdfState(model) : EmptyPdfState();
     PdfExportCancelSmokeProbe? probe = ExportSmokeProbe;
     bool gate = probe is not null && !command.Retry && probe.ExpectedGeneration == pdfWorkspace.ExportGeneration + 1 &&

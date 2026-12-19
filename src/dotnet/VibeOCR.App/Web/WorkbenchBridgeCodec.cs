@@ -1933,7 +1933,7 @@ public static class WorkbenchBridgeCodec
       import = recognition.Import is null ? null : SerializeImportState(recognition.Import),
       importError = recognition.ImportError,
     },
-    ImageConversionWorkbenchState conversion => new { conversion.ItemCount, conversion.Items, conversion.WindowStart, conversion.BatchId },
+    ImageConversionWorkbenchState conversion => new { conversion.ItemCount, conversion.Items, conversion.WindowStart, conversion.WindowSize, conversion.BatchId },
     BatchWorkbenchState batch => new
     {
       batch.IsRunning,
@@ -1942,12 +1942,18 @@ public static class WorkbenchBridgeCodec
       batch.FailedCount,
       items = batch.Items ?? [],
       batch.WindowStart,
+      batch.WindowSize,
       engines = batch.Engines ?? [],
       batch.TaskEngine,
-      exportIncomplete = batch.ExportIncomplete,
+      batch.ExportedCount,
+      batch.ExportIncomplete,
       inputKindNotice = batch.InputKindNotice,
       batch.ModelProgress,
       batch.HasExportableResults,
+      batch.IsCancelling,
+      batch.CancelledCount,
+      batch.UnconfirmedCount,
+      batch.Problem,
     },
     PdfWorkbenchState pdf => new
     {

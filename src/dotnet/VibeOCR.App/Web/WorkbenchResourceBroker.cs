@@ -154,7 +154,7 @@ public sealed class WorkbenchResourceBroker : IDisposable
     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
     catch (Exception error)
     {
-      throw new WorkbenchResourceAccessException("Workbench preview image is unavailable.", error);
+      throw new WorkbenchResourceAccessException("Workbench preview resource is unavailable.", error);
     }
     lock (gate) return OpenFile(GetActiveEntry(token));
   }
