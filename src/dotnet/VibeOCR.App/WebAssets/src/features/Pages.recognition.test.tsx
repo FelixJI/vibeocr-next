@@ -253,6 +253,7 @@ describe("recognition page result actions", () => {
     const tools = within(screen.getByRole("toolbar", { name: "识别结果操作" }));
     const undo = tools.getByRole("button", { name: "撤销" });
     const redo = tools.getByRole("button", { name: "重做" });
+    await waitFor(() => expect(undo).toBeEnabled());
     expect(redo).toBeDisabled();
     fireEvent.click(undo);
     expect(run).toHaveBeenLastCalledWith({
@@ -623,7 +624,7 @@ describe("recognition page result actions", () => {
         mode: "raw",
       }),
     );
-    expect(undo).toBeEnabled();
+    await waitFor(() => expect(undo).toBeEnabled());
   });
 
   it("copies through the current layout mode with Ctrl+C when nothing is selected", async () => {
