@@ -1102,3 +1102,51 @@ def test_rotated_table_uses_preprocessor_space_in_real_normalizer(
     # Canonical cells still carry the real image-space provider coordinates.
     assert result.content_list[0]["table"]["cells"][0]["bbox"] == [20, 100, 80, 180]
     assert result.preprocessed_image is None
+
+
+def test_narrow_index_column_preserves_merged_header_and_ocr():
+    import numpy as np
+
+    result = _recognize_table(
+        _FakeService(
+            [
+                _make_table_result(
+                    pred_html='<table><tr><th colspan="2">标题</th></tr>'
+                    "<tr><td></td><td></td></tr></table>",
+                    cell_box_list=[[21, 41, 600, 80], [0, 0, 600, 40], [0, 40, 20, 80]],
+                    ocr_texts=["1"],
+                    ocr_polys=[np.array([[3, 42], [15, 42], [15, 75], [3, 75]])],
+                )
+            ]
+        ),
+        image=None,
+        options=TableRecognitionOptions(),
+    )
+    assert len(result.content_list) == 1
+    header, index, empty = result.content_list[0]["table"]["cells"]
+    assert header["colspan"] == 2
+    assert index["text"] == "1"
+    assert empty["text"] == ""
+    assert empty["bbox"] == [21, 41, 600, 80]
+
+
+def test_backfill_preserves_visual_lines_inside_a_merged_cell():
+    from vibeocr.runtime.recognition.core.pipelines.pipeline_table import (
+        _backfill_empty_table_cells,
+    )
+
+    source = (
+        '<table><tr><td colspan="2"></td></tr><tr><td>A</td><td>B</td></tr></table>'
+    )
+    actual, consumed = _backfill_empty_table_cells(
+        source,
+        [[0, 0, 100, 60], [0, 60, 50, 100], [50, 60, 100, 100]],
+        [
+            {"text": "A", "center": (10, 80), "bbox": (5, 70, 15, 90)},
+            {"text": "第二行", "center": (20, 45), "bbox": (10, 35, 30, 55)},
+            {"text": "右", "center": (70, 14), "bbox": (60, 4, 80, 24)},
+            {"text": "左&", "center": (20, 16), "bbox": (10, 6, 30, 26)},
+        ],
+    )
+    assert actual == source.replace('colspan="2">', 'colspan="2">左&amp; 右<br>第二行')
+    assert consumed == {0, 1, 2, 3}

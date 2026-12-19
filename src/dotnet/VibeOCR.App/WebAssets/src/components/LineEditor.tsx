@@ -1,10 +1,12 @@
 import { Button } from "@fluentui/react-components";
-import { useEffect, useRef, useState } from "react";
+import { InlineResultEditing } from "./resultHistory";
+import { useContext, useEffect, useRef, useState } from "react";
 import { isImeCompositionEvent } from "../app/keyboard";
 export function LineEditor({
   label,
   initialText,
   initialDraft = initialText,
+  caret,
   submitButtonText = "保存",
   lengthLimit,
   errorMessage = "保存失败：结果已更新或该行内容已变化，请重试。",
@@ -14,12 +16,17 @@ export function LineEditor({
   readonly label: string;
   readonly initialText: string;
   readonly initialDraft?: string;
+  readonly caret?: number;
   readonly submitButtonText?: string;
   readonly lengthLimit?: number;
   readonly errorMessage?: string;
   readonly onSubmit: (newText: string) => Promise<boolean>;
   readonly onCancel: () => void;
 }) {
+  const inline = useContext(InlineResultEditing);
+  const composing = useRef(false);
+  const saving = useRef(false);
+  const cancelled = useRef(false);
   const [draft, setDraft] = useState(initialDraft);
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -27,17 +34,27 @@ export function LineEditor({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     textareaRef.current?.focus();
-    textareaRef.current?.select();
-  }, []);
+    if (caret !== undefined)
+      textareaRef.current?.setSelectionRange(caret, caret);
+    else textareaRef.current?.select();
+  }, [caret]);
   useEffect(() => {
     if (failed && !pending) textareaRef.current?.focus();
   }, [failed, pending]);
   const save = async () => {
-    if (pending || tooLong) return;
+    if (
+      cancelled.current ||
+      saving.current ||
+      pending ||
+      tooLong ||
+      composing.current
+    )
+      return;
     if (draft === initialText) {
       onCancel();
       return;
     }
+    saving.current = true;
     setPending(true);
     setFailed(false);
     try {
@@ -47,6 +64,7 @@ export function LineEditor({
     } catch {
       setFailed(true);
     } finally {
+      saving.current = false;
       setPending(false);
     }
   };
@@ -57,6 +75,8 @@ export function LineEditor({
         if (isImeCompositionEvent(event.nativeEvent)) return;
         if (event.key === "Escape" && !pending) {
           event.stopPropagation();
+          // 关闭单元格会将焦点还给表格，随之触发的失焦不能提交已取消的草稿。
+          cancelled.current = true;
           onCancel();
         } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
           event.preventDefault();
@@ -70,26 +90,35 @@ export function LineEditor({
         aria-invalid={tooLong || undefined}
         value={draft}
         disabled={pending}
+        onCompositionStart={() => {
+          composing.current = true;
+        }}
+        onCompositionEnd={() => {
+          composing.current = false;
+        }}
+        onBlur={inline ? () => void save() : undefined}
         onChange={(event) => setDraft(event.target.value)}
         rows={1}
       />
-      <span className="result-line-actions">
-        <Button
-          size="small"
-          disabled={pending || tooLong}
-          onClick={() => void save()}
-        >
-          {submitButtonText}
-        </Button>
-        <Button
-          size="small"
-          appearance="secondary"
-          disabled={pending}
-          onClick={onCancel}
-        >
-          取消
-        </Button>
-      </span>
+      {!inline && (
+        <span className="result-line-actions">
+          <Button
+            size="small"
+            disabled={pending || tooLong}
+            onClick={() => void save()}
+          >
+            {submitButtonText}
+          </Button>
+          <Button
+            size="small"
+            appearance="secondary"
+            disabled={pending}
+            onClick={onCancel}
+          >
+            取消
+          </Button>
+        </span>
+      )}
       {(tooLong || failed) && (
         <span role="alert" className="form-note">
           {tooLong

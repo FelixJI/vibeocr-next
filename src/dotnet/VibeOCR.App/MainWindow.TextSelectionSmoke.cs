@@ -160,7 +160,7 @@ public sealed partial class MainWindow
       {
         await WaitForPinTextAsync(pin, present: true);
       }
-      if (oldPins.Any(pin => !pin.SmokeAlwaysOnTop))
+      if (oldPins.Any(pin => !pin.SmokeAlwaysOnTop || pin.SmokeTopmostLabel != "取消置顶"))
         throw new InvalidOperationException("A pin is not a native topmost window.");
       // 钓图默认原大小：客户区物理尺寸与图片像素一致（超出工作区才钳制）。
       if (oldPins[0].SmokeZoom != 1)
@@ -197,10 +197,10 @@ public sealed partial class MainWindow
       await oldPins[0].SmokeDismissActionsAsync();
       // 右上角窗口控制：置顶双向切换、最大化后原大小恢复 1:1 与客户区。
       oldPins[0].SmokeInvokeToggleTopmost();
-      if (oldPins[0].SmokeAlwaysOnTop)
+      if (oldPins[0].SmokeAlwaysOnTop || oldPins[0].SmokeTopmostLabel != "置顶")
         throw new InvalidOperationException("Pin topmost toggle did not clear always-on-top.");
       oldPins[0].SmokeInvokeToggleTopmost();
-      if (!oldPins[0].SmokeAlwaysOnTop)
+      if (!oldPins[0].SmokeAlwaysOnTop || oldPins[0].SmokeTopmostLabel != "取消置顶")
         throw new InvalidOperationException("Pin topmost toggle did not restore always-on-top.");
       oldPins[0].SmokeInvokeMaximize();
       await UntilPinStateAsync(
@@ -256,7 +256,7 @@ public sealed partial class MainWindow
       foreach (PinnedImageWindow pin in oldPins) await WaitForPinTextAsync(pin, present: false);
 
       await ClickSmokeButtonAsync("结束会话");
-      oldPins[0].SmokeInvokePrepareText();
+      await oldPins[0].EnsureTextAsync();
       await WaitForPinTextAsync(oldPins[0], present: true);
       if (smokeSubmitAttempts() != 3 ||
           (await WaitForScreenshotStateAsync(_ => true, TimeSpan.FromSeconds(5))).TextLayer is not null)

@@ -3,6 +3,7 @@ import {
   expectCommand,
   mountHost,
   rejectNextCommand,
+  sendState,
   snapshot,
 } from "./workbench-host";
 
@@ -380,7 +381,7 @@ test("edits a merged anchor with multiline text and preserves a rejected draft",
   await editor.press("Control+Enter");
   await expect(page.getByText(/保存失败.*草稿已保留/)).toBeVisible();
   await expect(editor).toHaveValue("修正\n次行");
-  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await editor.blur();
   await expectCommand(page, {
     scope: "recognition",
     action: "updateTableCell",
@@ -512,6 +513,35 @@ test("oversized sparse tables degrade to export guidance without clipboard copy"
   });
 });
 
+test("单击下一行提交当前草稿并继续编辑", async ({ page }) => {
+  await mountRecognitionResults(page);
+  await page.getByRole("combobox", { name: "排版模式" }).selectOption("line");
+  const rows = page.locator(".result-lines-list .result-line");
+  await rows.first().click();
+  await page.getByRole("textbox", { name: "编辑第 1 行" }).fill("第一行校对");
+  await rows.nth(1).click();
+  await expect(page.getByRole("textbox", { name: "编辑第 1 行" })).toHaveCount(
+    0,
+  );
+  await page.route("/corrected.json", (route) =>
+    route.fulfill({ json: structuredPayload }),
+  );
+  await sendState(page, "recognition", {
+    isBusy: false,
+    statusCode: "recognition.completed",
+    resultEditOrigin: STRUCTURED_URL,
+    result: { url: RESULT_URL, mediaType: "text/plain", byteLength: 8 },
+    structuredResult: {
+      url: "/corrected.json",
+      mediaType: "application/json",
+      byteLength: 8,
+    },
+  });
+  await expect(
+    page.getByRole("textbox", { name: "编辑第 2 行" }),
+  ).toBeFocused();
+});
+
 test("image block keeps text within panel bounds; line editor keeps native Enter", async ({
   page,
 }, testInfo) => {
@@ -545,9 +575,20 @@ test("image block keeps text within panel bounds; line editor keeps native Enter
   const line = page
     .locator(".result-lines-list .result-line")
     .filter({ hasText: "第一段行一" });
-  await line.dblclick();
+  await line.click();
   const editor = page.getByRole("textbox", { name: "编辑第 1 行" });
   await expect(editor).toBeFocused();
+  await expect(
+    page.getByRole("button", { name: "保存", exact: true }),
+  ).toHaveCount(0);
+  await editor.press("End");
+  await editor.press("a");
+  const toolbar = page.getByRole("toolbar", { name: "识别结果操作" });
+  await toolbar.getByRole("button", { name: "撤销" }).click();
+  await expect(editor).toHaveValue("第一段行一");
+  await toolbar.getByRole("button", { name: "重做" }).click();
+  await expect(editor).toHaveValue("第一段行一a");
+  await editor.selectText();
   await page.evaluate(() => {
     const scope = window as Pr225EventsWindow;
     scope.__pr225Events = [];
@@ -565,7 +606,7 @@ test("image block keeps text within panel bounds; line editor keeps native Enter
     ["keydown", false],
     ["dblclick", false],
   ]);
-  // 编辑框初始全选：Enter 默认行为把选区替换为换行符。
+  // 显式全选：Enter 默认行为把选区替换为换行符。
   await expect(editor).toHaveValue("\n");
 });
 
@@ -621,9 +662,9 @@ test("bbox proofreading edits through the frozen result image", async ({
   await expect(page.locator(".overlay-line-editor")).toHaveCount(0);
   await editor.fill("改后的行文本");
   await rejectNextCommand(page);
-  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await editor.blur();
   await expect(page.getByText(/保存失败/)).toBeVisible();
-  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await editor.blur();
   await expectCommand(page, {
     scope: "recognition",
     action: "updateLine",

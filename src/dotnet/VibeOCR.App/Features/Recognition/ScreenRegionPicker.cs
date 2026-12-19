@@ -91,7 +91,10 @@ public sealed record ScreenshotRecognitionModeEntry(
 public sealed record ScreenshotSelectionActions(
     IReadOnlyList<ScreenshotRecognitionModeEntry> Modes,
     WorkbenchTheme Theme = WorkbenchTheme.System,
-    IReadOnlyList<string>? Tools = null);
+    IReadOnlyList<string>? Tools = null)
+{
+  internal Func<byte[], CancellationToken, Task<IReadOnlyList<RecognitionTextLayerLine>?>>? ReadText { get; init; }
+}
 
 /// <summary>持有本次截图窗口，供现场编辑或选区保存使用。</summary>
 internal sealed class ScreenshotCaptureScene : IDisposable
@@ -621,7 +624,6 @@ public sealed class ScreenRegionPicker(
       BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(80, 128, 128, 128)),
       Child = toolbarScroll,
     };
-    canvas.Children.Add(sizeLabel);
     sizeLabel.IsHitTestVisible = false;
     canvas.Children.Add(panelBorder);
     Button AddButton(string name, Action action, Panel row, string? tooltip = null)
@@ -1011,7 +1013,6 @@ public sealed class ScreenRegionPicker(
       toolbarRowMain.Resources["ButtonForegroundPressed"] = toolbarRowMain.Resources["ButtonForegroundPointerOver"];
       panelBorder.Background = new SolidColorBrush(colors.Background);
       magnifier.Background = new SolidColorBrush(colors.Background);
-      sizeLabel.Foreground = new SolidColorBrush(Microsoft.UI.Colors.White);
     }
     void OnPickerThemeChanged(FrameworkElement sender, object args) => ApplyTheme();
     root.ActualThemeChanged += OnPickerThemeChanged;
@@ -1020,42 +1021,83 @@ public sealed class ScreenRegionPicker(
     bool showMagnifier = true;
     string? colorHex = null;
     Windows.Foundation.Point? lastPoint = null;
-    // —— 四角快捷键提示角标（PixPin 式）——
-    // 重选/退出/放大镜按钮移除后，Esc/右键/M 等按键的可发现性由常驻
-    // 深色半透明芯片承接：优先贴画布四角（避开选区），完全避不开时退到
-    // 选区对应角内侧。挂 canvas，随编辑/保存交接自动剥离。必须在工具
-    // 栏构造前声明并构建：按钮 Click→Render 捕获链要求此处已完成赋值。
-    (string Text, string AutomationName)[] shortcutHintCatalogue =
-    [
-      ("Esc 退出", "快捷键提示 Esc 退出"),
-      ("Enter 编辑", "快捷键提示 Enter 编辑"),
-      ("Tab 智能候选 · M 放大镜", "快捷键提示 Tab 与放大镜"),
-      ("方向键微调 · 右键重选", "快捷键提示 方向键与右键重选"),
-    ];
-    System.Collections.Generic.List<Border> shortcutHints = [];
-    void BuildShortcutHintChips()
+    Border Caption(TextBlock label)
     {
-      byte[] tint = root.ActualTheme == ElementTheme.Dark
-        ? new byte[] { 190, 24, 24, 24 } : new byte[] { 200, 24, 24, 24 };
-      for (int i = 0; i < shortcutHintCatalogue.Length; i++)
+      label.Foreground = new SolidColorBrush(Microsoft.UI.Colors.White);
+      label.FontSize = 13;
+      var caption = new Border
       {
-        (string text, string name) = shortcutHintCatalogue[i];
-        var chip = new Border
+        Background = new SolidColorBrush(Windows.UI.Color.FromArgb(242, 22, 27, 36)),
+        CornerRadius = new CornerRadius(6),
+        Padding = new Thickness(10, 5, 10, 5),
+        Child = label,
+        IsHitTestVisible = false,
+      };
+      canvas.Children.Add(caption);
+      return caption;
+    }
+    var shortcuts = new TextBlock
+    {
+      Text = $"Esc 退出    Enter {(ordinary ? "编辑" : "确认")}    Tab 智能候选    M 放大镜    方向键微调    右键重选",
+      TextWrapping = TextWrapping.Wrap,
+      TextAlignment = TextAlignment.Center,
+    };
+    Border shortcutBar = Caption(shortcuts);
+    AutomationProperties.SetName(shortcutBar, shortcuts.Text);
+    Border sizeBadge = Caption(sizeLabel);
+    // 文字层位于动作栏下方，只参与命中与复制，不进入冻结截图。
+    var textSurface = new Canvas { RenderTransform = new ScaleTransform() };
+    canvas.Children.Insert(canvas.Children.IndexOf(panelBorder), textSurface);
+    PhysicalRectangle? reading = null;
+    CancellationTokenSource? readCancellation = null;
+
+    async Task ReadSelectionAsync(PhysicalRectangle area, CancellationTokenSource request)
+    {
+      using (request)
+      {
+        try
         {
-          Background = new SolidColorBrush(Windows.UI.Color.FromArgb(
-            tint[0], tint[1], tint[2], tint[3])),
-          CornerRadius = new CornerRadius(6),
-          Padding = new Thickness(8, 3, 8, 3),
-          Child = new TextBlock { Text = text, FontSize = 12 },
-          IsHitTestVisible = false,
-          Tag = i,
-        };
-        AutomationProperties.SetName(chip, name);
-        shortcutHints.Add(chip);
-        canvas.Children.Add(chip);
+          await Task.Delay(400, request.Token);
+          if (completion.Task.IsCompleted) return;
+          byte[] source = pixels;
+          byte[] bmp = await Task.Run(() => EncodeTopDownBmp(
+            CropBgra(source, desktop with { X = 0, Y = 0 }, area),
+            area.Width, area.Height, checked(area.Width * 4)), request.Token);
+          request.Token.ThrowIfCancellationRequested();
+          var lines = await selectionActions!.ReadText!(bmp, request.Token);
+          if (request.IsCancellationRequested || completion.Task.IsCompleted || lines is null) return;
+          foreach (var line in lines)
+          {
+            var label = new TextBlock
+            {
+              Text = line.Text,
+              Foreground = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+              IsTextSelectionEnabled = true,
+              IsTextScaleFactorEnabled = false,
+            };
+            var box = new Viewbox
+            {
+              Stretch = Stretch.Fill, Child = label,
+              Width = (line.X2 - line.X1) * area.Width / 1000,
+              Height = (line.Y2 - line.Y1) * area.Height / 1000,
+            };
+            Canvas.SetLeft(box, line.X1 * area.Width / 1000);
+            Canvas.SetTop(box, line.Y1 * area.Height / 1000);
+            textSurface.Children.Add(box);
+          }
+          if (lines.Count > 0) Render();
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+          AppLog.Info($"Selection text unavailable: {error.GetType().Name}");
+        }
+        finally
+        {
+          if (readCancellation == request) readCancellation = null;
+        }
       }
     }
-    BuildShortcutHintChips();
     // 编辑工具和宿主提供的识别模式直接展示，选择工具后原位进入对应编辑状态。
     // 按钮一律以简短中文文字区分语义并携带 tooltip 补充说明；
     // 复制/保存/钉图复用既有本地输出。直接入口保持旧工具条。
@@ -1123,7 +1165,7 @@ public sealed class ScreenRegionPicker(
       redo = AddButton("重做", session.Redo, toolbarRowMain);
     }
     // 会话尾部：重选/退出/放大镜开关已移除按钮——右键重选、Esc 退出、
-    // M 键切换放大镜均保留，可发现性由四角快捷键角标（BuildShortcutHintChips）
+    // M 键切换放大镜均保留，可发现性由统一快捷键提示条
     // 承接，动作栏收敛到 编辑工具+识别+输出。
     foreach (Button button in toolbarRowMain.Children.OfType<Button>())
       button.Click += (_, _) => Render();
@@ -1172,50 +1214,6 @@ public sealed class ScreenRegionPicker(
       Canvas.SetLeft(rectangle, x); Canvas.SetTop(rectangle, y);
       rectangle.Width = Math.Max(0, w); rectangle.Height = Math.Max(0, h);
     }
-    void PositionShortcutHints(double w, double h, PhysicalRectangle? rect)
-    {
-      // 芯片自身尺寸先量出（不依赖布局 pass 的期望尺寸）。
-      foreach (Border chip in shortcutHints) chip.Measure(new Windows.Foundation.Size(w, h));
-      if (rect is { } selectionRect)
-      {
-        double sx = w / Math.Max(1, desktop.Width), sy = h / Math.Max(1, desktop.Height);
-        double left = selectionRect.X * sx, top = selectionRect.Y * sy;
-        double right = selectionRect.Right * sx, bottom = selectionRect.Bottom * sy;
-        (double, double)[] corners =
-        [
-          (0, 0), (w, 0), (0, h), (w, h),
-        ];
-        // 四角芯片：外角避不开选区时贴选区同号角内侧。
-        for (int i = 0; i < shortcutHints.Count; i++)
-        {
-          Border chip = shortcutHints[i];
-          double cw = chip.DesiredSize.Width, ch = chip.DesiredSize.Height;
-          (double cx, double cy) = corners[i];
-          double x = cx == 0 ? 8 : w - cw - 8;
-          double y = cy == 0 ? 8 : h - ch - 8;
-          bool overlaps = x < right + 8 && x + cw > left - 8 && y < bottom + 8 && y + ch > top - 8;
-          if (overlaps)
-          {
-            // 贴选区内侧：对应角向内偏移 12px。
-            x = cx == 0 ? left + 12 : right - cw - 12;
-            y = cy == 0 ? top + 12 : bottom - ch - 12;
-          }
-          Canvas.SetLeft(chip, Math.Clamp(x, 0, Math.Max(0, w - cw)));
-          Canvas.SetTop(chip, Math.Clamp(y, 0, Math.Max(0, h - ch)));
-        }
-        return;
-      }
-      // 无选区：默认贴画布四角（画布即整个虚拟桌面）。
-      for (int i = 0; i < shortcutHints.Count; i++)
-      {
-        Border chip = shortcutHints[i];
-        double cw = chip.DesiredSize.Width, ch = chip.DesiredSize.Height;
-        double x = (i % 2 == 0) ? 8 : w - cw - 8;
-        double y = (i < 2) ? 8 : h - ch - 8;
-        Canvas.SetLeft(chip, Math.Clamp(x, 0, Math.Max(0, w - cw)));
-        Canvas.SetTop(chip, Math.Clamp(y, 0, Math.Max(0, h - ch)));
-      }
-    }
     void Render()
     {
       // 交接后的按钮/SizeChanged 回调不得重绘已移交的遮罩。
@@ -1262,6 +1260,25 @@ public sealed class ScreenRegionPicker(
         undo.IsEnabled = session.CanUndo;
         redo.IsEnabled = session.CanRedo;
       }
+      PhysicalRectangle? stable = session.IsDragging || selectionActions?.ReadText is null
+        ? null : session.Selection;
+      if (reading != stable)
+      {
+        readCancellation?.Cancel();
+        textSurface.Children.Clear();
+        reading = stable;
+        if (stable is { } area)
+        {
+          readCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+          _ = ReadSelectionAsync(area, readCancellation);
+        }
+      }
+      Canvas.SetLeft(textSurface, left);
+      Canvas.SetTop(textSurface, top);
+      var textScale = (ScaleTransform)textSurface.RenderTransform;
+      textScale.ScaleX = sx;
+      textScale.ScaleY = sy;
+      if (textSurface.Children.Count > 0) sizeLabel.Text += " · 拖选文字后 Ctrl+C";
       panelBorder.MaxWidth = Math.Max(1, w - 16);
       panelBorder.MaxHeight = Math.Max(1, h - 16);
       panelBorder.Measure(new Windows.Foundation.Size(w, h));
@@ -1269,10 +1286,38 @@ public sealed class ScreenRegionPicker(
       Canvas.SetLeft(panelBorder, Math.Clamp(left, 0, Math.Max(0, w - pw)));
       Canvas.SetTop(panelBorder, rect is null ? Math.Max(0, h - ph - 20) :
           bottom + ph + 12 <= h ? bottom + 12 : Math.Max(0, top - ph - 12));
-      Canvas.SetLeft(sizeLabel, Math.Max(0, left));
-      Canvas.SetTop(sizeLabel, Math.Max(0, top - 24));
+      // 虚拟桌面下沿可能跨越显示器间的空白区域。按指针所在屏幕居中。
+      double x = (lastPoint?.X ?? left) / Math.Max(sx, double.Epsilon) + desktop.X;
+      double y = (lastPoint?.Y ?? top) / Math.Max(sy, double.Epsilon) + desktop.Y;
+      var monitors = frozenLayout?.Monitors;
+      var monitor = monitors?.FirstOrDefault(m => x >= m.X && x < m.X + m.Width &&
+        y >= m.Y && y < m.Y + m.Height) ?? monitors?.FirstOrDefault(m => m.IsPrimary);
+      double screenLeft = monitor is null ? 0 : (monitor.X - desktop.X) * sx;
+      double screenTop = monitor is null ? 0 : (monitor.Y - desktop.Y) * sy;
+      double screenWidth = monitor is null ? w : monitor.Width * sx;
+      double screenBottom = screenTop + (monitor is null ? h : monitor.Height * sy);
+      sizeBadge.MaxWidth = shortcutBar.MaxWidth = Math.Max(1, screenWidth - 16);
+      sizeBadge.Measure(new Windows.Foundation.Size(w, h));
+      Canvas.SetLeft(sizeBadge, Math.Clamp(left, 0, Math.Max(0, w - sizeBadge.DesiredSize.Width)));
+      double panelY = Canvas.GetTop(panelBorder);
+      double badgeHeight = sizeBadge.DesiredSize.Height;
+      double badgeY = Math.Max(0, top - badgeHeight - 4);
+      if (badgeY < panelY + ph && badgeY + badgeHeight > panelY)
+        badgeY = panelY >= badgeHeight + 4 ? panelY - badgeHeight - 4 : panelY + ph + 4;
+      Canvas.SetTop(sizeBadge, badgeY);
       panelBorder.Visibility = session.IsDragging ? Visibility.Collapsed : Visibility.Visible;
-      PositionShortcutHints(w, h, rect is { } r2 ? r2 : null);
+      shortcutBar.Measure(new Windows.Foundation.Size(w, h));
+      double barHeight = shortcutBar.DesiredSize.Height;
+      double barY = Math.Max(screenTop, screenBottom - barHeight - 12);
+      if (panelY + ph + 8 > barY || bottom > barY)
+      {
+        barY = screenTop + 12;
+        if (barY + barHeight > panelY) barY = panelY + ph + 8;
+        if (barY < badgeY + badgeHeight && barY + barHeight > badgeY)
+          barY = badgeY + badgeHeight + 8;
+      }
+      Canvas.SetLeft(shortcutBar, screenLeft + Math.Max(0, (screenWidth - shortcutBar.DesiredSize.Width) / 2));
+      Canvas.SetTop(shortcutBar, Math.Clamp(barY, screenTop, Math.Max(screenTop, screenBottom - barHeight)));
       if (lastPoint is { } point) UpdateMagnifier(point);
     }
     void UpdateGesture(Windows.Foundation.Point point)
@@ -1306,7 +1351,7 @@ public sealed class ScreenRegionPicker(
       if (args.OriginalSource is DependencyObject source)
       {
         for (DependencyObject? node = source; node is not null; node = VisualTreeHelper.GetParent(node))
-          if (node == panelBorder) return;
+          if (node == panelBorder || node == textSurface) return;
       }
       Windows.Foundation.Point point = args.GetCurrentPoint(canvas).Position;
       lastPoint = point;
@@ -1395,6 +1440,9 @@ public sealed class ScreenRegionPicker(
               showMagnifier = !showMagnifier;
               if (lastPoint is { } point) UpdateMagnifier(point);
               break;
+            case VirtualKey.C when control && textSurface.Children.OfType<Viewbox>()
+                .Any(box => box.Child is TextBlock { SelectedText.Length: > 0 }):
+              return; // Let the focused TextBlock copy its selection.
             case VirtualKey.C when control && colorHex is not null:
               try
               {
@@ -1512,6 +1560,7 @@ public sealed class ScreenRegionPicker(
     finally
     {
       // 移交后 root 仍由编辑/保存/滚动现场持有，解除其到旧 picker 视觉树的引用。
+      readCancellation?.Cancel();
       root.ActualThemeChanged -= OnPickerThemeChanged;
       root.RemoveHandler(UIElement.PointerPressedEvent, rootPointerPressed);
       root.RemoveHandler(UIElement.PreviewKeyDownEvent, pickerKeyDown);

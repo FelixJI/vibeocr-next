@@ -312,6 +312,63 @@ def test_submit_request_rejects_unreferenced_attachment(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_resident_warmup_is_opt_in_and_cache_only(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from vibeocr.runtime.environments import model_cache
+    from vibeocr.runtime.recognition import paddle_onnx
+    from vibeocr.runtime.recognition.recognition_modes import (
+        ModeAvailability,
+        RecognitionModeRegistry,
+    )
+
+    calls = []
+
+    class Cached(_NullExec):
+        def preload(self, pipelines):
+            kwargs = paddle_onnx.constructor_kwargs(
+                SimpleNamespace(pipeline=pipelines[0])
+            )
+            calls.append((pipelines[0], kwargs["local_models_only"]))
+            assert "_cache_only" not in kwargs["_onnx_request"]
+            return ResidencyStatus()
+
+    mod = SupervisorModule(
+        options=SupervisorOptions(instance_id="warm"),
+        stager_root=tmp_path / "s",
+        executor=Cached(),
+        recognition_mode_registry=RecognitionModeRegistry(
+            availability_probe=lambda _: ModeAvailability("ready")
+        ),
+    )
+    monkeypatch.setenv("VIBEOCR_PRODUCT_RUNTIME", "1")
+    monkeypatch.setattr(paddle_onnx, "paddle_model_source", lambda _: "modelscope")
+    missing = [("paddle_table", "TABLE_RECOGNITION", "tables")]
+    monkeypatch.setattr(model_cache, "missing_paddle_models", lambda _: missing)
+    monkeypatch.setattr(
+        "vibeocr.runtime.jobs.module._freeze_paddle_request",
+        lambda options, settings, pipeline, **kw: {
+            "pipeline_id": pipeline,
+            "selections": {
+                "use_doc_orientation_classify": True,
+                "use_doc_unwarping": False,
+                "use_textline_orientation": False,
+            },
+        },
+    )
+    mod.warm_resident_models(lambda: False)
+    assert not calls
+    mod._settings = replace(mod.settings(), paddle_idle_seconds=0)
+    mod.warm_resident_models(lambda: True)
+    assert not calls
+    mod.warm_resident_models(lambda: False)
+    assert calls == [("OCR", True)]
+    missing.clear()
+    mod.warm_resident_models(lambda: False)
+    assert calls[-2:] == [("OCR", True), ("TABLE_RECOGNITION", True)]
+
+
 def test_preload_exposes_transient_model_progress_and_clears_on_failure(tmp_path: Path):
     from vibeocr.runtime.environments.model_cache import report_model_progress
 

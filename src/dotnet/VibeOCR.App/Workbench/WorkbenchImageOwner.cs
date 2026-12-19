@@ -249,8 +249,12 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   private RecognizeResponse? latestStructuredResponse;
   private string? latestStructuredUri => latestStructuredResult?.Url;
 
-  private void SetStructuredResult(WorkbenchResourceReference? structured, RecognizeResponse? response = null)
+  // 每次校对都会更换资源 URL。仅让同一结果的校对共享历史，重新识别时清空。
+  private string? resultEditOrigin;
+  private void SetStructuredResult(WorkbenchResourceReference? structured, RecognizeResponse? response = null, bool edited = false)
   {
+    if (edited) resultEditOrigin ??= latestStructuredUri;
+    else if (latestStructuredUri != structured?.Url) resultEditOrigin = null;
     if (latestStructuredResult is { } previous && previous.Url != structured?.Url) resources.ReleaseResource(previous);
     latestStructuredResult = structured;
     // 同 URL 未携带 response（如会话收编）时保留既有 memo，避免复用误判。
@@ -569,7 +573,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       RecognitionModes: BuildEditorModeEntries(),
       StatusMessage: RecognitionStatusMessage(statusCode),
       CanEditTableCells: CanEditTableCells,
-      CanEditTableRanges: CanEditTableRanges);
+      CanEditTableRanges: CanEditTableRanges,
+      ResultEditOrigin: resultEditOrigin);
 
   /// <summary>通道会话状态：按通道目标 scope 发布（recognition/imageEdit/pinEdit）。</summary>
   private WorkbenchState SessionState(
@@ -1478,7 +1483,10 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         { Intent = (ScreenshotRecognitionIntent)index, Hint = "点击后准备运行环境并识别，缺少模型时需联网下载" }).ToArray()
         : BuildSelectionModeEntries(selection, NeedsModelDownload),
       settingsOwner.Theme,
-      settingsOwner.SelectionToolbarTools);
+      settingsOwner.SelectionToolbarTools)
+    {
+      ReadText = ReadSelectionTextAsync,
+    };
   }
 
   /// <summary>
@@ -2492,6 +2500,16 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     }
   }
 
+  private async Task<IReadOnlyList<RecognitionTextLayerLine>?> ReadSelectionTextAsync(
+    byte[] bmp, CancellationToken cancellationToken)
+  {
+    cancellationToken.ThrowIfCancellationRequested();
+    if (inferenceAttached?.Invoke() == false ||
+        FindReadyLocalTextMode(out _) is not { } mode || NeedsModelDownload(mode)) return null;
+    var input = new RecognitionInput(bmp, "image/bmp", "selection.bmp", "screenshot-text");
+    return await ReadFrozenTextAsync(mode, input, cancellationToken);
+  }
+
   /// <summary>
   /// An active pin joins the editor's task. Once its session is gone, explicit
   /// pin text recognition uses only that pin's frozen PNG and never publishes
@@ -2533,12 +2551,26 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     RecognitionModeOption mode = FindReadyLocalTextMode(out _) ??
       throw new PinnedTextPreparationException("没有已就绪的本地轻量文字引擎，请先在设置中准备。");
     byte[] png = await File.ReadAllBytesAsync(imagePath, cancellationToken);
+    string extension = Path.GetExtension(imagePath);
+    var input = new RecognitionInput(png, extension == ".jpg" ? "image/jpeg" : "image/png",
+      "pinned-text-layer" + extension, "screenshot-text");
+    string serviceInstance = supervisorInstanceId() ?? string.Empty;
+    var lines = await ReadFrozenTextAsync(mode, input, cancellationToken);
+    return new RecognitionTextLayerState(
+      "textlayer.ready", null,
+      new RecognitionScreenshotSessionState(sessionId.ToString("N"), revision),
+      mode.Id, serviceInstance, null, lines);
+  }
+
+  private async Task<IReadOnlyList<RecognitionTextLayerLine>> ReadFrozenTextAsync(
+    RecognitionModeOption mode, RecognitionInput input, CancellationToken cancellationToken)
+  {
     string serviceInstance = supervisorInstanceId() ?? string.Empty;
     RecognitionViewModel viewModel = textLayerRecognitionFactory();
     TextLayerSelection? frozen = FreezeTextLayerSelection(mode);
     viewModel.SetRecognitionMode(mode);
     await viewModel.RecognizeCapturedInputAsync(
-      new RecognitionInput(png, Path.GetExtension(imagePath) == ".jpg" ? "image/jpeg" : "image/png", "pinned-text-layer" + Path.GetExtension(imagePath), "screenshot-text"),
+      input,
       cancellationToken, TextLayerSubmitSelection(mode, frozen));
     cancellationToken.ThrowIfCancellationRequested();
     if ((supervisorInstanceId() ?? string.Empty) != serviceInstance ||
@@ -2553,10 +2585,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       throw new PinnedTextPreparationException(lineError == "textlayer.tooLarge"
         ? "文字内容过大，无法安全显示为钉图文字层。"
         : "钉图中没有可选择的文字。");
-    return new RecognitionTextLayerState(
-      "textlayer.ready", null,
-      new RecognitionScreenshotSessionState(sessionId.ToString("N"), revision),
-      mode.Id, serviceInstance, null, lines);
+    return lines;
   }
 
   private async Task CompleteScreenshotTextLayerAsync(
@@ -2945,7 +2974,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       RecognitionModes: BuildEditorModeEntries(),
       StatusMessage: RecognitionStatusMessage(statusCode),
       CanEditTableCells: CanEditTableCells,
-      CanEditTableRanges: CanEditTableRanges);
+      CanEditTableRanges: CanEditTableRanges,
+      ResultEditOrigin: resultEditOrigin);
   }
 
   /// <summary>Runtime 回显的已提交默认识别模式 id；仅 Bound 状态非空。</summary>
@@ -3464,7 +3494,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       WorkbenchResourceReference? previousResult = recognitionChannel.SessionResult;
       WorkbenchResourceReference? previousStructured = recognitionChannel.SessionStructuredResult;
       resultActions = updatedActions;
-      SetStructuredResult(structured, updated);
+      SetStructuredResult(structured, updated, edited: true);
       if (recognitionChannel.SessionId is not null)
       {
         recognitionChannel.SessionResult = result;

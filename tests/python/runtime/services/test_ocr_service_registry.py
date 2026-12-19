@@ -141,6 +141,30 @@ class TestGetOrCreatePipeline:
             ("use_seal_recognition", True),
         )
 
+    def test_local_only_and_normal_requests_share_loaded_onnx_session(self):
+        from types import SimpleNamespace
+
+        service = OCRService()
+        service._pipelines = {}
+        service._cache_manager = PipelineCacheManager(service, {}, max_heavy=1)
+        options = SimpleNamespace(_onnx_request="cpu", local_models_only=True)
+        registry, spec = self._signature_registry(options, options)
+        with (
+            patch.object(OCRService, "_get_device", return_value="cpu"),
+            patch(
+                "vibeocr.runtime.recognition.core.pipelines.get_registry",
+                return_value=registry,
+            ),
+        ):
+            service.get_or_create_pipeline("OCR", options)
+            assert spec.create_pipeline.call_args.kwargs["local_models_only"] is True
+            options.local_models_only = False
+            service.get_or_create_pipeline("OCR", options)
+            spec.create_pipeline.assert_called_once()
+            options._onnx_request = "gpu"
+            service.get_or_create_pipeline("OCR", options)
+            assert spec.create_pipeline.call_count == 2
+
     def test_same_constructor_options_reuse_pipeline(self):
         """构造参数不变时复用同一实例（不重建）。"""
         from types import SimpleNamespace

@@ -57,7 +57,7 @@ public sealed partial class App
       try { await RequestAppExitAsync(main.AppWindow); }
       finally { SmokeBeforePinShutdown = null; _window = previous; }
     };
-    main.Activate();
+    Task bridgeReady = main.ActivatePinSmokeAsync();
     bool scenarioPassed = false;
     try
     {
@@ -66,7 +66,7 @@ public sealed partial class App
         throw new InvalidOperationException("Main window activation waited for history decoding.");
       await main.VerifyLoadingHistoryQueryAsync(() => decodeReleased.TrySetResult(true));
       await main.SmokeHistoryInitialization;
-      await main.VerifyPinsSelfCheckAsync(lifecycle);
+      await main.VerifyPinsSelfCheckAsync(lifecycle, bridgeReady);
       scenarioPassed = true;
     }
     finally

@@ -855,7 +855,8 @@ public sealed record RecognitionWorkbenchState(
   IReadOnlyList<ScreenshotRecognitionModeEntry>? RecognitionModes = null,
   string? StatusMessage = null,
   bool CanEditTableCells = false,
-  bool CanEditTableRanges = false) : WorkbenchState
+  bool CanEditTableRanges = false,
+  string? ResultEditOrigin = null) : WorkbenchState
 {
   public override string Scope => "recognition";
 }

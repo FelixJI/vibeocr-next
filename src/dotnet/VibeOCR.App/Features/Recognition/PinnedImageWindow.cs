@@ -17,6 +17,7 @@ using Microsoft.Web.WebView2.Core;
 using VibeOCR.App.Services;
 using VibeOCR.App.Web;
 using VibeOCR.App.Workbench;
+using VibeOCR.Platform.Windows;
 using Windows.Graphics;
 using Windows.Storage;
 using Windows.Storage.Streams;
@@ -25,7 +26,7 @@ namespace VibeOCR.App.Features.Recognition;
 
 /// <summary>
 /// 独立钉图窗口：原大小图片加窄边框贴屏。窗口无原生标题栏，右上角悬浮
-/// 置顶/原大小/最小化/最大化/关闭五个窗口控制；取字、复制所选、复制图片、
+/// 置顶/原大小/最小化/最大化/关闭五个窗口控制；自动取字，复制所选、复制图片、
 /// 保存、缩放与透明度收进左上角“更多”按钮的原生 Flyout，不占布局空间；
 /// 顶部窄条是拖动把手。文字选择/复制/保存能力保持不变。
 /// </summary>
@@ -91,7 +92,7 @@ internal sealed class PinnedImageWindow : IDisposable
   /// <summary>#238 折叠：收起为只剩顶部把手条；展开恢复折叠前客户区。</summary>
   private bool collapsed;
   private Windows.Graphics.SizeInt32? expandedClientSize;
-  /// <summary>#238 穿透：点击穿过钉图；恢复仅经管理入口。</summary>
+  /// <summary>#238 穿透：点击穿过钉图；临时全局快捷键或管理入口恢复。</summary>
   private bool passThrough;
   private const long WsExTransparent = 0x00000020;
   private readonly TextBlock status = new()
@@ -115,7 +116,18 @@ internal sealed class PinnedImageWindow : IDisposable
   /// <summary>左上角“更多”Flyout：原生开关/焦点/轻量关闭，不自建悬停。</summary>
   private readonly Flyout actionsFlyout = new() { Placement = FlyoutPlacementMode.Bottom };
   private readonly Button copySelectionButton;
-  private readonly Button prepareTextButton;
+  private readonly WindowMessageService messages;
+  private readonly GlobalHotkeyService hotkeys;
+  private IDisposable? restoreShortcut;
+  private const int RestoreHotkeyId = 1;
+  private bool fitToWindow;
+  private readonly TextBlock shortcutHint = new()
+  {
+    HorizontalAlignment = HorizontalAlignment.Center,
+    VerticalAlignment = VerticalAlignment.Bottom,
+    Foreground = new SolidColorBrush(Microsoft.UI.Colors.White),
+    IsHitTestVisible = false,
+  };
   private readonly Button zoomInButton;
   private readonly Button topmostButton;
   private readonly Button originalSizeButton;
@@ -343,8 +355,8 @@ internal sealed class PinnedImageWindow : IDisposable
       JsonSerializer.Serialize(new { type, x, y, button = "left", buttons, clickCount = 1 }));
   internal void SmokeInvokeCopySelection() =>
     new ButtonAutomationPeer(copySelectionButton).Invoke();
-  internal void SmokeInvokePrepareText() =>
-    new ButtonAutomationPeer(prepareTextButton).Invoke();
+  internal string SmokeRestoreHint => shortcutHint.Text;
+  internal string SmokeTopmostLabel => AutomationProperties.GetName(topmostButton);
   internal void SmokeInvokeZoomIn() => new ButtonAutomationPeer(zoomInButton).Invoke();
   internal void SmokeSetOpacity(double value)
   {
@@ -668,12 +680,11 @@ internal sealed class PinnedImageWindow : IDisposable
     closeButton = bandButtons.Close;
     moreButton = bandButtons.More;
     var actionButtons = BuildActionsFlyout();
-    prepareTextButton = actionButtons.PrepareText;
     copySelectionButton = actionButtons.CopySelection;
     zoomInButton = actionButtons.ZoomIn;
     opacitySlider = actionButtons.Opacity;
-    SyncTopmostButton();
     SyncMaximizeButton();
+    statusChip.IsHitTestVisible = false;
     statusChip.Child = status;
     status.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
       statusChip.Visibility = string.IsNullOrEmpty(status.Text)
@@ -681,11 +692,29 @@ internal sealed class PinnedImageWindow : IDisposable
     root.Children.Add(view);
     root.Children.Add(band);
     root.Children.Add(statusChip);
+    var shortcutChip = new Border
+    {
+      HorizontalAlignment = HorizontalAlignment.Center,
+      VerticalAlignment = VerticalAlignment.Bottom,
+      Background = new SolidColorBrush(Microsoft.UI.Colors.Black),
+      Child = new Viewbox { Child = shortcutHint, StretchDirection = StretchDirection.DownOnly },
+      IsHitTestVisible = false,
+      Visibility = Visibility.Collapsed,
+    };
+    shortcutHint.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
+      shortcutChip.Visibility = string.IsNullOrEmpty(shortcutHint.Text) ? Visibility.Collapsed : Visibility.Visible);
+    root.Children.Add(shortcutChip);
     window.Content = root;
     window.Title = "VibeOCR 钉图";
     presenter.SetBorderAndTitleBar(hasBorder: true, hasTitleBar: false);
     presenter.IsAlwaysOnTop = true;
+    presenter.IsResizable = true;
     window.AppWindow.SetPresenter(presenter);
+    SyncTopmostButton();
+    messages = new WindowMessageService(Handle);
+    messages.MessageHandled += OnPinMessage;
+    hotkeys = new GlobalHotkeyService(windowHandle: Handle);
+    view.PointerEntered += (_, _) => _ = EnsureTextAsync();
     ApplyWindowOpacity(1);
     // 原大小开窗：客户区物理尺寸等于图片像素；位置固定锚点并钳制在工作区内。
     (int availableWidth, int availableHeight) = ComputeAvailableClientSize();
@@ -884,24 +913,42 @@ internal sealed class PinnedImageWindow : IDisposable
     return (topmost, originalSize, minimize, maximize, close, more);
   }
 
-  private async Task PrepareTextAsync()
+  private long? preparingGeneration;
+
+  internal async Task EnsureTextAsync()
   {
+    if (disposed || exitFrozen || !loaded || layer is not null || preparingGeneration == textGeneration) return;
     long generation = textGeneration;
+    preparingGeneration = generation;
     status.Text = "正在准备文字层";
-    RecognitionTextLayerState? prepared = await prepareText();
-    if (disposed || generation != textGeneration) return;
-    if (prepared is not null) Update(prepared, detached: true);
+    try
+    {
+      RecognitionTextLayerState? prepared = await prepareText();
+      if (disposed || generation != textGeneration || layer is not null) return;
+      if (prepared is not null) Update(prepared, detached: true);
+      else status.Text = string.Empty; // 活动截图会话通过事件发布文字层。
+    }
+    catch (Exception error)
+    {
+      if (disposed || generation != textGeneration || layer is not null) return;
+      if (error is not PinnedTextPreparationException and not OperationCanceledException)
+        AppLog.Error("Pinned text preparation failed", error);
+      status.Text = error is PinnedTextPreparationException known
+        ? known.Message : "文字层未就绪，移入图片重试";
+    }
+    finally
+    {
+      if (preparingGeneration == generation) preparingGeneration = null;
+    }
   }
 
-  internal Task SmokePrepareTextAsync() => PrepareTextAsync();
   internal IReadOnlyList<string> SmokeLayerTexts => layer?.Lines?.Select(line => line.Text).ToArray() ?? [];
 
-  private (Button PrepareText, Button CopySelection, Button ZoomIn, Slider Opacity)
+  private (Button CopySelection, Button ZoomIn, Slider Opacity)
     BuildActionsFlyout()
   {
     var panel = new StackPanel { Spacing = 4 };
     var primary = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
-    Button prepareText = AddButton(primary, "取字", PrepareTextAsync);
     Button copySelection = AddButton(primary, "复制所选", CopySelectionAsync);
     AddButton(primary, "复制图片", async () =>
     {
@@ -946,7 +993,7 @@ internal sealed class PinnedImageWindow : IDisposable
     });
     panel.Children.Add(tertiary);
     actionsFlyout.Content = panel;
-    return (prepareText, copySelection, zoomIn, opacity);
+    return (copySelection, zoomIn, opacity);
   }
 
   private Button? collapseButton;
@@ -995,18 +1042,77 @@ internal sealed class PinnedImageWindow : IDisposable
       target.Height + outer.Bottom - outer.Top - client.Bottom + client.Top));
   }
 
-  /// <summary>穿透：点击穿过钉图；恢复仅经管理入口或其他钉图菜单。</summary>
+  // WM_NCHITTEST 返回系统 HT*，由 Windows 显示方向光标并执行原生拖动。
+  internal static int? ResizeHit(int x, int y, int width, int height, int edge)
+  {
+    if (x < 0 || y < 0 || x >= width || y >= height) return null;
+    int horizontal = x < edge ? -1 : x >= width - edge ? 1 : 0;
+    if (y < edge) return horizontal == 0 ? 12 : horizontal < 0 ? 13 : 14;
+    if (y >= height - edge) return horizontal == 0 ? 15 : horizontal < 0 ? 16 : 17;
+    return horizontal == 0 ? null : horizontal < 0 ? 10 : 11;
+  }
+
+  private nint? OnPinMessage(WindowMessage message)
+  {
+    if (disposed || exitFrozen) return null;
+    if (message.Id == 0x0312 && message.WParam == RestoreHotkeyId && passThrough)
+    {
+      SetPassThrough(false);
+      return 0;
+    }
+    if (passThrough || collapsed || editing) return null;
+    if (message.Id == 0x0214 && !fitToWindow) // WM_SIZING
+    {
+      fitToWindow = true;
+      if (documentReady) _ = ReapplyStageScaleAsync();
+    }
+    if (message.Id != 0x0084 || IsZoomed(Handle) || !GetWindowRect(Handle, out RectL bounds))
+      return null;
+    int x = unchecked((short)message.LParam) - bounds.Left;
+    int y = unchecked((short)(message.LParam >> 16)) - bounds.Top;
+    int edge = (int)Math.Ceiling(12 * GetDpiForWindow(Handle) / 96.0);
+    return ResizeHit(x, y, bounds.Right - bounds.Left, bounds.Bottom - bounds.Top, edge);
+  }
+
+  /// <summary>穿透期间注册，恢复或关窗时释放。</summary>
+  private string? RegisterRestoreShortcut()
+  {
+    // 每个穿透窗口各占一个空闲按键，不替换已有快捷键。
+    for (uint key = 1; key <= 8; key++)
+    {
+      try
+      {
+        restoreShortcut = hotkeys.Register(RestoreHotkeyId,
+          HotkeyModifiers.Control | HotkeyModifiers.Shift | HotkeyModifiers.NoRepeat, 0x70 + key - 1);
+        return $"Ctrl+Shift+F{key}";
+      }
+      catch (HotkeyRegistrationException) { }
+    }
+    return null;
+  }
+
   internal void SetPassThrough(bool value)
   {
     if (disposed || exitFrozen || passThrough == value) return;
-    nint handle = WinRT.Interop.WindowNative.GetWindowHandle(window);
+    string? shortcut = value ? RegisterRestoreShortcut() : null;
+    if (value && shortcut is null)
+    {
+      status.Text = "退出快捷键已占用，未开启穿透";
+      return;
+    }
+    nint handle = Handle;
     long style = (long)GetWindowLongPtrW(handle, GwlExStyle);
     long target = value ? style | WsExTransparent : style & ~WsExTransparent;
     _ = SetWindowLongPtrW(handle, GwlExStyle, (nint)target);
-    passThrough = value;
-    status.Text = value
-      ? "已穿透：点击穿过钉图；可从其他钉图的“钉图管理”或托盘恢复"
-      : "已恢复可点击";
+    passThrough = ((long)GetWindowLongPtrW(handle, GwlExStyle) & WsExTransparent) != 0;
+    if (!passThrough)
+    {
+      restoreShortcut?.Dispose();
+      restoreShortcut = null;
+      shortcutHint.Text = string.Empty;
+    }
+    else if (value) shortcutHint.Text = $"{shortcut} 退出穿透";
+    status.Text = passThrough != value ? "无法更改穿透状态" : value ? string.Empty : "已恢复可点击";
     SyncInteractionButtons();
   }
 
@@ -1058,6 +1164,7 @@ internal sealed class PinnedImageWindow : IDisposable
   private async Task RestoreOriginalSizeAsync()
   {
     zoom = 1;
+    fitToWindow = false;
     if (disposed) return;
     if (presenter.State == OverlappedPresenterState.Maximized) presenter.Restore();
     (int availableWidth, int availableHeight) = ComputeAvailableClientSize();
@@ -1068,14 +1175,16 @@ internal sealed class PinnedImageWindow : IDisposable
     if (loaded)
     {
       await view.ExecuteScriptAsync(
-        $"document.body.style.zoom='{zoom.ToString(CultureInfo.InvariantCulture)}'");
+        $"document.body.style.zoom='{zoom.ToString(CultureInfo.InvariantCulture)}';" + StageScaleScript);
     }
   }
 
   private void SyncTopmostButton()
   {
     bool topmost = presenter.IsAlwaysOnTop;
-    topmostIcon.Glyph = topmost ? UnpinGlyph : PinGlyph;
+    string glyph = topmost ? UnpinGlyph : PinGlyph;
+    if (topmostIcon.Glyph == glyph) return;
+    topmostIcon.Glyph = glyph;
     string label = topmost ? "取消置顶" : "置顶";
     AutomationProperties.SetName(topmostButton, label);
     ToolTipService.SetToolTip(topmostButton, label);
@@ -1095,6 +1204,7 @@ internal sealed class PinnedImageWindow : IDisposable
   private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
   {
     SyncMaximizeButton();
+    SyncTopmostButton();
     // 跨显示器 DPI 变化时重设 stage 宽，维持 1 图片像素 = 1 物理像素。
     uint dpi = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(window));
     if (dpi == 0 || dpi == appliedStageDpi || !documentReady || disposed) return;
@@ -1102,9 +1212,13 @@ internal sealed class PinnedImageWindow : IDisposable
     _ = ReapplyStageScaleAsync();
   }
 
+  private string StageScaleScript => fitToWindow
+    ? $"document.getElementById('stage').style.width='min(100vw, calc(100vh * {imageWidth} / {imageHeight}))';"
+    : stageScaleScript;
+
   private async Task ReapplyStageScaleAsync()
   {
-    try { await view.ExecuteScriptAsync(stageScaleScript); }
+    try { await view.ExecuteScriptAsync(StageScaleScript); }
     catch (Exception error)
     {
       if (!disposed) AppLog.Error("Pinned image stage rescale failed", error);
@@ -1218,6 +1332,7 @@ internal sealed class PinnedImageWindow : IDisposable
     core.WebResourceRequested += OnImageRequested;
     loaded = true;
     Render();
+    _ = EnsureTextAsync();
   }
 
   // ---- #238 钉图内编辑：独立授权 WebView 覆盖层 + 单槽生命周期。 ----
@@ -1325,6 +1440,7 @@ internal sealed class PinnedImageWindow : IDisposable
     IReadOnlyList<WorkbenchExclusionBox> snapshotExclusions)
   {
     if (disposed) return;
+    fitToWindow = false;
     ownedImagePath = ownedPngPath;
     imageWidth = width;
     imageHeight = height;
@@ -1363,8 +1479,9 @@ internal sealed class PinnedImageWindow : IDisposable
     if (loaded)
     {
       await view.ExecuteScriptAsync(
-        $"document.body.style.zoom='{zoom.ToString(CultureInfo.InvariantCulture)}'");
+        $"document.body.style.zoom='{zoom.ToString(CultureInfo.InvariantCulture)}';" + StageScaleScript);
       Render();
+      _ = EnsureTextAsync();
     }
   }
 
@@ -1459,7 +1576,7 @@ internal sealed class PinnedImageWindow : IDisposable
       view.IsHitTestVisible = true;
       await view.ExecuteScriptAsync(
         $"document.body.style.zoom='{zoom.ToString(CultureInfo.InvariantCulture)}';" +
-        stageScaleScript + FitLinesScript);
+        StageScaleScript + FitLinesScript);
       if (disposed || args.NavigationId != activeNavigation) return;
       documentReady = true;
       appliedStageDpi = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(window));
@@ -1487,7 +1604,7 @@ internal sealed class PinnedImageWindow : IDisposable
       oldSnapshot = true;
     }
     string unavailable = next is { Status: "textlayer.unavailable", StatusMessage: { Length: > 0 } message }
-      ? message : "旧快照：文字层已失效，可按钉图原图重新取字";
+      ? message : "文字层已失效，移入图片重新取字";
     if (ReferenceEquals(layer, valid))
     {
       if (valid is null) status.Text = unavailable;
@@ -1507,7 +1624,7 @@ internal sealed class PinnedImageWindow : IDisposable
     if (disposed) return;
     oldSnapshot = true;
     status.Text = layer is null
-      ? "旧快照：可按钉图原图取字"
+      ? "移入图片自动取字"
       : "旧快照：可在钉图上选字复制";
   }
 
@@ -1624,7 +1741,7 @@ internal sealed class PinnedImageWindow : IDisposable
     zoom = ClampZoom(zoom + delta);
     if (loaded)
     {
-      await view.ExecuteScriptAsync($"document.body.style.zoom='{zoom.ToString(CultureInfo.InvariantCulture)}'");
+      await view.ExecuteScriptAsync($"document.body.style.zoom='{zoom.ToString(CultureInfo.InvariantCulture)}';" + StageScaleScript);
     }
   }
 
@@ -1672,6 +1789,8 @@ internal sealed class PinnedImageWindow : IDisposable
     disposed = true;
     textGeneration++;
     loaded = false;
+    messages.Dispose();
+    hotkeys.Dispose();
     window.AppWindow.Changed -= OnAppWindowChanged;
     window.AppWindow.Closing -= OnPinWindowClosing;
     if (core is { } current)

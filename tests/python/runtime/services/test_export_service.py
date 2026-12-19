@@ -452,3 +452,37 @@ def test_xlsx_preserves_excel_error_literals_as_ocr_text(tmp_path):
             cell = workbook[sheet]["A1"]
             assert cell.value == expected
             assert cell.data_type == "s"
+
+
+def test_office_preserves_relative_widths_under_merged_header(tmp_path):
+    from docx import Document
+    from openpyxl import load_workbook
+    from vibeocr.runtime.documents.tables.html_adapter import table_model_from_html
+
+    html = (
+        '<table><tr><th colspan="2">标题</th></tr><tr><td>1</td><td></td></tr></table>'
+    )
+    table = table_model_from_html(html, table_id="t").to_payload()
+    table["coordinate_space"] = "pixel"
+    for cell, box in zip(
+        table["cells"],
+        [[0, 0, 400, 40], [0, 40, 100, 80], [100, 40, 400, 80]],
+        strict=True,
+    ):
+        cell["bbox"] = box
+    result = _make_ocr_result(
+        [{"type": "table", "table": table, "table_body": html, "block_id": "t"}]
+    )
+    for fmt in ("xlsx", "docx"):
+        assert ExportService.export(result, tmp_path / f"test.{fmt}", fmt)
+
+    book = load_workbook(tmp_path / "test.xlsx")
+    sheet = book["表格 1"]
+    assert "A1:B1" in sheet.merged_cells
+    assert sheet.column_dimensions["B"].width == pytest.approx(
+        3 * sheet.column_dimensions["A"].width
+    )
+    doc_table = Document(tmp_path / "test.docx").tables[0]
+    assert doc_table.cell(1, 1).width == pytest.approx(
+        3 * doc_table.cell(1, 0).width, rel=0.01
+    )

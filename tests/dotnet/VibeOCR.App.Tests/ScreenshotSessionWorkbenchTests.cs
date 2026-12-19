@@ -3729,6 +3729,40 @@ public sealed class ScreenshotSessionWorkbenchTests
   }
 
   [Fact]
+  public async Task StableSelectionUsesLocalModelsWithoutReplacingTheWorkbenchResult()
+  {
+    string root = TemporaryRoot();
+    try
+    {
+      var token = TestContext.Current.CancellationToken;
+      var inference = new TextLayerRecognitionClient { OrtTextReady = true };
+      var inputs = new SelectionActionCaptureInput(ScreenshotSelectionAction.Edit);
+      var recognition = new RecognitionViewModel(inference, inputs);
+      var settings = new SettingsViewModel(inference);
+      await settings.LoadSelectionAsync(token);
+      using var broker = new WorkbenchResourceBroker(root);
+      using var annotations = new WorkbenchAnnotationStore(root);
+      await using var handler = CreateHandler(recognition, root, broker, annotations, settings,
+        inferenceAttached: () => true, supervisorInstanceId: () => "selection",
+        textLayerRecognitionFactory: () => new RecognitionViewModel(inference, inputs),
+        ensureRuntimeReady: _ => throw new Xunit.Sdk.XunitException("Unexpected runtime startup"));
+      await handler.ExecuteAsync(new SetTaskEngineCommand("paddle_text"), token);
+      using var captured = new RecognitionStateAwaiter(handler,
+        state => !state.IsBusy && state.ScreenshotSession is not null);
+      await handler.ExecuteAsync(new CaptureScreenshotSessionCommand(), token);
+      await captured.Task;
+      var read = inputs.ReceivedActions!.ReadText!;
+      var lines = await read(CaptureBytes, token);
+      Assert.Equal((string[])["你好", "world"], lines!.Select(line => line.Text));
+      Assert.True(Assert.Single(inference.Requests).Pipeline.Options["local_models_only"].GetBoolean());
+      Assert.Equal("image/bmp", Assert.Single(inference.UploadedMediaTypes));
+      Assert.False(recognition.HasResult);
+      await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read(CaptureBytes, new CancellationToken(true)));
+    }
+    finally { Directory.Delete(root, recursive: true); }
+  }
+
+  [Fact]
   public async Task OrdinaryCaptureSendsLoadedHostCatalogProjectionToSelectionActions()
   {
     string root = TemporaryRoot();
@@ -5128,12 +5162,14 @@ public sealed class ScreenshotSessionWorkbenchTests
       // 信号订阅，测试观察到收尾时窗口账目已更新。
       var lifecycle = new ScreenshotCaptureLifecycle();
       int restores = 0, finishedCount = 0;
+      var secondFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
       var thirdFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
       handler.ScreenshotCaptureStarting += () => lifecycle.Starting();
       handler.ScreenshotCaptureFinished += () =>
       {
         lifecycle.Finished(() => restores++);
-        if (++finishedCount == 3) thirdFinished.TrySetResult();
+        if (++finishedCount == 2) secondFinished.TrySetResult();
+        else if (finishedCount == 3) thirdFinished.TrySetResult();
       };
       var secondGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
       var reentered = new TaskCompletionSource<Task<WorkbenchCommandOutcome>>(
@@ -5194,6 +5230,10 @@ public sealed class ScreenshotSessionWorkbenchTests
         secondGate.TrySetResult();
         await secondTerminal.Task;
       }
+      // 终态发布早于 finally 中的 Finished。第四次属于独立周期，必须先观察
+      // 第二次恢复窗口，否则两次可能合法地共享同一轮恢复。
+      await secondFinished.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+      Assert.Equal(1, restores);
       inputs.Enqueue(ct => Task.FromResult<RecognitionInput?>(CapturedInput(CaptureBytes)));
       using (var fourthTerminal = new RecognitionStateAwaiter(handler,
         state => state.IsTerminal && state.ScreenshotSession is not null))

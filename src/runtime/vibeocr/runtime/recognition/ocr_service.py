@@ -559,7 +559,15 @@ class OCRService(metaclass=SingletonMeta):
                 e,
             )
             raise
-        return tuple(sorted((key, value) for key, value in ctor_kwargs.items()))
+        # Download permission governs construction only. An already loaded ONNX
+        # session with the same frozen model/device snapshot needs no file access.
+        return tuple(
+            sorted(
+                (key, value)
+                for key, value in ctor_kwargs.items()
+                if key != "local_models_only" or "_onnx_request" not in ctor_kwargs
+            )
+        )
 
     @classmethod
     def release_pipelines(cls, heavy_only: bool = True) -> list[str]:

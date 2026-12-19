@@ -30,6 +30,22 @@ public sealed class PinnedImageWindowGeometryTests
   }
 
   [Theory]
+  [InlineData(1, 30, 10)]
+  [InlineData(99, 30, 11)]
+  [InlineData(50, 1, 12)]
+  [InlineData(50, 59, 15)]
+  [InlineData(1, 1, 13)]
+  [InlineData(99, 1, 14)]
+  [InlineData(1, 59, 16)]
+  [InlineData(99, 59, 17)]
+  [InlineData(50, 30, null)]
+  [InlineData(-1, 30, null)]
+  public void ResizeHandlesLeaveTheImageInteriorAvailableForText(int x, int y, int? hit)
+  {
+    Assert.Equal(hit, PinnedImageWindow.ResizeHit(x, y, 100, 60, 8));
+  }
+
+  [Theory]
   [InlineData(0.25, 0.25)]
   [InlineData(0.95, 0.95)]
   [InlineData(1, 1)]
