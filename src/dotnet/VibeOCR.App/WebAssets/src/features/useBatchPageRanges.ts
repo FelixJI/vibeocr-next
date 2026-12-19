@@ -44,7 +44,15 @@ export function useBatchPageRanges(actions: AppActions) {
     waiting.current = true;
     setActiveAction(action.type);
     try {
-      const pending = [...saves.current];
+      // 移动或移除可能改变分组。仅在明确移除当前文件时允许丢弃它自己的失败草稿。
+      const pending = [...saves.current].filter(
+        ([id, state]) =>
+          !(
+            action.type === "batch.removeItem" &&
+            action.itemId === id &&
+            state === "failed"
+          ),
+      );
       if (pending.length) {
         const results = await Promise.all(pending.map(([, save]) => save));
         if (!waiting.current) return false;

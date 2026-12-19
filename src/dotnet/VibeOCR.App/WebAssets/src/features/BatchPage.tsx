@@ -22,11 +22,12 @@ import {
   Trash2,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { isCount } from "../app/valueGuards";
 import { CapabilityGate } from "../components/CapabilityGate";
 import { EmptyStage, Workspace } from "../components/Workspace";
 import { BatchPageRange, PAGE_RANGE_HINT } from "./BatchPageRange";
 import { DocumentResult, TextResult } from "./DocumentResult";
-import { Panel } from "./FeaturePanels";
+import { Panel, PreviewError } from "./FeaturePanels";
 import {
   booleanValue,
   feature,
@@ -53,6 +54,7 @@ function hasPreview(item: BatchItem) {
     item.structuredResult ||
     item.textResult ||
     item.resultSummary ||
+    item.previewUnavailable ||
     item.statusCode === "batch.item.completed"
   );
 }
@@ -310,7 +312,7 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
                           item={item}
                           position={position}
                           count={count}
-                          run={actions.run}
+                          run={ranges.run}
                           disabled={busy || !canRun}
                         />
                       )}
@@ -356,6 +358,11 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
                 count={count}
                 visible={items.length}
                 windowSize={countValue(state.windowSize)}
+                previousStart={
+                  isCount(state.previousWindowStart)
+                    ? state.previousWindowStart
+                    : undefined
+                }
               />
             </>
           )}
@@ -432,6 +439,13 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
                   请先保存或取消表格编辑，再切换文件或导出。
                 </p>
               )}
+              {inspected.previewUnavailable && (
+                <PreviewError retry={refresh}>
+                  完整预览暂不可用。
+                  {inspected.resultSummary && "当前仅显示摘要。"}
+                  {canExport && "仍可导出已有结果。"}
+                </PreviewError>
+              )}
               {inspected.structuredResult ? (
                 <DocumentResult
                   scope="batch"
@@ -458,7 +472,7 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
                 <TextResult resource={inspected.textResult} refresh={refresh} />
               ) : inspected.resultSummary ? (
                 <pre className="result-document">{inspected.resultSummary}</pre>
-              ) : (
+              ) : inspected.previewUnavailable ? null : (
                 <p role="status" className="form-note">
                   该文件未识别出文字。
                 </p>

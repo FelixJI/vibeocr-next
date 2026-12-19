@@ -868,8 +868,17 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
               )}
               {result && !staleTable && (
                 <RawTextDetails
-                  key={result.url}
+                  key={structured?.url ?? result.url}
                   resource={result}
+                  refresh={
+                    viewState.capabilities.includes("recognition.renewText")
+                      ? () =>
+                          actions.run({
+                            type: "recognition.renewText",
+                            resourceUri: result.url,
+                          })
+                      : undefined
+                  }
                   expanded={
                     !structured ||
                     structuredText.status === "failed" ||

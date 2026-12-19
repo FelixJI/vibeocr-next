@@ -61,7 +61,13 @@ export function QueuePagination({
   start,
   visible,
   windowSize,
-}: QueueControls & { start: number; visible: number; windowSize: number }) {
+  previousStart,
+}: QueueControls & {
+  start: number;
+  visible: number;
+  windowSize: number;
+  previousStart?: number;
+}) {
   if (count <= visible) return null;
   // 早期 v2 快照没有 windowSize，沿用原分组以兼容旧宿主。
   const size = windowSize || (scope === "batch" ? 40 : 50);
@@ -74,7 +80,7 @@ export function QueuePagination({
       <Button
         size="small"
         disabled={disabled || start === 0}
-        onClick={() => show(Math.max(0, start - size))}
+        onClick={() => show(previousStart ?? Math.max(0, start - size))}
       >
         上一组
       </Button>

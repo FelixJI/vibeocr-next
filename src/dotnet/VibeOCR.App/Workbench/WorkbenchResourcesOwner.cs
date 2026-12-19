@@ -21,16 +21,21 @@ internal sealed class WorkbenchResourcesOwner(
   private const int MaxPreviewImageBytes = 8 * 1024 * 1024;
   private const long MaxPreviewBytes = 256L * 1024 * 1024;
   private static readonly TimeSpan PreviewLifetime = TimeSpan.FromHours(1);
-  private readonly SemaphoreSlim previewSlots = new(3);
+  // 本地原文不排在 Runtime 取图之后。文字串行编码，与三路图片共享预览字节上限。
+  private readonly SemaphoreSlim imagePreviewSlots = new(3);
+  private readonly SemaphoreSlim textPreviewSlot = new(1);
   private readonly Dictionary<string, DeferredPreview> deferredPreviews = new(StringComparer.Ordinal);
   private long previewBytes;
+
+  private enum PreviewKind { Image, Text }
 
   private sealed class DeferredPreview(string path)
   {
     internal string Path { get; } = path;
     internal CancellationTokenSource Cancellation { get; } = new();
     internal string Url { get; set; } = "";
-    internal long OwnedBytes;
+    // 空文本也是有效的预览文件，null 才代表尚未落盘。
+    internal long? OwnedBytes;
     internal bool Writing;
   }
 
@@ -228,25 +233,28 @@ internal sealed class WorkbenchResourcesOwner(
   // finish or fail within a finite deadline and never keep a Runtime job alive.
   internal WorkbenchResourceReference LeasePreviewImage(
     Func<CancellationToken, Task<byte[]>> fetch, string mediaType, bool fromRuntime = true) =>
-    LeasePreview(fetch, mediaType, ExtensionForMediaType(mediaType), fromRuntime ? MaxPreviewImageBytes : MaxPreviewBytes);
+    LeasePreview(PreviewKind.Image, fetch, mediaType, ExtensionForMediaType(mediaType),
+      fromRuntime ? MaxPreviewImageBytes : MaxPreviewBytes);
 
-  // 仅在用户查看长文本时编码与落盘，沿用图片预览的租约、总量上限和回收路径。
+  // 仅在用户查看原文时编码与落盘，沿用图片预览的租约、总量上限和回收路径。
   internal WorkbenchResourceReference LeasePreviewText(string text) => LeasePreview(
-    token =>
+    PreviewKind.Text,
+    token => Task.Run(() =>
     {
-      token.ThrowIfCancellationRequested();
       if (text.Length > MaxPreviewBytes / 3 && Encoding.UTF8.GetByteCount(text) > MaxPreviewBytes)
         throw new IOException("结果文字超过预览字节上限。");
-      return Task.FromResult(Encoding.UTF8.GetBytes(text));
-    },
+      token.ThrowIfCancellationRequested();
+      return Encoding.UTF8.GetBytes(text);
+    }, token),
     "text/plain; charset=utf-8", ".txt", MaxPreviewBytes);
 
   private WorkbenchResourceReference LeasePreview(
-    Func<CancellationToken, Task<byte[]>> fetch, string mediaType, string extension, long maxBytes)
+    PreviewKind kind, Func<CancellationToken, Task<byte[]>> fetch, string mediaType, string extension, long maxBytes)
   {
     string relative = Path.Combine("session", $"{Guid.NewGuid():N}{extension}");
-    var preview = new DeferredPreview(Path.Combine(resourceRoot, relative));
-    Directory.CreateDirectory(Path.GetDirectoryName(preview.Path)!);
+    string path = Path.Combine(resourceRoot, relative);
+    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+    var preview = new DeferredPreview(path);
     CancellationToken owner = preview.Cancellation.Token;
     lock (gate)
     {
@@ -254,7 +262,7 @@ internal sealed class WorkbenchResourcesOwner(
       {
         WorkbenchResourceLease lease = resourceBroker.LeaseDeferred(relative, mediaType, PreviewLifetime,
           () => PreparePreviewAsync(
-            preview, fetch, maxBytes, owner));
+            preview, kind, fetch, maxBytes, owner));
         preview.Url = lease.Uri.AbsoluteUri;
         deferredPreviews.Add(preview.Url, preview);
         // The file length is known only when the GET prepares the preview.
@@ -269,7 +277,7 @@ internal sealed class WorkbenchResourcesOwner(
   }
 
   private async Task PreparePreviewAsync(
-    DeferredPreview preview, Func<CancellationToken, Task<byte[]>> fetch, long maxBytes, CancellationToken owner)
+    DeferredPreview preview, PreviewKind kind, Func<CancellationToken, Task<byte[]>> fetch, long maxBytes, CancellationToken owner)
   {
     // Enroll before writing. The GET owns per-resource failures, while shutdown awaits settlement.
     var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -278,7 +286,8 @@ internal sealed class WorkbenchResourcesOwner(
     {
       using var deadline = CancellationTokenSource.CreateLinkedTokenSource(owner, operations.Token);
       CancellationToken token = deadline.Token;
-      await previewSlots.WaitAsync(token);
+      SemaphoreSlim slots = kind == PreviewKind.Text ? textPreviewSlot : imagePreviewSlots;
+      await slots.WaitAsync(token);
       try
       {
         // Counting queue time would let unrelated slow previews time out this fetch.
@@ -288,11 +297,12 @@ internal sealed class WorkbenchResourcesOwner(
         lock (gate)
         {
           token.ThrowIfCancellationRequested();
-          if (bytes.Length < 1 || bytes.Length > maxBytes || previewBytes + bytes.Length > MaxPreviewBytes)
+          if (bytes.Length == 0 && kind == PreviewKind.Image) throw new IOException("预览图片为空。");
+          if (bytes.Length > maxBytes || previewBytes + bytes.Length > MaxPreviewBytes)
             throw new IOException("结果内容超过预览字节上限。");
           preview.OwnedBytes = bytes.Length;
           preview.Writing = true;
-          previewBytes += preview.OwnedBytes;
+          previewBytes += bytes.Length;
         }
         bool adopted = false;
         try
@@ -312,17 +322,17 @@ internal sealed class WorkbenchResourcesOwner(
           }
         }
       }
-      finally { previewSlots.Release(); }
+      finally { slots.Release(); }
     }
     finally { settled.SetResult(); }
   }
 
   private void DeletePreviewFile(DeferredPreview preview)
   {
-    if (preview.OwnedBytes == 0) return;
+    if (preview.OwnedBytes is not { } bytes) return;
     File.Delete(preview.Path);
-    previewBytes -= preview.OwnedBytes;
-    preview.OwnedBytes = 0;
+    previewBytes -= bytes;
+    preview.OwnedBytes = null;
   }
 
   private void ForgetPreview(DeferredPreview preview)
@@ -411,7 +421,7 @@ internal sealed class WorkbenchResourcesOwner(
     {
       await File.WriteAllBytesAsync(destination, data, cancellationToken);
       cancellationToken.ThrowIfCancellationRequested();
-      WorkbenchResourceLease lease = resourceBroker.Lease(relative, mediaType, TimeSpan.FromHours(1));
+      WorkbenchResourceLease lease = resourceBroker.Lease(relative, mediaType, PreviewLifetime);
       lock (gate)
       {
         generatedFiles.Add(destination);

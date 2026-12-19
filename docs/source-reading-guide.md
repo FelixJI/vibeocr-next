@@ -125,8 +125,9 @@ WebAssets 不直接连接 Backend；bridge 是浏览器内容与桌面权限之�
 资源 lease 进入 `WorkbenchResourcesOwner`，模式选择进入 `WorkbenchSelectionOwner`。`WorkbenchOperations` 只共享
 应用生命周期、状态发布和既有后台操作追踪。阅读某功能时沿它的 owner 进入 ViewModel，不经整个 facade 读取其他功能字段。
 
-批量识别按宿主返回的 `windowStart` 和 `windowSize` 展示队列。普通队列每组最多 40 项，含 PDF 时最多 20 项，图像转换每组最多 50 项。
-工作台只为可见组保留结构化结果和长文本预览的资源引用。长文本在首次读取时生成，切换分组时释放移出视图的资源，重新读取时可由宿主从已有结果续发过期引用。
+批量识别按宿主返回的 `windowStart`、`windowSize` 和 `previousWindowStart` 翻组。每组容纳 40 个普通文件或 20 份 PDF，混排时每份 PDF 占两个位置。追加文件不改变已有分组的起点。图像转换每组最多 50 项。
+工作台只为批量队列的可见组保留结构化结果和长文本预览的资源引用。长文本首次读取时才写入，切换分组时释放移出视图的资源。重新读取可从已有结果恢复失败或过期的预览。
+单次识别在首次查看原文时才编码并写入对应文本。支持 `recognition.renewText` 的宿主可从当前识别与校对结果恢复过期或被清理的文本预览，同时保留结构化结果的地址与校对历史。
 
 PDF 的 `pdf.demand.v1` 路径由 `Workbench/PdfDemandCoordinator` 统一调度当前页、真实视口和有界邻近需求，
 持有读取槽位、按页身份/内容代次/尺寸区分的缓存与资源回收。它不同于准备 Runtime 的 `Inference/RuntimeDemandCoordinator`。

@@ -141,7 +141,7 @@ public sealed class WorkbenchResourceBroker : IDisposable
     lock (gate)
     {
       entry = GetActiveEntry(token);
-      if (entry.Preparation is null) return ValueTask.FromResult(OpenFile(entry));
+      if (entry.Preparation is null) return ValueTask.FromResult(OpenFile(token, entry));
     }
     return OpenPreparedAsync(token, entry.Preparation, cancellationToken);
   }
@@ -154,9 +154,12 @@ public sealed class WorkbenchResourceBroker : IDisposable
     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
     catch (Exception error)
     {
+      // Lazy 缓存了本次准备失败。新的显式预览请求必须取得新租约，
+      // 单个读取者停止等待则由上面的取消分支处理，不影响其他读取者。
+      lock (gate) entries.Remove(token);
       throw new WorkbenchResourceAccessException("Workbench preview resource is unavailable.", error);
     }
-    lock (gate) return OpenFile(GetActiveEntry(token));
+    lock (gate) return OpenFile(token, GetActiveEntry(token));
   }
 
   private ResourceEntry GetActiveEntry(string token)
@@ -172,7 +175,7 @@ public sealed class WorkbenchResourceBroker : IDisposable
     return entry;
   }
 
-  private WorkbenchResourceResponse OpenFile(ResourceEntry entry)
+  private WorkbenchResourceResponse OpenFile(string token, ResourceEntry entry)
   {
     try
     {
@@ -190,6 +193,8 @@ public sealed class WorkbenchResourceBroker : IDisposable
     catch (Exception error) when (
       error is IOException or UnauthorizedAccessException)
     {
+      // 文件已被清理时，这个地址无法再恢复。让宿主按当前识别结果重新提供预览。
+      if (error is FileNotFoundException or DirectoryNotFoundException) entries.Remove(token);
       throw new WorkbenchResourceAccessException(
         "Workbench resource cannot be opened for reading.", error);
     }

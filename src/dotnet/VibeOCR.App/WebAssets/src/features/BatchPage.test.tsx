@@ -423,3 +423,71 @@ it("lets the user explicitly retry an unavailable preview without resubmitting O
   expect(fetchText).toHaveBeenCalledTimes(2);
   expect(run).not.toHaveBeenCalledWith({ type: "batch.start" });
 });
+
+it("keeps a failed range in view when a move would cross a group boundary", async () => {
+  const user = userEvent.setup();
+  const run = vi.fn<AppActions["run"]>(
+    async ({ type }) => type !== "batch.setItemPageRange",
+  );
+  render(queue({ itemCount: 21, windowStart: 19 }, run));
+  await user.clear(range());
+  await user.type(range(), "1,,3");
+  await user.click(screen.getByRole("button", { name: "下移 合同.pdf" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("页码未保存");
+  expect(run).not.toHaveBeenCalledWith(
+    expect.objectContaining({ type: "batch.moveItem" }),
+  );
+  expect(range()).toHaveFocus();
+  await user.keyboard("{Escape}");
+  await user.click(screen.getByRole("button", { name: "下移 合同.pdf" }));
+  expect(run).toHaveBeenLastCalledWith({
+    type: "batch.moveItem",
+    itemId: pdf.id,
+    delta: 1,
+  });
+});
+
+it("uses the previous group boundary when mixed files occupy different space", async () => {
+  const user = userEvent.setup();
+  const run = vi.fn<AppActions["run"]>(async () => true);
+  render(
+    queue(
+      {
+        itemCount: 51,
+        windowStart: 50,
+        previousWindowStart: 30,
+        windowSize: 1,
+      },
+      run,
+    ),
+  );
+  await user.click(screen.getByRole("button", { name: "上一组" }));
+  expect(run).toHaveBeenLastCalledWith({ type: "batch.setWindow", start: 30 });
+});
+
+it("labels truncated content when creating the preview failed and offers a manual retry", async () => {
+  const user = userEvent.setup();
+  const run = vi.fn<AppActions["run"]>(async () => true);
+  render(
+    queue(
+      {
+        completedCount: 1,
+        hasExportableResults: true,
+        items: [
+          {
+            ...pdf,
+            statusCode: "batch.item.completed",
+            resultSummary: "截取的开头…",
+            previewUnavailable: true,
+          },
+        ],
+      },
+      run,
+    ),
+  );
+  expect(screen.getByRole("alert")).toHaveTextContent("预览");
+  expect(screen.getByText("截取的开头…")).toBeVisible();
+  expect(screen.getByRole("button", { name: "导出全部" })).toBeEnabled();
+  await user.click(screen.getByRole("button", { name: "重新读取" }));
+  expect(run).toHaveBeenCalledWith({ type: "batch.setWindow", start: 0 });
+});

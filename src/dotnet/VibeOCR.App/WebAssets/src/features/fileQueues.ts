@@ -39,6 +39,7 @@ export interface BatchItem extends QueueFile {
   readonly resultSummary?: string;
   readonly selectedPageCount: number;
   readonly completedPageCount: number;
+  readonly previewUnavailable: boolean;
   readonly problem?: string;
   readonly canEditTableCells: boolean;
   readonly canEditTableRanges: boolean;
@@ -69,6 +70,7 @@ export function batchItems(value: unknown): BatchItem[] {
       resultSummary: stringValue(item.resultSummary),
       selectedPageCount: countValue(item.selectedPageCount),
       completedPageCount: countValue(item.completedPageCount),
+      previewUnavailable: item.previewUnavailable === true,
       problem: stringValue(item.problem),
       canEditTableCells: item.canEditTableCells === true,
       canEditTableRanges: item.canEditTableRanges === true,

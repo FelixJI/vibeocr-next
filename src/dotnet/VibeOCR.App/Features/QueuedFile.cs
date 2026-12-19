@@ -36,6 +36,17 @@ internal sealed class QueuedFile(string path)
   internal string Name { get; } = System.IO.Path.GetFileName(path);
   internal QueuedFileKind Kind { get; } = Classify(System.IO.Path.GetExtension(path));
 
+  // 保留文件末尾的批次编号和扩展名，截断时不拆开代理对。
+  internal static string DisplayName(string name, int maximum = 64)
+  {
+    if (name.Length <= maximum) return name;
+    int prefix = maximum - 23;
+    int suffix = name.Length - 22;
+    if (char.IsHighSurrogate(name[prefix - 1])) prefix--;
+    if (char.IsLowSurrogate(name[suffix])) suffix++;
+    return string.Concat(name.AsSpan(0, prefix), "…", name.AsSpan(suffix));
+  }
+
   private static QueuedFileKind Classify(string extension) => MediaTypes.GetValueOrDefault(extension) switch
   {
     null => QueuedFileKind.Unsupported,
@@ -44,13 +55,10 @@ internal sealed class QueuedFile(string path)
     _ => QueuedFileKind.Office,
   };
 
-  internal static IEnumerable<QueuedFile> NewFiles(IEnumerable<string> paths, IEnumerable<string> existing)
+  internal static QueuedFile[] NewFiles(IEnumerable<string> paths, IEnumerable<string> existing)
   {
+    // 全部路径规范化成功后再修改队列，避免某个坏路径让前面的文件留在未发布的状态。
     var known = existing.ToHashSet(StringComparer.OrdinalIgnoreCase);
-    foreach (string path in paths)
-    {
-      var file = new QueuedFile(path);
-      if (known.Add(file.Path)) yield return file;
-    }
+    return paths.Select(path => new QueuedFile(path)).Where(file => known.Add(file.Path)).ToArray();
   }
 }

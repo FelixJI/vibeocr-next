@@ -169,6 +169,7 @@ type NonDocumentAction =
       "recognition.copyStructured",
       Resource & { blockIndex: number; format: "table" | "latex" }
     >
+  | Action<"recognition.renewText", Resource>
   | Action<"recognition.copyLines", Resource & { mode: ResultTextMode }>
   | Action<
       "recognition.copyStructuredCells",

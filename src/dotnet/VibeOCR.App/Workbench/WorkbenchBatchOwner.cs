@@ -50,11 +50,16 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
     _ => throw new InvalidOperationException("Unsupported Batch workbench command."),
   };
 
-  // PDF 行同时携带完整页码、部分识别摘要和错误。按一组最坏情况为 64 KiB 消息留出引擎目录空间。
-  private const int PdfWindowSize = 20;
   private const int SummaryLength = 80;
+  // 页码最多 512 字符，PDF 还可能同时带有部分结果和错误。每组按 40 个普通项或 20 个 PDF
+  // 分配空间，混排时累加。追加文件不会挤掉正在查看的行，逐页进度也不再遍历整个队列。
+  private readonly List<int> windowStarts = [0];
+  private int windowItemCount;
+  private int previousWindowStart;
   private int windowSize = BatchWorkbenchState.DefaultWindowSize;
-  private readonly Dictionary<Guid, (RecognizeResponse Result, WorkbenchResourceReference Reference)> batchPreviews = [];
+
+  // 空引用表示该结果发布失败。保留摘要和导出入口，等待用户主动重新读取。
+  private readonly Dictionary<Guid, (RecognizeResponse Result, WorkbenchResourceReference? Reference)> batchPreviews = [];
   private BatchViewModel? batch;
   private string? batchModelProgress;
   private string? batchProblem;
@@ -95,12 +100,12 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
   {
     BatchViewModel model = batch ?? throw new InvalidOperationException("批量文件队列为空。");
     var published = batchPreviews.SingleOrDefault(entry =>
-      entry.Value.Reference.Url == command.ResourceUri && entry.Value.Result.ContentBlocks is { Length: > 0 });
+      entry.Value.Reference?.Url == command.ResourceUri && entry.Value.Result.ContentBlocks is { Length: > 0 });
     BatchItemViewModel? target = model.Items.FirstOrDefault(item => item.Id == published.Key && CanEditStructure(item));
     bool Current() => !model.IsRunning && batchPreparation is null && target is not null && model.Items.Contains(target) &&
       ReferenceEquals(target.Result, published.Value.Result) &&
       batchPreviews.TryGetValue(target.Id, out var current) && current.Reference == published.Value.Reference &&
-      resources.IsResourceActive(current.Reference);
+      current.Reference is not null && resources.IsResourceActive(current.Reference);
     if (target is null || !Current()) throw new InvalidOperationException("该文件识别结果已变化，请刷新后重试。");
 
     RuntimeSelectionService? catalog = settingsOwner.CurrentModel?.RecognitionSelection?.Catalog;
@@ -322,8 +327,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
     batchModelProgress = null;
     batch.ResetTemporaryQueue();
     ResetFeedback();
-    batchWindowStart = 0;
-    windowSize = BatchWorkbenchState.DefaultWindowSize;
+    SelectWindow(batch, 0);
     Release();
     batchPreparation?.Cancel();
     batchResultPublication?.Cancel();
@@ -336,13 +340,17 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
   {
     batch ??= batchFactory();
     batch.Move(command.ItemId, command.Delta);
+    SelectWindow(batch, batchWindowStart, reordered: true);
     return await BatchStateAsync(batch, cancellationToken);
   }
 
   private BatchWorkbenchState SetBatchItemPageRange(SetBatchItemPageRangeCommand command)
   {
     batch ??= batchFactory();
-    if (batch.SetPageRange(command.ItemId, command.PageRange))
+    PageRangeUpdate update = batch.SetPageRange(command.ItemId, command.PageRange);
+    if (update == PageRangeUpdate.Unavailable)
+      throw new InvalidOperationException("当前文件无法更改页码范围。");
+    if (update == PageRangeUpdate.Updated)
     {
       ResetFeedback();
       RemovePreview(command.ItemId);
@@ -361,12 +369,42 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
     return await BatchStateAsync(batch, cancellationToken);
   }
 
+  private void SelectWindow(BatchViewModel model, int requested, bool reordered = false)
+  {
+    int count = model.Items.Count;
+    if (reordered || windowItemCount != count)
+    {
+      windowItemCount = count;
+      windowStarts.Clear();
+      windowStarts.Add(0);
+      int used = 0;
+      for (int index = 0; index < count; index++)
+      {
+        int cost = model.Items[index].Kind == QueuedFileKind.Pdf ? 2 : 1;
+        if (used + cost > BatchWorkbenchState.DefaultWindowSize)
+        {
+          windowStarts.Add(index);
+          used = 0;
+        }
+        used += cost;
+      }
+    }
+    int position = windowStarts.BinarySearch(Math.Max(0, requested));
+    if (position < 0) position = ~position - 1;
+    previousWindowStart = windowStarts[Math.Max(0, position - 1)];
+    batchWindowStart = windowStarts[position];
+    int end = position + 1 < windowStarts.Count ? windowStarts[position + 1] : count;
+    windowSize = count == 0 ? BatchWorkbenchState.DefaultWindowSize : end - batchWindowStart;
+  }
+
   private async Task<BatchWorkbenchState> SetBatchWindowAsync(
     SetBatchWindowCommand command,
     CancellationToken cancellationToken)
   {
     batch ??= batchFactory();
-    batchWindowStart = DesktopWorkbenchCommandHandler.ClampWindowStart(command.Start, batch.Items.Count, windowSize);
+    SelectWindow(batch, command.Start);
+    foreach (Guid id in batchPreviews.Where(pair => pair.Value.Reference is null).Select(pair => pair.Key).ToArray())
+      RemovePreview(id);
     return await BatchStateAsync(batch, cancellationToken);
   }
 
@@ -456,7 +494,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
       SynchronizeBatchMode();
       options = ProjectOptions(viewModel);
     }
-    batchWindowStart = DesktopWorkbenchCommandHandler.ClampWindowStart(batchWindowStart, viewModel.Items.Count, windowSize);
+    if (windowItemCount != viewModel.Items.Count) SelectWindow(viewModel, batchWindowStart);
     bool running = IsRunning;
     return new BatchWorkbenchState(
       running,
@@ -473,18 +511,23 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
       IsCancelling: batchPreparation?.IsCancellationRequested is true,
       CancelledCount: running ? 0 : viewModel.Items.Count(item => item.State == BatchItemState.Cancelled),
       UnconfirmedCount: running ? 0 : viewModel.Items.Count(item => item.State == BatchItemState.OwnershipUnknown),
-      Problem: batchProblem) { WindowSize = windowSize, ExportedCount = batchExportedCount };
+      Problem: batchProblem)
+    {
+      PreviousWindowStart = previousWindowStart,
+      WindowSize = windowSize,
+      ExportedCount = batchExportedCount,
+    };
   }
 
   private BatchWorkbenchItem ProjectItem(BatchItemViewModel item, RuntimeSelectionService? catalog)
   {
-    WorkbenchResourceReference? preview = batchPreviews.TryGetValue(item.Id, out var cached) &&
-      ReferenceEquals(cached.Result, item.Result) ? cached.Reference : null;
+    bool published = batchPreviews.TryGetValue(item.Id, out var cached) && ReferenceEquals(cached.Result, item.Result);
+    WorkbenchResourceReference? preview = published ? cached.Reference : null;
     bool structured = item.Result?.ContentBlocks is { Length: > 0 };
     bool editable = structured && CanEditStructure(item);
     return new BatchWorkbenchItem(
       item.Id,
-      DesktopWorkbenchCommandHandler.Truncate(item.Name, 80),
+      QueuedFile.DisplayName(item.Name),
       $"batch.item.{item.State.ToString().ToLowerInvariant()}",
       preview is null && item.Result is { } result
         ? DesktopWorkbenchCommandHandler.Truncate(result.Text, SummaryLength) : null,
@@ -493,10 +536,11 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
       item.Kind.ToString().ToLowerInvariant(),
       item.PdfPages?.SelectedPages.Length,
       item.PdfPages?.Succeeded.Count ?? 0,
-      item.Error is { } error ? DesktopWorkbenchCommandHandler.Truncate(ProblemText(error), 120) : null,
+      item.Error is { } error ? DesktopWorkbenchCommandHandler.Truncate(ProblemText(error), item.Kind == QueuedFileKind.Pdf ? 120 : 80) : null,
       editable && catalog?.SupportsTableCellEdit is true,
       editable && catalog?.SupportsTableRangeEdit is true,
-      TextResult: structured ? null : preview);
+      TextResult: structured ? null : preview,
+      PreviewUnavailable: published && preview is null);
   }
 
   private static string ProblemText(string error)
@@ -532,14 +576,7 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
     BatchViewModel viewModel,
     CancellationToken cancellationToken)
   {
-    // 队列包含 PDF 时缩小分组。移除最后一份 PDF 后仍让当前首行落在新的分组内。
-    int size = viewModel.Items.Any(item => item.Kind == QueuedFileKind.Pdf)
-      ? PdfWindowSize : BatchWorkbenchState.DefaultWindowSize;
-    if (size != windowSize)
-    {
-      windowSize = size;
-      batchWindowStart -= batchWindowStart % size;
-    }
+    if (windowItemCount != viewModel.Items.Count) SelectWindow(viewModel, batchWindowStart);
     // A removal or reorder can change the visible rows without moving the window.
     long revision = Interlocked.Increment(ref batchVisibleResultsRevision);
     RemoveOffscreenResults(viewModel);
@@ -551,7 +588,6 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
 
   private void RemoveOffscreenResults(BatchViewModel viewModel)
   {
-    batchWindowStart = DesktopWorkbenchCommandHandler.ClampWindowStart(batchWindowStart, viewModel.Items.Count, windowSize);
     HashSet<Guid> visible = viewModel.Items.Skip(batchWindowStart).Take(windowSize).Select(item => item.Id).ToHashSet();
     foreach (Guid id in batchPreviews.Keys.Where(id => !visible.Contains(id)).ToArray())
       RemovePreview(id);
@@ -574,13 +610,23 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
       }
       if (batchPreviews.TryGetValue(item.Id, out var cached))
       {
-        if (ReferenceEquals(cached.Result, result) && resources.IsResourceActive(cached.Reference)) continue;
+        if (ReferenceEquals(cached.Result, result) &&
+            (cached.Reference is null || resources.IsResourceActive(cached.Reference))) continue;
         RemovePreview(item.Id);
       }
-      WorkbenchResourceReference? reference = result.ContentBlocks is { Length: > 0 } blocks
-        ? await resources.PublishStructuredResultAsync(
-            blocks, viewModel.FetchResultAssetAsync, cancellationToken, deferImages: true)
-        : resources.LeasePreviewText(result.Text);
+      WorkbenchResourceReference? reference;
+      try
+      {
+        reference = result.ContentBlocks is { Length: > 0 } blocks
+          ? await resources.PublishStructuredResultAsync(
+              blocks, viewModel.FetchResultAssetAsync, cancellationToken, deferImages: true)
+          : resources.LeasePreviewText(result.Text);
+      }
+      catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+      {
+        AppLog.Error("Batch file preview unavailable", error);
+        reference = null;
+      }
       if (!CurrentWindow() || cancellationToken.IsCancellationRequested ||
         !ReferenceEquals(item.Result, result) || !viewModel.Items.Contains(item))
       {
@@ -594,18 +640,16 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
         continue;
       }
       RemovePreview(item.Id);
-      if (reference is not null)
-      {
-        batchPreviews[item.Id] = (result, reference);
-        published = true;
-      }
+      batchPreviews[item.Id] = (result, reference);
+      published = true;
     }
     return published;
   }
 
   private void RemovePreview(Guid id)
   {
-    if (batchPreviews.Remove(id, out var previous)) resources.ReleaseResource(previous.Reference);
+    if (batchPreviews.Remove(id, out var previous) && previous.Reference is not null)
+      resources.ReleaseResource(previous.Reference);
   }
 
   internal void Stop()
@@ -618,7 +662,8 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
 
   internal void Release()
   {
-    foreach (var cached in batchPreviews.Values) resources.ReleaseResource(cached.Reference);
+    foreach (var cached in batchPreviews.Values)
+      if (cached.Reference is not null) resources.ReleaseResource(cached.Reference);
     batchPreviews.Clear();
   }
 }

@@ -479,6 +479,8 @@ public sealed record ReadRecognitionClipboardCommand : WorkbenchCommand;
 
 public sealed record CancelRecognitionCommand : WorkbenchCommand;
 
+public sealed record RenewRecognitionTextCommand(string ResourceUri) : WorkbenchCommand;
+
 public sealed record CopyRecognitionResultCommand(string Format) : WorkbenchCommand;
 
 /// <summary>
@@ -1010,6 +1012,7 @@ public sealed record BatchWorkbenchState(
   public int ExportedCount { get; init; }
   internal const int DefaultWindowSize = 40;
   public int WindowSize { get; init; } = DefaultWindowSize;
+  public int PreviousWindowStart { get; init; }
   public override string Scope => "batch";
 }
 
@@ -1026,7 +1029,8 @@ public sealed record BatchWorkbenchItem(
   string? Problem = null,
   bool CanEditTableCells = false,
   bool CanEditTableRanges = false,
-  WorkbenchResourceReference? TextResult = null)
+  WorkbenchResourceReference? TextResult = null,
+  bool PreviewUnavailable = false)
 {
   public bool SupportsPageRange => InputKind == "pdf";
 }

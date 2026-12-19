@@ -13,6 +13,8 @@ using Wire = VibeOCR.Runtime.Contracts.Generated.Wire;
 
 namespace VibeOCR.App.Features.Batch;
 
+internal enum PageRangeUpdate { Unchanged, Updated, Unavailable }
+
 public sealed class BatchViewModel(
     IInferenceClient inference,
     IBatchFileSource files) : INotifyPropertyChanged
@@ -96,19 +98,20 @@ public sealed class BatchViewModel(
         NotifyQueue();
     }
 
-    public bool SetPageRange(Guid id, string? range)
+    internal PageRangeUpdate SetPageRange(Guid id, string? range)
     {
         if (IsRunning) throw new InvalidOperationException("识别期间不能修改页码范围。");
         BatchItemViewModel item = Items.Single(entry => entry.Id == id);
         string? selected = string.IsNullOrWhiteSpace(range) ? null : PageRangeSelection.Validate(range);
         if (item.Kind == QueuedFileKind.Office && selected is not (null or "all"))
             throw new ArgumentException("Office 文档由 MinerU 整篇解析；如需按页识别，请先转换为 PDF。");
-        if (item.PageRange == selected) return false;
-        if (item.State == BatchItemState.OwnershipUnknown) return false;
+        if (item.Kind != QueuedFileKind.Pdf || item.State == BatchItemState.OwnershipUnknown)
+            return PageRangeUpdate.Unavailable;
+        if (item.PageRange == selected) return PageRangeUpdate.Unchanged;
         item.PageRange = selected;
         item.Reset();
         RecountAndNotify();
-        return true;
+        return PageRangeUpdate.Updated;
     }
 
     public async Task PickFilesAsync(CancellationToken cancellationToken) => AddFiles(await files.PickFilesAsync(cancellationToken));
@@ -519,7 +522,6 @@ public sealed class BatchViewModel(
             }
             finally { await inference.ClosePdfSessionAsync(session.SessionId, CancellationToken.None); }
         }
-        if (item.Kind == QueuedFileKind.Image && ResolvePages(item, range, 1).Length == 0) return [];
         (byte[] data, string mediaType) = await files.ReadAsync(item.Path, token);
         return [(new InferenceUploadInput(key, item.Name, mediaType, data), -1)];
     }

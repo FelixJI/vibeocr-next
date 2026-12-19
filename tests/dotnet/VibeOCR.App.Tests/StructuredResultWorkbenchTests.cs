@@ -792,11 +792,85 @@ public sealed class StructuredResultWorkbenchTests
     Assert.True(fixture.ViewModel.HasResult);
   }
 
+  [Fact]
+  public async Task RawTextIsMaterializedOnlyOnDemandAndRecoversTheEditedValueAfterFileLoss()
+  {
+    await using var fixture = await ResultHandlerFixture.CreateAsync(new PlainLinesInferenceClient());
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    var original = fixture.Completed;
+    Assert.Empty(fixture.TextFiles);
+    var edit = await fixture.Handler.ExecuteAsync(
+      new UpdateRecognitionLineCommand(original.StructuredResult!.Url, 0, "第一段行一", "校对后"), ct);
+    Assert.Null(edit.Error);
+    var edited = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(edit.States));
+    Assert.Empty(fixture.TextFiles);
+
+    async Task<string> Read(RecognitionWorkbenchState state)
+    {
+      await using WorkbenchResourceResponse contents = await fixture.OpenAsync(state.Result!.Url, ct);
+      using var reader = new StreamReader(contents.Content);
+      return await reader.ReadToEndAsync(ct);
+    }
+
+    const string expected = "校对后\n第二段行二";
+    Assert.Equal(expected, await Read(edited));
+    File.Delete(Assert.Single(fixture.TextFiles));
+    await Assert.ThrowsAsync<WorkbenchResourceAccessException>(() => Read(edited));
+    var restored = await fixture.Handler.ExecuteAsync(new RenewRecognitionTextCommand(edited.Result!.Url), ct);
+    Assert.Null(restored.Error);
+    var state = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(restored.States));
+    Assert.Equal(edited.StructuredResult, state.StructuredResult);
+    Assert.Equal(edited.ResultEditOrigin, state.ResultEditOrigin);
+    Assert.Equal(expected, await Read(state));
+    Assert.Single(fixture.TextFiles);
+  }
+
+  [Fact]
+  public async Task ExpiredRawTextCanBeReadAgainWithoutReplacingTheStructuredResult()
+  {
+    await using var fixture = await ResultHandlerFixture.CreateAsync(new PlainLinesInferenceClient());
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    Guid session = Guid.NewGuid();
+    WorkbenchCommand Renew(string resourceUri) => WorkbenchBridgeCodec.ParseCommand(
+      JsonSerializer.Serialize(new
+      {
+        version = 2,
+        kind = "request",
+        id = Guid.NewGuid(),
+        type = "app.command",
+        payload = new
+        {
+          sessionId = session,
+          command = new { scope = "recognition", action = "renewText", arguments = new { resourceUri } },
+        },
+      }), session).Command;
+    var original = fixture.Completed;
+    var reference = original.Result!;
+    Assert.NotNull(original.StructuredResult);
+    var response = fixture.ViewModel.Result;
+    Assert.Throws<WorkbenchBridgeProtocolException>(() => Renew("file:///elsewhere.txt"));
+    fixture.Clock.Elapsed = TimeSpan.FromHours(2);
+    await Assert.ThrowsAsync<WorkbenchResourceAccessException>(() => fixture.OpenAsync(reference.Url, ct).AsTask());
+    Assert.NotNull((await fixture.Handler.ExecuteAsync(Renew(original.StructuredResult!.Url), ct)).Error);
+    var outcome = await fixture.Handler.ExecuteAsync(Renew(reference.Url), ct);
+    Assert.Null(outcome.Error);
+    var fresh = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(outcome.States));
+    Assert.Equal(original.StructuredResult, fresh.StructuredResult);
+    Assert.Equal(original.ResultEditOrigin, fresh.ResultEditOrigin);
+    Assert.Same(response, fixture.ViewModel.Result);
+    await using WorkbenchResourceResponse opened = await fixture.OpenAsync(fresh.Result!.Url, ct);
+    using var reader = new StreamReader(opened.Content);
+    Assert.Equal(response!.Text, await reader.ReadToEndAsync(ct));
+    Assert.NotNull((await fixture.Handler.ExecuteAsync(Renew(reference.Url), ct)).Error);
+  }
+
   private sealed class ResultHandlerFixture : IAsyncDisposable
   {
     private readonly string root = Path.Combine(Path.GetTempPath(), $"vibeocr-result-handler-{Guid.NewGuid():N}");
     private readonly WorkbenchResourceBroker broker;
     private readonly WorkbenchAnnotationStore annotations;
+    internal CallbackTimeProvider Clock { get; } = new();
+    internal IEnumerable<string> TextFiles => Directory.EnumerateFiles(Path.Combine(root, "session"), "*.txt");
     internal PlainLinesInferenceClient Client { get; }
     internal RecognitionViewModel ViewModel { get; }
     internal RecordingStructuredClipboard Clipboard { get; } = new();
@@ -808,7 +882,7 @@ public sealed class StructuredResultWorkbenchTests
       Directory.CreateDirectory(root);
       Client = client;
       ViewModel = new RecognitionViewModel(client, new FixedRecognitionInputs()) { TaskEngine = "windows" };
-      broker = new WorkbenchResourceBroker(root);
+      broker = new WorkbenchResourceBroker(root, Clock);
       annotations = new WorkbenchAnnotationStore(root);
       Handler = new DesktopWorkbenchCommandHandler(
         () => ViewModel, static () => throw new InvalidOperationException(),
@@ -873,12 +947,13 @@ public sealed class StructuredResultWorkbenchTests
   private sealed class CallbackTimeProvider : TimeProvider
   {
     internal Action? Callback;
+    internal TimeSpan Elapsed { get; set; }
     public override DateTimeOffset GetUtcNow()
     {
       Action? callback = Callback;
       Callback = null;
       callback?.Invoke();
-      return DateTimeOffset.UtcNow;
+      return DateTimeOffset.UtcNow + Elapsed;
     }
   }
 

@@ -140,7 +140,7 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
 
   private void AddFiles(IEnumerable<string> paths)
   {
-    QueuedFile[] inputs = QueuedFile.NewFiles(paths, items.Select(item => item.Path)).ToArray();
+    QueuedFile[] inputs = QueuedFile.NewFiles(paths, items.Select(item => item.Path));
     if (inputs.Any(file => file.Kind != QueuedFileKind.Image))
       throw new InvalidDataException("图像转换仅接受图片，请将文档添加到批量识别。");
     items.AddRange(inputs);
@@ -155,7 +155,7 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
   {
     windowStart = DesktopWorkbenchCommandHandler.ClampWindowStart(windowStart, items.Count, WindowSize);
     return new ImageConversionWorkbenchState(items.Count, items.Skip(windowStart).Take(WindowSize)
-      .Select(item => new ImageConversionItem(item.Id, DesktopWorkbenchCommandHandler.Truncate(item.Name, 120)))
+      .Select(item => new ImageConversionItem(item.Id, QueuedFile.DisplayName(item.Name, 120)))
       .ToArray(), windowStart) { BatchId = batch?.Id, WindowSize = WindowSize };
   }
 

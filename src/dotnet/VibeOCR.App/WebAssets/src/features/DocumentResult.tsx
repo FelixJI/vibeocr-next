@@ -92,9 +92,11 @@ export function TextResult({
 export function RawTextDetails({
   resource,
   expanded,
+  refresh,
 }: {
   readonly resource: ResourceReference;
   readonly expanded: boolean;
+  readonly refresh?: () => Promise<boolean>;
 }) {
   const [requested, setRequested] = useState(false);
   return (
@@ -105,7 +107,9 @@ export function RawTextDetails({
       }}
     >
       <summary>原始文本</summary>
-      {(expanded || requested) && <TextResult resource={resource} />}
+      {(expanded || requested) && (
+        <TextResult resource={resource} refresh={refresh} />
+      )}
     </details>
   );
 }
