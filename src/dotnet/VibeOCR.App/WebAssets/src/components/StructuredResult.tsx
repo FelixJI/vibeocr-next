@@ -198,6 +198,15 @@ function buildTableGrid(
   return { grid, first };
 }
 
+// 稀疏表格的下一行可能没有同列单元格。优先同列，再向两侧查找最近的可用格。
+function nearestInRow(row: readonly (Cell | null)[], column: number) {
+  for (let delta = 0; delta < row.length; delta++) {
+    const candidate = row[column - delta] ?? row[column + delta];
+    if (candidate) return candidate;
+  }
+  return undefined;
+}
+
 // 取同一逻辑边界观测区间的中点。只有每条边界都有依据且相邻区间不重叠时
 // 才应用原图列宽比例；未映射的表格继续使用浏览器自然排版。
 function tableColumnWidths(
@@ -297,7 +306,9 @@ function TableBlock({
   }, [cells, gridTooLarge, table]);
   const widths = layout?.widths;
   const hostActionsAvailable = supportedBlock && !!layout;
-  const tabStop = range?.focus ?? layout?.first;
+  const focus = range?.focus;
+  const tabStop =
+    (focus && layout?.grid[focus.row]?.[focus.column]) ?? layout?.first;
   const selection = range && selectionRect(range.anchor, range.focus);
   const selectCell = (cell: Cell, shiftKey: boolean) =>
     setRange({ anchor: (shiftKey && range?.anchor) || cell, focus: cell });
@@ -322,10 +333,28 @@ function TableBlock({
       column >= 0 &&
       column < table.column_count
     ) {
-      target = layout?.grid[row]?.[column];
+      const cells = layout?.grid[row];
+      target =
+        cells && rowDelta ? nearestInRow(cells, column) : cells?.[column];
       if (target) break;
       row += rowDelta;
       column += columnDelta;
+    }
+    // 合并格可能覆盖下一行的起点，导致该行无法从上方进入。横向到达行尾时按阅读顺序换行。
+    if (!target && layout && columnDelta && !shiftKey) {
+      for (
+        let at = cell.row + columnDelta;
+        at >= 0 && at < layout.grid.length;
+        at += columnDelta
+      ) {
+        const cells = layout.grid[at]!;
+        const anchoredHere = (candidate: Cell | null) => candidate?.row === at;
+        target =
+          columnDelta > 0
+            ? cells.find(anchoredHere)
+            : cells.findLast(anchoredHere);
+        if (target) break;
+      }
     }
     if (!target) return;
     setRange({

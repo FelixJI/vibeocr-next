@@ -1410,3 +1410,64 @@ it("rejects overlapping table spans before exposing ambiguous edit targets", () 
   expect(screen.queryByRole("cell")).toBeNull();
   expect(screen.queryByRole("button", { name: /复制表格/ })).toBeNull();
 });
+
+it("reaches separated rows of a sparse table using only the keyboard", () => {
+  const source = JSON.stringify([
+    {
+      type: "table",
+      table: {
+        schema_version: 1,
+        row_count: 3,
+        column_count: 4,
+        cells: [
+          { row: 0, column: 0, rowspan: 1, colspan: 1, text: "姓名" },
+          { row: 2, column: 3, rowspan: 1, colspan: 1, text: "金额" },
+        ],
+      },
+    },
+  ]);
+  render(
+    <StructuredResult
+      source={source}
+      onCopy={vi.fn(async () => true)}
+      onUpdateTableCell={vi.fn(async () => true)}
+    />,
+  );
+  const first = screen.getByRole("cell", { name: "姓名" });
+  const last = screen.getByRole("cell", { name: "金额" });
+  first.focus();
+  fireEvent.keyDown(first, { key: "ArrowDown" });
+  expect(last).toHaveFocus();
+  fireEvent.keyDown(last, { key: "ArrowUp" });
+  expect(first).toHaveFocus();
+  fireEvent.keyDown(first, { key: "ArrowDown" });
+  fireEvent.keyDown(last, { key: "F2" });
+  expect(
+    screen.getByRole("textbox", { name: "编辑第 3 行第 4 列" }),
+  ).toHaveValue("金额");
+});
+
+it("can leave a row-spanning cell to reach a disconnected row by keyboard", () => {
+  const source = JSON.stringify([
+    {
+      type: "table",
+      table: {
+        schema_version: 1,
+        row_count: 2,
+        column_count: 2,
+        cells: [
+          { row: 0, column: 0, rowspan: 2, colspan: 1, text: "合并两行" },
+          { row: 1, column: 1, rowspan: 1, colspan: 1, text: "下一项" },
+        ],
+      },
+    },
+  ]);
+  render(<StructuredResult source={source} onCopy={vi.fn(async () => true)} />);
+  const first = screen.getByRole("cell", { name: "合并两行" });
+  const second = screen.getByRole("cell", { name: "下一项" });
+  first.focus();
+  fireEvent.keyDown(first, { key: "ArrowRight" });
+  expect(second).toHaveFocus();
+  fireEvent.keyDown(second, { key: "ArrowLeft" });
+  expect(first).toHaveFocus();
+});
