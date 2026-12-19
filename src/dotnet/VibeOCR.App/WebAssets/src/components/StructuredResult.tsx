@@ -198,13 +198,46 @@ function buildTableGrid(
   return { grid, first };
 }
 
-// 稀疏表格的下一行可能没有同列单元格。优先同列，再向两侧查找最近的可用格。
-function nearestInRow(row: readonly (Cell | null)[], column: number) {
-  for (let delta = 0; delta < row.length; delta++) {
-    const candidate = row[column - delta] ?? row[column + delta];
-    if (candidate) return candidate;
+type CellGrid = readonly (readonly (Cell | null)[])[];
+
+// 先沿同一列跨过空位。整列无后续内容时才转到相邻行，跳过从其他行延伸过来的合并格。
+function verticalTarget(grid: CellGrid, cell: Cell, step: number) {
+  const start = cell.row + (step > 0 ? cell.rowspan : -1);
+  let fallback: Cell | undefined;
+  for (let at = start; at >= 0 && at < grid.length; at += step) {
+    const row = grid[at]!;
+    const sameColumn = row[cell.column];
+    if (sameColumn) return sameColumn;
+    for (let delta = 1; !fallback && delta < row.length; delta++) {
+      const left = row[cell.column - delta];
+      const right = row[cell.column + delta];
+      if (left?.row === at) fallback = left;
+      else if (right?.row === at) fallback = right;
+    }
   }
-  return undefined;
+  return fallback;
+}
+
+function horizontalTarget(
+  grid: CellGrid,
+  cell: Cell,
+  step: number,
+  extend: boolean,
+) {
+  const row = grid[cell.row]!;
+  const start = cell.column + (step > 0 ? cell.colspan : -1);
+  for (let at = start; at >= 0 && at < row.length; at += step) {
+    if (row[at]) return row[at];
+  }
+  // 合并格可能覆盖下一行的起点，导致该行无法从上方进入。仅移动焦点时按阅读顺序换行。
+  if (extend) return;
+  for (let at = cell.row + step; at >= 0 && at < grid.length; at += step) {
+    const cells = grid[at]!;
+    const anchoredHere = (candidate: Cell | null) => candidate?.row === at;
+    const target =
+      step > 0 ? cells.find(anchoredHere) : cells.findLast(anchoredHere);
+    if (target) return target;
+  }
 }
 
 // 取同一逻辑边界观测区间的中点。只有每条边界都有依据且相邻区间不重叠时
@@ -323,39 +356,10 @@ function TableBlock({
     columnDelta: number,
     shiftKey: boolean,
   ) => {
-    let row = cell.row + rowDelta * (rowDelta > 0 ? cell.rowspan : 1);
-    let column =
-      cell.column + columnDelta * (columnDelta > 0 ? cell.colspan : 1);
-    let target: Cell | null | undefined;
-    while (
-      row >= 0 &&
-      row < table.row_count &&
-      column >= 0 &&
-      column < table.column_count
-    ) {
-      const cells = layout?.grid[row];
-      target =
-        cells && rowDelta ? nearestInRow(cells, column) : cells?.[column];
-      if (target) break;
-      row += rowDelta;
-      column += columnDelta;
-    }
-    // 合并格可能覆盖下一行的起点，导致该行无法从上方进入。横向到达行尾时按阅读顺序换行。
-    if (!target && layout && columnDelta && !shiftKey) {
-      for (
-        let at = cell.row + columnDelta;
-        at >= 0 && at < layout.grid.length;
-        at += columnDelta
-      ) {
-        const cells = layout.grid[at]!;
-        const anchoredHere = (candidate: Cell | null) => candidate?.row === at;
-        target =
-          columnDelta > 0
-            ? cells.find(anchoredHere)
-            : cells.findLast(anchoredHere);
-        if (target) break;
-      }
-    }
+    if (!layout || (!rowDelta && !columnDelta)) return;
+    const target = rowDelta
+      ? verticalTarget(layout.grid, cell, rowDelta)
+      : horizontalTarget(layout.grid, cell, columnDelta, shiftKey);
     if (!target) return;
     setRange({
       anchor: shiftKey ? (range?.anchor ?? cell) : target,
