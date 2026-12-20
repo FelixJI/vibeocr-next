@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { isRecord, isCount } from "../app/valueGuards";
 
 import type { AppActions, AppViewState } from "../app/types";
 
@@ -12,9 +13,7 @@ export function feature(
   scope: string,
 ): Readonly<Record<string, unknown>> {
   const value = viewState.features[scope];
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Readonly<Record<string, unknown>>)
-    : {};
+  return isRecord(value) ? value : {};
 }
 
 export function booleanValue(value: unknown): boolean {
@@ -28,14 +27,17 @@ export interface ResourceReference {
 }
 
 export function resource(value: unknown): ResourceReference | undefined {
-  if (value === null || typeof value !== "object" || Array.isArray(value))
+  if (!isRecord(value)) return undefined;
+  const { url, mediaType, byteLength } = value;
+  if (
+    typeof url !== "string" ||
+    !url ||
+    typeof mediaType !== "string" ||
+    !mediaType ||
+    !isCount(byteLength)
+  )
     return undefined;
-  const candidate = value as Partial<ResourceReference>;
-  return typeof candidate.url === "string" &&
-    typeof candidate.mediaType === "string" &&
-    typeof candidate.byteLength === "number"
-    ? (candidate as ResourceReference)
-    : undefined;
+  return { url, mediaType, byteLength };
 }
 
 export function numberValue(value: unknown): number {
@@ -160,16 +162,24 @@ export function stringValues(value: unknown): readonly string[] {
     : [];
 }
 
+export type ResourceText =
+  | { status: "idle" | "loading"; text: "" }
+  | { status: "failed"; text: ""; retry: () => void }
+  | { status: "ready"; text: string };
+
 export function useResourceText(
   reference: ResourceReference | undefined,
-): string {
-  // 文本与来源 URL 绑定：A→B/undefined 替换后的首帧即返回空串，
-  // 迟到/逆序响应只写入匹配自身 URL 的槽位，不覆写新资源。
+): ResourceText {
+  // 文本与来源 URL 绑定。切换后的首帧也不显示旧内容，迟到响应不能覆盖新资源。
   const url = reference?.url;
-  const resource = useMemo(() => (url ? { url } : undefined), [url]);
+  const [attempt, setAttempt] = useState(0);
+  const resource = useMemo(
+    () => (url ? { url, attempt } : undefined),
+    [url, attempt],
+  );
   const [entry, setEntry] = useState<{
     resource: { url: string };
-    text: string;
+    content: ResourceText;
   }>();
   useEffect(() => {
     if (!resource) return undefined;
@@ -184,18 +194,27 @@ export function useResourceText(
         return response.text();
       })
       .then((text) => {
-        if (!cancellation.signal.aborted) setEntry({ resource, text });
+        if (!cancellation.signal.aborted)
+          setEntry({ resource, content: { status: "ready", text } });
       })
-      .catch((error: unknown) => {
-        if (error instanceof DOMException && error.name === "AbortError")
-          return;
+      .catch(() => {
         if (!cancellation.signal.aborted)
           setEntry({
             resource,
-            text: "结果资源已失效，请重新识别。",
+            content: {
+              status: "failed",
+              text: "",
+              retry: () => {
+                if (!cancellation.signal.aborted)
+                  setAttempt((current) => current + 1);
+              },
+            },
           });
       });
     return () => cancellation.abort();
   }, [resource]);
-  return entry && entry.resource === resource ? entry.text : "";
+  if (!resource) return { status: "idle", text: "" };
+  return entry?.resource === resource
+    ? entry.content
+    : { status: "loading", text: "" };
 }

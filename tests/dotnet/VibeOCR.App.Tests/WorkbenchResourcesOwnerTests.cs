@@ -7,6 +7,35 @@ namespace VibeOCR.App.Tests;
 public sealed class WorkbenchResourcesOwnerTests
 {
   [Fact]
+  public async Task EmptyTextIsReadableAndReclaimedWhileAnEmptyImageIsRejected()
+  {
+    string root = Path.Combine(Path.GetTempPath(), $"vibeocr-empty-preview-{Guid.NewGuid():N}");
+    Directory.CreateDirectory(root);
+    using var broker = new WorkbenchResourceBroker(root);
+    var operations = new WorkbenchOperations();
+    var owner = new WorkbenchResourcesOwner(broker, root, operations);
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    try
+    {
+      var text = owner.LeasePreviewText("");
+      await using (var result = await broker.OpenAsync(new Uri(text.Url), ct))
+        Assert.Equal(0, result.ContentLength);
+      owner.ReleaseResource(text);
+      Assert.Empty(Directory.EnumerateFiles(Path.Combine(root, "session")));
+      var image = owner.LeasePreviewImage(_ => Task.FromResult(Array.Empty<byte>()), "image/png");
+      await Assert.ThrowsAsync<WorkbenchResourceAccessException>(() => broker.OpenAsync(new Uri(image.Url), ct).AsTask());
+    }
+    finally
+    {
+      operations.BeginDispose();
+      await operations.DrainAsync();
+      owner.Release();
+      operations.Release();
+      Directory.Delete(root, recursive: true);
+    }
+  }
+
+  [Fact]
   public async Task AQueuedPreviewGetsItsOwnDeadlineWhenASlowFetchTimesOut()
   {
     string root = Path.Combine(Path.GetTempPath(), $"vibeocr-queued-previews-{Guid.NewGuid():N}");
@@ -34,11 +63,17 @@ public sealed class WorkbenchResourcesOwnerTests
       Task<WorkbenchResourceResponse> queued = Open(_ => Task.FromResult(InferenceClientStub.TestPng));
       Assert.Equal(3, deadlines.Count);
       Assert.False(queued.IsCompleted);
+      // 三张图片都还在等待 Runtime 时，展开本地原文应能直接读取。
+      var text = owner.LeasePreviewText("无需等待图片");
+      await using (var result = await broker.OpenAsync(new Uri(text.Url), token).AsTask().WaitAsync(TimeSpan.FromSeconds(3), token))
+      using (var reader = new StreamReader(result.Content))
+        Assert.Equal("无需等待图片", await reader.ReadToEndAsync(token));
+      Assert.False(queued.IsCompleted);
       await deadlines[0].CancelAsync();
       await Assert.ThrowsAsync<WorkbenchResourceAccessException>(() => slow[0]);
       await using (WorkbenchResourceResponse response = await queued.WaitAsync(token))
         Assert.Equal(InferenceClientStub.TestPng.Length, response.ContentLength);
-      Assert.Equal(4, deadlines.Count);
+      Assert.Equal(5, deadlines.Count);
 
       operations.BeginDispose();
       await operations.DrainAsync();
@@ -73,6 +108,7 @@ public sealed class WorkbenchResourcesOwnerTests
       await Assert.ThrowsAsync<WorkbenchResourceAccessException>(async () =>
         await broker.OpenAsync(new Uri(preview.Url), token));
       Assert.NotNull(locked);
+      Assert.False(owner.IsResourceActive(preview));
       Assert.False(owner.TryReleaseResource(preview));
       string path = locked.Name;
       Assert.True(File.Exists(path));

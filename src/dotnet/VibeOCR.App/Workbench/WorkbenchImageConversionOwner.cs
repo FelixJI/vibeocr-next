@@ -1,4 +1,4 @@
-using VibeOCR.App.Features.Batch;
+using VibeOCR.App.Features;
 using VibeOCR.App.Features.Configuration;
 using Windows.Storage;
 using Windows.Storage.Pickers;
@@ -9,14 +9,16 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
 {
   internal sealed class RetiredException : InvalidOperationException;
 
-  private sealed record Batch(Guid Id, BatchItemViewModel[] Items, ImageOutputBinding Binding)
+  private const int WindowSize = 50;
+
+  private sealed record Batch(Guid Id, QueuedFile[] Items, ImageOutputBinding Binding)
   {
     internal HashSet<Guid> RequestIds { get; } = [];
     internal HashSet<int> AttemptedItems { get; } = [];
     internal ConversionRequest? Request { get; set; }
   }
 
-  private sealed record ConversionRequest(BatchItemViewModel Item, CancellationTokenSource Cancellation)
+  private sealed record ConversionRequest(QueuedFile Item, CancellationTokenSource Cancellation)
   {
     internal TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
   }
@@ -24,13 +26,13 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
   private readonly object gate = new();
   private readonly SemaphoreSlim encodeSlot = new(1, 1);
   private readonly HashSet<ConversionRequest> inFlight = [];
-  private readonly List<BatchItemViewModel> items = [];
+  private readonly List<QueuedFile> items = [];
   private Batch? batch;
   private int windowStart;
   private bool routeActive;
   private int routeGeneration;
 
-  internal IReadOnlyList<BatchItemViewModel> Items { get { lock (gate) return items.ToArray(); } }
+  internal IReadOnlyList<QueuedFile> Items { get { lock (gate) return items.ToArray(); } }
   internal Func<string, Task>? BeforeExportCommit { get; set; }
 
   internal bool Handles(WorkbenchCommand command) => command is AddImageConversionFilesCommand or AddDroppedImageConversionFilesCommand or ClearImageConversionCommand or RemoveImageConversionItemCommand or MoveImageConversionItemCommand or SetImageConversionWindowCommand or StartImageConversionCommand or CancelImageConversionCommand or ConvertImageItemCommand;
@@ -124,7 +126,7 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
       generation = routeGeneration;
     }
     var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.PicturesLibrary, ViewMode = PickerViewMode.Thumbnail };
-    foreach (string extension in BatchCommands.Extensions.Where(extension => BatchCommands.MediaType(extension).StartsWith("image/", StringComparison.Ordinal))) picker.FileTypeFilter.Add(extension);
+    foreach (string extension in QueuedFile.ImageExtensions) picker.FileTypeFilter.Add(extension);
     WinRT.Interop.InitializeWithWindow.Initialize(picker, windowHandle());
     IReadOnlyList<StorageFile> files = await picker.PickMultipleFilesAsync();
     token.ThrowIfCancellationRequested();
@@ -138,12 +140,10 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
 
   private void AddFiles(IEnumerable<string> paths)
   {
-    string[] inputs = paths.Select(Path.GetFullPath).ToArray();
-    if (inputs.Any(path => !BatchCommands.MediaType(Path.GetExtension(path)).StartsWith("image/", StringComparison.Ordinal)))
+    QueuedFile[] inputs = QueuedFile.NewFiles(paths, items.Select(item => item.Path));
+    if (inputs.Any(file => file.Kind != QueuedFileKind.Image))
       throw new InvalidDataException("图像转换仅接受图片，请将文档添加到批量识别。");
-    var known = items.Select(item => item.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
-    foreach (string path in inputs)
-      if (known.Add(path)) items.Add(new BatchItemViewModel(path));
+    items.AddRange(inputs);
   }
 
   internal ImageConversionWorkbenchState CurrentState()
@@ -153,9 +153,10 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
 
   private ImageConversionWorkbenchState ProjectState()
   {
-    windowStart = Math.Min(windowStart, Math.Max(0, items.Count - 1));
-    return new ImageConversionWorkbenchState(items.Count, items.Skip(windowStart).Take(50)
-      .Select(item => new ImageConversionItem(item.Id, item.Name)).ToArray(), windowStart) { BatchId = batch?.Id };
+    windowStart = DesktopWorkbenchCommandHandler.ClampWindowStart(windowStart, items.Count, WindowSize);
+    return new ImageConversionWorkbenchState(items.Count, items.Skip(windowStart).Take(WindowSize)
+      .Select(item => new ImageConversionItem(item.Id, QueuedFile.DisplayName(item.Name, 120)))
+      .ToArray(), windowStart) { BatchId = batch?.Id, WindowSize = WindowSize };
   }
 
   private void RetireBatch()

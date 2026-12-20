@@ -85,7 +85,8 @@ import {
   imageRecognitionModes,
 } from "./ScreenshotSession";
 
-import { Panel, StatusLine } from "./FeaturePanels";
+import { RawTextDetails } from "./DocumentResult";
+import { Panel, ResultNotice, StatusLine } from "./FeaturePanels";
 
 import { statusLabel } from "./FeatureValues";
 
@@ -152,7 +153,6 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   const state = feature(viewState, "recognition");
   const input = resource(state.input);
   const result = resource(state.result);
-  const resultText = useResourceText(result);
   const structured = resource(state.structuredResult);
   const structuredText = useResourceText(structured);
   const structuredUrl = structured?.url;
@@ -173,8 +173,11 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     } else history.apply(direction);
   }
   const resultModel = useMemo(
-    () => (structuredUrl ? projectStructuredResult(structuredText) : undefined),
-    [structuredUrl, structuredText],
+    () =>
+      structuredText.status === "ready" && structuredText.text
+        ? projectStructuredResult(structuredText.text)
+        : undefined,
+    [structuredText.status, structuredText.text],
   );
   const displayedTableResult =
     editingTable ??
@@ -611,7 +614,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                 className="recognition-result-toolbar"
               >
                 <div className="result-action-row">
-                  {displayedTableResult && (
+                  {(structured || editingTable) && (
                     <>
                       <Button
                         aria-label="撤销"
@@ -728,6 +731,9 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                   </Menu>
                 </div>
               </Toolbar>
+              {!displayedTableResult && (
+                <ResultNotice content={structuredText} />
+              )}
               {displayedTableResult && (
                 <InlineResultEditing.Provider value={true}>
                   <div
@@ -861,12 +867,25 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                 </InlineResultEditing.Provider>
               )}
               {result && !staleTable && (
-                <details open={!structured}>
-                  <summary>原始文本</summary>
-                  <pre className="result-document">
-                    {resultText || "正在读取结果…"}
-                  </pre>
-                </details>
+                <RawTextDetails
+                  key={structured?.url ?? result.url}
+                  resource={result}
+                  refresh={
+                    viewState.capabilities.includes("recognition.renewText")
+                      ? () =>
+                          actions.run({
+                            type: "recognition.renewText",
+                            resourceUri: result.url,
+                          })
+                      : undefined
+                  }
+                  expanded={
+                    !structured ||
+                    structuredText.status === "failed" ||
+                    (structuredText.status === "ready" &&
+                      !resultModel?.entries.length)
+                  }
+                />
               )}
             </>
           ) : (

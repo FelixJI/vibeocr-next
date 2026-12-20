@@ -72,7 +72,9 @@ public sealed class BatchCompletionWorkbenchTests
     Assert.False((await SendAsync(new EditBatchTableCommand(
       new UpdateRecognitionTableCellCommand(resource.Url, 1, 0, 0, "旧值", "过期写入")))).Ok);
 
-    Assert.Single(await harness.Batch.ExportAllAsync(harness.Root, "markdown", ct));
+    WorkbenchCommandOutcome export = await harness.Handler.ExecuteAsync(new ExportBatchCommand("markdown"), ct);
+    Assert.Null(export.Error);
+    Assert.Equal(1, Assert.IsType<BatchWorkbenchState>(Assert.Single(export.States)).ExportedCount);
     Assert.Contains("校对后", client.ExportRequest!.MarkdownText);
     Assert.Equal(cancelAfterFirst ? new[] { 0 } : new[] { 0, 2 },
       client.ExportRequest.ContentBlocks!.Where(block => block.GetProperty("type").GetString() == "image")
@@ -89,6 +91,64 @@ public sealed class BatchCompletionWorkbenchTests
     Assert.Equal(new[] { 0, 1, 2 }, figures.Select(block => block.GetProperty("page_idx").GetInt32()));
     Assert.Equal("partial-pdf-1", figures[0].GetProperty("image").GetProperty("job_id").GetString());
     Assert.Equal("partial-pdf-2", figures[1].GetProperty("image").GetProperty("job_id").GetString());
+  }
+
+  [Fact]
+  public async Task BatchPageRangeValidationKeepsPublishedResultsUntilTheSelectionChanges()
+  {
+    var client = new PartialPdfClient(cancelAfterFirst: false);
+    await using var harness = await CompletionHarness.CreateAsync(client);
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    var published = new TaskCompletionSource<BatchWorkbenchItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+    harness.Handler.StateChanged += state =>
+    {
+      if (state is BatchWorkbenchState { IsRunning: false } batch &&
+          batch.Items?.SingleOrDefault() is { StructuredResult: not null } row) published.TrySetResult(row);
+    };
+    async Task<WorkbenchCommandOutcome> SendAsync(WorkbenchCommand command) =>
+      await harness.Handler.ExecuteAsync(command, ct);
+    string input = Path.Combine(harness.Root, "selection.pdf");
+    Assert.Null((await SendAsync(new AddDroppedBatchFilesCommand((string[])[input]))).Error);
+    Guid id = Assert.Single(harness.Batch.Items).Id;
+    Assert.Null((await SendAsync(new SetBatchItemPageRangeCommand(id, "1-r1"))).Error);
+    Assert.True((await harness.StartAsync(ct)).Ok);
+    BatchWorkbenchItem before = await published.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    Assert.True(before.SupportsPageRange);
+
+    WorkbenchCommandOutcome invalid = await SendAsync(new SetBatchItemPageRangeCommand(id, "1,,3"));
+    Assert.Equal("batch_page_range_invalid", invalid.Error?.Code);
+    Assert.Equal("1-r1", Assert.Single(harness.Batch.Items).PageRange);
+    WorkbenchCommandOutcome same = await SendAsync(new SetBatchItemPageRangeCommand(id, " 1-R1 "));
+    var unchanged = Assert.IsType<BatchWorkbenchState>(Assert.Single(same.States));
+    Assert.Equal(before.StructuredResult, Assert.Single(unchanged.Items!).StructuredResult);
+    Assert.NotEmpty(await harness.ReadResourceAsync(before.StructuredResult!, ct));
+
+    WorkbenchCommandOutcome changed = await SendAsync(new SetBatchItemPageRangeCommand(id, "2"));
+    var updated = Assert.IsType<BatchWorkbenchState>(Assert.Single(changed.States));
+    Assert.False(updated.HasExportableResults);
+    Assert.Equal(0, updated.FailedCount);
+    Assert.Null(Assert.Single(updated.Items!).StructuredResult);
+    await Assert.ThrowsAsync<WorkbenchResourceAccessException>(() => harness.ReadResourceAsync(before.StructuredResult!, ct));
+  }
+
+  [Fact]
+  public async Task PdfRetryAfterSourceShrinksCannotExportOldPagesOutsideTheNewRange()
+  {
+    var client = new PartialPdfClient(cancelAfterFirst: false);
+    var model = new BatchViewModel(client, new HarnessBatchFiles(null));
+    model.AddFiles((string[])[Path.Combine(Path.GetTempPath(), "shrinking.pdf")]);
+    BatchItemViewModel item = Assert.Single(model.Items);
+    model.SetPageRange(item.Id, "1-3");
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    await model.StartAsync(ct);
+    Assert.Equal(BatchItemState.Failed, item.State);
+    Assert.NotNull(item.Result);
+    client.PageCount = 2;
+    await model.StartAsync(ct);
+    Assert.Equal(BatchItemState.Failed, item.State);
+    Assert.Null(item.Result);
+    Assert.Null(item.PdfPages);
+    Assert.Equal(1, client.Submissions);
   }
 
   [Fact]
@@ -139,6 +199,293 @@ public sealed class BatchCompletionWorkbenchTests
     Assert.Equal("TABLE_RECOGNITION", client.LastRequest!.Pipeline.PipelineId);
     Assert.Null(client.LastRequest.Pipeline.Engine);
     Assert.Equal("directml", client.LastRequest.Pipeline.Options["device"].GetString());
+  }
+
+  [Fact]
+  public async Task StartingBatchKeepsRowsAndRejectsQueueChangesUntilItSettles()
+  {
+    var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var client = new BatchRunClient { ObserveGate = gate };
+    await using var harness = await CompletionHarness.CreateAsync(client);
+    using var counter = new BatchTerminalCounter(harness.Handler);
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    Assert.True((await harness.AddDroppedFileAsync("invoice", ct)).Ok);
+    Guid id = Assert.Single(harness.Batch.Items).Id;
+    BatchWorkbenchState? first = null;
+    BatchWorkbenchState? latest = null;
+    harness.Handler.StateChanged += state =>
+    {
+      if (state is not BatchWorkbenchState { IsRunning: true } running) return;
+      first ??= running;
+      latest = running;
+    };
+    try
+    {
+      Assert.True((await harness.StartAsync(ct)).Ok);
+      await client.WaitSubmittedAsync(ct);
+      Assert.NotNull(first);
+      BatchWorkbenchItem initial = Assert.Single(first.Items!);
+      Assert.Equal(id, initial.Id);
+      Assert.Equal("image", initial.InputKind);
+      Assert.False(initial.SupportsPageRange);
+      Assert.Equal("batch.item.running", Assert.Single(latest!.Items!).StatusCode);
+      Assert.False((await harness.AddDroppedFileAsync("late", ct)).Ok);
+      Assert.NotNull((await harness.Handler.ExecuteAsync(new RemoveBatchItemCommand(id), ct)).Error);
+      Assert.NotNull((await harness.Handler.ExecuteAsync(new SetBatchItemPageRangeCommand(id, "1"), ct)).Error);
+      Assert.NotNull((await harness.Handler.ExecuteAsync(new SetBatchTaskModelPresetCommand("small"), ct)).Error);
+      Assert.Single(harness.Batch.Items);
+    }
+    finally { gate.TrySetResult(); }
+
+    Assert.Equal(1, (await counter.NextTerminal(ct)).CompletedCount);
+    Assert.True((await harness.AddDroppedFileAsync("late", ct)).Ok);
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task BatchExportReportsOnlyConfirmedFilesAndProtectsTheQueueDuringThePicker(bool interrupt)
+  {
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    var picker = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    int saved = 0;
+    var client = new BatchRunClient
+    {
+      Save = request =>
+      {
+        if (interrupt && saved == 1) throw new IOException(@"输出失败 C:\private\receipt.txt");
+        saved++;
+        return new ExportResult(request.OutputPath, 30, Incomplete: saved == 1);
+      },
+    };
+    await using var harness = await CompletionHarness.CreateAsync(client, pickExportFolder: () => picker.Task);
+    Assert.True((await harness.AddDroppedFileAsync("first", ct)).Ok);
+    Assert.True((await harness.AddDroppedFileAsync("second", ct)).Ok);
+    foreach (BatchItemViewModel item in harness.Batch.Items)
+      item.Result = new RecognizeResponse { Text = "结果" };
+    var command = new ExportBatchCommand("text");
+    var pending = harness.Handler.ExecuteAsync(command, ct).AsTask();
+    Assert.False(pending.IsCompleted);
+    Assert.NotNull((await harness.Handler.ExecuteAsync(new ClearBatchCommand(), ct)).Error);
+    Assert.NotNull((await harness.Handler.ExecuteAsync(new StartBatchCommand(), ct)).Error);
+    Assert.NotNull((await harness.Handler.ExecuteAsync(command, ct)).Error);
+    picker.SetResult(harness.Root);
+    WorkbenchCommandOutcome outcome = await pending.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    var state = harness.Handler.Batch.CurrentBatchState();
+    Assert.Equal(interrupt, outcome.Error is not null);
+    Assert.Equal(interrupt ? 1 : 2, saved);
+    Assert.Equal(saved, state.ExportedCount);
+    Assert.True(state.ExportIncomplete);
+    if (interrupt)
+    {
+      Assert.Contains("中断", state.Problem);
+      Assert.DoesNotContain("private", state.Problem);
+    }
+    Assert.Null((await harness.Handler.ExecuteAsync(new ClearBatchCommand(), ct)).Error);
+    Assert.Equal(0, harness.Handler.Batch.CurrentBatchState().ExportedCount);
+    Assert.False(harness.Handler.Batch.CurrentBatchState().ExportIncomplete);
+  }
+
+  [Fact]
+  public async Task CancellingTheFolderPickerDoesNotReportAnExportOrBlockTheQueue()
+  {
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    await using var harness = await CompletionHarness.CreateAsync(new BatchRunClient(), pickExportFolder: () => Task.FromResult<string?>(null));
+    Assert.True((await harness.AddDroppedFileAsync("one", ct)).Ok);
+    Assert.Single(harness.Batch.Items).Result = new RecognizeResponse { Text = "内容" };
+    WorkbenchCommandOutcome outcome = await harness.Handler.ExecuteAsync(new ExportBatchCommand("markdown"), ct);
+    Assert.Null(outcome.Error);
+    Assert.Equal(0, Assert.IsType<BatchWorkbenchState>(Assert.Single(outcome.States)).ExportedCount);
+    Assert.Null((await harness.Handler.ExecuteAsync(new ClearBatchCommand(), ct)).Error);
+  }
+
+  [Fact]
+  public async Task MixedQueueKeepsVisibleImagesWhenPdfsAreDroppedAndCanPageBack()
+  {
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    await using var harness = await CompletionHarness.CreateAsync(new BatchRunClient());
+    async Task<BatchWorkbenchState> Send(WorkbenchCommand command)
+    {
+      var outcome = await harness.Handler.ExecuteAsync(command, ct);
+      Assert.Null(outcome.Error);
+      return Assert.IsType<BatchWorkbenchState>(Assert.Single(outcome.States));
+    }
+    string[] Paths(int count, string extension) => Enumerable.Range(1, count)
+      .Select(index => Path.Combine(harness.Root, $"{new string('文', 95)}-{index:00}.{extension}")).ToArray();
+    var first = await Send(new AddDroppedBatchFilesCommand(Paths(21, "png")));
+    Guid editing = first.Items![20].Id;
+    foreach (BatchItemViewModel item in harness.Batch.Items)
+    {
+      item.Result = new RecognizeResponse { Text = new string('字', 80) };
+      item.State = BatchItemState.Completed;
+    }
+    var mixed = await Send(new AddDroppedBatchFilesCommand(Paths(31, "pdf")));
+    Assert.Contains(mixed.Items!, item => item.Id == editing);
+    Assert.EndsWith("-21.png", mixed.Items!.Single(item => item.Id == editing).Name);
+    foreach (var pdf in harness.Batch.Items.Skip(21))
+    {
+      harness.Batch.SetPageRange(pdf.Id, string.Join(",", Enumerable.Repeat("1", 256)));
+      pdf.State = BatchItemState.Failed;
+      pdf.Error = new string('错', 120);
+      pdf.Result = new RecognizeResponse { Text = new string('页', 80) };
+    }
+    var seen = new List<Guid>();
+    int previous = 0;
+    while (seen.Count < harness.Batch.TotalCount)
+    {
+      BatchWorkbenchState state = await Send(new SetBatchWindowCommand(seen.Count));
+      Assert.Equal(seen.Count, state.WindowStart);
+      Assert.NotEmpty(state.Items!);
+      string json = WorkbenchBridgeCodec.SerializeState(Guid.NewGuid(),
+        new WorkbenchStateEnvelope(1, "batch", WorkbenchStateChange.Replace, state));
+      using JsonDocument parsed = JsonDocument.Parse(json);
+      JsonElement payload = parsed.RootElement.GetProperty("payload").GetProperty("state");
+      Assert.Equal(previous, payload.GetProperty("previousWindowStart").GetInt32());
+      previous = state.WindowStart;
+      seen.AddRange(state.Items!.Select(item => item.Id));
+    }
+    Assert.Equal(harness.Batch.Items.Select(item => item.Id), seen);
+  }
+
+  [Theory]
+  [InlineData("image.png", BatchItemState.Pending)]
+  [InlineData("blocked.pdf", BatchItemState.OwnershipUnknown)]
+  public async Task NonEditableBatchRangeIsRejectedWithoutAnAcknowledgedChange(string name, BatchItemState status)
+  {
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    await using var harness = await CompletionHarness.CreateAsync(new BatchRunClient());
+    string path = Path.Combine(harness.Root, name);
+    Assert.Null((await harness.Handler.ExecuteAsync(new AddDroppedBatchFilesCommand((string[])[path]), ct)).Error);
+    BatchItemViewModel item = Assert.Single(harness.Batch.Items);
+    item.State = status;
+    var outcome = await harness.Handler.ExecuteAsync(
+      new SetBatchItemPageRangeCommand(item.Id, string.Join(",", Enumerable.Repeat("1", 256))), ct);
+    Assert.NotNull(outcome.Error);
+    Assert.Null(item.PageRange);
+    Assert.Equal(status, item.State);
+  }
+
+  [Fact]
+  public async Task LargePdfQueueKeepsRangesAndPreviewRowsWithinBridgeLimit()
+  {
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    await using var harness = await CompletionHarness.CreateAsync(new BatchRunClient());
+    string name = new('文', 70);
+    string[] paths = Enumerable.Range(1, 40).Select(index =>
+      Path.Combine(harness.Root, $"{name}-{index:00}.pdf")).ToArray();
+    Assert.Null((await harness.Handler.ExecuteAsync(new AddDroppedBatchFilesCommand(paths), ct)).Error);
+    string range = string.Join(",", Enumerable.Range(1, 150));
+    foreach (BatchItemViewModel item in harness.Batch.Items)
+    {
+      harness.Batch.SetPageRange(item.Id, range);
+      item.Result = new RecognizeResponse { Text = new string('字', 120) };
+      item.State = BatchItemState.Failed;
+      item.Error = "第 149 页识别失败，请检查文件后重试。";
+    }
+    var seen = new List<Guid>();
+    while (seen.Count < paths.Length)
+    {
+      var outcome = await harness.Handler.ExecuteAsync(new SetBatchWindowCommand(seen.Count), ct);
+      var state = Assert.IsType<BatchWorkbenchState>(Assert.Single(outcome.States));
+      Assert.Equal(seen.Count, state.WindowStart);
+      Assert.NotEmpty(state.Items!);
+      string json = WorkbenchBridgeCodec.SerializeState(Guid.NewGuid(),
+        new WorkbenchStateEnvelope(1, "batch", WorkbenchStateChange.Replace, state));
+      using JsonDocument envelope = JsonDocument.Parse(json);
+      JsonElement payload = envelope.RootElement.GetProperty("payload").GetProperty("state");
+      JsonElement rows = payload.GetProperty("items");
+      Assert.Equal(Math.Min(paths.Length - seen.Count, payload.GetProperty("windowSize").GetInt32()), rows.GetArrayLength());
+      foreach (JsonElement row in rows.EnumerateArray())
+      {
+        Assert.Equal(range, row.GetProperty("pageRange").GetString());
+        Assert.Contains("149", row.GetProperty("problem").GetString());
+        seen.Add(row.GetProperty("id").GetGuid());
+      }
+    }
+    Assert.Equal(harness.Batch.Items.Select(item => item.Id), seen);
+  }
+
+  [Fact]
+  public async Task PreviewStorageFailurePreservesTheQueueAndCanRecoverWithoutNewRecognition()
+  {
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    var client = new BatchRunClient();
+    await using var harness = await CompletionHarness.CreateAsync(client);
+    Assert.True((await harness.AddDroppedFileAsync("long", ct)).Ok);
+    Assert.True((await harness.AddDroppedFileAsync("short", ct)).Ok);
+    string text = new('页', 300);
+    harness.Batch.Items[0].Result = new RecognizeResponse { Text = text };
+    harness.Batch.Items[1].Result = new RecognizeResponse { Text = "其他文件正常" };
+    string obstruction = Path.Combine(harness.Root, "resources", "session");
+    await File.WriteAllTextAsync(obstruction, "occupied", ct);
+    async Task<BatchWorkbenchState> Refresh()
+    {
+      var outcome = await harness.Handler.ExecuteAsync(new SetBatchWindowCommand(0), ct);
+      Assert.Null(outcome.Error);
+      return Assert.IsType<BatchWorkbenchState>(Assert.Single(outcome.States));
+    }
+
+    BatchWorkbenchState failed = await Refresh();
+    Assert.True(failed.HasExportableResults);
+    Assert.Equal("其他文件正常", failed.Items![1].ResultSummary);
+    using JsonDocument failedState = JsonDocument.Parse(WorkbenchBridgeCodec.SerializeState(Guid.NewGuid(),
+      new WorkbenchStateEnvelope(1, "batch", WorkbenchStateChange.Replace, failed)));
+    JsonElement rows = failedState.RootElement.GetProperty("payload").GetProperty("state").GetProperty("items");
+    Assert.True(rows[0].GetProperty("previewUnavailable").GetBoolean());
+    File.Delete(obstruction);
+    BatchWorkbenchState recovered = await Refresh();
+    WorkbenchResourceReference restored = recovered.Items![0].TextResult!;
+    Assert.Equal(text, System.Text.Encoding.UTF8.GetString(await harness.ReadResourceAsync(restored, ct)));
+    File.Delete(Assert.Single(Directory.EnumerateFiles(obstruction, "*.txt")));
+    await Assert.ThrowsAsync<WorkbenchResourceAccessException>(() => harness.ReadResourceAsync(restored, ct));
+    var replacement = (await Refresh()).Items![0].TextResult!;
+    Assert.Equal(text, System.Text.Encoding.UTF8.GetString(await harness.ReadResourceAsync(replacement, ct)));
+    Assert.Equal(0, client.Submissions);
+  }
+
+  [Fact]
+  public void InvalidPathDoesNotLeaveHiddenItemsInTheBatchQueue()
+  {
+    var model = new BatchViewModel(new BatchRunClient(), new HarnessBatchFiles(null));
+    model.AddFiles((string[])["kept.png"]);
+    Assert.Throws<ArgumentException>(() => model.AddFiles((string[])["new.png", "invalid\0.png"]));
+    Assert.Equal("kept.png", Assert.Single(model.Items).Name);
+  }
+
+  [Fact]
+  public async Task LongPlainBatchResultIsAvailableInFullOnlyUntilTheItemIsRemoved()
+  {
+    string text = string.Concat(Enumerable.Repeat("收据明细 · 账单项目\r\n", 120)) + "最后一行";
+    var client = new BatchRunClient { ResultText = text };
+    var clock = new PreviewClock();
+    await using var harness = await CompletionHarness.CreateAsync(client, leaseTime: clock);
+    var published = new TaskCompletionSource<BatchWorkbenchItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+    harness.Handler.StateChanged += state =>
+    {
+      if (state is BatchWorkbenchState { IsRunning: false } batch &&
+          batch.Items?.SingleOrDefault() is { TextResult: not null } row) published.TrySetResult(row);
+    };
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    int baseline = harness.ActiveResourceCount;
+    Assert.True((await harness.AddDroppedFileAsync("receipt", ct)).Ok);
+    Assert.True((await harness.StartAsync(ct)).Ok);
+    BatchWorkbenchItem item = await published.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    Assert.Null(item.StructuredResult);
+    Assert.DoesNotContain("最后一行", item.ResultSummary ?? "");
+    WorkbenchResourceReference resource = item.TextResult!;
+    Assert.StartsWith("text/plain", resource.MediaType);
+    Assert.Equal(text, System.Text.Encoding.UTF8.GetString(await harness.ReadResourceAsync(resource, ct)));
+    clock.Now += TimeSpan.FromHours(2);
+    await Assert.ThrowsAsync<WorkbenchResourceAccessException>(() => harness.ReadResourceAsync(resource, ct));
+    WorkbenchCommandOutcome refresh = await harness.Handler.ExecuteAsync(new SetBatchWindowCommand(0), ct);
+    var fresh = Assert.IsType<BatchWorkbenchState>(Assert.Single(refresh.States));
+    WorkbenchResourceReference renewed = Assert.Single(fresh.Items!).TextResult!;
+    Assert.Equal(text, System.Text.Encoding.UTF8.GetString(await harness.ReadResourceAsync(renewed, ct)));
+    Assert.Equal(1, client.Submissions);
+    WorkbenchCommandOutcome removed = await harness.Handler.ExecuteAsync(new RemoveBatchItemCommand(item.Id), ct);
+    Assert.Null(removed.Error);
+    Assert.Equal(baseline, harness.ActiveResourceCount);
+    await Assert.ThrowsAsync<WorkbenchResourceAccessException>(() => harness.ReadResourceAsync(renewed, ct));
   }
 
   [Fact]
@@ -207,6 +554,7 @@ public sealed class BatchCompletionWorkbenchTests
     Assert.Equal(0, terminal.CompletedCount);
     Assert.Equal(1, terminal.FailedCount);
     Assert.Equal("batch.item.failed", Assert.Single(terminal.Items!).StatusCode);
+    Assert.Contains("识别引擎", terminal.Items![0].Problem);
     Assert.Equal(1, client.Submissions);
     Assert.Equal(1, counter.Count);
 
@@ -214,6 +562,41 @@ public sealed class BatchCompletionWorkbenchTests
     Assert.Single(TerminalBatchStates(drained));
     Assert.DoesNotContain(drained, envelope =>
       envelope.Change is WorkbenchStateChange.Reset or WorkbenchStateChange.Ready);
+  }
+
+  [Fact]
+  public async Task UnexpectedObservationFailureDoesNotOfferToResubmitAnUnconfirmedJob()
+  {
+    var client = new BatchRunClient { ObserveGate = new() };
+    client.ObserveGate.SetException(new FormatException("unrecognized job response"));
+    await using var harness = await CompletionHarness.CreateAsync(client);
+    using var terminals = new BatchTerminalCounter(harness.Handler);
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    Assert.True((await harness.AddDroppedFileAsync("uncertain", ct)).Ok);
+    Assert.True((await harness.StartAsync(ct)).Ok);
+    BatchWorkbenchState state = await terminals.FirstTerminal.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    Assert.False(state.IsRunning);
+    Assert.Equal(1, state.UnconfirmedCount);
+    Assert.Contains("无法确认", Assert.Single(state.Items!).Problem);
+    Assert.True((await harness.StartAsync(ct)).Ok);
+    await terminals.NextTerminal(ct);
+    Assert.Equal(1, client.Submissions);
+  }
+
+  [Fact]
+  public async Task LateCancelCannotCancelFilesAddedAfterTheJobEnded()
+  {
+    await using var harness = await CompletionHarness.CreateAsync(new BatchRunClient());
+    using var counter = new BatchTerminalCounter(harness.Handler);
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    Assert.True((await harness.AddDroppedFileAsync("first", ct)).Ok);
+    Assert.True((await harness.StartAsync(ct)).Ok);
+    await counter.FirstTerminal.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    Assert.True((await harness.AddDroppedFileAsync("next", ct)).Ok);
+    var outcome = await harness.Handler.ExecuteAsync(new CancelBatchCommand(), ct);
+    Assert.Null(outcome.Error);
+    var state = Assert.IsType<BatchWorkbenchState>(Assert.Single(outcome.States));
+    Assert.Equal("batch.item.pending", state.Items![1].StatusCode);
   }
 
   [Theory]
@@ -260,6 +643,10 @@ public sealed class BatchCompletionWorkbenchTests
       JobCommand command = await requested.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
       Assert.Equal(JobCommandKind.Cancel, command.Kind);
       Assert.Equal("job-batch-terminal", command.JobId);
+      var waiting = Assert.IsType<BatchWorkbenchState>(
+        Assert.Single((await harness.Application.BootstrapAsync(cancellationToken)).States, state => state.Scope == "batch").State);
+      Assert.True(waiting.IsRunning);
+      Assert.True(waiting.IsCancelling);
       Assert.Equal(BatchItemState.Running, Assert.Single(harness.Batch.Items).State);
       Assert.Equal(0, counter.Count);
       reply.TrySetResult();
@@ -275,7 +662,11 @@ public sealed class BatchCompletionWorkbenchTests
     Assert.Equal(1, terminal.ItemCount);
     BatchWorkbenchItem item = Assert.Single(terminal.Items!);
     Assert.Equal(terminalObserved ? "batch.item.cancelled" : "batch.item.ownershipunknown", item.StatusCode);
-    if (!terminalObserved) Assert.Contains(client.LastRequest!.RequestId, item.ResultSummary);
+    Assert.False(terminal.IsCancelling);
+    Assert.Equal(terminalObserved ? 1 : 0, terminal.CancelledCount);
+    Assert.Equal(terminalObserved ? 0 : 1, terminal.UnconfirmedCount);
+    Assert.Null(item.ResultSummary);
+    if (!terminalObserved) Assert.Contains(client.LastRequest!.RequestId, item.Problem);
     Assert.Equal(0, terminal.CompletedCount);
     Assert.Equal(0, terminal.FailedCount);
     Assert.Equal(1, client.Submissions);
@@ -501,12 +892,24 @@ public sealed class BatchCompletionWorkbenchTests
     }
   }
 
-  [Fact]
-  public async Task BatchInputReadFailurePublishesExactlyOneTerminalWithoutMailboxResync()
+  [Theory]
+  [InlineData("denied")]
+  [InlineData("invalid")]
+  [InlineData("path")]
+  [InlineData("unsupported")]
+  [InlineData("unexpected")]
+  public async Task BatchInputReadFailurePublishesExactlyOneTerminalWithoutMailboxResync(string reason)
   {
     var client = new BatchRunClient();
     await using var harness = await CompletionHarness.CreateAsync(
-      client, readFailure: new InvalidOperationException("批量输入读取失败"));
+      client, readFailure: reason switch
+      {
+        "denied" => new UnauthorizedAccessException(@"拒绝访问 C:\private\broken.png"),
+        "unexpected" => new FormatException(@"内部异常 C:\private\broken.png"),
+        "unsupported" => new NotSupportedException(@"不支持 C:\private\broken.png"),
+        "path" => new ArgumentException(@"路径无效 C:\private\broken.png"),
+        _ => new InvalidOperationException(@"无法读取 C:\private\broken.png"),
+      });
     using var counter = new BatchTerminalCounter(harness.Handler);
     CancellationToken cancellationToken = TestContext.Current.CancellationToken;
 
@@ -518,6 +921,12 @@ public sealed class BatchCompletionWorkbenchTests
     // 后台提交异常不吞终态：仍发布唯一 terminal（不重复、不 resync）。
     Assert.False(terminal.IsRunning);
     Assert.Equal(1, terminal.ItemCount);
+    Assert.Equal(1, terminal.FailedCount);
+    BatchWorkbenchItem failed = Assert.Single(terminal.Items!);
+    Assert.Equal("batch.item.failed", failed.StatusCode);
+    Assert.Null(failed.ResultSummary);
+    Assert.Contains(reason == "denied" ? "权限" : "读取", failed.Problem);
+    Assert.DoesNotContain("private", failed.Problem);
     Assert.Equal(0, client.Submissions);
     Assert.Equal(1, counter.Count);
 
@@ -550,6 +959,25 @@ public sealed class BatchCompletionWorkbenchTests
     await harness.Handler.ExecuteAsync(new ClearImageConversionCommand(), token);
     Assert.Empty(harness.Handler.ImageConversion.Items);
     Assert.Empty(harness.Batch.Items);
+  }
+
+  [Fact]
+  public async Task ConversionQueueReturnsToAFullWindowWhenItsLastPageIsRemoved()
+  {
+    await using var harness = await CompletionHarness.CreateAsync(new BatchRunClient());
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    string[] paths = Enumerable.Range(0, 51).Select(i => Path.Combine(harness.Root, $"p-{i}.png")).ToArray();
+    async Task<ImageConversionWorkbenchState> Send(WorkbenchCommand command) =>
+      Assert.IsType<ImageConversionWorkbenchState>(Assert.Single((await harness.Handler.ExecuteAsync(command, ct)).States));
+
+    await Send(new AddDroppedImageConversionFilesCommand(paths));
+    var last = await Send(new SetImageConversionWindowCommand(50));
+    Assert.Equal(50, last.WindowStart);
+    var removed = await Send(new RemoveImageConversionItemCommand(Assert.Single(last.Items).Id));
+    Assert.Equal(0, removed.WindowStart);
+    Assert.Equal(50, removed.Items.Count);
+    Assert.Equal("p-0.png", removed.Items[0].Name);
+    Assert.Equal("p-49.png", removed.Items[^1].Name);
   }
 
   [Fact]
@@ -955,13 +1383,14 @@ public sealed class BatchCompletionWorkbenchTests
 
     public static async Task<CompletionHarness> CreateAsync(
       BatchRunClient client,
-      Exception? readFailure = null, bool outputPreset = false)
+      Exception? readFailure = null, bool outputPreset = false, Func<Task<string?>>? pickExportFolder = null,
+      TimeProvider? leaseTime = null)
     {
       string root = Path.Combine(
         Path.GetTempPath(), $"vibeocr-batch-terminal-{Guid.NewGuid():N}");
       string resourceRoot = Path.Combine(root, "resources");
       Directory.CreateDirectory(resourceRoot);
-      var broker = new WorkbenchResourceBroker(resourceRoot);
+      var broker = new WorkbenchResourceBroker(resourceRoot, leaseTime);
       var annotations = new WorkbenchAnnotationStore(resourceRoot);
       var batch = new BatchViewModel(client, new HarnessBatchFiles(readFailure));
       PortableLayout? layout = null;
@@ -983,7 +1412,7 @@ public sealed class BatchCompletionWorkbenchTests
         broker,
         resourceRoot,
         static () => 0,
-        annotations, optionsLayout: layout);
+        annotations, optionsLayout: layout, pickExportFolder: pickExportFolder ?? (() => Task.FromResult<string?>(root)));
       var application = new WorkbenchApplication(
         (string[])["batch.add", "batch.run"], outputPreset ? WorkbenchRoute.ImageConversion : WorkbenchRoute.Recognition, handler);
       try
@@ -1168,6 +1597,12 @@ public sealed class BatchCompletionWorkbenchTests
     }
   }
 
+  private sealed class PreviewClock : TimeProvider
+  {
+    internal DateTimeOffset Now { get; set; } = DateTimeOffset.UtcNow;
+    public override DateTimeOffset GetUtcNow() => Now;
+  }
+
   private sealed class HarnessBatchFiles(Exception? readFailure) : IBatchFileSource
   {
     public Task<IReadOnlyList<string>> PickFilesAsync(CancellationToken cancellationToken) =>
@@ -1196,6 +1631,10 @@ public sealed class BatchCompletionWorkbenchTests
     };
 
     public ItemState OutcomeState { get; init; } = ItemState.Succeeded;
+    public string ResultText { get; init; } = "批量识别结果";
+    public Func<ExportRequest, ExportResult>? Save { get; init; }
+    public override Task<ExportResult> ExportAsync(ExportRequest request, CancellationToken ct) =>
+      Task.FromResult(Save?.Invoke(request) ?? throw new InvalidOperationException("Unexpected export."));
 
     public TaskCompletionSource? ObserveGate { get; init; }
 
@@ -1261,7 +1700,7 @@ public sealed class BatchCompletionWorkbenchTests
             PayloadType = state == ItemState.Succeeded ? "ocr.v1" : null,
             Payload = state == ItemState.Succeeded ? new Dictionary<string, JsonElement>
             {
-              ["raw_text"] = JsonSerializer.SerializeToElement("批量识别结果"),
+              ["raw_text"] = JsonSerializer.SerializeToElement(ResultText),
               ["content_list"] = JsonSerializer.SerializeToElement(structured
                 ? new[] { new { type = "image", image = new { job_id = jobId, item_id = item.ItemId, asset_id = "test-image" } } }
                 : []),
@@ -1316,11 +1755,12 @@ public sealed class BatchCompletionWorkbenchTests
     private JobRef? job;
     private volatile bool cancelled;
     public List<int> RenderedPages { get; } = [];
+    public int PageCount { get; set; } = 3;
     public List<(string Job, string Item, string Asset)> AssetReads { get; } = [];
     public ExportRequest? ExportRequest { get; private set; }
 
     public override Task<PdfSessionOpenResult> OpenPdfSessionAsync(string path, string? password, CancellationToken ct) =>
-      Task.FromResult(new PdfSessionOpenResult("test-pdf", 3, path));
+      Task.FromResult(new PdfSessionOpenResult("test-pdf", PageCount, path));
 
     public override Task<byte[]> RenderPdfPageAsync(string sessionId, int page, int size, CancellationToken ct)
     {

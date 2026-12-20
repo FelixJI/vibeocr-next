@@ -6,17 +6,22 @@ namespace VibeOCR.App.Features.Batch;
 
 public enum BatchItemState { Pending, Running, Completed, Failed, Cancelled, OwnershipUnknown }
 
-public sealed class BatchItemViewModel(string path) : INotifyPropertyChanged
+public sealed class BatchItemViewModel : INotifyPropertyChanged
 {
+    private readonly QueuedFile _file;
+
+    internal BatchItemViewModel(QueuedFile file) => _file = file;
+    internal QueuedFileKind Kind => _file.Kind;
+
     private BatchItemState _state = BatchItemState.Pending;
     private RecognizeResponse? _result;
     private string? _error;
     private string? _pageRange;
 
     public event PropertyChangedEventHandler? PropertyChanged;
-    public Guid Id { get; } = Guid.NewGuid();
-    public string Path { get; } = System.IO.Path.GetFullPath(path);
-    public string Name => System.IO.Path.GetFileName(Path);
+    public Guid Id => _file.Id;
+    public string Path => _file.Path;
+    public string Name => _file.Name;
     public BatchItemState State { get => _state; internal set => Set(ref _state, value); }
     public RecognizeResponse? Result { get => _result; internal set => Set(ref _result, value); }
     public string? Error { get => _error; internal set => Set(ref _error, value); }
@@ -27,10 +32,15 @@ public sealed class BatchItemViewModel(string path) : INotifyPropertyChanged
 
     internal void Reset()
     {
-        PdfPages = null;
-        Result = null;
+        ClearResults();
         Error = null;
         State = BatchItemState.Pending;
+    }
+
+    internal void ClearResults()
+    {
+        PdfPages = null;
+        Result = null;
     }
 
     private void Set<T>(ref T field, T value, [CallerMemberName] string? name = null)
@@ -50,6 +60,6 @@ internal sealed class BatchPdfPages(BatchPdfSelection selection, int[] selectedP
     internal SortedDictionary<int, RecognizeResponse> Succeeded { get; } = [];
     internal bool ProjectionPending { get; set; }
 
-    internal bool Matches(BatchPdfSelection candidate, int[] pages, long? bytes, DateTime? writeTime) =>
-        Selection == candidate && sourceBytes == bytes && sourceWriteTime == writeTime && SelectedPages.SequenceEqual(pages);
+    internal bool MatchesSource(long? bytes, DateTime? writeTime) =>
+        sourceBytes == bytes && sourceWriteTime == writeTime;
 }

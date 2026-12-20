@@ -10,6 +10,7 @@ using VibeOCR.App.Services;
 using VibeOCR.App.Web;
 using VibeOCR.Contracts.HttpV2;
 using VibeOCR.Platform.Bootstrap;
+using Windows.Storage.Pickers;
 
 namespace VibeOCR.App.Workbench;
 
@@ -37,6 +38,7 @@ public sealed class DesktopWorkbenchCommandHandler :
       "recognition.screenshotSession",
       "recognition.scrollCapture",
       "recognition.results",
+      "recognition.renewText",
       "recognition.annotation",
       "imageConversion.convert",
       "batch.add",
@@ -100,7 +102,7 @@ public sealed class DesktopWorkbenchCommandHandler :
     PortableLayout? optionsLayout = null,
     IStructuredClipboardPlatform? structuredClipboard = null,
     Func<PdfDocumentEntry, Task<PdfCloseDecision>>? confirmPdfClose = null,
-    Func<Task<string?>>? pickPdfSavePath = null, Func<Task<string?>>? pickPdfFolder = null,
+    Func<Task<string?>>? pickPdfSavePath = null, Func<Task<string?>>? pickExportFolder = null,
     Func<string, Task<bool>>? flushPdfPreview = null,
     Func<CancellationToken, Task>? ensureRuntimeReady = null,
     IResultActionPlatform? resultActionPlatform = null,
@@ -148,8 +150,15 @@ public sealed class DesktopWorkbenchCommandHandler :
     // 工程打开事务终止（取消/超时/替换）经既有状态邮箱发布终态，不触碰 UI 线程。
     Image.ProjectOpenTerminated += Image.OnProjectOpenTerminated;
     ImageConversion = new WorkbenchImageConversionOwner(windowHandle, Settings);
-    Batch = new WorkbenchBatchOwner(batchFactory, windowHandle, Settings, Resources, Selection, operations);
-    Pdf = new WorkbenchPdfOwner(confirmPdfClose, flushPdfPreview, optionsLayout, pdfFactory, pickPdfFolder, pickPdfSavePath, windowHandle, Settings, Resources, Selection, operations, resultActionPlatform);
+    pickExportFolder ??= async () =>
+    {
+      var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
+      picker.FileTypeFilter.Add("*");
+      WinRT.Interop.InitializeWithWindow.Initialize(picker, windowHandle());
+      return (await picker.PickSingleFolderAsync())?.Path;
+    };
+    Batch = new WorkbenchBatchOwner(batchFactory, pickExportFolder, Settings, Resources, Selection, operations);
+    Pdf = new WorkbenchPdfOwner(confirmPdfClose, flushPdfPreview, optionsLayout, pdfFactory, pickExportFolder, pickPdfSavePath, windowHandle, Settings, Resources, Selection, operations, resultActionPlatform);
     QrCode = new WorkbenchQrCodeOwner(annotatedImagePlatform, qrCodeFactory, windowHandle, Resources, operations);
     System = new WorkbenchSystemOwner(diagnostics, resourceRoot, shell, structuredClipboard, updateFactory, operations, ct => Settings.EnsureModel().ReadWorkerResidencyAsync(ct));
     diagnostics.PropertyChanged += System.OnDiagnosticsPropertyChanged;
@@ -321,6 +330,12 @@ public sealed class DesktopWorkbenchCommandHandler :
       };
       return new WorkbenchCommandOutcome([], new WorkbenchProblem(
         code, WorkbenchProblemCategory.Unavailable, true, messageKey));
+    }
+    catch (ArgumentException) when (command is SetBatchItemPageRangeCommand)
+    {
+      return new WorkbenchCommandOutcome([], new WorkbenchProblem(
+        "batch_page_range_invalid", WorkbenchProblemCategory.InvalidCommand, false,
+        "workbench.error.batchPageRangeInvalid"));
     }
     catch (ArgumentException) when (command is SetRecognitionOptionsCommand)
     {

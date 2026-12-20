@@ -44,66 +44,26 @@ public static class BatchCommands
 {
     private const string MineruPipeline = "MinerU";
 
-    public static IReadOnlyList<string> Extensions { get; } =
-    (string[])[
-        ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp", ".jp2",
-        ".pdf", ".docx", ".pptx", ".xlsx",
-    ];
+    public static IReadOnlyList<string> Extensions => QueuedFile.Extensions;
 
-    public static string MediaType(string extension) => extension.ToLowerInvariant() switch
-    {
-        ".png" => "image/png",
-        ".jpg" or ".jpeg" => "image/jpeg",
-        ".bmp" => "image/bmp",
-        ".gif" => "image/gif",
-        ".tif" or ".tiff" => "image/tiff",
-        ".webp" => "image/webp",
-        ".jp2" => "image/jp2",
-        ".pdf" => "application/pdf",
-        ".docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        ".pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        ".xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        _ => throw new InvalidDataException($"Unsupported batch input format: {extension}"),
-    };
-
-    /// <summary>需要 MinerU 文档解析的输入（PDF/Office 文档，非图片）。</summary>
-    public static bool IsDocument(string path) =>
-        Path.GetExtension(path).ToLowerInvariant() is
-            ".pdf" or ".docx" or ".pptx" or ".xlsx";
-
-    /// <summary>
-    /// 原生 Office 文档：MinerU 4 仅在 flash 档整篇解析且不支持页范围；
-    /// PDF/图片全档可用。
-    /// </summary>
-    public static bool IsNativeOfficeDocument(string path) =>
-        Path.GetExtension(path).ToLowerInvariant() is ".docx" or ".pptx" or ".xlsx";
+    public static string MediaType(string extension) => QueuedFile.MediaType(extension);
 
     /// <summary>
     /// 提交冻结点的按文件输入门禁：返回 null 表示可提交，否则返回带
     /// UNSUPPORTED_INPUT_KIND 前缀的拒绝原因。mineruPageRange 仅对
     /// 原生 Office 生效（不支持非整篇范围）。
     /// </summary>
-    public static string? DescribeInputRejection(
-        string path,
+    internal static string? DescribeInputRejection(
+        BatchItemViewModel item,
         string pipeline,
         MineruTier? effectiveMineruTier,
         string? mineruPageRange = null)
     {
-        string extension = Path.GetExtension(path).ToLowerInvariant();
-        try
-        {
-            _ = MediaType(extension);
-        }
-        catch (InvalidDataException)
-        {
-            return $"UNSUPPORTED_INPUT_KIND: 不支持的批量输入格式 {extension}；支持的格式为图片与 PDF/Word/Excel/PowerPoint 文档。";
-        }
-        if (!IsDocument(path) || string.Equals(extension, ".pdf", StringComparison.Ordinal)) return null;
+        if (item.Kind == QueuedFileKind.Unsupported)
+            return $"UNSUPPORTED_INPUT_KIND: 不支持 {Path.GetExtension(item.Name)} 格式，请添加图片、PDF、Word、Excel 或 PowerPoint 文档。";
+        if (item.Kind != QueuedFileKind.Office) return null;
         if (pipeline != MineruPipeline)
-        {
-            return $"UNSUPPORTED_INPUT_KIND: {Path.GetFileName(path)} 是文档，请先将识别模式切换为 MinerU 文档解析；当前 {pipeline} 模式仅支持图片。";
-        }
-        if (!IsNativeOfficeDocument(path)) return null;
+            return "UNSUPPORTED_INPUT_KIND: 请将识别模式切换为 MinerU 文档解析，再识别 Office 文档。";
         if (mineruPageRange is not null && mineruPageRange != MineruConfig.AllPages)
         {
             return $"UNSUPPORTED_INPUT_KIND: Word/Excel/PowerPoint 文档不支持按页范围解析（当前设置 {mineruPageRange}）；请改为整篇解析。";
@@ -124,7 +84,9 @@ public static class BatchCommands
         "mineru_server_contract_unsupported" => "MinerU 远程服务端未声明解析所需能力（上传与默认输出格式）；请在设置中检查 MinerU 连接。",
         "mineru_server_unreachable" => "无法连接 MinerU 远程服务或健康检查失败；请在设置中检查 MinerU 连接地址与网络。",
         "mineru_server_not_ready" => "MinerU 远程服务未就绪（模型加载中或失败）；请稍后重试。",
-        _ => code ?? "INFERENCE_FAILED",
+        _ when code is "engine_failed" or "INFERENCE_FAILED" or null or "" =>
+            "识别引擎未能处理此文件，请检查文件或更换识别模式后重试。",
+        _ => code,
     };
 
     public static string UniqueOutputPath(string directory, string sourcePath, string format, ISet<string> reserved)

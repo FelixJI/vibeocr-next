@@ -1124,7 +1124,7 @@ public sealed class PdfWorkspaceTests
       () => throw new NotSupportedException(), () => throw new NotSupportedException(), () => throw new NotSupportedException(),
       () => { ModelCreates++; return Model(Client, Source); }, () => throw new NotSupportedException(), () => throw new NotSupportedException(), () => throw new NotSupportedException(),
       new DiagnosticsViewModel("test", new PrerequisiteReport([])), Broker, Root, static () => 0, Annotations,
-      confirmPdfClose: entry => Confirm?.Invoke(entry) ?? DecisionPending?.Task ?? Task.FromResult(Decision), pickPdfSavePath: () => SavePicker?.Invoke() ?? Task.FromResult<string?>(SaveTarget), pickPdfFolder: pickPdfFolder,
+      confirmPdfClose: entry => Confirm?.Invoke(entry) ?? DecisionPending?.Task ?? Task.FromResult(Decision), pickPdfSavePath: () => SavePicker?.Invoke() ?? Task.FromResult<string?>(SaveTarget), pickExportFolder: pickPdfFolder,
       flushPdfPreview: id => PreviewFlush?.Invoke(id) ?? Task.FromResult(true), optionsLayout: optionsLayout);
     public void Dispose() { Annotations.Dispose(); Broker.Dispose(); }
   }

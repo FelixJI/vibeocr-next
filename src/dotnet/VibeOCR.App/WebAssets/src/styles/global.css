@@ -353,10 +353,26 @@ input {
   gap: 6px;
   margin-left: auto;
 }
-.batch-scheduling-note {
-  margin: 8px 0 0;
+.batch-progress {
+  display: grid;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.batch-scheduling-note,
+.batch-range-hint,
+.batch-counts,
+.batch-file-note,
+.batch-problem,
+.batch-range small {
+  margin: 0;
   font-size: 12px;
+  line-height: 1.5;
   color: var(--colorNeutralForeground2);
+  overflow-wrap: anywhere;
+}
+.batch-range-hint {
+  order: 1;
+  color: var(--colorNeutralForeground3);
 }
 .batch-queue,
 .pdf-page-list {
@@ -367,11 +383,16 @@ input {
   overflow: auto;
   list-style: none;
 }
+.batch-queue {
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+  container-type: inline-size;
+}
 .batch-item {
   display: grid;
-  grid-template-columns: 28px minmax(0, 1fr);
+  grid-template-columns: 22px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 8px;
+  gap: 5px 6px;
   padding: 8px;
   border: 1px solid var(--colorNeutralStroke2);
   border-radius: 6px;
@@ -381,44 +402,141 @@ input {
     border-color var(--vibe-motion-fast) var(--vibe-ease);
 }
 .batch-item:hover {
-  border-color: color-mix(
-    in srgb,
-    var(--colorBrandStroke1) 32%,
-    var(--colorNeutralStroke2)
-  );
+  background: var(--colorNeutralBackground2Hover);
+}
+.batch-item[data-selected="true"] {
+  border-color: var(--colorBrandStroke1);
   background: color-mix(
     in srgb,
-    var(--colorBrandBackground) 4%,
-    var(--colorNeutralBackground2)
+    var(--colorBrandBackground) 7%,
+    var(--colorNeutralBackground1)
   );
 }
 .batch-position {
   font:
     11px "Cascadia Mono",
     monospace;
-  color: var(--colorBrandForeground1);
+  color: var(--colorNeutralForeground3);
+  text-align: center;
 }
 .batch-item-copy {
   display: grid;
   min-width: 0;
-  gap: 2px;
+  gap: 3px;
 }
 .batch-item-copy strong,
-.batch-item-copy em {
+.batch-item-copy button,
+.batch-preview-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 600;
+  font-size: 13px;
 }
-.batch-item-copy small,
-.batch-item-copy em {
+.batch-item-copy button {
+  width: fit-content;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  color: var(--colorBrandForeground1);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.batch-item-copy button:enabled:hover {
+  text-decoration: underline;
+}
+.batch-item-copy button:disabled {
   color: var(--colorNeutralForeground3);
-  font-size: 11px;
-  font-style: normal;
 }
+.batch-item-meta,
+.batch-status,
 .batch-item-actions {
-  grid-column: 1 / -1;
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
+}
+.batch-item-meta {
+  gap: 2px 10px;
+}
+.batch-item-meta small {
+  font-size: 12px;
+  color: var(--colorNeutralForeground3);
+}
+.batch-status {
+  gap: 4px;
+}
+.batch-item[data-status="batch.item.completed"] .batch-status {
+  color: var(--colorStatusSuccessForeground1);
+}
+.batch-item[data-status="batch.item.running"] .batch-status {
+  color: var(--colorBrandForeground1);
+}
+.batch-item[data-status="batch.item.failed"] .batch-status,
+.batch-item[data-status="batch.item.ownershipunknown"] .batch-status,
+.batch-problem,
+.batch-range [role="alert"] {
+  color: var(--colorStatusDangerForeground1);
+}
+.batch-range,
+.batch-file-note,
+.batch-item .batch-problem {
+  grid-column: 2 / -1;
+}
+.batch-range {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 8px;
+  align-items: center;
+  color: var(--colorNeutralForeground2);
+  font-size: 12px;
+}
+.batch-range small {
+  grid-column: 1 / -1;
+}
+.batch-range input {
+  min-width: 0;
+}
+.batch-workspace .collection-pagination,
+.image-conversion-workspace .collection-pagination {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--colorNeutralForeground2);
+}
+.batch-preview .result-document {
+  min-height: 0;
+  max-height: none;
+  overflow: visible;
+  font: inherit;
+  line-height: 1.7;
+}
+.batch-preview-title {
+  color: var(--colorNeutralForeground2);
+}
+@container (max-width: 255px) {
+  .batch-item {
+    grid-template-columns: 20px minmax(0, 1fr);
+  }
+  .batch-item-actions {
+    grid-column: 2;
+  }
+}
+@media (max-height: 540px) {
+  .batch-workspace .panel-content {
+    gap: 6px;
+    padding: 6px 8px;
+  }
+  .batch-range-hint {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
 }
 .pdf-workspace {
   display: grid;

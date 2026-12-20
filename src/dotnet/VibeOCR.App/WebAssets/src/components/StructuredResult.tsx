@@ -166,27 +166,78 @@ const MAX_TABLE_GRID_AREA = 10_000;
 const MAX_STRUCTURED_BLOCK_INDEX = 4095;
 const MAX_CELL_EDIT_LENGTH = 10_000;
 
-/** 表格网格放置：锚点单元格 + span 覆盖位 + 稀疏空位，保持列对齐。 */
+/** 覆盖位指向同一锚点，渲染、稀疏跳转和跨合并格导航共享一份网格。 */
 function buildTableGrid(
   cells: readonly Cell[],
   rowCount: number,
   columnCount: number,
-): (Cell | "covered" | null)[][] {
-  const grid: (Cell | "covered" | null)[][] = Array.from(
-    { length: rowCount },
-    () => Array.from({ length: columnCount }, () => null),
+) {
+  const grid: (Cell | null)[][] = Array.from({ length: rowCount }, () =>
+    Array.from({ length: columnCount }, () => null),
   );
+  let first: Cell | undefined;
   for (const cell of cells) {
-    for (let row = cell.row; row < cell.row + cell.rowspan; row += 1)
+    if (
+      !first ||
+      cell.row < first.row ||
+      (cell.row === first.row && cell.column < first.column)
+    )
+      first = cell;
+    for (let row = cell.row; row < cell.row + cell.rowspan; row += 1) {
+      const target = grid[row]!;
       for (
         let column = cell.column;
         column < cell.column + cell.colspan;
         column += 1
-      )
-        grid[row]![column] = "covered";
-    grid[cell.row]![cell.column] = cell;
+      ) {
+        if (target[column]) return undefined;
+        target[column] = cell;
+      }
+    }
   }
-  return grid;
+  return { grid, first };
+}
+
+type CellGrid = readonly (readonly (Cell | null)[])[];
+
+// 先沿同一列跨过空位。整列无后续内容时才转到相邻行，跳过从其他行延伸过来的合并格。
+function verticalTarget(grid: CellGrid, cell: Cell, step: number) {
+  const start = cell.row + (step > 0 ? cell.rowspan : -1);
+  let fallback: Cell | undefined;
+  for (let at = start; at >= 0 && at < grid.length; at += step) {
+    const row = grid[at]!;
+    const sameColumn = row[cell.column];
+    if (sameColumn) return sameColumn;
+    for (let delta = 1; !fallback && delta < row.length; delta++) {
+      const left = row[cell.column - delta];
+      const right = row[cell.column + delta];
+      if (left?.row === at) fallback = left;
+      else if (right?.row === at) fallback = right;
+    }
+  }
+  return fallback;
+}
+
+function horizontalTarget(
+  grid: CellGrid,
+  cell: Cell,
+  step: number,
+  extend: boolean,
+) {
+  const row = grid[cell.row]!;
+  const start = cell.column + (step > 0 ? cell.colspan : -1);
+  for (let at = start; at >= 0 && at < row.length; at += step) {
+    if (row[at]) return row[at];
+  }
+  // 合并格可能覆盖下一行的起点，导致该行无法从上方进入。仅移动焦点时按阅读顺序换行。
+  if (extend) return;
+  for (let at = cell.row + step; at >= 0 && at < grid.length; at += step) {
+    const cells = grid[at]!;
+    const anchoredHere = (candidate: Cell | null) => candidate?.row === at;
+    const target =
+      step > 0 ? cells.find(anchoredHere) : cells.findLast(anchoredHere);
+    if (target) return target;
+  }
 }
 
 // 取同一逻辑边界观测区间的中点。只有每条边界都有依据且相邻区间不重叠时
@@ -196,8 +247,9 @@ function tableColumnWidths(
   cells: readonly Cell[],
 ): number[] | undefined {
   if (
+    !table.coordinate_space ||
     !["pixel", "normalized_1", "normalized_1000"].includes(
-      String(table.coordinate_space),
+      table.coordinate_space,
     )
   )
     return;
@@ -277,16 +329,19 @@ function TableBlock({
     dimensionsTooLarge ||
     table.row_count * table.column_count > MAX_TABLE_GRID_AREA;
   const supportedBlock = blockIndex <= MAX_STRUCTURED_BLOCK_INDEX;
-  const hostActionsAvailable = supportedBlock && !gridTooLarge;
   const layout = useMemo(() => {
     if (gridTooLarge) return undefined;
     const started = renderWorkStart();
     const grid = buildTableGrid(cells, table.row_count, table.column_count);
-    const widths = tableColumnWidths(table, cells);
+    const widths = grid ? tableColumnWidths(table, cells) : undefined;
     renderWorkEnd("result.grid", started);
-    return { grid, widths };
+    return grid ? { ...grid, widths } : undefined;
   }, [cells, gridTooLarge, table]);
   const widths = layout?.widths;
+  const hostActionsAvailable = supportedBlock && !!layout;
+  const focus = range?.focus;
+  const tabStop =
+    (focus && layout?.grid[focus.row]?.[focus.column]) ?? layout?.first;
   const selection = range && selectionRect(range.anchor, range.focus);
   const selectCell = (cell: Cell, shiftKey: boolean) =>
     setRange({ anchor: (shiftKey && range?.anchor) || cell, focus: cell });
@@ -301,27 +356,10 @@ function TableBlock({
     columnDelta: number,
     shiftKey: boolean,
   ) => {
-    let row = cell.row + rowDelta * (rowDelta > 0 ? cell.rowspan : 1);
-    let column =
-      cell.column + columnDelta * (columnDelta > 0 ? cell.colspan : 1);
-    let target: Cell | undefined;
-    while (
-      row >= 0 &&
-      row < table.row_count &&
-      column >= 0 &&
-      column < table.column_count
-    ) {
-      target = cells.find(
-        (candidate) =>
-          row >= candidate.row &&
-          row < candidate.row + candidate.rowspan &&
-          column >= candidate.column &&
-          column < candidate.column + candidate.colspan,
-      );
-      if (target) break;
-      row += rowDelta;
-      column += columnDelta;
-    }
+    if (!layout || (!rowDelta && !columnDelta)) return;
+    const target = rowDelta
+      ? verticalTarget(layout.grid, cell, rowDelta)
+      : horizontalTarget(layout.grid, cell, columnDelta, shiftKey);
     if (!target) return;
     setRange({
       anchor: shiftKey ? (range?.anchor ?? cell) : target,
@@ -409,7 +447,10 @@ function TableBlock({
         // 在浏览器执行默认粘贴前聚焦编辑框，让文本替换和撤销归原生输入控件。
         flushSync(() => startEdit(cell, trigger));
       },
-      onClick: (event: MouseEvent) => selectCell(cell, event.shiftKey),
+      onClick: (event: MouseEvent) => {
+        // 鼠标已在按下时选中，键盘或辅助技术触发的 click 仍可独立操作。
+        if (event.detail === 0) selectCell(cell, event.shiftKey);
+      },
       onMouseDown: (event: MouseEvent<HTMLTableCellElement>) => {
         // 阻止拖选时的原生文本选中，保持矩形选择语义。
         if (event.button !== 0) return;
@@ -454,7 +495,7 @@ function TableBlock({
           ArrowRight: [0, 1],
         };
         const delta = deltas[event.key];
-        if (delta && onCopyCells) {
+        if (delta && !event.altKey && !event.ctrlKey && !event.metaKey) {
           event.preventDefault();
           moveFocus(cell, delta[0], delta[1], event.shiftKey);
         }
@@ -482,6 +523,10 @@ function TableBlock({
             ? "表格超过 1000 行或 1000 列，请使用导出获取完整内容。"
             : `表格较大（超过 ${MAX_TABLE_GRID_AREA} 格），暂不支持预览与剪贴板复制，请使用导出获取完整内容。`}
         </p>
+      ) : !layout ? (
+        <p role="note" className="form-note">
+          表格单元格有重叠，无法确定编辑位置。请检查原始文件。
+        </p>
       ) : (
         <div className="structured-table-scroll">
           <table
@@ -499,10 +544,15 @@ function TableBlock({
               </colgroup>
             )}
             <tbody>
-              {layout?.grid.map((row, rowNumber) => (
+              {layout.grid.map((row, rowNumber) => (
                 <tr key={rowNumber}>
                   {row.map((placed, columnNumber) => {
-                    if (placed === "covered") return null; // 由锚点 span 覆盖。
+                    if (
+                      placed &&
+                      (placed.row !== rowNumber ||
+                        placed.column !== columnNumber)
+                    )
+                      return null;
                     if (placed === null)
                       // 稀疏空位：非交互占位保持列对齐。
                       return (
@@ -530,7 +580,13 @@ function TableBlock({
                         className={selected ? "cell-selected" : undefined}
                         data-row={cell.row}
                         data-column={cell.column}
-                        tabIndex={supportedBlock ? 0 : undefined}
+                        tabIndex={
+                          supportedBlock
+                            ? tabStop === cell
+                              ? 0
+                              : -1
+                            : undefined
+                        }
                         {...(editor || !supportedBlock
                           ? {}
                           : cellHandlers(cell))}
@@ -835,6 +891,7 @@ export function StructuredResult({
   | { readonly model: StructuredResultModel; readonly source?: never }
 )) {
   const {
+    valid,
     entries,
     linesInfo: { lines, modes: lineModes },
   } = useMemo(
@@ -874,9 +931,21 @@ export function StructuredResult({
     setCopyFailed(!copied);
     return copied;
   };
+  if (!valid)
+    return (
+      <p className="form-note" role="alert">
+        无法解析结构化结果，请检查原始内容或重新识别。
+      </p>
+    );
+  if (!entries.length)
+    return (
+      <p className="form-note" role="status">
+        该结果没有可显示的区块。
+      </p>
+    );
   return (
     <div className="structured-result">
-      {entries.map(({ block, index, table }) => {
+      {entries.map(({ block, index, ordinal }) => {
         if (block.type === "lines" && Array.isArray(block.lines)) {
           return lines.length > 0 ? (
             <LinesBlock
@@ -892,14 +961,14 @@ export function StructuredResult({
             />
           ) : null;
         }
-        if (table && block.table) {
+        if (block.table && ordinal) {
           return (
             <TableBlock
               key={index}
               table={block.table}
-              cells={table.cells}
+              cells={block.table.cells}
               blockIndex={index}
-              ordinal={table.ordinal}
+              ordinal={ordinal}
               onCopy={copy}
               onCopyCells={onCopyCells}
               onUpdateTableCells={submitRange}
@@ -948,6 +1017,12 @@ export function StructuredResult({
             />
           );
         }
+        if (block.type === "table")
+          return (
+            <p key={index} role="note" className="form-note">
+              表格数据不完整，无法预览。{block.text}
+            </p>
+          );
         if (block.type === "formula" && typeof block.text === "string") {
           return (
             <section key={index} className="structured-block" aria-label="公式">

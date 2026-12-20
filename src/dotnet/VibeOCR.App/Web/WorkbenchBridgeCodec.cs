@@ -740,6 +740,9 @@ public static class WorkbenchBridgeCodec
       case ("recognition", "cancel"):
         EnsureObjectWithFields(arguments, EmptyFields, "command arguments");
         return new CancelRecognitionCommand();
+      case ("recognition", "renewText"):
+        EnsureObjectWithFields(arguments, ResourceUriArgumentFields, "command arguments");
+        return new RenewRecognitionTextCommand(ParseResultResourceUri(arguments));
       case ("recognition", "copy"):
         return new CopyRecognitionResultCommand(ParseFormat(
           arguments,
@@ -754,7 +757,7 @@ public static class WorkbenchBridgeCodec
           throw new WorkbenchBridgeProtocolException(
             "Workbench recognition line copy mode is invalid.");
         return new CopyRecognitionLinesCommand(
-          ParseStructuredResourceUri(arguments),
+          ParseResultResourceUri(arguments),
           linesMode);
       }
       case ("recognition", "copyStructuredCells"):
@@ -773,7 +776,7 @@ public static class WorkbenchBridgeCodec
           throw new WorkbenchBridgeProtocolException(
             "Workbench structured cell range is invalid.");
         return new CopyStructuredCellsCommand(
-          ParseStructuredResourceUri(arguments),
+          ParseResultResourceUri(arguments),
           cellsBlockIndex,
           rowStart,
           rowEnd,
@@ -800,7 +803,7 @@ public static class WorkbenchBridgeCodec
             throw new WorkbenchBridgeProtocolException("Workbench table range contains duplicate anchors.");
           edits.Add(edit);
         }
-        var command = new UpdateRecognitionTableCellsCommand(ParseStructuredResourceUri(arguments), blockIndex, edits);
+        var command = new UpdateRecognitionTableCellsCommand(ParseResultResourceUri(arguments), blockIndex, edits);
         return scope switch
         {
           "pdf" => new EditPdfStructureTableCommand(command),
@@ -818,7 +821,7 @@ public static class WorkbenchBridgeCodec
           throw new WorkbenchBridgeProtocolException("Workbench structured block index is invalid.");
         var edit = ParseTableCellChange(arguments);
         var command = new UpdateRecognitionTableCellCommand(
-          ParseStructuredResourceUri(arguments), blockIndex, edit.Row, edit.Column, edit.ExpectedOldText, edit.NewText);
+          ParseResultResourceUri(arguments), blockIndex, edit.Row, edit.Column, edit.ExpectedOldText, edit.NewText);
         return scope switch
         {
           "pdf" => new EditPdfStructureTableCommand(command),
@@ -829,7 +832,7 @@ public static class WorkbenchBridgeCodec
       case ("pdf", "exportStructure"):
       {
         string structureFormat = ParseFormat(arguments, ["text", "markdown", "html", "docx", "xlsx"], PdfStructureExportArgumentFields);
-        return new ExportPdfStructureCommand(ParseStructuredResourceUri(arguments), structureFormat switch
+        return new ExportPdfStructureCommand(ParseResultResourceUri(arguments), structureFormat switch
         {
           "docx" => ResultExportFormat.Docx,
           "html" => ResultExportFormat.Html,
@@ -850,7 +853,7 @@ public static class WorkbenchBridgeCodec
           throw new WorkbenchBridgeProtocolException(
             "Workbench recognition line edit is invalid.");
         return new UpdateRecognitionLineCommand(
-          ParseStructuredResourceUri(arguments),
+          ParseResultResourceUri(arguments),
           lineIndex,
           expectedOldText,
           editedText);
@@ -1331,7 +1334,7 @@ public static class WorkbenchBridgeCodec
         "Workbench structured copy format is invalid.");
     }
     return new CopyStructuredResultCommand(
-      ParseStructuredResourceUri(arguments), blockIndex, format);
+      ParseResultResourceUri(arguments), blockIndex, format);
   }
 
   private static Wire.TableCellChange ParseTableCellChange(JsonElement arguments)
@@ -1346,14 +1349,14 @@ public static class WorkbenchBridgeCodec
     return new Wire.TableCellChange { Row = row, Column = column, ExpectedOldText = oldText, NewText = newText };
   }
 
-  private static string ParseStructuredResourceUri(JsonElement arguments)
+  private static string ParseResultResourceUri(JsonElement arguments)
   {
     string? value = arguments.GetProperty("resourceUri").GetString();
     if (value is null || !Uri.TryCreate(value, UriKind.Absolute, out Uri? uri) ||
       !WorkbenchResourceBroker.IsResourceUri(uri))
     {
       throw new WorkbenchBridgeProtocolException(
-        "Workbench structured result URI is invalid.");
+        "Workbench result URI is invalid.");
     }
     return uri.AbsoluteUri;
   }
@@ -1933,7 +1936,7 @@ public static class WorkbenchBridgeCodec
       import = recognition.Import is null ? null : SerializeImportState(recognition.Import),
       importError = recognition.ImportError,
     },
-    ImageConversionWorkbenchState conversion => new { conversion.ItemCount, conversion.Items, conversion.WindowStart, conversion.BatchId },
+    ImageConversionWorkbenchState conversion => new { conversion.ItemCount, conversion.Items, conversion.WindowStart, conversion.WindowSize, conversion.BatchId },
     BatchWorkbenchState batch => new
     {
       batch.IsRunning,
@@ -1942,12 +1945,19 @@ public static class WorkbenchBridgeCodec
       batch.FailedCount,
       items = batch.Items ?? [],
       batch.WindowStart,
+      batch.PreviousWindowStart,
+      batch.WindowSize,
       engines = batch.Engines ?? [],
       batch.TaskEngine,
-      exportIncomplete = batch.ExportIncomplete,
+      batch.ExportedCount,
+      batch.ExportIncomplete,
       inputKindNotice = batch.InputKindNotice,
       batch.ModelProgress,
       batch.HasExportableResults,
+      batch.IsCancelling,
+      batch.CancelledCount,
+      batch.UnconfirmedCount,
+      batch.Problem,
     },
     PdfWorkbenchState pdf => new
     {

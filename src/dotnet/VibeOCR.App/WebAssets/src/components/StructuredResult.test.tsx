@@ -1314,3 +1314,160 @@ it("scopes keyboard cell selection to the table containing focus", async () => {
     "cell-selected",
   );
 });
+
+it("provides a single tab stop and navigates across empty and merged cells without range-copy support", () => {
+  const source = JSON.stringify([
+    {
+      type: "table",
+      table: {
+        schema_version: 1,
+        row_count: 2,
+        column_count: 4,
+        cells: [
+          { row: 1, column: 3, rowspan: 1, colspan: 1, text: "明细" },
+          { row: 0, column: 0, rowspan: 2, colspan: 2, text: "合并" },
+          { row: 0, column: 3, rowspan: 1, colspan: 1, text: "金额" },
+        ],
+      },
+    },
+  ]);
+  render(
+    <StructuredResult
+      source={source}
+      onCopy={vi.fn(async () => true)}
+      onUpdateTableCell={vi.fn(async () => true)}
+    />,
+  );
+  const first = screen.getByRole("cell", { name: "合并" });
+  const last = screen.getByRole("cell", { name: "明细" });
+  const right = screen.getByRole("cell", { name: "金额" });
+  expect(first).toHaveAttribute("tabindex", "0");
+  expect(right).toHaveAttribute("tabindex", "-1");
+  first.focus();
+  fireEvent.keyDown(first, { key: "ArrowRight" });
+  expect(right).toHaveFocus();
+  fireEvent.keyDown(right, { key: "ArrowDown" });
+  expect(last).toHaveFocus();
+  fireEvent.keyDown(last, { key: "ArrowLeft" });
+  expect(first).toHaveFocus();
+  expect(last).toHaveAttribute("tabindex", "-1");
+  fireEvent.keyDown(first, { key: "F2" });
+  expect(
+    screen.getByRole("textbox", { name: "编辑第 1 行第 1 列" }),
+  ).toHaveValue("合并");
+});
+
+it("keeps valid text, image captions and source positions when optional fields are malformed", () => {
+  const onCopy = vi.fn(async () => true);
+  render(
+    <StructuredResult
+      source={JSON.stringify([
+        { type: { toString: null } },
+        { type: "text", text: "仍可读取" },
+        { type: "image", text: "图注", image: { reason: { message: "失效" } } },
+        {
+          type: "chart",
+          image: { resource: { url: {}, mediaType: "image/png" } },
+        },
+        singleTable("内容"),
+      ])}
+      onCopy={onCopy}
+    />,
+  );
+  expect(screen.getByText("仍可读取")).toBeVisible();
+  expect(screen.getByText("图注")).toBeVisible();
+  expect(screen.queryByRole("img")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "复制表格 HTML / TSV" }));
+  expect(onCopy).toHaveBeenCalledWith(4, "table");
+});
+
+it("keeps malformed and empty result streams distinct", () => {
+  const onCopy = vi.fn(async () => true);
+  const view = render(<StructuredResult source={"[{"} onCopy={onCopy} />);
+  expect(screen.getByRole("alert")).toHaveTextContent("结构化结果");
+  view.rerender(<StructuredResult source="[]" onCopy={onCopy} />);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("status")).toHaveTextContent("没有可显示");
+});
+
+it("rejects overlapping table spans before exposing ambiguous edit targets", () => {
+  const source = JSON.stringify([
+    {
+      type: "table",
+      table: {
+        schema_version: 1,
+        row_count: 1,
+        column_count: 2,
+        cells: [
+          { row: 0, column: 0, rowspan: 1, colspan: 2, text: "合并" },
+          { row: 0, column: 1, rowspan: 1, colspan: 1, text: "重叠" },
+        ],
+      },
+    },
+  ]);
+  render(<StructuredResult source={source} onCopy={vi.fn(async () => true)} />);
+  expect(screen.getByRole("note")).toHaveTextContent("重叠");
+  expect(screen.queryByRole("cell")).toBeNull();
+  expect(screen.queryByRole("button", { name: /复制表格/ })).toBeNull();
+});
+
+it("reaches separated rows of a sparse table using only the keyboard", () => {
+  const source = JSON.stringify([
+    {
+      type: "table",
+      table: {
+        schema_version: 1,
+        row_count: 3,
+        column_count: 4,
+        cells: [
+          { row: 0, column: 0, rowspan: 1, colspan: 1, text: "姓名" },
+          { row: 2, column: 3, rowspan: 1, colspan: 1, text: "金额" },
+        ],
+      },
+    },
+  ]);
+  render(
+    <StructuredResult
+      source={source}
+      onCopy={vi.fn(async () => true)}
+      onUpdateTableCell={vi.fn(async () => true)}
+    />,
+  );
+  const first = screen.getByRole("cell", { name: "姓名" });
+  const last = screen.getByRole("cell", { name: "金额" });
+  first.focus();
+  fireEvent.keyDown(first, { key: "ArrowDown" });
+  expect(last).toHaveFocus();
+  fireEvent.keyDown(last, { key: "ArrowUp" });
+  expect(first).toHaveFocus();
+  fireEvent.keyDown(first, { key: "ArrowDown" });
+  fireEvent.keyDown(last, { key: "F2" });
+  expect(
+    screen.getByRole("textbox", { name: "编辑第 3 行第 4 列" }),
+  ).toHaveValue("金额");
+});
+
+it("can leave a row-spanning cell to reach a disconnected row by keyboard", () => {
+  const source = JSON.stringify([
+    {
+      type: "table",
+      table: {
+        schema_version: 1,
+        row_count: 2,
+        column_count: 2,
+        cells: [
+          { row: 0, column: 0, rowspan: 2, colspan: 1, text: "合并两行" },
+          { row: 1, column: 1, rowspan: 1, colspan: 1, text: "下一项" },
+        ],
+      },
+    },
+  ]);
+  render(<StructuredResult source={source} onCopy={vi.fn(async () => true)} />);
+  const first = screen.getByRole("cell", { name: "合并两行" });
+  const second = screen.getByRole("cell", { name: "下一项" });
+  first.focus();
+  fireEvent.keyDown(first, { key: "ArrowRight" });
+  expect(second).toHaveFocus();
+  fireEvent.keyDown(second, { key: "ArrowLeft" });
+  expect(first).toHaveFocus();
+});

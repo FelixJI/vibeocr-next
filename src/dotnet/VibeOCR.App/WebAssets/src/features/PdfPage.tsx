@@ -46,7 +46,7 @@ import { CapabilityGate } from "../components/CapabilityGate";
 
 import { PdfInspection } from "../components/PdfInspection";
 
-import { StructuredResult } from "../components/StructuredResult";
+import { DocumentResult } from "./DocumentResult";
 
 import { EmptyStage, Workspace } from "../components/Workspace";
 
@@ -61,8 +61,6 @@ import { feature, booleanValue } from "./FeatureValues";
 import { stringValue } from "./FeatureValues";
 
 import { numberValue } from "./FeatureValues";
-
-import { useResourceText } from "./FeatureValues";
 
 import { Panel } from "./FeaturePanels";
 
@@ -542,7 +540,6 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
   const activeStructured = showDetail
     ? resource(activePage?.structuredResult)
     : undefined;
-  const activeStructuredText = useResourceText(activeStructured);
   const activeWidth = activePage?.width;
   const activeHeight = activePage?.height;
   const activeLogicalSize =
@@ -1326,47 +1323,15 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
                             ? " · 校正前，复制内容保留原始识别文本"
                             : " · 复制内容保留原始识别文本")}
                       </p>
-                      <StructuredResult
-                        key={activeStructured.url}
-                        source={activeStructuredText}
-                        onUpdateTableCell={
+                      <DocumentResult
+                        scope="pdf"
+                        resource={activeStructured}
+                        run={actions.run}
+                        canEditCells={
                           !busy && activePage?.canEditStructureCells === true
-                            ? (
-                                blockIndex,
-                                row,
-                                column,
-                                expectedOldText,
-                                newText,
-                              ) =>
-                                actions.run({
-                                  type: "pdf.updateStructureCell",
-                                  resourceUri: activeStructured.url,
-                                  blockIndex,
-                                  row,
-                                  column,
-                                  expectedOldText,
-                                  newText,
-                                })
-                            : undefined
                         }
-                        onUpdateTableCells={
+                        canEditRanges={
                           !busy && activePage?.canEditStructureRanges === true
-                            ? (blockIndex, edits) =>
-                                actions.run({
-                                  type: "pdf.updateStructureCells",
-                                  resourceUri: activeStructured.url,
-                                  blockIndex,
-                                  edits,
-                                })
-                            : undefined
-                        }
-                        onCopy={(blockIndex, format) =>
-                          actions.run({
-                            type: "recognition.copyStructured",
-                            resourceUri: activeStructured.url,
-                            blockIndex,
-                            format,
-                          })
                         }
                       />
                       {activePage?.canExportStructure === true && (

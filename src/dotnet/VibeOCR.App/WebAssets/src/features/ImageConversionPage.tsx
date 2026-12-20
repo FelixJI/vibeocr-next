@@ -1,32 +1,18 @@
 import { useState } from "react";
-import { Button } from "@fluentui/react-components";
-import { ArrowDown, ArrowUp, FilePlus2, Trash2 } from "lucide-react";
+import { FilePlus2, Trash2 } from "lucide-react";
 import { CapabilityGate } from "../components/CapabilityGate";
 import { EmptyStage, Workspace } from "../components/Workspace";
 import { ImageConversionExport } from "./ImageConversionExport";
 import { Panel } from "./FeaturePanels";
-import { feature, numberValue, type FeatureProps } from "./FeatureValues";
-
-interface ConversionItem {
-  id: string;
-  name: string;
-}
-function conversionItems(value: unknown): ConversionItem[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter(
-    (item): item is ConversionItem =>
-      item !== null &&
-      typeof item === "object" &&
-      typeof item.id === "string" &&
-      typeof item.name === "string",
-  );
-}
+import { feature, type FeatureProps } from "./FeatureValues";
+import { countValue, queueFiles } from "./fileQueues";
+import { FileActions, QueuePagination } from "./QueueControls";
 
 export function ImageConversionPage({ viewState, actions }: FeatureProps) {
   const state = feature(viewState, "imageConversion");
-  const count = numberValue(state.itemCount);
-  const windowStart = numberValue(state.windowStart);
-  const items = conversionItems(state.items);
+  const count = countValue(state.itemCount);
+  const windowStart = countValue(state.windowStart);
+  const items = queueFiles(state.items);
   const [exporting, setExporting] = useState(false);
   const available = viewState.capabilities.includes("imageConversion.convert");
   return (
@@ -76,80 +62,26 @@ export function ImageConversionPage({ viewState, actions }: FeatureProps) {
                     <span className="batch-item-copy">
                       <strong>{item.name}</strong>
                     </span>
-                    <span className="batch-item-actions">
-                      <Button
-                        aria-label={`上移 ${item.name}`}
-                        disabled={
-                          exporting || !available || windowStart + index === 0
-                        }
-                        icon={<ArrowUp aria-hidden="true" size={16} />}
-                        onClick={() =>
-                          actions.run({
-                            type: "imageConversion.moveItem",
-                            itemId: item.id,
-                            delta: -1,
-                          })
-                        }
-                      />
-                      <Button
-                        aria-label={`下移 ${item.name}`}
-                        disabled={
-                          exporting ||
-                          !available ||
-                          windowStart + index + 1 >= count
-                        }
-                        icon={<ArrowDown aria-hidden="true" size={16} />}
-                        onClick={() =>
-                          actions.run({
-                            type: "imageConversion.moveItem",
-                            itemId: item.id,
-                            delta: 1,
-                          })
-                        }
-                      />
-                      <Button
-                        aria-label={`移除 ${item.name}`}
-                        disabled={exporting || !available}
-                        icon={<Trash2 aria-hidden="true" size={16} />}
-                        onClick={() =>
-                          actions.run({
-                            type: "imageConversion.removeItem",
-                            itemId: item.id,
-                          })
-                        }
-                      />
-                    </span>
+                    <FileActions
+                      scope="imageConversion"
+                      item={item}
+                      position={windowStart + index}
+                      count={count}
+                      run={actions.run}
+                      disabled={exporting || !available}
+                    />
                   </li>
                 ))}
               </ol>
-              <div className="button-row">
-                <Button
-                  disabled={exporting || !available || windowStart === 0}
-                  onClick={() =>
-                    actions.run({
-                      type: "imageConversion.setWindow",
-                      start: Math.max(0, windowStart - 50),
-                    })
-                  }
-                >
-                  上一组
-                </Button>
-                <Button
-                  disabled={
-                    exporting ||
-                    !available ||
-                    windowStart + items.length >= count
-                  }
-                  onClick={() =>
-                    actions.run({
-                      type: "imageConversion.setWindow",
-                      start: windowStart + 50,
-                    })
-                  }
-                >
-                  下一组
-                </Button>
-              </div>
+              <QueuePagination
+                scope="imageConversion"
+                start={windowStart}
+                count={count}
+                visible={items.length}
+                windowSize={countValue(state.windowSize)}
+                disabled={exporting || !available}
+                run={actions.run}
+              />
             </>
           )}
         </Panel>

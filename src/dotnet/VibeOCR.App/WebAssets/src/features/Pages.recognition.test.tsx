@@ -102,6 +102,25 @@ function setup(
 }
 
 describe("recognition page result actions", () => {
+  it.each([
+    {
+      blocks: [
+        { ...structuredPayload, lines: [null, ...structuredPayload.lines] },
+      ],
+    },
+    { blocks: [{ ...structuredPayload, lines: [] }] },
+    { blocks: [structuredPayload, structuredPayload] },
+  ])(
+    "uses the original text when line indices cannot be trusted (%#)",
+    async ({ blocks }) => {
+      const { actions, viewState } = setup(true, blocks);
+      render(<RecognitionPage actions={actions} viewState={viewState} />);
+      expect(await screen.findByRole("alert")).toHaveTextContent("结构化结果");
+      expect(document.querySelector("[data-result-line]")).toBeNull();
+      expect(await screen.findByText("第一段行一 第一段行二")).toBeVisible();
+    },
+  );
+
   it("keeps the cell draft after a resource expires and only edits when the host offers that capability", async () => {
     const { actions, viewState, run } = setup(false, [
       {
@@ -882,4 +901,78 @@ describe("recognition page result actions", () => {
       mode: "merged",
     });
   });
+});
+
+it("loads raw text only on demand when structured content is available", async () => {
+  const { actions, viewState } = setup(false);
+  render(<RecognitionPage actions={actions} viewState={viewState} />);
+  await screen.findByText("第一段行一");
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const summary = screen.getByText("原始文本");
+  fireEvent.click(summary);
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(summary.parentElement).toHaveTextContent("第一段行一 第一段行二"),
+  );
+  fireEvent.click(summary);
+  fireEvent.click(summary);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("shows raw text and an actionable warning when the structured preview fails", async () => {
+  const { actions, viewState } = setup(false);
+  vi.mocked(fetch).mockImplementation(async (url) =>
+    String(url).endsWith(".json")
+      ? new Response("", { status: 410 })
+      : new Response("文字仍可读取"),
+  );
+  render(<RecognitionPage actions={actions} viewState={viewState} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("无法读取");
+  expect(await screen.findByText("文字仍可读取")).toBeVisible();
+});
+
+it("keeps the original text expanded when the host renews an expired lease", async () => {
+  const { actions, viewState, run } = setup(false);
+  const state = {
+    ...viewState,
+    capabilities: [...viewState.capabilities, "recognition.renewText"],
+  };
+  vi.mocked(fetch).mockImplementation(async (url) =>
+    String(url).endsWith(".json")
+      ? new Response(JSON.stringify([structuredPayload]))
+      : String(url).endsWith("fresh.txt")
+        ? new Response("恢复的原文")
+        : new Response("", { status: 410 }),
+  );
+  const view = render(<RecognitionPage actions={actions} viewState={state} />);
+  await screen.findByText("第一段行一");
+  fireEvent.click(screen.getByText("原始文本"));
+  fireEvent.click(await screen.findByRole("button", { name: "重新读取" }));
+  await waitFor(() =>
+    expect(run).toHaveBeenCalledWith({
+      type: "recognition.renewText",
+      resourceUri: "https://resource.vibeocr/result.txt",
+    }),
+  );
+  view.rerender(
+    <RecognitionPage
+      actions={actions}
+      viewState={{
+        ...state,
+        features: {
+          recognition: {
+            ...feature(state, "recognition"),
+            result: {
+              url: "https://resource.vibeocr/fresh.txt",
+              byteLength: 15,
+              mediaType: "text/plain",
+            },
+          },
+        },
+      }}
+    />,
+  );
+  expect(await screen.findByText("恢复的原文")).toBeVisible();
+  expect(screen.getByText("原始文本").parentElement).toHaveAttribute("open");
+  expect(screen.getByText("第一段行一")).toBeVisible();
 });
