@@ -319,6 +319,7 @@ public sealed partial class App
       pointerEntered = true;
       CaptureUiSmokeTrace.Stage("disabled-hint.pointer-entered");
     };
+    host.PointerExited += (_, _) => CaptureUiSmokeTrace.Stage("disabled-hint.pointer-exited");
     host.Width = 200;
     host.Height = 40;
     host.HorizontalAlignment = HorizontalAlignment.Center;
@@ -327,14 +328,6 @@ public sealed partial class App
     {
       Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent),
     };
-    bool movedOnBackground = false;
-    grid.AddHandler(UIElement.PointerMovedEvent,
-      new Microsoft.UI.Xaml.Input.PointerEventHandler((_, args) =>
-      {
-        if (ReferenceEquals(args.OriginalSource, grid)) movedOnBackground = true;
-        CaptureUiSmokeTrace.Stage($"disabled-hint.moved point={args.GetCurrentPoint(grid).Position}, source={args.OriginalSource.GetType().Name}");
-      }),
-      handledEventsToo: true);
     grid.Children.Add(host);
     var window = new Window { Title = "Owned disabled capture hint", Content = grid };
     nint handle = WinRT.Interop.WindowNative.GetWindowHandle(window);
@@ -346,6 +339,11 @@ public sealed partial class App
       window.AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(monitor.X + 80, monitor.Y + 80, 400, 240));
       await ActivateAndWaitForegroundAsync(window, handle);
       await WaitForCaptureUiAsync(() => host.IsLoaded && host.ActualWidth > 0);
+      int frames = 0;
+      void OnRendering(object? sender, object args) => frames++;
+      Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += OnRendering;
+      try { await WaitForCaptureUiAsync(() => frames >= 2, "The owned hint window did not present its first frame."); }
+      finally { Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= OnRendering; }
       PhysicalRectangle client = ScreenTargetQuery.TryGetClientBounds(handle)
           ?? throw new InvalidOperationException("Hint smoke has no client bounds.");
       double scale = host.XamlRoot.RasterizationScale;
@@ -355,16 +353,34 @@ public sealed partial class App
         X = client.X + (int)Math.Round(grid.ActualWidth * scale / 2),
         Y = client.Y + (int)Math.Round((hostBottom + grid.ActualHeight) * scale / 2),
       };
-      int frames = 0;
-      void OnRendering(object? sender, object args) => frames++;
-      Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += OnRendering;
-      try { await WaitForCaptureUiAsync(() => frames >= 2, "The owned hint window did not present its first frame."); }
-      finally { Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= OnRendering; }
       if (GetCursorPos(out PointL current) && current.X == target.X && current.Y == target.Y)
         target.X += 4;
-      movedOnBackground = false;
-      MovePointer(target);
-      await WaitForCaptureUiAsync(() => movedOnBackground, "XAML did not acknowledge the background move before hover.");
+      // 从窗口外进入和在窗口内移动都能确认 XAML 已收到背景输入。
+      // 只接受这次注入的目标点，排除前台激活期间排队的指针事件。
+      PointL background = target;
+      bool backgroundReached = false;
+      void ObserveBackground(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs args)
+      {
+        var point = args.GetCurrentPoint(grid).Position;
+        CaptureUiSmokeTrace.Stage($"disabled-hint.background point={point}, source={args.OriginalSource.GetType().Name}");
+        if (ReferenceEquals(args.OriginalSource, grid) && point.Y > hostBottom &&
+            Math.Abs(point.X * scale - (background.X - client.X)) <= 1 &&
+            Math.Abs(point.Y * scale - (background.Y - client.Y)) <= 1)
+          backgroundReached = true;
+      }
+      grid.PointerEntered += ObserveBackground;
+      grid.PointerMoved += ObserveBackground;
+      try
+      {
+        CaptureUiSmokeTrace.Stage($"disabled-hint.background-target client={client}, scale={scale}, target=({target.X},{target.Y})");
+        MovePointer(target);
+        await WaitForCaptureUiAsync(() => backgroundReached, "XAML did not acknowledge the background move before hover.");
+      }
+      finally
+      {
+        grid.PointerEntered -= ObserveBackground;
+        grid.PointerMoved -= ObserveBackground;
+      }
       pointerEntered = false;
       Windows.Foundation.Point center = button.TransformToVisual(grid).TransformPoint(
           new Windows.Foundation.Point(button.ActualWidth / 2, button.ActualHeight / 2));
@@ -389,6 +405,13 @@ public sealed partial class App
       Check(Microsoft.UI.Xaml.Automation.AutomationProperties.GetHelpText(button) == message,
           "The disabled action must expose the same repair reason to accessibility.");
     }
+    catch
+    {
+      bool onTarget = GetCursorPos(out PointL cursor) && cursor.X == target.X && cursor.Y == target.Y;
+      bool foreground = ScreenTargetQuery.GetForegroundWindowHandle() == handle;
+      CaptureUiSmokeTrace.Stage($"disabled-hint.failed onTarget={onTarget}, foreground={foreground}");
+      throw;
+    }
     finally
     {
       if (GetCursorPos(out PointL current) && current.X == target.X && current.Y == target.Y)
@@ -403,7 +426,7 @@ public sealed partial class App
       {
         MouseX = (int)((((long)point.X - GetSystemMetrics(76)) * 65536 + 32768) / GetSystemMetrics(78)),
         MouseY = (int)((((long)point.Y - GetSystemMetrics(77)) * 65536 + 32768) / GetSystemMetrics(79)),
-        MouseFlags = 0x0001 | 0x4000 | 0x8000,
+        MouseFlags = 0x0001 | 0x2000 | 0x4000 | 0x8000, // MOVE | MOVE_NOCOALESCE | VIRTUALDESK | ABSOLUTE
       };
       Check(SendInput(1, [move], Marshal.SizeOf<SmokeInput>()) == 1, "Cannot deliver hover input.");
       Check(GetCursorPos(out PointL positioned) && positioned.X == point.X && positioned.Y == point.Y,
@@ -485,7 +508,9 @@ public sealed partial class App
       }
       // Establish the same desktop-pixel baseline before showing any capture masks.
       await VerifySourceStripAsync("before-controller", 0);
-      var session = new ScrollCaptureSession.Session(ownerHandle, bounds, cancellation.Token);
+      var overlay = new Window { Content = new Microsoft.UI.Xaml.Controls.Grid() };
+      using var scene = new ScreenshotCaptureScene(overlay, (Microsoft.UI.Xaml.Controls.Grid)overlay.Content, bounds, bounds);
+      var session = new ScrollCaptureSession.Session(ownerHandle, bounds, cancellation.Token, overlay);
       capture = session.RunAsync();
       nint controllerHandle = WinRT.Interop.WindowNative.GetWindowHandle(session.ControlWindow);
       var root = (DependencyObject)session.ControlWindow.Content;
@@ -563,7 +588,16 @@ public sealed partial class App
       }
       Check(session.HasReleasedCaptureResources, "The capture loop and retained frames must be released before returning.");
       Check(!IsWindowVisible(controllerHandle),
-          "Capture controller must be closed before returning.");
+          "The capture controls must be hidden before returning.");
+      if (success)
+      {
+        var selection = ScreenRegionPicker.CreateScrollingSelection(bounds, (await capture)!);
+        scene.ShowScrollingResult(selection);
+        Check(session.HandedOff && scene.Handle == controllerHandle && IsWindowVisible(controllerHandle) &&
+            scene.Scrolling && scene.Bounds.Height == selection.PixelHeight && overlay.Content == scene.Root,
+            "The floating editor must reuse the selection window with the full stitched image.");
+      }
+      else Check(!session.HandedOff, "A failed or cancelled controller must not enter editing.");
     }
     finally
     {

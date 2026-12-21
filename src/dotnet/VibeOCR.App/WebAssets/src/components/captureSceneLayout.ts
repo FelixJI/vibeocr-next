@@ -7,6 +7,7 @@ export interface CaptureSceneGeometry {
   readonly desktopWidth: number;
   readonly desktopHeight: number;
   readonly initialTool?: string;
+  readonly scrolling?: boolean;
 }
 
 /** 现场浮动工具的最小宽度预算（DIP，含右缘留白）：未实测前的左缘钳制
@@ -27,6 +28,55 @@ export function captureSceneStyle(
   measuredToolsWidth?: number,
 ): Record<string, string> | undefined {
   if (!geometry) return undefined;
+  if (geometry.scrolling && viewportWidth > 0 && viewportHeight > 0) {
+    // Reserve space for the floating toolbar and a full-document navigator.
+    const horizontal = geometry.width > geometry.height;
+    const availableWidth = Math.max(1, viewportWidth - 32);
+    const availableHeight = Math.max(
+      1,
+      viewportHeight - measuredToolsHeight - 40,
+    );
+    const overviewScale = Math.min(
+      (horizontal ? availableWidth : Math.min(144, availableWidth / 5)) /
+        geometry.width,
+      (horizontal ? Math.min(88, availableHeight / 5) : availableHeight) /
+        geometry.height,
+    );
+    const mapWidth = geometry.width * overviewScale;
+    const mapHeight = geometry.height * overviewScale;
+    const dx = horizontal ? 0 : mapWidth + 16;
+    const dy = horizontal ? mapHeight + 16 : 0;
+    const scale = Math.min(
+      1,
+      (horizontal ? availableHeight - dy : availableWidth - dx) /
+        (horizontal ? geometry.height : geometry.width),
+    );
+    const width = Math.min(availableWidth - dx, geometry.width * scale);
+    const height = Math.min(availableHeight - dy, geometry.height * scale);
+    const x = (viewportWidth - width - dx) / 2;
+    const y = 16 + (availableHeight - height - dy) / 2;
+    return {
+      ...captureSceneStyle(
+        {
+          x,
+          y: y + dy,
+          width,
+          height,
+          desktopWidth: viewportWidth,
+          desktopHeight: viewportHeight,
+        },
+        viewportWidth,
+        viewportHeight,
+        measuredToolsHeight,
+        measuredToolsWidth,
+      ),
+      "--overview-left": `${horizontal ? (viewportWidth - mapWidth) / 2 : x + width + 16}px`,
+      "--overview-top": `${horizontal ? y : y + (height - mapHeight) / 2}px`,
+      "--overview-width": `${mapWidth}px`,
+      "--overview-height": `${mapHeight}px`,
+      "--document-width": `${geometry.width * scale}px`,
+    };
+  }
   const values = [
     geometry.x,
     geometry.y,

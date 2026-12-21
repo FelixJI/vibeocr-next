@@ -1285,6 +1285,25 @@ export function ImageCanvasEditor({
     setDisplayCanvas(canvas);
   }, []);
   const viewportRef = useRef<HTMLDivElement>(null);
+  const overviewRef = useRef<HTMLCanvasElement>(null);
+  const indicatorRef = useRef<HTMLSpanElement>(null);
+  function updateOverview() {
+    const view = viewportRef.current;
+    const marker = indicatorRef.current;
+    if (!view || !marker || !view.scrollWidth || !view.scrollHeight) return;
+    marker.style.left = `${(100 * view.scrollLeft) / view.scrollWidth}%`;
+    marker.style.top = `${(100 * view.scrollTop) / view.scrollHeight}%`;
+    marker.style.width = `${(100 * view.clientWidth) / view.scrollWidth}%`;
+    marker.style.height = `${(100 * view.clientHeight) / view.scrollHeight}%`;
+  }
+  function seekOverview(x: number, y: number) {
+    const view = viewportRef.current;
+    if (!view) return;
+    view.scrollTo(
+      x * view.scrollWidth - view.clientWidth / 2,
+      y * view.scrollHeight - view.clientHeight / 2,
+    );
+  }
   const imageRef = useRef<HTMLImageElement | undefined>(undefined);
   const dragStart = useRef<Point | undefined>(undefined);
   const selectionDragBounds = useRef<DOMRect | undefined>(undefined);
@@ -1374,6 +1393,9 @@ export function ImageCanvasEditor({
     return TOOL_ORDER.find((value) => value === initial) ?? "select";
   });
   const [zoom, setZoom] = useState(1);
+  useLayoutEffect(() => {
+    if (captureGeometry?.scrolling) updateOverview();
+  }, [captureGeometry, zoom, sceneViewport, toolsHeight, displayCanvas]);
   const [spaceHeld, setSpaceHeld] = useState(false);
   const panStart = useRef<
     | {
@@ -2194,6 +2216,19 @@ export function ImageCanvasEditor({
           image.naturalHeight > 0 &&
           canvas.getContext("2d")
         ) {
+          const overview = overviewRef.current;
+          if (overview) {
+            const ratio = Math.min(
+              1,
+              1024 / Math.max(canvas.width, canvas.height),
+            );
+            overview.width = Math.max(1, Math.round(canvas.width * ratio));
+            overview.height = Math.max(1, Math.round(canvas.height * ratio));
+            overview
+              .getContext("2d")
+              ?.drawImage(canvas, 0, 0, overview.width, overview.height);
+            updateOverview();
+          }
           canvas.dataset.frameReady = "true";
           presentation.current?.sourceDrawn();
         }
@@ -4115,7 +4150,12 @@ export function ImageCanvasEditor({
     const canvas = canvasRef.current;
     if (!canvas) return undefined;
     const onWheel = (event: WheelEvent) => {
-      if (!STROKE_TOOLS.includes(tool) || styleEditing) return;
+      if (
+        captureGeometry?.scrolling ||
+        !STROKE_TOOLS.includes(tool) ||
+        styleEditing
+      )
+        return;
       event.preventDefault();
       const previous: ToolAttributes = {
         ...DEFAULT_TOOL_ATTRIBUTES,
@@ -4149,7 +4189,7 @@ export function ImageCanvasEditor({
     };
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => canvas.removeEventListener("wheel", onWheel);
-  }, [tool, styleEditing]);
+  }, [tool, styleEditing, captureGeometry]);
 
   function pointerMove(event: React.PointerEvent<HTMLCanvasElement>) {
     if (colorPickPendingRef.current) {
@@ -8649,7 +8689,43 @@ export function ImageCanvasEditor({
           </label>
         )}
       </div>
+      {captureGeometry?.scrolling &&
+        createPortal(
+          <button
+            type="button"
+            aria-label="长截图导航"
+            title="点击或拖动定位长截图"
+            className="scroll-overview"
+            style={captureStyle}
+            onPointerDown={(event) => {
+              event.currentTarget.setPointerCapture(event.pointerId);
+              const rect = event.currentTarget.getBoundingClientRect();
+              seekOverview(
+                (event.clientX - rect.left) / rect.width,
+                (event.clientY - rect.top) / rect.height,
+              );
+            }}
+            onPointerMove={(event) => {
+              if (!event.currentTarget.hasPointerCapture(event.pointerId))
+                return;
+              const rect = event.currentTarget.getBoundingClientRect();
+              seekOverview(
+                (event.clientX - rect.left) / rect.width,
+                (event.clientY - rect.top) / rect.height,
+              );
+            }}
+            onClick={(event) => {
+              if (event.detail === 0) viewportRef.current?.focus();
+            }}
+          >
+            <canvas ref={overviewRef} />
+            <span ref={indicatorRef} />
+          </button>,
+          document.body,
+        )}
       <div
+        onScroll={captureGeometry?.scrolling ? updateOverview : undefined}
+        data-scrolling={captureGeometry?.scrolling || undefined}
         aria-label="图片视口"
         className={`canvas-stage${panning ? " is-panning" : ""}`}
         ref={viewportRef}

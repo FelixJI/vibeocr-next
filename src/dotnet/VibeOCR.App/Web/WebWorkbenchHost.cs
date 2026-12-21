@@ -87,7 +87,7 @@ public sealed class WebWorkbenchHost : IAsyncDisposable
       throw new WorkbenchBridgeProtocolException("Capture scene does not own the bootstrap input.");
     var scene = new CaptureSceneDescriptor(geometry.SurfaceId, capture.SessionId, input.Url, capture.Revision,
       document, generation, geometry.X, geometry.Y, geometry.Width, geometry.Height,
-      geometry.DesktopWidth, geometry.DesktopHeight, geometry.InitialTool);
+      geometry.DesktopWidth, geometry.DesktopHeight, geometry.InitialTool, geometry.Scrolling);
     var pending = new PendingCapturePixels(bootstrap.SessionId, scene, new CancellationTokenSource());
     pendingCapturePixels = pending;
     _ = AwaitCapturePixelsAsync(pending);

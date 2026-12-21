@@ -14,6 +14,8 @@ internal sealed class AutomaticScrollCanvas
   private PhysicalRectangle _viewport, _bounds, _storage;
   private CapturedFrame _canvas;
   private byte[] _covered;
+  // A stitched viewport no longer contains the fixed toolbar at its original position.
+  private CapturedFrame? _lastVerticalView;
   public int Width => _bounds.Width;
   public int Height => _bounds.Height;
   public int FrameCount { get; private set; } = 1;
@@ -34,6 +36,7 @@ internal sealed class AutomaticScrollCanvas
 
   public ScrollAppendResult Append(CapturedFrame next, CancellationToken token, Action<int>? beforeCandidate)
   {
+    if (_lastVerticalView is { } last && SameView(last, next, token)) return new(ScrollAppendStatus.Duplicate, 0);
     if (Matches(next, 0, 0, token)) return new(ScrollAppendStatus.Duplicate, 0);
     if (FrameCount >= VerticalScrollStitcher.MaximumFrames) return new(ScrollAppendStatus.LimitReached, 0);
     if (!HasUsableTexture(next, token)) return new(ScrollAppendStatus.LowTexture, 0);
@@ -41,6 +44,8 @@ internal sealed class AutomaticScrollCanvas
     ScrollAppendStatus found = FindAxisOffset(next, token, beforeCandidate, out int dx, out int dy);
     if (found == ScrollAppendStatus.NoOverlap && next.Width >= 64 && next.Height >= 64)
       found = FindDiagonalOffset(next, token, out dx, out dy);
+    if (found == ScrollAppendStatus.NoOverlap && next.Height >= 64)
+      return TryExtendVertical(next, token);
     if (found != ScrollAppendStatus.Added) return new(found, 0);
     var overlap = new PhysicalRectangle(Math.Max(-dx, 0), Math.Max(-dy, 0),
       next.Width - Math.Abs(dx), next.Height - Math.Abs(dy));
@@ -74,11 +79,105 @@ internal sealed class AutomaticScrollCanvas
         strip.Width, strip.Height, CancellationToken.None);
       for (int y = strip.Y; y < strip.Bottom; y++) Coverage(strip.X, y, strip.Width).Fill(1);
     }
+    _lastVerticalView = null;
     _bounds = bounds;
     _viewport = position;
     LastDirection = horizontal
       ? (dx < 0 ? ScrollCaptureDirection.Left : ScrollCaptureDirection.Right)
       : (dy < 0 ? ScrollCaptureDirection.Up : ScrollCaptureDirection.Down);
+    FrameCount++;
+    return new(ScrollAppendStatus.Added, growth);
+  }
+
+  private static bool SameView(CapturedFrame previous, CapturedFrame next, CancellationToken token)
+  {
+    for (int y = 0; y < next.Height; y++)
+    {
+      token.ThrowIfCancellationRequested();
+      if (!Row(previous, 0, y, next.Width).SequenceEqual(Row(next, 0, y, next.Width))) return false;
+    }
+    return true;
+  }
+
+  // Only extend an exposed vertical edge. Revisits and multidirectional canvases
+  // still require exact coverage checks, including the pixels outside the body.
+  private ScrollAppendResult TryExtendVertical(CapturedFrame next, CancellationToken token)
+  {
+    int width = next.Width, height = next.Height;
+    if (Width != width || (_viewport.Y != _bounds.Y && _viewport.Bottom != _bounds.Bottom))
+      return new(ScrollAppendStatus.NoOverlap, 0);
+
+    int inset = Math.Min(24, width / 16);
+    int bodyWidth = width - 2 * inset;
+    ReadOnlySpan<byte> Previous(int y) => _lastVerticalView is { } last
+      ? Row(last, inset, y, bodyWidth)
+      : Row(_canvas, _viewport.X - _storage.X + inset, _viewport.Y - _storage.Y + y, bodyWidth);
+    ReadOnlySpan<byte> Current(int y) => Row(next, inset, y, bodyWidth);
+    bool Same(int y) => Previous(y).SequenceEqual(Current(y));
+
+    // Overlay scrollbars often fade after the wheel stops. Never turn that
+    // repaint into a gap (or a nonzero offset on a repeating page).
+    int unchanged = 0;
+    while (unchanged < height && Same(unchanged))
+    {
+      token.ThrowIfCancellationRequested();
+      unchanged++;
+    }
+    if (unchanged == height)
+      return new(ScrollAppendStatus.Duplicate, 0);
+
+    int top = Math.Min(unchanged, height / 4), end = height;
+    while (height - end < height / 4 && Same(end - 1)) end--;
+    int minimum = VerticalScrollStitcher.GetMinimumOverlap(height);
+    int found = 0;
+    foreach (int sign in new[] { 1, -1 })
+    {
+      // A changing pair of adjacent rows in the guaranteed overlap filters
+      // candidates even on documents with large blank margins.
+      int start = sign > 0 ? top : end - minimum;
+      int anchor = start;
+      while (anchor < start + minimum - 1 && Current(anchor).SequenceEqual(Current(anchor + 1))) anchor++;
+      if (anchor == start + minimum - 1) continue;
+      for (int distance = 1; distance <= end - top - minimum; distance++)
+      {
+        token.ThrowIfCancellationRequested();
+        int shift = sign * distance;
+        if (!Previous(anchor + shift).SequenceEqual(Current(anchor)) ||
+            !Previous(anchor + shift + 1).SequenceEqual(Current(anchor + 1))) continue;
+        int first = top + Math.Max(0, -shift), limit = end - Math.Max(0, shift);
+        int row = first;
+        while (row < limit && Previous(row + shift).SequenceEqual(Current(row)))
+        {
+          token.ThrowIfCancellationRequested();
+          row++;
+        }
+        if (row != limit) continue;
+        if (found != 0) return new(ScrollAppendStatus.Ambiguous, 0);
+        found = shift;
+      }
+    }
+    if (found == 0 || (found > 0 ? _viewport.Bottom != _bounds.Bottom : _viewport.Y != _bounds.Y))
+      return new(ScrollAppendStatus.NoOverlap, 0);
+
+    int growth = Math.Abs(found);
+    var bounds = _bounds with { Y = _bounds.Y + Math.Min(0, found), Height = Height + growth };
+    if (!Fits(bounds)) return new(ScrollAppendStatus.LimitReached, 0);
+    var position = _viewport with { Y = _viewport.Y + found };
+    // Replace the old footer (or header on upward scroll) with exposed rows
+    // and retain just the outermost copy of that fixed edge.
+    int sourceY = found > 0 ? end - growth : 0;
+    int rows = found > 0 ? height - sourceY : top + growth;
+    var snapshot = Allocate(position);
+    Copy(next, 0, 0, snapshot, 0, 0, width, height, token);
+    Reserve(bounds, token);
+    token.ThrowIfCancellationRequested();
+    Copy(snapshot, 0, sourceY, _canvas, position.X - _storage.X, position.Y + sourceY - _storage.Y,
+      width, rows, CancellationToken.None);
+    for (int y = 0; y < rows; y++) Coverage(position.X, position.Y + sourceY + y, width).Fill(1);
+    _lastVerticalView = snapshot;
+    _bounds = bounds;
+    _viewport = position;
+    LastDirection = found > 0 ? ScrollCaptureDirection.Down : ScrollCaptureDirection.Up;
     FrameCount++;
     return new(ScrollAppendStatus.Added, growth);
   }

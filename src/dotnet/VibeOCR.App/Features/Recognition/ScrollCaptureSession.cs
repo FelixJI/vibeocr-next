@@ -22,7 +22,7 @@ internal static partial class ScrollCaptureSession
   /// 正常完成返回拼接后的选区及实际尺寸；用户取消或关闭控制窗返回 null；
   /// 外部 token 取消抛 OperationCanceledException；失败在用户关闭控制窗后抛出
   /// InvalidOperationException/InvalidDataException，不返回不完整长图。
-  /// 返回前控制窗已关闭、全部资源已清理。
+  /// 成功时将传入的选区窗口交回现场编辑，其他情况关闭控制窗。
   /// </summary>
   internal static async Task<ScreenRegionSelection?> CaptureAsync(
       nint owner,
@@ -37,7 +37,7 @@ internal static partial class ScrollCaptureSession
       CapturedFrame? frame = await session.RunAsync();
       return frame is null ? null : ScreenRegionPicker.CreateScrollingSelection(session.Bounds, frame);
     }
-    finally { session.CloseControlWindow(); }
+    finally { if (!session.HandedOff) session.CloseControlWindow(); }
   }
 
   /// <summary>
@@ -88,6 +88,7 @@ internal static partial class ScrollCaptureSession
     private Task _deadlineTask = Task.CompletedTask;
     private bool _failureUiQueued;
     private bool _closed;
+    internal bool HandedOff { get; private set; }
     private Task _previewTask = Task.CompletedTask;
     private bool _acceptedPreviewQueued; // _state.Gate：生成中或已排入 UI，尚未交给渲染任务。
     private AcceptedPreview? _queuedPreview;
@@ -153,7 +154,16 @@ internal static partial class ScrollCaptureSession
           SetReadyUi();
         }
 
-        return await _state.Completion;
+        CapturedFrame? result = await _state.Completion;
+        if (result is not null && _selectionWindow is not null && !_closed)
+        {
+          _selectionWindow.Closed -= OnWindowClosed;
+          _selectionWindow.AppWindow.Hide();
+          if (!SetWindowDisplayAffinity(_controlHandle, 0))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError());
+          HandedOff = true;
+        }
+        return result;
       }
       finally
       {
@@ -186,7 +196,7 @@ internal static partial class ScrollCaptureSession
         _previewWindow = null;
         _mask?.Dispose();
         _mask = null;
-        CloseControlWindow(); // owner/任务栏恢复由调用方负责，此处只关本模块控制窗。
+        if (!HandedOff) CloseControlWindow();
         _state.Dispose();
       }
     }
@@ -573,7 +583,7 @@ internal static partial class ScrollCaptureSession
             _finishButton.IsEnabled = false;
             _errorText.Text = change.Update == ScrollCaptureUpdate.AmbiguousOverlap
                 ? "有多处像素相同，无法确定方向和位移。请向回滚动到上次已收画面，再小幅滚动。"
-                : "滚动过快或内容变化，请向回滚动到上次已收画面，再缓慢继续；长时间无新增时将要求确认交付已收选段。";
+                : "未找到连续画面。请回滚到预览末尾再小幅滚动，或重新框选滚动正文。";
             _errorText.Visibility = Visibility.Visible;
           });
           break;
