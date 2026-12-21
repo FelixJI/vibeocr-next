@@ -96,7 +96,7 @@ internal sealed class ImageEditWindow : IAsyncDisposable
     if (captureScene is { } geometry)
       host.CaptureScene = new(Guid.NewGuid(), sessionId, geometry.Bounds.X - geometry.Desktop.X,
         geometry.Bounds.Y - geometry.Desktop.Y, geometry.Bounds.Width, geometry.Bounds.Height,
-        geometry.Desktop.Width, geometry.Desktop.Height, geometry.InitialTool ?? "select");
+        geometry.Desktop.Width, geometry.Desktop.Height, geometry.InitialTool ?? "select", geometry.Scrolling);
     host.RecoveryRequired += ShowRecovery;
     host.StateChanged += OnHostStateChanged;
     host.ThemeObserved += ApplyWorkbenchTheme;

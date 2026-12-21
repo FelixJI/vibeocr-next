@@ -6,6 +6,27 @@ namespace VibeOCR.App.Tests;
 
 public sealed class ScrollCaptureStateTests
 {
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public void StableWheelFramesWithFixedChromeRemainFinishable(bool automatic)
+  {
+    using var state = new ScrollCaptureState(CancellationToken.None);
+    state.Start(ScrollCaptureDirection.Auto, automatic, 0, 0);
+    foreach (int top in new[] { 0, 16, 32 })
+    {
+      CapturedFrame view = Frame(top);
+      view.Pixels.AsSpan(0, view.Stride * 8).Fill(100);
+      view.Pixels.AsSpan(view.Stride * 90).Fill(200);
+      state.ObserveFrame(view);
+      state.ObserveFrame(view);
+      Assert.False(state.OverlapMissing);
+      Assert.Equal(automatic, state.Automatic);
+      Assert.True(state.CanFinish);
+      Assert.Equal(96 + top, state.Stitcher!.Height);
+    }
+  }
+
   [Fact]
   public void AutoWheelFollowsVerifiedMotionAndWaitsForSlowControls()
   {

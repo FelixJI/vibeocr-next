@@ -485,7 +485,9 @@ public sealed partial class App
       }
       // Establish the same desktop-pixel baseline before showing any capture masks.
       await VerifySourceStripAsync("before-controller", 0);
-      var session = new ScrollCaptureSession.Session(ownerHandle, bounds, cancellation.Token);
+      var overlay = new Window { Content = new Microsoft.UI.Xaml.Controls.Grid() };
+      using var scene = new ScreenshotCaptureScene(overlay, (Microsoft.UI.Xaml.Controls.Grid)overlay.Content, bounds, bounds);
+      var session = new ScrollCaptureSession.Session(ownerHandle, bounds, cancellation.Token, overlay);
       capture = session.RunAsync();
       nint controllerHandle = WinRT.Interop.WindowNative.GetWindowHandle(session.ControlWindow);
       var root = (DependencyObject)session.ControlWindow.Content;
@@ -563,7 +565,16 @@ public sealed partial class App
       }
       Check(session.HasReleasedCaptureResources, "The capture loop and retained frames must be released before returning.");
       Check(!IsWindowVisible(controllerHandle),
-          "Capture controller must be closed before returning.");
+          "The capture controls must be hidden before returning.");
+      if (success)
+      {
+        var selection = ScreenRegionPicker.CreateScrollingSelection(bounds, (await capture)!);
+        scene.ShowScrollingResult(selection);
+        Check(session.HandedOff && scene.Handle == controllerHandle && IsWindowVisible(controllerHandle) &&
+            scene.Scrolling && scene.Bounds.Height == selection.PixelHeight && overlay.Content == scene.Root,
+            "The floating editor must reuse the selection window with the full stitched image.");
+      }
+      else Check(!session.HandedOff, "A failed or cancelled controller must not enter editing.");
     }
     finally
     {

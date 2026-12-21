@@ -34,6 +34,64 @@ public sealed class AutomaticScrollCanvasTests
     return frame;
   }
 
+  [Theory]
+  [InlineData(true, false)]
+  [InlineData(false, true)]
+  [InlineData(true, true)]
+  public void WheelStepKeepsDocumentContinuous(bool fixedEdges, bool scrollbar)
+  {
+    var document = Document(320, 600);
+    CapturedFrame View(int top)
+    {
+      var frame = Crop(document, 0, top, 320, 400);
+      if (fixedEdges)
+      {
+        frame.Pixels.AsSpan(0, 32 * frame.Stride).Fill(32);
+        frame.Pixels.AsSpan(380 * frame.Stride).Fill(77);
+      }
+      if (!scrollbar) return frame;
+      for (int y = 32; y < 380; y++)
+        frame.Pixels.AsSpan(y * frame.Stride + 308 * 4, 48).Fill((byte)(y - top));
+      return frame;
+    }
+
+    var stitcher = new VerticalScrollStitcher(View(0), ScrollCaptureDirection.Auto);
+    foreach (int top in new[] { 80, 160 })
+      Assert.Equal(new ScrollAppendResult(ScrollAppendStatus.Added, 80), stitcher.Append(View(top), Token));
+    Assert.Equal(ScrollAppendStatus.Duplicate, stitcher.Append(View(160), Token).Status);
+    if (scrollbar)
+    {
+      var faded = View(160);
+      for (int y = 32; y < 380; y++)
+        faded.Pixels.AsSpan(y * faded.Stride + 308 * 4, 48).Fill(255);
+      Assert.Equal(ScrollAppendStatus.Duplicate, stitcher.Append(faded, Token).Status);
+    }
+    var result = stitcher.BuildFrame(Token);
+    Assert.Equal(560, result.Height);
+    Assert.Equal(Crop(document, 0, 32, 308, 508).Pixels, Crop(result, 0, 32, 308, 508).Pixels);
+    Assert.Equal(View(160).Pixels[(380 * result.Stride)..], result.Pixels[(540 * result.Stride)..]);
+  }
+
+  [Fact]
+  public void FixedHeaderCannotHideChangedBodyOrInventRowsOnUpwardScroll()
+  {
+    var document = Document(320, 600);
+    CapturedFrame View(int top)
+    {
+      var frame = Crop(document, 0, top, 320, 400);
+      frame.Pixels.AsSpan(0, 32 * frame.Stride).Fill(32);
+      return frame;
+    }
+    var stitcher = new VerticalScrollStitcher(View(80), ScrollCaptureDirection.Auto);
+    var changed = View(0);
+    changed.Pixels[200 * changed.Stride + 100 * 4] ^= 1;
+    Assert.Equal(ScrollAppendStatus.NoOverlap, stitcher.Append(changed, Token).Status);
+    Assert.Equal(1, stitcher.FrameCount);
+    Assert.Equal(new ScrollAppendResult(ScrollAppendStatus.Added, 80), stitcher.Append(View(0), Token));
+    var result = stitcher.BuildFrame(Token);
+    Assert.Equal(Crop(document, 0, 32, 320, 448).Pixels, Crop(result, 0, 32, 320, 448).Pixels);
+  }
+
   [Fact]
   public void AutoFollowsFourDirectionsAndRevisitsWithoutDuplicatingPixels()
   {

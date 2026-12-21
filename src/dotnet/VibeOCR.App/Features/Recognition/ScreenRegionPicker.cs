@@ -115,8 +115,30 @@ internal sealed class ScreenshotCaptureScene : IDisposable
     internal nint Handle => closed ? throw new InvalidOperationException("截图窗口已关闭。") :
       WinRT.Interop.WindowNative.GetWindowHandle(Window);
     internal Grid Root { get; }
-    internal PhysicalRectangle Desktop { get; }
-    internal PhysicalRectangle Bounds { get; }
+    internal PhysicalRectangle Desktop { get; private set; }
+    internal PhysicalRectangle Bounds { get; private set; }
+    internal bool Scrolling { get; private set; }
+
+    internal void ShowScrollingResult(ScreenRegionSelection result)
+    {
+        PhysicalRectangle region = result.Bounds;
+        RectInt32 display = DisplayArea.GetFromPoint(
+            new PointInt32(region.X + region.Width / 2, region.Y + region.Height / 2),
+            DisplayAreaFallback.Nearest).OuterBounds;
+        Desktop = new(display.X, display.Y, display.Width, display.Height);
+        Bounds = new(display.X, display.Y, result.PixelWidth!.Value, result.PixelHeight!.Value);
+        Scrolling = true;
+        Root.Children.Clear();
+        Root.Children.Add(new TextBlock
+        {
+            Text = "正在打开长截图…",
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        Window.Content = Root;
+        Window.AppWindow.MoveAndResize(display);
+        Window.Activate();
+    }
     internal string? InitialTool { get; init; }
     internal FrameworkElement? ToolLoadingHint { get; init; }
     internal void SetBackground(byte[] value) => background = value;
@@ -348,8 +370,14 @@ public sealed class ScreenRegionPicker(
                 background = null;
                 ScreenRegionSelection? stitched = await ScrollCaptureSession.CaptureAsync(
                     owner, selected, cancellationToken, selection.ScrollOverlay);
-                return stitched is null ? null : stitched with
+                if (stitched is null) return null;
+                EnsureFrozenLayoutCurrent(frozenLayout, _queryMonitors);
+                scene!.ShowScrollingResult(stitched);
+                // The scene backdrop is a solid matte, never a second copy of the desktop.
+                scene.SetBackground(EncodeTopDownBmp([40, 33, 29, 255], 1, 1, 4));
+                return stitched with
                 {
+                    CaptureScene = scene,
                     FrozenRegion = frozenLayout with { Bounds = stitched.Bounds },
                 };
             }
@@ -842,6 +870,7 @@ public sealed class ScreenRegionPicker(
         // 长截图把同一选区窗口移交给实时工具栏，冻结背景不再留在屏幕上。
         overlay.Closed -= closeHandler;
         canvas.ReleasePointerCaptures();
+        root.Children.Clear();
         var scrollScene = new ScreenshotCaptureScene(overlay, root, desktop, scrollingBounds);
         completion.TrySetResult(new OverlaySelection(scrollingBounds, scrollScene, action,
           recognitionModeId, recognitionIntent, overlay));

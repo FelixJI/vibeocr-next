@@ -31,6 +31,49 @@
   row-gap: 4px;
 }
 
+.scroll-overview {
+  position: fixed;
+  top: var(--overview-top);
+  left: var(--overview-left);
+  width: var(--overview-width);
+  height: var(--overview-height);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  outline: 1px solid #ffffff70;
+  box-shadow: 0 4px 18px #0005;
+  overflow: hidden;
+  z-index: 2;
+  cursor: crosshair;
+  touch-action: none;
+}
+.scroll-overview:focus-visible {
+  outline: 2px solid #63cfff;
+}
+.scroll-overview canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.scroll-overview span {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid #35baff;
+  box-shadow: 0 0 0 100vmax #07132180;
+  pointer-events: none;
+}
+.capture-scene-editor > .canvas-stage[data-scrolling] {
+  scrollbar-width: none;
+  box-shadow: 0 6px 28px #0006;
+}
+.capture-scene-editor
+  > .canvas-stage[data-scrolling]
+  > :is(.inspection-canvas, .image-text-frame) {
+  width: calc(var(--document-width) * var(--editor-zoom, 1));
+  max-width: none;
+  image-rendering: auto;
+}
+
 /* 属性下排占满容器宽度；容器宽度由主排自然宽决定（captureSceneLayout 的
    实测预算），颜色/线宽等不再被挤压。行内留 2px 呼吸空间。 */
 .capture-scene-editor

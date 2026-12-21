@@ -6,12 +6,12 @@ namespace VibeOCR.App.Web;
 // Geometry is in physical pixels relative to the frozen virtual desktop.
 internal sealed record CaptureSceneConfiguration(
   Guid SurfaceId, Guid CaptureSessionId, int X, int Y, int Width, int Height,
-  int DesktopWidth, int DesktopHeight, string InitialTool);
+  int DesktopWidth, int DesktopHeight, string InitialTool, bool Scrolling = false);
 
 internal sealed record CaptureSceneDescriptor(
   Guid SurfaceId, string CaptureSessionId, string InputUrl, long InputRevision,
   long DocumentGeneration, long BootstrapGeneration,
-  int X, int Y, int Width, int Height, int DesktopWidth, int DesktopHeight, string InitialTool);
+  int X, int Y, int Width, int Height, int DesktopWidth, int DesktopHeight, string InitialTool, bool Scrolling = false);
 
 internal sealed record CapturePixelReport(Guid SessionId, CaptureSceneDescriptor CaptureScene, bool Ready);
 
@@ -43,7 +43,7 @@ internal static class CaptureSceneMessages
         ("sourceDecode" or "backgroundDecode" or "draw" or "identity"))
         throw new WorkbenchBridgeProtocolException("Invalid capture failure reason.");
       Exact(payload.GetProperty("captureScene"), ["surfaceId", "captureSessionId", "inputUrl", "inputRevision",
-        "documentGeneration", "bootstrapGeneration", "x", "y", "width", "height", "desktopWidth", "desktopHeight", "initialTool"]);
+        "documentGeneration", "bootstrapGeneration", "x", "y", "width", "height", "desktopWidth", "desktopHeight", "initialTool", "scrolling"]);
       var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
       CaptureSceneDescriptor scene = payload.GetProperty("captureScene").Deserialize<CaptureSceneDescriptor>(options)
         ?? throw new WorkbenchBridgeProtocolException("Missing capture scene identity.");

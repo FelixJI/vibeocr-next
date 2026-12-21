@@ -39,7 +39,7 @@ async function mountScene(
   page: Page,
   width: number,
   height: number,
-  geometry?: Partial<typeof sceneGeometry>,
+  geometry?: Partial<typeof sceneGeometry> & { scrolling?: boolean },
   ready = true,
 ) {
   await page.setViewportSize({ width, height });
@@ -100,6 +100,37 @@ async function mountScene(
       page.getByRole("toolbar", { name: "当前工具设置" }),
     ).toBeVisible();
 }
+
+test("长截图现场保留原图画布，缩略图可定位且工具栏不随正文滚动", async ({
+  page,
+}) => {
+  await mountScene(page, 1280, 720, {
+    x: 0,
+    y: 0,
+    width: 800,
+    height: 3200,
+    scrolling: true,
+  });
+  const view = page.getByLabel("图片视口", { exact: true });
+  const canvas = page.getByLabel("图片检查画布");
+  await expect(canvas).toHaveAttribute("data-frame-ready", "true");
+  await expect(canvas).toHaveAttribute("height", "3200");
+  const toolbar = page.getByRole("toolbar", { name: "图片编辑工具" });
+  const before = await toolbar.boundingBox();
+  const map = page.getByRole("button", { name: "长截图导航" });
+  const box = (await map.boundingBox())!;
+  await map.click({ position: { x: box.width / 2, y: box.height * 0.9 } });
+  await expect
+    .poll(() => view.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(2000);
+  await expect(toolbar).toBeVisible();
+  expect(await toolbar.boundingBox()).toEqual(before);
+  await view.hover();
+  await page.mouse.wheel(0, -600);
+  await expect
+    .poll(() => view.evaluate((el) => el.scrollTop))
+    .toBeLessThan(2200);
+});
 
 interface SceneLayout {
   readonly rows: number;

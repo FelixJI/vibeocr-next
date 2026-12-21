@@ -13,6 +13,7 @@ export interface CaptureScene {
   readonly desktopWidth: number;
   readonly desktopHeight: number;
   readonly initialTool: string;
+  readonly scrolling?: boolean;
 }
 
 export type CapturePixelFailure =
@@ -36,6 +37,10 @@ export function isCaptureScene(value: unknown): value is CaptureScene {
     "desktopHeight",
     "initialTool",
   ];
+  if ("scrolling" in scene) {
+    if (typeof scene.scrolling !== "boolean") return false;
+    fields.push("scrolling");
+  }
   if (
     Object.keys(scene).length !== fields.length ||
     fields.some((field) => !(field in scene))
@@ -73,7 +78,13 @@ export function isCaptureScene(value: unknown): value is CaptureScene {
     typed.height > 0 &&
     typed.desktopWidth > 0 &&
     typed.desktopHeight > 0 &&
-    typed.x + typed.width <= typed.desktopWidth &&
-    typed.y + typed.height <= typed.desktopHeight
+    (typed.scrolling
+      ? typed.x === 0 &&
+        typed.y === 0 &&
+        typed.width <= 32768 &&
+        typed.height <= 32768 &&
+        typed.width * typed.height <= 8_000_000
+      : typed.x + typed.width <= typed.desktopWidth &&
+        typed.y + typed.height <= typed.desktopHeight)
   );
 }
