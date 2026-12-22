@@ -205,6 +205,8 @@ public sealed partial class App : Application
                     $"Production profile migration failed: {migration.Message}");
             }
         }
+        // 路径和配置迁移已确定，提前启动共享环境。主窗 Loaded 仍等待同一任务并处理失败。
+        _ = Web.WebView2ProductEnvironment.EnsureCreatedAsync();
         // 诊断模式按 Profile 判定：production 按产品自包含载荷检查
         // .NET/WinAppRuntime/Python，WebView2 一律系统 Evergreen。
         PrerequisiteReport prerequisites = new PrerequisiteDetector().Detect(

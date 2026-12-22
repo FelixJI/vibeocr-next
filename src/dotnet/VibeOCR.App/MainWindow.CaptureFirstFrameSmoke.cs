@@ -155,6 +155,7 @@ public sealed partial class MainWindow
           synthetic_capture_ms = Stopwatch.GetElapsedTime(screenshotSmokePicker.CaptureStartedTimestamp, screenshotSmokePicker.CaptureCompletedTimestamp).TotalMilliseconds,
           capture_to_presented_ms = Stopwatch.GetElapsedTime(screenshotSmokePicker.CaptureStartedTimestamp, presented).TotalMilliseconds,
           capture_complete_to_presented_ms = Stopwatch.GetElapsedTime(screenshotSmokePicker.CaptureCompletedTimestamp, presented).TotalMilliseconds,
+          scene_stages_from_capture_complete_ms = screenshotSmokePicker.SceneStagesMs,
           editor_to_presented_ms = Stopwatch.GetElapsedTime(editor.CreatedTimestamp, presented).TotalMilliseconds,
           editor_stages_from_create_ms = new
           {

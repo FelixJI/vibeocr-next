@@ -19,6 +19,11 @@ internal sealed class SyntheticScreenRegionPicker(string text = "VibeOCR 123") :
   internal long CaptureStartedTimestamp { get; private set; }
   internal long CaptureCompletedTimestamp { get; private set; }
 
+  internal Dictionary<string, double> SceneStagesMs { get; private set; } = [];
+
+  private void RecordStage(string stage) =>
+    SceneStagesMs[stage] = System.Diagnostics.Stopwatch.GetElapsedTime(CaptureCompletedTimestamp).TotalMilliseconds;
+
   public async Task<ScreenRegionSelection?> PickAsync(CancellationToken cancellationToken)
   {
     Failure = null;
@@ -175,8 +180,11 @@ internal sealed class SyntheticScreenRegionPicker(string text = "VibeOCR 123") :
           $"hitClass={hitClass.ToString()}.");
       }
       Evidence = new CaptureEvidence(frame.Width, frame.Height, white, dark);
+      SceneStagesMs = [];
+      RecordStage("pixels_checked");
       ScreenshotCaptureScene scene = await ScreenRegionPicker.CreateSyntheticSceneAsync(
-        bounds, pixels, frame.Stride, cancellationToken);
+        bounds, pixels, frame.Stride, cancellationToken, RecordStage);
+      RecordStage("scene_ready");
       return new ScreenRegionSelection(bounds, pixels, frame.Stride) { CaptureScene = scene };
     }
     catch (Exception error)

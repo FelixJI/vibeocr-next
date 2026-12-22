@@ -497,12 +497,16 @@ public sealed class ScreenRegionPicker(
 
   // 自检仅复用已经捕获的 synthetic 子窗口像素，不采样其他桌面区域。
   internal static async Task<ScreenshotCaptureScene> CreateSyntheticSceneAsync(
-    PhysicalRectangle bounds, byte[] pixels, int stride, CancellationToken cancellationToken)
+    PhysicalRectangle bounds, byte[] pixels, int stride, CancellationToken cancellationToken,
+    Action<string>? recordStage = null)
   {
     byte[] desktopBmp = EncodeTopDownBmp(pixels, bounds.Width, bounds.Height, stride);
     BitmapImage background = await LoadBitmapAsync(desktopBmp, bounds.Width, bounds.Height);
+    recordStage?.Invoke("background_loaded");
+    SmartScreenCandidates candidates = SmartScreenCandidates.Capture(bounds);
+    recordStage?.Invoke("candidates_ready");
     OverlaySelection? selected = await ShowOverlayAsync(bounds, background, pixels, desktopBmp,
-      SmartScreenCandidates.Capture(bounds), keepForEditing: true, cancellationToken,
+      candidates, keepForEditing: true, cancellationToken,
       automaticSelection: true);
     ScreenshotCaptureScene scene = selected?.Scene ??
       throw new InvalidOperationException("Synthetic screenshot overlay was cancelled.");
