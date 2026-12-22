@@ -80,6 +80,34 @@ class TestGetOrCreatePipeline:
         """Reset singleton state after each test."""
         OCRService._reset()
 
+    def test_cached_warmup_preserves_each_live_paddle_pipeline(self, monkeypatch):
+        from vibeocr.runtime.recognition.paddle_onnx import request_snapshot
+
+        monkeypatch.setenv("VIBEOCR_PRODUCT_RUNTIME", "1")
+        service = OCRService()
+        with (
+            patch(
+                "vibeocr.runtime.recognition.paddle_onnx.constructor_kwargs",
+                lambda options: {"_onnx_request": options.model_preset},
+            ),
+            patch(
+                "vibeocr.runtime.recognition.core.pipelines.pipeline_table._check_table_deps"
+            ),
+            patch("vibeocr.runtime.recognition.paddle_onnx.create_pipeline") as create,
+        ):
+            create.side_effect = lambda *args, **kwargs: MagicMock()
+            active = OCROptions(model_preset="tiny")
+            text = service.get_or_create_pipeline("OCR", active)
+            for pipeline in (OCRPipeline.OCR, OCRPipeline.TABLE_RECOGNITION):
+                with request_snapshot(
+                    {"pipeline_id": pipeline.value, "_cache_only": True}
+                ):
+                    assert service.preload_pipeline(pipeline)
+            table = service.get_pipeline(OCRPipeline.TABLE_RECOGNITION)
+            assert service.get_or_create_pipeline("OCR", active) is text
+            assert service.get_pipeline(OCRPipeline.TABLE_RECOGNITION) is table
+            assert create.call_count == 2
+
     def test_caches_pipeline_instance(self):
         """Pipeline instances are cached and returned on subsequent calls."""
         service = OCRService()
