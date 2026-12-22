@@ -616,10 +616,18 @@ public sealed class ScreenRegionPicker(
       IsHitTestVisible = false,
     }).ToArray();
     foreach (Rectangle shade in shades) canvas.Children.Add(shade);
+    var contrast = new Rectangle
+    {
+      Stroke = new SolidColorBrush(Windows.UI.Color.FromArgb(220, 0, 37, 65)),
+      StrokeThickness = 3,
+      IsHitTestVisible = false,
+      Visibility = Visibility.Collapsed,
+    };
+    canvas.Children.Add(contrast);
     var selection = new Rectangle
     {
-      Stroke = new SolidColorBrush(Microsoft.UI.Colors.White),
-      StrokeThickness = 1,
+      Stroke = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0, 224, 255)),
+      StrokeThickness = 2,
       IsHitTestVisible = false,
       Visibility = Visibility.Collapsed,
     };
@@ -689,6 +697,9 @@ public sealed class ScreenRegionPicker(
     SmartScreenCandidates.Window? hoveredWindow = null;
     PhysicalPoint hoveredPoint = default;
     long hoverGeneration = 0;
+    var motion = new SmartPreviewMotion();
+    bool animationsEnabled = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
+    bool watchingMotion = false;
     bool diagnoseSmartQueries = Environment.GetEnvironmentVariable("VIBEOCR_SELF_TEST_SMOKE") == "native-actions-e2e";
     bool queryWaiting = false;
     bool uiaTimedOut = false;
@@ -777,7 +788,6 @@ public sealed class ScreenRegionPicker(
     }
     void UpdateSmartPreview(PhysicalPoint local)
     {
-      if (session.ManualOnly || session.Selection is not null || session.IsPointerActive) return;
       PhysicalPoint point = new(checked(local.X + desktop.X), checked(local.Y + desktop.Y));
       SmartScreenCandidates.Window? window = candidates.Hit(point);
       PhysicalRectangle? clipped = window is not null &&
@@ -832,6 +842,7 @@ public sealed class ScreenRegionPicker(
           return;
         }
       }
+      if (accept && motion.Animating) Render(snap: true);
       PhysicalRectangle? result = accept && session.ActiveSelection is { } rect
           ? rect with { X = rect.X + desktop.X, Y = rect.Y + desktop.Y } : null;
       if (result is { } bounds && action is ScreenshotSelectionAction.Edit && keepForEditing)
@@ -984,6 +995,7 @@ public sealed class ScreenRegionPicker(
     }
     void Back()
     {
+      motion.CancelPending();
       if (session.Back()) Finish(false);
       hoverGeneration++;
       hoveredWindow = null;
@@ -1243,22 +1255,54 @@ public sealed class ScreenRegionPicker(
       Canvas.SetLeft(rectangle, x); Canvas.SetTop(rectangle, y);
       rectangle.Width = Math.Max(0, w); rectangle.Height = Math.Max(0, h);
     }
-    void Render()
+    void WatchMotion(bool active)
     {
-      // 交接后的按钮/SizeChanged 回调不得重绘已移交的遮罩。
-      if (completion.Task.IsCompleted) return;
+      if (active == watchingMotion) return;
+      watchingMotion = active;
+      if (active) CompositionTarget.Rendering += OnMotionFrame;
+      else CompositionTarget.Rendering -= OnMotionFrame;
+    }
+    void OnMotionFrame(object? sender, object args)
+    {
+      if (completion.Task.IsCompleted) { WatchMotion(false); return; }
+      bool changed = motion.Pending && lastPoint is { } point && Probe(point);
+      if (changed) Render();
+      else if (motion.Animating) DrawFrame();
+      else WatchMotion(motion.Pending);
+    }
+    bool Probe(Windows.Foundation.Point point, bool immediate = false)
+    {
+      if (confirming || session.ManualOnly || session.Selection is not null ||
+          session.IsPointerActive || IsOverToolbar(point))
+      {
+        motion.CancelPending();
+        return false;
+      }
+      PhysicalPoint local = ToPhysical(point);
+      bool outside = session.ActiveSelection is { } bounds &&
+        (local.X < bounds.X || local.X >= bounds.Right || local.Y < bounds.Y || local.Y >= bounds.Bottom);
+      if (!motion.ShouldProbe(new(point.X, point.Y), Environment.TickCount64, immediate, outside)) return false;
+      UpdateSmartPreview(local);
+      return true;
+    }
+    void DrawFrame(bool snap = false)
+    {
       double w = canvas.ActualWidth, h = canvas.ActualHeight;
       double sx = w / desktop.Width, sy = h / desktop.Height;
       PhysicalRectangle? rect = session.ActiveSelection;
-      double left = rect?.X * sx ?? 0, top = rect?.Y * sy ?? 0;
-      double right = rect?.Right * sx ?? 0, bottom = rect?.Bottom * sy ?? 0;
+      PhysicalRectangle? frame = motion.Frame(rect, Environment.TickCount64,
+        animationsEnabled && !snap && !confirming && !session.IsPointerActive && session.Selection is null);
+      WatchMotion(motion.Pending || motion.Animating);
+      double left = frame?.X * sx ?? 0, top = frame?.Y * sy ?? 0;
+      double right = frame?.Right * sx ?? 0, bottom = frame?.Bottom * sy ?? 0;
       Place(shades[0], 0, 0, w, top);
       Place(shades[1], 0, top, left, bottom - top);
       Place(shades[2], right, top, w - right, bottom - top);
       Place(shades[3], 0, bottom, w, h - bottom);
-      selection.Visibility = rect is null ? Visibility.Collapsed : Visibility.Visible;
+      contrast.Visibility = selection.Visibility = rect is null ? Visibility.Collapsed : Visibility.Visible;
+      Place(contrast, left, top, right - left, bottom - top);
       Place(selection, left, top, right - left, bottom - top);
-      (double X, double Y)[] points = rect is { } bounds
+      (double X, double Y)[] points = frame is { } bounds
         ? ScreenSelectionSession.HandlePoints(bounds) : new (double, double)[8];
       for (int i = 0; i < handles.Length; i++)
       {
@@ -1266,6 +1310,18 @@ public sealed class ScreenRegionPicker(
         Canvas.SetLeft(handles[i], points[i].X * sx - 3.5);
         Canvas.SetTop(handles[i], points[i].Y * sy - 3.5);
       }
+    }
+    void Render(bool snap = false)
+    {
+      // 交接后的按钮/SizeChanged 回调不得重绘已移交的遮罩。
+      if (completion.Task.IsCompleted) return;
+      DrawFrame(snap);
+      // 工具栏和尺寸标签直接定位到目标区域，避免动画途中扫过鼠标。
+      double w = canvas.ActualWidth, h = canvas.ActualHeight;
+      double sx = w / desktop.Width, sy = h / desktop.Height;
+      PhysicalRectangle? rect = session.ActiveSelection;
+      double left = rect?.X * sx ?? 0, top = rect?.Y * sy ?? 0;
+      double bottom = rect?.Bottom * sy ?? 0;
       string source = session.Selection is not null ? "手动" :
         session.ActiveSelection is null ? "" :
         session.PreviewIndex < previewEdges.Count ? "边界区域" :
@@ -1384,6 +1440,12 @@ public sealed class ScreenRegionPicker(
       }
       Windows.Foundation.Point point = args.GetCurrentPoint(canvas).Position;
       lastPoint = point;
+      // 快速点击按落点刷新，但保留当前手柄的拖拽命中。
+      if ((motion.Pending || session.ActiveSelection is null) && session.HitHandle(new(point.X, point.Y),
+          desktop.Width / Math.Max(1, canvas.ActualWidth),
+          desktop.Height / Math.Max(1, canvas.ActualHeight)) < 0)
+        Probe(point, immediate: true);
+      motion.CancelPending();
       session.Begin(ToPhysical(point), new(point.X, point.Y),
         desktop.Width / Math.Max(1, canvas.ActualWidth),
         desktop.Height / Math.Max(1, canvas.ActualHeight));
@@ -1408,9 +1470,9 @@ public sealed class ScreenRegionPicker(
       if (activePointerId is { } id && id != args.Pointer.PointerId) return;
       Windows.Foundation.Point point = args.GetCurrentPoint(canvas).Position;
       lastPoint = point;
-      if (IsOverToolbar(point)) { UpdateMagnifier(point); return; }
+      if (IsOverToolbar(point)) { motion.CancelPending(); UpdateMagnifier(point); return; }
       UpdateGesture(point);
-      if (!confirming) UpdateSmartPreview(ToPhysical(point));
+      Probe(point);
       Render();
     };
     void OnCanvasPointerReleased(object sender, PointerRoutedEventArgs args)
@@ -1449,6 +1511,11 @@ public sealed class ScreenRegionPicker(
           bool control = (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
           bool shift = (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift) & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
           int step = shift ? 10 : 1;
+          if (args.Key is VirtualKey.Enter or VirtualKey.Tab && motion.Pending && lastPoint is { } pendingPoint)
+          {
+            Probe(pendingPoint, immediate: true);
+            Render(snap: true);
+          }
           switch (args.Key)
           {
             case VirtualKey.Escape:
@@ -1588,6 +1655,7 @@ public sealed class ScreenRegionPicker(
     }
     finally
     {
+      WatchMotion(false);
       // 移交后 root 仍由编辑/保存/滚动现场持有，解除其到旧 picker 视觉树的引用。
       readCancellation?.Cancel();
       root.ActualThemeChanged -= OnPickerThemeChanged;

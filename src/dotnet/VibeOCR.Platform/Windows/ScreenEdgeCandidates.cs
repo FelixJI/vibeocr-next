@@ -36,7 +36,11 @@ public static class ScreenEdgeCandidates
           int hits = 0;
           for (int delta = -12; delta <= 12; delta += 6)
             if (Edge(vertical ? coordinate : cross + delta, vertical ? cross + delta : coordinate, vertical)) hits++;
-          return hits >= 3;
+          // A short break in an otherwise continuous side can cover three central
+          // samples. Require support on both flanks before the full Side check.
+          return hits >= 3 || (hits == 2 &&
+            Edge(vertical ? coordinate : cross - 18, vertical ? cross - 18 : coordinate, vertical) &&
+            Edge(vertical ? coordinate : cross + 18, vertical ? cross + 18 : coordinate, vertical));
         }
         if (!StrongEdge(at)) continue;
         // Include both sides of a thin outline instead of cropping its inner edge.

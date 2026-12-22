@@ -18,6 +18,17 @@ public sealed class ScreenEdgeCandidatesTests
       }
   }
 
+  [Fact]
+  public void SmallGapDoesNotChangeTheRegionAcrossAdjacentBlankPixels()
+  {
+    byte[] pixels = new byte[Stride * Height];
+    var region = new PhysicalRectangle(40, 30, 240, 160);
+    Paint(pixels, region, 220, outline: true);
+    Paint(pixels, new(40, 94, 1, 13), 0);
+    foreach (int y in new[] { 99, 100, 101 })
+      Assert.Equal(region, ScreenEdgeCandidates.Find(pixels, Width, Height, Stride, new(150, y)).FirstOrDefault());
+  }
+
   [Theory]
   [InlineData(false)]
   [InlineData(true)]
