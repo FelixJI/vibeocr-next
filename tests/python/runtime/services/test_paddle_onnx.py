@@ -40,6 +40,41 @@ def _device_options(device_option):
     return {} if device_option is None else {"device": device_option}
 
 
+@pytest.mark.parametrize(
+    "shape, regions, expected",
+    [
+        ((52, 550), [(0, 0.729), (180, 0.543)], 0),
+        ((1080, 960), [(0, 0.9)] * 4, 0),
+        ((1080, 960), [(180, 0.9)] * 4, 180),
+        ((550, 52), [(90, 0.8), (180, 0.9)], 180),
+    ],
+)
+def test_document_half_turn_checks_other_regions(shape, regions, expected):
+    import numpy as np
+
+    def result(angle, score):
+        return {"label_names": [str(angle)], "scores": [score]}
+
+    images = [np.zeros((*shape, 3), dtype=np.uint8)] * 3
+    calls = []
+
+    def classify(batch):
+        calls.append(len(batch))
+        if batch is images:
+            return iter([result(angle, 0.62) for angle in (0, 180, 90)])
+        assert all(tile.size and tile.size < images[0].size for tile in batch)
+        return iter(result(*item) for item in regions)
+
+    node = SimpleNamespace(doc_ori_classify_model=classify)
+    pipeline = SimpleNamespace(
+        paddlex_pipeline=SimpleNamespace(doc_preprocessor_pipeline=node)
+    )
+    onnx._materialize_table_nodes(pipeline, {"pipeline_id": "OCR"})
+    predictions = list(node.doc_ori_classify_model(images))
+    assert [int(p["label_names"][0]) for p in predictions] == [0, expected, 90]
+    assert calls == [3, len(regions)]
+
+
 def test_admission_snapshot_keeps_source_models_environment_and_device(monkeypatch):
     from vibeocr.runtime.recognition import directml_devices
 
