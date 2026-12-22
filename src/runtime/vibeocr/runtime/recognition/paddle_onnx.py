@@ -680,11 +680,57 @@ def _install_lossless_doc_rotation(preprocessor):
     node.predict = MethodType(benchmark.timeit(scoped), node)
 
 
+class _DocumentOrientation:
+    """Recheck half turns outside the classifier's single 224px center crop."""
+
+    def __init__(self, predictor):
+        # Keep the same session visible to owned_runners and close().
+        self._pipeline = predictor
+
+    def __call__(self, images):
+        predictions = list(self._pipeline(images))
+        for image, prediction in zip(images, predictions, strict=True):
+            if int(prediction["label_names"][0]) == 180 and self._upright(image):
+                # The document preprocessor consumes only the winning label.
+                yield {"label_names": ["0"]}
+            else:
+                yield prediction
+
+    def _upright(self, image):
+        import numpy as np
+
+        height, width = image.shape[:2]
+        if min(height, width) < 2:
+            return False
+        # Keep single-line strips intact across their short axis. On pages,
+        # quadrants also provide a closer view of small text.
+        if max(height, width) >= 2 * min(height, width):
+            tiles = np.array_split(image, 2, axis=int(width > height))
+        else:
+            tiles = [
+                tile
+                for half in np.array_split(image, 2)
+                for tile in np.array_split(half, 2, axis=1)
+            ]
+        evidence = 0.0
+        for region in self._pipeline(tiles):
+            angle = int(region["label_names"][0])
+            if angle in (0, 180):
+                score = float(region["scores"][0])
+                evidence += score if angle == 0 else -score
+        return evidence > 0
+
+
 def _materialize_table_nodes(pipeline, snapshot):
     root = _unwrap(pipeline.paddlex_pipeline)
+    preprocessor = getattr(root, "doc_preprocessor_pipeline", None)
+    if preprocessor is not None:
+        node = _unwrap(preprocessor)
+        classifier = getattr(node, "doc_ori_classify_model", None)
+        if classifier is not None:
+            node.doc_ori_classify_model = _DocumentOrientation(classifier)
     if snapshot["pipeline_id"] == "OCR":
         return
-    preprocessor = getattr(root, "doc_preprocessor_pipeline", None)
     if preprocessor is not None:
         _install_lossless_doc_rotation(preprocessor)
     is_v4_structure = snapshot["pipeline_id"] == "PP-StructureV3"
