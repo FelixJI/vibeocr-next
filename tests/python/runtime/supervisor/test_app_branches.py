@@ -1961,6 +1961,33 @@ async def test_http_legacy_paddle_cannot_ignore_onnx_preset(
     assert "product ONNX runtime" in response.text
 
 
+async def test_enabling_residency_warms_cached_models_without_restart(
+    pdf_app, pdf_module, supervisor_token, monkeypatch
+):
+    import asyncio
+
+    observed = asyncio.Queue()
+    loop = asyncio.get_running_loop()
+
+    def warm(stopped):
+        loop.call_soon_threadsafe(
+            observed.put_nowait, pdf_module.settings().paddle_idle_seconds
+        )
+
+    monkeypatch.setattr(pdf_module, "warm_resident_models", warm)
+    async with (
+        pdf_app.router.lifespan_context(pdf_app),
+        _http(supervisor_token, pdf_app) as http,
+    ):
+        assert await asyncio.wait_for(observed.get(), 2) == 600
+        initial = (await http.get("/v2/settings")).json()
+        saved = await http.put(
+            "/v2/settings", json={**initial, "paddle_idle_seconds": 0}
+        )
+        assert saved.status_code == 200
+        assert await asyncio.wait_for(observed.get(), 2) == 0
+
+
 async def test_worker_settings_round_trip_and_old_client_omission_preserve_values(
     pdf_app, supervisor_token
 ):

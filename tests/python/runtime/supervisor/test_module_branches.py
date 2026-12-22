@@ -365,8 +365,30 @@ def test_resident_warmup_is_opt_in_and_cache_only(tmp_path, monkeypatch):
     mod.warm_resident_models(lambda: False)
     assert calls == [("OCR", True)]
     missing.clear()
-    mod.warm_resident_models(lambda: False)
-    assert calls[-2:] == [("OCR", True), ("TABLE_RECOGNITION", True)]
+    # A competing preload must defer, not discard, the remaining work.
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    waiting = threading.Event()
+    original_wait = mod._warmup_idle.wait
+
+    def wait(timeout):
+        waiting.set()
+        return original_wait(timeout)
+
+    monkeypatch.setattr(mod._warmup_idle, "wait", wait)
+    mod._preload_count = 1
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(mod.warm_resident_models, lambda: False)
+        try:
+            assert waiting.wait(2)
+            assert calls == [("OCR", True)]
+        finally:
+            with mod._warmup_idle:
+                mod._preload_count = 0
+                mod._warmup_idle.notify_all()
+        pending.result(timeout=2)
+    assert calls == [("OCR", True), ("OCR", True), ("TABLE_RECOGNITION", True)]
 
 
 def test_preload_exposes_transient_model_progress_and_clears_on_failure(tmp_path: Path):
