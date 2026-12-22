@@ -280,6 +280,61 @@ public sealed class ScreenSelectionSessionTests
   }
 
   [Fact]
+  public void SmallMovesAndBriefExcursionsKeepTheTabSelectedControl()
+  {
+    var motion = new SmartPreviewMotion();
+    var session = new ScreenSelectionSession(300, 200);
+    var control = new PhysicalRectangle(20, 20, 60, 40);
+    void Hover(int x, long time)
+    {
+      if (!motion.ShouldProbe(new(x, 40), time)) return;
+      session.ClearPreview();
+      session.SetPreview((PhysicalRectangle[])[new(0, 0, 300, 200), control]);
+    }
+    Hover(40, 0);
+    session.CyclePreview();
+    Hover(43, 200);
+    Hover(48, 250);
+    Hover(41, 280);
+    Assert.False(motion.Pending);
+    Assert.Equal(control, session.ActiveSelection);
+    Hover(45, 300);
+    Hover(50, 350);
+    Hover(60, 400);
+    Hover(61, 430);
+    Assert.Equal(control, session.ActiveSelection);
+    Hover(61, 480);
+    Assert.Equal(0, session.PreviewIndex);
+    Assert.False(motion.Pending);
+  }
+
+  [Fact]
+  public void QuickConfirmationUsesLatestPointAndSnapsToExactBounds()
+  {
+    var motion = new SmartPreviewMotion();
+    Assert.True(motion.ShouldProbe(new(20, 20), 0));
+    Assert.False(motion.ShouldProbe(new(22, 20), 1, outside: true));
+    Assert.True(motion.ShouldProbe(new(22, 20), 80, outside: true));
+    Assert.False(motion.ShouldProbe(new(120, 40), 90));
+    Assert.True(motion.ShouldProbe(new(121, 40), 95, immediate: true));
+    Assert.False(motion.Pending);
+
+    var first = new PhysicalRectangle(10, 10, 60, 80);
+    var next = new PhysicalRectangle(100, 30, 100, 40);
+    Assert.Equal(first, motion.Frame(first, 0, true));
+    Assert.Equal(first, motion.Frame(next, 15, true));
+    PhysicalRectangle halfway = Assert.IsType<PhysicalRectangle>(motion.Frame(next, 65, true));
+    Assert.InRange(halfway.X, first.X + 1, next.X - 1);
+    Assert.Equal(halfway, motion.Frame(first, 65, true));
+    Assert.Equal(first, motion.Frame(first, 180, true));
+    Assert.False(motion.Animating);
+    motion.Frame(next, 190, true);
+    Assert.Equal(next, motion.Frame(next, 200, false));
+    Assert.False(motion.Animating);
+    Assert.Null(motion.Frame(null, 210, true));
+  }
+
+  [Fact]
   public void HoverPreviewCyclesWithoutHistoryAndManualDragOverridesIt()
   {
     var session = new ScreenSelectionSession(300, 200);
