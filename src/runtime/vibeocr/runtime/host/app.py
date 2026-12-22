@@ -298,9 +298,18 @@ def create_app(
     pdf_write_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
     pdf_writes: set[asyncio.Future[object]] = set()
 
+    warm_requested = asyncio.Event()
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         stop = asyncio.Event()
+
+        async def warm_models() -> None:
+            while not stop.is_set():
+                await warm_requested.wait()
+                warm_requested.clear()
+                if not stop.is_set():
+                    await asyncio.to_thread(module.warm_resident_models, stop.is_set)
 
         async def sweep(pool: ThreadPoolExecutor) -> None:
             loop = asyncio.get_running_loop()
@@ -323,13 +332,13 @@ def create_app(
             max_workers=1, thread_name_prefix="sup-retention"
         ) as pool:
             cleanup = asyncio.create_task(sweep(pool))
-            warmup = asyncio.create_task(
-                asyncio.to_thread(module.warm_resident_models, stop.is_set)
-            )
+            warm_requested.set()
+            warmup = asyncio.create_task(warm_models())
             try:
                 yield
             finally:
                 stop.set()
+                warm_requested.set()
                 # The host stops the worker and closes staging after lifespan exits.
                 if pdf_writes:
                     await asyncio.wait(pdf_writes)
@@ -812,6 +821,12 @@ def create_app(
                     prepared=prepared,
                     cancelled=cancelled,
                 )
+                if committed.paddle_idle_seconds == 0 and (
+                    current.paddle_idle_seconds != 0
+                    or current.recognition_device != committed.recognition_device
+                    or current.download_source_ids != committed.download_source_ids
+                ):
+                    warm_requested.set()
                 return committed.to_payload()
         except RuntimeSettingsStoreError as exc:
             return _error_response(

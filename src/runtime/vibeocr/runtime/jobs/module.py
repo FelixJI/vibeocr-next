@@ -268,6 +268,7 @@ class SupervisorModule:
             recognition_mode_registry = RecognitionModeRegistry()
         self.recognition_mode_registry = recognition_mode_registry
         self._lock = threading.RLock()
+        self._warmup_idle = threading.Condition(self._lock)
         self._draining = False
         self._shutdown = False
         self._settings_store = settings_store
@@ -578,6 +579,8 @@ class SupervisorModule:
             finally:
                 release()
                 record.end_dispatch(error=error)
+                with self._warmup_idle:
+                    self._warmup_idle.notify_all()
 
         try:
             thread = threading.Thread(
@@ -916,16 +919,24 @@ class SupervisorModule:
         ):
             if any(name == mode and role in roles for name, _, role in missing):
                 continue
-            with self._lock:
-                if (
-                    stopped()
-                    or self._settings is not settings
-                    or self._preload_count
-                    or any(
-                        job.state not in TERMINAL_JOB_STATES for job in self.registry
-                    )
-                ):
-                    return
+            with self._warmup_idle:
+                while True:
+                    current = self._settings
+                    if (
+                        stopped()
+                        or self._draining
+                        or current.paddle_idle_seconds != 0
+                        or current.recognition_device != settings.recognition_device
+                        or current.download_source_ids != settings.download_source_ids
+                    ):
+                        return
+                    if not self._preload_count and all(
+                        job.state in TERMINAL_JOB_STATES for job in self.registry
+                    ):
+                        break
+                    # Completion wakes us immediately. Bound shutdown latency
+                    # when the host stops before a foreground task completes.
+                    self._warmup_idle.wait(timeout=0.5)
             try:
                 with request_snapshot(None, cancelled=stopped):
                     self.preload(
@@ -997,6 +1008,7 @@ class SupervisorModule:
         finally:
             with self._lock:
                 self._preload_count -= 1
+                self._warmup_idle.notify_all()
                 if self._paddle_progress and self._paddle_progress[0] is owner:
                     self._paddle_progress = None
 
