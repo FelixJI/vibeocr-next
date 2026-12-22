@@ -758,6 +758,9 @@ public sealed partial class MainWindow : Window
   private void OnHostStateChanged(string state)
   {
     WebReadySmokeStatus.Stage(state);
+    // 页面接管加载及连接错误提示。桥握手可能早于导航完成。
+    if (state == "navigation-complete")
+      StartupMessage.Visibility = Visibility.Collapsed;
     if (state == "navigation-starting" ||
         state.StartsWith("process-failed:", StringComparison.Ordinal) ||
         state.StartsWith("bridge-command-failed:", StringComparison.Ordinal))
@@ -766,6 +769,7 @@ public sealed partial class MainWindow : Window
     {
       DispatcherQueue.TryEnqueue(async () =>
       {
+        StartupMessage.Visibility = Visibility.Collapsed;
         RecoveryPanel.Visibility = Visibility.Collapsed;
         WorkbenchWebView.Visibility = Visibility.Visible;
         await CompleteWebReadySmokeAsync();
@@ -1000,6 +1004,7 @@ public sealed partial class MainWindow : Window
 
   private void ShowRecovery(string detail)
   {
+    StartupMessage.Visibility = Visibility.Collapsed;
     RecoveryDetail.Text = detail;
     WorkbenchWebView.Visibility = Visibility.Collapsed;
     RecoveryPanel.Visibility = Visibility.Visible;

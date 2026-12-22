@@ -13,6 +13,14 @@
             x:Name="WorkbenchWebView"
             DefaultBackgroundColor="{Binding Background.Color, ElementName=RootLayout}" />
 
+        <TextBlock
+            x:Name="StartupMessage"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center"
+            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+            IsHitTestVisible="False"
+            Text="正在打开工作台…" />
+
         <Border
             x:Name="RecoveryPanel"
             MaxWidth="560"
