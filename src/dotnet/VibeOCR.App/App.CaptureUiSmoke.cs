@@ -40,7 +40,16 @@ public sealed partial class App
       switch (scenario)
       {
         case "FloatingToolbarHighlightsOnlyHoveredButton":
-          await VerifyFloatingToolbarHoverAsync();
+          // 产品在主窗激活后才显示不抢焦点的悬浮栏。让测试进程先建立自己的 XAML 输入宿主。
+          var owner = new Window { Content = new Microsoft.UI.Xaml.Controls.Grid() };
+          try
+          {
+            var primary = DesktopScreenQuery.GetPrimaryMonitor();
+            owner.AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(primary.X + 100, primary.Y + 200, 400, 240));
+            await ActivateAndWaitForegroundAsync(owner, WinRT.Interop.WindowNative.GetWindowHandle(owner));
+            await VerifyFloatingToolbarHoverAsync(WinRT.Interop.WindowNative.GetWindowHandle(owner));
+          }
+          finally { owner.Close(); }
           break;
         case "DisabledCaptureActionShowsRepairOnHover":
           await VerifyDisabledCaptureActionHintAsync();
@@ -139,7 +148,7 @@ public sealed partial class App
     }
   }
 
-  private static async Task VerifyFloatingToolbarHoverAsync()
+  private static async Task VerifyFloatingToolbarHoverAsync(nint ownerHandle)
   {
     using var toolbar = new FloatingToolbarWindow();
     await using var capture = new ScreenCaptureService(Guid.NewGuid());
@@ -164,7 +173,9 @@ public sealed partial class App
           target = new PointL { X = X(hovered < 0 ? 16 : 48 + hovered * 40), Y = Y(22) };
           await WaitForCaptureUiAsync(() =>
           {
-            MainWindow.PaddleSmokeNative.GetWindowThreadProcessId(WindowFromPoint(target), out uint owner);
+            nint hit = WindowFromPoint(target);
+            if (GetAncestor(hit, 2) == ownerHandle) return false;
+            MainWindow.PaddleSmokeNative.GetWindowThreadProcessId(hit, out uint owner);
             return owner == Environment.ProcessId;
           },
               "Toolbar hover point is outside the owned window.");
@@ -373,6 +384,12 @@ public sealed partial class App
       try
       {
         CaptureUiSmokeTrace.Stage($"disabled-hint.background-target client={client}, scale={scale}, target=({target.X},{target.Y})");
+        // 先进入同一窗口的空白区，再做窗口内移动。首次跨窗口命中可能只激活输入桥。
+        // 入口点和断言点分开，前者不能满足下方的坐标检查。
+        target = new PointL { X = background.X - client.Width / 4, Y = background.Y };
+        MovePointer(target);
+        await Task.Yield();
+        target = background;
         MovePointer(target);
         await WaitForCaptureUiAsync(() => backgroundReached, "XAML did not acknowledge the background move before hover.");
       }
