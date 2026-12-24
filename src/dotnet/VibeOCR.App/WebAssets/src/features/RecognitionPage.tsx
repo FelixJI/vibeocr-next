@@ -618,6 +618,12 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     openFind,
     copyResult,
   ]);
+  const importError = importErrorLabel(state.importError);
+  const showTaskStatus =
+    !importError ||
+    (state.statusCode !== "recognition.completed" &&
+      state.statusCode !== "recognition.session" &&
+      state.statusCode !== "recognition.ready");
   return (
     <Workspace
       className="recognition-workspace"
@@ -673,14 +679,15 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
       }
     >
       <StatusLine>
-        {importErrorLabel(state.importError) ??
-          stringValue(state.statusMessage) ??
-          statusLabel(
-            state.statusCode,
-            viewState.connected
-              ? "等待宿主输入。"
-              : "等待宿主输入。演示状态不会读取剪贴板、文件或屏幕。",
-          )}
+        {importError && <span>{importError} </span>}
+        {showTaskStatus &&
+          (stringValue(state.statusMessage) ??
+            statusLabel(
+              state.statusCode,
+              viewState.connected
+                ? "等待宿主输入。"
+                : "等待宿主输入。演示状态不会读取剪贴板、文件或屏幕。",
+            ))}
         {state.statusCode !== "recognition.exportedIncomplete" &&
           stringValue(state.exportWarning) && (
             <span role="alert"> {stringValue(state.exportWarning)}</span>

@@ -244,7 +244,8 @@ public sealed class ScreenshotSessionWorkbenchTests
     Action<WorkbenchAnnotationFile, Guid, long, RecognitionTextLayerState?,
       IReadOnlyList<WorkbenchExclusionBox>>? pinScreenshot = null,
     Func<CancellationToken, Task>? ensureRuntimeReady = null,
-    IPinHistoryRecorder? pinHistory = null) => new(
+    IPinHistoryRecorder? pinHistory = null,
+    ISystemImportReader? systemImportReader = null) => new(
       () => recognition,
       static () => throw new InvalidOperationException(),
       static () => throw new InvalidOperationException(),
@@ -263,7 +264,7 @@ public sealed class ScreenshotSessionWorkbenchTests
       inferenceAttached,
       supervisorInstanceId,
       textLayerRecognitionFactory,
-      pinScreenshot, ensureRuntimeReady: ensureRuntimeReady, pinHistory: pinHistory);
+      pinScreenshot, ensureRuntimeReady: ensureRuntimeReady, pinHistory: pinHistory, systemImportReader: systemImportReader);
 
   private class CompletedImageSelectionClient : SelectionSubmitClient
   {
@@ -4728,6 +4729,97 @@ public sealed class ScreenshotSessionWorkbenchTests
     }
   }
 
+
+  private sealed class BaselineReader : ISystemImportReader
+  {
+    public TaskCompletionSource<ImportedSystemContent?> Next { get; set; } =
+      new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task<ImportedSystemContent?> ReadClipboardForImportAsync(CancellationToken cancellationToken) =>
+      Next.Task;
+
+    public Task<ImportedSystemContent?> ReadPackageForImportAsync(
+      Windows.ApplicationModel.DataTransfer.DataPackageView view, CancellationToken cancellationToken) =>
+      Next.Task;
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task DirectResultFollowsTheLastDropAfterAFilePickerWasAbandoned(bool accept)
+  {
+    var ct = TestContext.Current.CancellationToken;
+    string root = TemporaryRoot();
+    try
+    {
+      var reader = new BaselineReader();
+      var client = new CompletedImageSelectionClient();
+      var inputs = new SelectionActionCaptureInput(ScreenshotSelectionAction.Recognize, "windows_text");
+      var settings = new SettingsViewModel(client);
+      await settings.LoadSelectionAsync(ct);
+      using var broker = new WorkbenchResourceBroker(root);
+      using var annotations = new WorkbenchAnnotationStore(root);
+      await using var handler = CreateHandler(new RecognitionViewModel(client, inputs), root, broker,
+        annotations, settings, inferenceAttached: () => true, systemImportReader: reader);
+
+      using var captured = new RecognitionStateAwaiter(handler, state => !state.IsBusy && state.Result is not null);
+      await handler.ExecuteAsync(new CaptureScreenshotSessionCommand(), ct);
+      var initial = await captured.Task;
+      Assert.Null(initial.ScreenshotSession);
+      var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+      var old = reader.Next;
+      var first = accept ? null : handler.ExecuteAsync(new ImportDroppedScreenshotContentCommand(package.GetView()), ct).AsTask();
+      using var cancelled = new RecognitionStateAwaiter(handler, state => !state.IsBusy);
+      await handler.ExecuteAsync(new SelectRecognitionImageCommand(), ct);
+      var state = await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      Assert.Equal("recognition.cancelled", state.StatusCode);
+      var edit = await handler.ExecuteAsync(new UpdateRecognitionLineCommand(
+        state.StructuredResult!.Url, 0, "selection text", "金额 1120.30"), ct);
+      var edited = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(edit.States));
+      var states = new List<RecognitionWorkbenchState>();
+      handler.StateChanged += next =>
+      {
+        if (next is RecognitionWorkbenchState current) states.Add(current);
+      };
+      reader.Next = new(TaskCreationOptions.RunContinuationsAsynchronously);
+      using var settled = new RecognitionStateAwaiter(handler, next => !next.IsBusy);
+      var second = handler.ExecuteAsync(new ImportDroppedScreenshotContentCommand(package.GetView()), ct);
+      if (!accept) await handler.ExecuteAsync(new CancelRecognitionCommand(), ct);
+      reader.Next.SetResult(new ImportedSystemContent(
+        (SystemImportImageItem[])[new SystemImportImageItem(CaptureBytes, "image/bmp", 1, 1)],
+        null, ImportedSystemContent.BitmapSource));
+      var reply = await second;
+      int count = states.Count;
+      old.SetResult(null);
+      if (first is not null) await first;
+      Assert.Null(reply.Error);
+      Assert.True(states[0].IsBusy);
+      var current = await settled.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      Assert.Single(client.Requests);
+      if (accept)
+      {
+        Assert.NotNull(current.ScreenshotSession);
+        Assert.Null(current.Result);
+        foreach (var oldReference in new[] { edited.Result, edited.Input, edited.StructuredResult, edited.ResultImage })
+          if (oldReference is not null)
+            await Assert.ThrowsAsync<WorkbenchResourceAccessException>(
+              () => broker.OpenAsync(new Uri(oldReference.Url), ct).AsTask());
+      }
+      else
+      {
+        Assert.Equal(count, states.Count);
+        Assert.Equal("cancelled", current.ImportError);
+        Assert.Null(current.ScreenshotSession);
+        Assert.Equal(edited.Result, current.Result);
+        Assert.Null((await handler.ExecuteAsync(new UpdateRecognitionLineCommand(
+          edited.StructuredResult!.Url, 0, "金额 1120.30", "已复核"), ct)).Error);
+      }
+    }
+    finally
+    {
+      Directory.Delete(root, recursive: true);
+    }
+  }
   [Fact]
   public async Task OrdinaryRecognizeIntentRefusesUnreadyModeWithoutSubmitOrFallback()
   {

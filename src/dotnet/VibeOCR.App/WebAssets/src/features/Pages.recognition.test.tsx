@@ -129,7 +129,9 @@ describe("recognition page result actions", () => {
     update({ isBusy: true, statusMessage: "正在导入图片或文字…" });
     expect(screen.getByRole("alert")).toHaveTextContent(exportWarning);
     expect(screen.getByRole("button", { name: "取消" })).toBeEnabled();
-    update({ importError: "cancelled" });
+    update({ statusCode: "recognition.completed", importError: "cancelled" });
+    expect(screen.getByText(/导入已取消/)).toBeInTheDocument();
+    expect(screen.queryByText("识别完成")).toBeNull();
     expect(screen.getByRole("alert")).toHaveTextContent(exportWarning);
     expect(screen.queryByRole("button", { name: "取消" })).toBeNull();
     update({
@@ -400,6 +402,24 @@ describe("recognition page result actions", () => {
       />,
     );
     expect(screen.getByText(message)).toBeInTheDocument();
+    view.rerender(
+      <RecognitionPage
+        actions={actions}
+        viewState={{
+          ...pending,
+          features: {
+            recognition: {
+              isBusy: false,
+              statusCode: "recognition.ownershipUnknown",
+              statusMessage: message,
+              importError: "cancelled",
+            },
+          },
+        }}
+      />,
+    );
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(screen.getByText(/导入已取消/)).toBeInTheDocument();
   });
 
   it("shows the asynchronous retired-mode terminal with a reselect instruction", () => {

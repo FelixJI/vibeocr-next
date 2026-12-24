@@ -1012,6 +1012,63 @@ public sealed class StructuredResultWorkbenchTests
     }
   }
 
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task PendingImportKeepsTheResultOfTheEarlierCancellation(bool confirmed)
+  {
+    var ct = TestContext.Current.CancellationToken;
+    var client = new PlainLinesInferenceClient();
+    await using var fixture = await ResultHandlerFixture.CreateAsync(client);
+    var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var verifying = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var read = new TaskCompletionSource<ImportedSystemContent?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var handler = fixture.Handler;
+    var states = new List<RecognitionWorkbenchState>();
+    client.BeforeObserve = async token =>
+    {
+      if (started.TrySetResult()) await Task.Delay(Timeout.InfiniteTimeSpan, token);
+      verifying.TrySetResult();
+      await finish.Task.WaitAsync(token);
+      if (!confirmed) throw new IOException("Synthetic terminal observation lost");
+      client.ConfirmedCancel = true;
+    };
+    handler.StateChanged += state =>
+    {
+      if (state is not RecognitionWorkbenchState current) return;
+      states.Add(current);
+      if (finish.Task.IsCompleted) settled.TrySetResult();
+    };
+    try
+    {
+      Assert.Null((await handler.ExecuteAsync(await fixture.CanvasCommandAsync(ct), ct)).Error);
+      await started.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      Assert.Null((await handler.ExecuteAsync(new CancelRecognitionCommand(), ct)).Error);
+      await verifying.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      fixture.Inputs.ObjectDrop = read.Task;
+      var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+      var drop = handler.ExecuteAsync(new ImportDroppedScreenshotContentCommand(package.GetView()), ct);
+      Assert.Contains("正在导入", states[^1].StatusMessage);
+      finish.SetResult();
+      await settled.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      Assert.True(states[^1].IsBusy);
+      read.SetException(new InvalidDataException("Invalid test image"));
+      await drop;
+      var result = states[^1];
+      Assert.False(result.IsBusy);
+      Assert.Equal("invalid", result.ImportError);
+      Assert.Equal(confirmed ? "recognition.cancelled" : "recognition.ownershipUnknown", result.StatusCode);
+      if (!confirmed) Assert.Contains("job-lines", result.StatusMessage);
+    }
+    finally
+    {
+      finish.TrySetResult();
+      read.TrySetResult(null);
+    }
+  }
+
   [Fact]
   public async Task AStaleDropCannotBlockAnotherDropOrCancelTheCurrentEdit()
   {
@@ -1797,6 +1854,10 @@ public sealed class StructuredResultWorkbenchTests
         ],
       });
 
+    public override Task<JobCommandResult> CommandAsync(JobCommand command, CancellationToken cancellationToken) =>
+      Task.FromResult(new JobCommandResult(command.CommandId, command.Kind, CancelMode.Cooperative, null));
+
+    internal bool ConfirmedCancel { get; set; }
     internal Func<CancellationToken, Task>? BeforeObserve { get; set; }
 
     public override Task<JobUpdate> ObserveAsync(
@@ -1838,8 +1899,14 @@ public sealed class StructuredResultWorkbenchTests
 
     private async Task<JobUpdate> ObserveAfterAsync(JobUpdate completed, CancellationToken cancellationToken)
     {
-      if (BeforeObserve is { } wait) await wait(cancellationToken);
-      return completed;
+      if (BeforeObserve is not { } wait) return completed;
+      await wait(cancellationToken);
+      if (!ConfirmedCancel) return completed;
+      return completed with
+      {
+        Snapshot = completed.Snapshot with { State = JobState.Cancelled },
+        Outcomes = (ItemOutcome[])[new ItemOutcome { ItemId = "it-0", State = ItemState.Cancelled, Attempt = 1 }],
+      };
     }
   }
 
