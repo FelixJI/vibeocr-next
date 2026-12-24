@@ -325,15 +325,15 @@ export async function sendState(
   );
 }
 
+export function readCommands(page: Page): Promise<HostCommand[]> {
+  return page.evaluate(() => (window as TestHostWindow).__testHost.commands);
+}
+
 export async function expectCommand(
   page: Page,
   expected: HostCommand,
 ): Promise<void> {
-  await expect
-    .poll(() =>
-      page.evaluate(() => (window as TestHostWindow).__testHost.commands),
-    )
-    .toContainEqual(expected);
+  await expect.poll(() => readCommands(page)).toContainEqual(expected);
 }
 
 /** 进入页详情：总览默认不挂载高清检查，双击缩略图（或状态格）才进入；

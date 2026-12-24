@@ -332,6 +332,8 @@ function TableBlock({
     error: boolean;
   }>();
   const tableRef = useRef<HTMLTableElement>(null);
+  const drag = useRef<AbortController | null>(null);
+  useEffect(() => () => drag.current?.abort(), []);
   const dimensionsTooLarge =
     table.row_count > 1000 || table.column_count > 1000;
   const gridTooLarge =
@@ -355,8 +357,19 @@ function TableBlock({
   const selectCell = (cell: Cell, shiftKey: boolean) =>
     setRange({ anchor: (shiftKey && range?.anchor) || cell, focus: cell });
   // 拖选：按住左键划过单元格时以锚点矩形扩展（与 Shift+单击同语义）。
+  const beginDrag = () => {
+    // 多张表可各自保留选区，只有本次按下的表能扩选。松手可能发生在表外。
+    const controller = new AbortController();
+    drag.current = controller;
+    const stop = () => controller.abort();
+    const options = { signal: controller.signal, capture: true };
+    window.addEventListener("mouseup", stop, options);
+    window.addEventListener("mousedown", stop, options);
+    window.addEventListener("blur", stop, { signal: controller.signal });
+  };
   const dragOver = (cell: Cell, buttons: number) => {
-    if ((buttons & 1) !== 0 && range) setRange({ ...range, focus: cell });
+    if ((buttons & 1) !== 0 && range && drag.current?.signal.aborted === false)
+      setRange({ ...range, focus: cell });
   };
   // 键盘选择：Enter/空格设锚点，方向键移动焦点，Shift+方向扩展选择。
   const moveFocus = (
@@ -465,6 +478,7 @@ function TableBlock({
         if (event.button !== 0) return;
         event.preventDefault();
         event.currentTarget.focus();
+        beginDrag();
         selectCell(cell, event.shiftKey);
       },
       onMouseEnter: (event: MouseEvent) => dragOver(cell, event.buttons),
@@ -516,13 +530,27 @@ function TableBlock({
       <header className="structured-block-header">
         <strong>表格 {ordinal}</strong>
         {hostActionsAvailable && (
-          <Button size="small" onClick={() => void onCopy(blockIndex, "table")}>
-            复制表格 HTML / TSV
+          <Button
+            size="small"
+            aria-label="复制表格 HTML / TSV"
+            title="复制表格 HTML / TSV"
+            onClick={() => void onCopy(blockIndex, "table")}
+          >
+            {onCopyCells ? "复制表格" : "复制表格 HTML / TSV"}
           </Button>
         )}
-        {onCopyCells && hostActionsAvailable && selection && (
-          <Button size="small" onClick={() => void copyCells(selection)}>
-            复制所选单元格
+        {/* 首次按下时保持表格位置，避免拖选或双击落到新出现的按钮。 */}
+        {onCopyCells && hostActionsAvailable && (
+          <Button
+            size="small"
+            aria-label="复制所选单元格"
+            title="复制所选单元格"
+            disabled={!selection}
+            onClick={() => {
+              if (selection) void copyCells(selection);
+            }}
+          >
+            复制所选
           </Button>
         )}
       </header>
