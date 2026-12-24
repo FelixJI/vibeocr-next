@@ -991,6 +991,8 @@ public sealed record RecognitionEngineChoice(
   string? DefaultModelPreset = null,
   bool VlVulkanAvailable = false);
 
+public sealed record BatchQueueTarget(int Index, Guid Id);
+
 public sealed record BatchWorkbenchState(
   bool IsRunning,
   int ItemCount,
@@ -1013,6 +1015,9 @@ public sealed record BatchWorkbenchState(
   internal const int DefaultWindowSize = 40;
   public int WindowSize { get; init; } = DefaultWindowSize;
   public int PreviousWindowStart { get; init; }
+  public BatchQueueTarget? NextFailed { get; init; }
+  public BatchQueueTarget? NextCancelled { get; init; }
+  public BatchQueueTarget? NextUnconfirmed { get; init; }
   public override string Scope => "batch";
 }
 

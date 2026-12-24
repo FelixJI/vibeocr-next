@@ -1,0 +1,193 @@
+import { expect, test, type Page } from "@playwright/test";
+import {
+  deferCommand,
+  expectCommand,
+  mountHost,
+  releaseCommand,
+  sendState,
+  snapshot,
+} from "./workbench-host";
+
+const target = (index: number) => ({ index, id: `file-${index + 1}` });
+const queue = Array.from({ length: 120 }, (_, index) => {
+  const n = index + 1;
+  const status =
+    n === 97 || n === 120
+      ? "failed"
+      : n === 113
+        ? "cancelled"
+        : n === 41
+          ? "ownershipunknown"
+          : "completed";
+  return {
+    id: target(index).id,
+    name: n === 97 ? "分店.pdf" : "扫描.png",
+    inputKind: n === 97 ? "pdf" : "image",
+    statusCode: "batch.item." + status,
+    ...(n === 97
+      ? {
+          selectedPageCount: 4,
+          completedPageCount: 3,
+          pageRange: "1-4",
+          problem: "第 4 页识别失败",
+          resultSummary: "分店合计 278.50",
+        }
+      : {}),
+    ...(status === "completed" ? { resultSummary: "发票 " + n } : {}),
+  };
+});
+
+// PDF 在宿主队列中占两个位置。这里只发布当前组的文件及组外的下一目标。
+function group(start: number, end: number, back: number) {
+  return {
+    itemCount: 120,
+    completedCount: 116,
+    failedCount: 2,
+    cancelledCount: 1,
+    unconfirmedCount: 1,
+    hasExportableResults: true,
+    windowStart: start,
+    windowSize: end - start,
+    previousWindowStart: back,
+    nextFailed: target(start === 80 ? 119 : 96),
+    nextCancelled: start === 80 ? null : target(112),
+    nextUnconfirmed: start === 40 ? null : target(40),
+    items: queue.slice(start, end),
+  };
+}
+
+async function readCommands(page: Page) {
+  return page.evaluate(
+    () =>
+      (window as Window & { __testHost: { commands: unknown[] } }).__testHost
+        .commands,
+  );
+}
+
+async function openBatch(page: Page) {
+  await mountHost(page, {
+    ...snapshot,
+    route: "batch",
+    capabilities: ["batch.add", "batch.run", "batch.export"],
+    features: { batch: group(0, 40, 0) },
+  });
+}
+
+async function checkItem(page: Page, n: number) {
+  const item = page.getByRole("listitem").filter({
+    has: page.locator(".batch-position", {
+      hasText: new RegExp("^" + n + "$"),
+    }),
+  });
+  await expect(item).toBeInViewport({ ratio: 1 });
+  await expect
+    .poll(() => item.evaluate((el) => el.contains(document.activeElement)))
+    .toBe(true);
+}
+
+test("按状态跨组核对部分结果，取消项不冒用上一个文件的预览", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 740 });
+  await openBatch(page);
+  const preview = page.getByRole("region", { name: "结果预览" });
+  await expect(preview).toContainText("发票 1");
+  const failed = page.getByRole("button", { name: /失败/ });
+  await deferCommand(page, "setWindow");
+  await failed.click();
+  await expectCommand(page, {
+    scope: "batch",
+    action: "setWindow",
+    arguments: { start: 96 },
+  });
+  await sendState(page, "batch", group(80, 119, 40));
+  await releaseCommand(page, true);
+  await checkItem(page, 97);
+  await expect(page.getByText("已识别 3/4 页")).toBeVisible();
+  await expect(preview).toContainText("已完成 3 页，共选 4 页");
+  await expect(preview).toContainText("第 4 页识别失败");
+  await expect(preview).toContainText("分店合计 278.50");
+
+  const cancelled = page.getByRole("button", { name: /已取消/ });
+  await cancelled.focus();
+  await page.keyboard.press("Enter");
+  await checkItem(page, 113);
+  await expect(preview).not.toContainText(/分店合计|发票/);
+
+  await failed.click();
+  await checkItem(page, 97);
+  await failed.click();
+  await expectCommand(page, {
+    scope: "batch",
+    action: "setWindow",
+    arguments: { start: 119 },
+  });
+  await sendState(page, "batch", group(119, 120, 80));
+  await checkItem(page, 120);
+  await failed.click();
+  await expect.poll(async () => (await readCommands(page)).length).toBe(3);
+  await sendState(page, "batch", group(80, 119, 40));
+  await checkItem(page, 97);
+  const commands = await readCommands(page);
+  expect(commands).toEqual(
+    [96, 119, 96].map((start) => ({
+      scope: "batch",
+      action: "setWindow",
+      arguments: { start },
+    })),
+  );
+});
+test("定位未确认项可从被拒绝的切组恢复，点击统计不提交页码草稿", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 720, height: 730 });
+  await openBatch(page);
+  const unknown = page.getByRole("button", { name: /未确认/ });
+  await deferCommand(page, "setWindow");
+  await unknown.click();
+  await expectCommand(page, {
+    scope: "batch",
+    action: "setWindow",
+    arguments: { start: 40 },
+  });
+  await releaseCommand(page, false);
+  await expect(unknown).toBeEnabled();
+  await unknown.click();
+  // 收到成功回执后队列仍可能先重发上一组，不能把它当作定位失败。
+  await expect(page.getByRole("button", { name: "停止定位" })).toBeVisible();
+  await sendState(page, "batch", {
+    ...group(0, 40, 0),
+    inputKindNotice: "状态更新",
+  });
+  await expect(page.getByText("状态更新")).toBeVisible();
+  await expect(unknown).toBeDisabled();
+  await sendState(page, "batch", group(40, 80, 0));
+  await checkItem(page, 41);
+  const preview = page.getByRole("region", { name: "结果预览" });
+  await expect(preview).not.toContainText("发票");
+  const failed = page.getByRole("button", { name: /失败/ });
+  await failed.click();
+  await expectCommand(page, {
+    scope: "batch",
+    action: "setWindow",
+    arguments: { start: 96 },
+  });
+  await sendState(page, "batch", group(80, 119, 40));
+  await checkItem(page, 97);
+  const range = page.getByRole("textbox", { name: "分店.pdf 的页码范围" });
+  await range.fill("2-");
+  await unknown.scrollIntoViewIfNeeded();
+  const loc = await unknown.boundingBox();
+  if (!loc) throw new Error("未确认统计不可见");
+  await page.mouse.click(loc.x + loc.width / 2, loc.y + loc.height / 2);
+  await expect(range).toBeFocused();
+  await expect(range).toHaveValue("2-");
+  const commands = await readCommands(page);
+  expect(commands).toEqual(
+    [40, 40, 96].map((start) => ({
+      scope: "batch",
+      action: "setWindow",
+      arguments: { start },
+    })),
+  );
+});

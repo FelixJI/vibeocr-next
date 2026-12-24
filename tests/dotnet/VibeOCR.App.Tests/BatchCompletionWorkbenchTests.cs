@@ -302,6 +302,56 @@ public sealed class BatchCompletionWorkbenchTests
   }
 
   [Fact]
+  public async Task BatchStatusLinksPointOutsideTheCurrentWindowAndWrapByFileId()
+  {
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    await using var harness = await CompletionHarness.CreateAsync(new BatchRunClient());
+    var batch = harness.Batch;
+    batch.AddFiles(Enumerable.Range(1, 121).Select(n => Path.Combine(
+      harness.Root, $"batch-{n}", n == 97 ? "report.pdf" : "scan.png")));
+    batch.Items[9].State = BatchItemState.Failed;
+    batch.Items[40].State = BatchItemState.OwnershipUnknown;
+    batch.Items[96].State = BatchItemState.Failed;
+    batch.Items[112].State = BatchItemState.Cancelled;
+    batch.Items[119].State = BatchItemState.Failed;
+    batch.Remove(batch.Items[^1].Id); // 通过队列操作同步状态计数。
+
+    async Task<JsonElement> Open(int index)
+    {
+      var outcome = await harness.Handler.ExecuteAsync(new SetBatchWindowCommand(index), ct);
+      Assert.Null(outcome.Error);
+      var state = Assert.IsType<BatchWorkbenchState>(Assert.Single(outcome.States));
+      string json = WorkbenchBridgeCodec.SerializeState(Guid.NewGuid(),
+        new WorkbenchStateEnvelope(1, "batch", WorkbenchStateChange.Replace, state));
+      using JsonDocument parsed = JsonDocument.Parse(json);
+      return parsed.RootElement.GetProperty("payload").GetProperty("state").Clone();
+    }
+
+    int Target(JsonElement state, string key, int index)
+    {
+      JsonElement target = state.GetProperty(key);
+      Assert.Equal(batch.Items[index].Id, target.GetProperty("id").GetGuid());
+      Assert.Equal(index, target.GetProperty("index").GetInt32());
+      return index;
+    }
+
+    JsonElement first = await Open(0);
+    Target(first, "nextCancelled", 112);
+    Target(first, "nextUnconfirmed", 40);
+    JsonElement third = await Open(Target(first, "nextFailed", 96));
+    Assert.Equal(80, third.GetProperty("windowStart").GetInt32());
+    Assert.Equal(39, third.GetProperty("items").GetArrayLength());
+    Assert.Equal(JsonValueKind.Null, third.GetProperty("nextCancelled").ValueKind);
+    Target(third, "nextUnconfirmed", 40);
+    JsonElement last = await Open(Target(third, "nextFailed", 119));
+    Assert.Single(last.GetProperty("items").EnumerateArray());
+    Target(last, "nextFailed", 9);
+
+    batch.Remove(batch.Items[9].Id);
+    Target(await Open(0), "nextFailed", 95);
+  }
+
+  [Fact]
   public async Task MixedQueueKeepsVisibleImagesWhenPdfsAreDroppedAndCanPageBack()
   {
     CancellationToken ct = TestContext.Current.CancellationToken;

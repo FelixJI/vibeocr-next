@@ -491,3 +491,239 @@ it("labels truncated content when creating the preview failed and offers a manua
   await user.click(screen.getByRole("button", { name: "重新读取" }));
   expect(run).toHaveBeenCalledWith({ type: "batch.setWindow", start: 0 });
 });
+
+const failedFile = (id: string) => ({
+  id,
+  name: "重名.png",
+  inputKind: "image",
+  statusCode: "batch.item.failed",
+});
+const firstGroup = {
+  itemCount: 41,
+  failedCount: 3,
+  nextFailed: { id: "last", index: 40 },
+  items: Array.from({ length: 40 }, (_, index) =>
+    index === 0 || index === 39
+      ? failedFile(String(index))
+      : {
+          id: String(index),
+          name: "其他.png",
+          inputKind: "image",
+          statusCode: "batch.item.pending",
+        },
+  ),
+};
+const finalGroup = {
+  itemCount: 41,
+  failedCount: 3,
+  nextFailed: { id: "0", index: 0 },
+  windowStart: 40,
+  windowSize: 1,
+  items: [failedFile("last")],
+};
+const failedLink = () =>
+  screen.getByRole("button", { name: /定位下一个失败项/ });
+const selectedRow = () =>
+  document.querySelector('li.batch-item[aria-current="true"]');
+
+it("starts with this group, distinguishes duplicate names and cycles over the last file", async () => {
+  const user = userEvent.setup();
+  const run = vi.fn<AppActions["run"]>(async () => true);
+  const { rerender } = render(queue(firstGroup, run));
+  failedLink().focus();
+  await user.keyboard("{Enter}");
+  expect(selectedRow()).toHaveFocus();
+  expect(selectedRow()).toHaveTextContent("01重名.png");
+  await user.click(failedLink());
+  expect(selectedRow()).toHaveTextContent("40重名.png");
+  expect(run).not.toHaveBeenCalled();
+  await user.click(failedLink());
+  expect(run).toHaveBeenCalledWith({ type: "batch.setWindow", start: 40 });
+  expect(failedLink()).toBeDisabled();
+  rerender(queue(finalGroup, run));
+  expect(selectedRow()).toHaveTextContent("41重名.png");
+  await user.click(failedLink());
+  expect(run).toHaveBeenLastCalledWith({ type: "batch.setWindow", start: 0 });
+  rerender(queue(firstGroup, run));
+  expect(selectedRow()).toHaveTextContent("01重名.png");
+  expect(run).toHaveBeenCalledTimes(2);
+});
+
+it("wraps within the group, re-locates a sole cancellation and keeps a partial result distinct", async () => {
+  const user = userEvent.setup();
+  const run = vi.fn<AppActions["run"]>(async () => true);
+  render(
+    queue(
+      {
+        itemCount: 3,
+        failedCount: 2,
+        cancelledCount: 1,
+        items: [
+          {
+            ...pdf,
+            statusCode: "batch.item.failed",
+            selectedPageCount: 3,
+            completedPageCount: 2,
+            problem: "第 2 页无法解码",
+            resultSummary: "部分内容",
+          },
+          { ...failedFile("c"), statusCode: "batch.item.cancelled" },
+          failedFile("b"),
+        ],
+      },
+      run,
+    ),
+  );
+  for (const n of ["01", "03", "01"]) {
+    await user.click(failedLink());
+    expect(selectedRow()).toHaveTextContent(n);
+  }
+  const preview = screen.getByRole("region", { name: "结果预览" });
+  expect(preview).toHaveTextContent(
+    "失败 · 已完成 2 页，共选 3 页 · 第 2 页无法解码",
+  );
+  expect(preview).toHaveTextContent("部分内容");
+  expect(
+    screen.getByRole("button", { name: "查看 合同.pdf 的文本结果" }),
+  ).toHaveFocus();
+  const cancel = screen.getByRole("button", { name: /定位下一个已取消项/ });
+  for (let i = 0; i < 2; i++) {
+    cancel.focus();
+    await user.keyboard(" ");
+    expect(selectedRow()).toHaveFocus();
+    expect(selectedRow()).toHaveTextContent("02重名.png");
+  }
+  expect(preview).not.toHaveTextContent("部分内容");
+  expect(preview).toHaveTextContent("任务已取消，没有可预览的结果。");
+  expect(run).not.toHaveBeenCalled();
+});
+
+it("does not borrow another item's preview or offer a retry for unconfirmed ownership", async () => {
+  const user = userEvent.setup();
+  const run = vi.fn<AppActions["run"]>(async () => true);
+  render(
+    queue(
+      {
+        itemCount: 2,
+        completedCount: 1,
+        unconfirmedCount: 1,
+        items: [
+          {
+            ...failedFile("good"),
+            statusCode: "batch.item.completed",
+            resultSummary: "别的结果",
+          },
+          {
+            ...failedFile("unknown"),
+            statusCode: "batch.item.ownershipunknown",
+          },
+        ],
+      },
+      run,
+    ),
+  );
+  const preview = screen.getByRole("region", { name: "结果预览" });
+  expect(preview).toHaveTextContent("别的结果");
+  await user.click(screen.getByRole("button", { name: /定位下一个未确认项/ }));
+  expect(selectedRow()).toHaveFocus();
+  expect(selectedRow()).not.toHaveTextContent("重试");
+  expect(preview).toHaveTextContent("状态未确认，没有可预览的结果。");
+  expect(preview).not.toHaveTextContent("别的结果");
+  expect(screen.getByRole("button", { name: "开始识别" })).toBeDisabled();
+  expect(run).not.toHaveBeenCalled();
+});
+
+it("drops a rejected or obsolete receipt even when a target snapshot arrives first", async () => {
+  const user = userEvent.setup();
+  let settle!: (ok: boolean) => void;
+  const run = vi.fn<AppActions["run"]>(
+    () =>
+      new Promise<boolean>((resolve) => {
+        settle = resolve;
+      }),
+  );
+  const { rerender } = render(queue(finalGroup, run));
+  await user.click(failedLink());
+  await user.click(failedLink());
+  await user.click(failedLink());
+  expect(run).toHaveBeenCalledTimes(1);
+  rerender(queue(firstGroup, run));
+  expect(selectedRow()).toBeNull();
+  await act(async () => settle(false));
+  expect(selectedRow()).toBeNull();
+  expect(screen.getByText("未能定位到目标，请重试。")).toBeVisible();
+  expect(failedLink()).toBeEnabled();
+  rerender(queue(finalGroup, run));
+  await user.click(failedLink());
+  rerender(queue({ ...finalGroup, isRunning: true }, run));
+  expect(failedLink()).toBeDisabled();
+  await act(async () => settle(true));
+  rerender(queue(firstGroup, run));
+  expect(selectedRow()).toBeNull();
+  expect(failedLink()).toBeEnabled();
+});
+
+it("does not jump to a replacement file or wait indefinitely for a missing snapshot", async () => {
+  const user = userEvent.setup();
+  const run = vi.fn<AppActions["run"]>(async () => true);
+  const { rerender } = render(queue(finalGroup, run));
+  await user.click(failedLink());
+  await user.click(failedLink());
+  await user.click(screen.getByRole("button", { name: "停止定位" }));
+  expect(failedLink()).toBeEnabled();
+  await user.click(failedLink());
+  rerender(queue({ ...firstGroup, items: [failedFile("replacement")] }, run));
+  expect(selectedRow()).toBeNull();
+  expect(screen.getByText("队列已变化，未定位到目标。")).toBeVisible();
+  expect(failedLink()).toBeEnabled();
+  await user.click(failedLink());
+  await user.click(failedLink());
+  rerender(
+    queue(
+      {
+        ...finalGroup,
+        items: [{ ...failedFile("last"), statusCode: "batch.item.completed" }],
+      },
+      run,
+    ),
+  );
+  expect(screen.getByText("队列已变化，未定位到目标。")).toBeVisible();
+  expect(selectedRow()).not.toHaveFocus();
+});
+
+it("keeps draft focus within a group and refuses a cross-group move while editing pages", async () => {
+  const user = userEvent.setup();
+  const run = vi.fn<AppActions["run"]>(async () => true);
+  render(queue({ ...firstGroup, items: [pdf, failedFile("a")] }, run));
+  await user.type(range(), "2");
+  await user.click(failedLink());
+  expect(selectedRow()).toHaveTextContent("02重名.png");
+  expect(range()).toHaveFocus();
+  await user.click(failedLink());
+  expect(
+    screen.getByText("页码尚未保存，请先保存或恢复后再定位其他分组。"),
+  ).toBeVisible();
+  expect(range()).toHaveValue("1-32");
+  expect(range()).toHaveFocus();
+  expect(run).not.toHaveBeenCalled();
+});
+
+it("hides zero counts and handles an unavailable target without sending a command", async () => {
+  const user = userEvent.setup();
+  const run = vi.fn<AppActions["run"]>(async () => true);
+  const done = {
+    completedCount: 1,
+    items: [{ ...pdf, statusCode: "batch.item.completed" }],
+  };
+  const { rerender } = render(queue(done, run));
+  expect(screen.queryByRole("button", { name: /定位下一个/ })).toBeNull();
+  rerender(
+    queue(
+      { ...done, itemCount: 41, failedCount: 1, nextFailed: { index: -2 } },
+      run,
+    ),
+  );
+  await user.click(failedLink());
+  expect(screen.getByText("没有可定位的目标。")).toBeVisible();
+  expect(run).not.toHaveBeenCalled();
+});

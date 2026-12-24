@@ -374,6 +374,30 @@ input {
   order: 1;
   color: var(--colorNeutralForeground3);
 }
+/* 统计中的异常次数是定位入口：保持与说明文字同高，不撑高摘要行。 */
+.batch-count-link {
+  padding: 0 2px;
+  border: 0;
+  border-radius: 4px;
+  color: var(--colorBrandForeground1);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.batch-count-link:enabled:hover {
+  text-decoration: underline;
+}
+.batch-count-link:disabled {
+  color: inherit;
+  cursor: not-allowed;
+}
+.batch-preview-status {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--colorNeutralForeground2);
+  overflow-wrap: anywhere;
+}
 .batch-queue,
 .pdf-page-list {
   display: grid;
