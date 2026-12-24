@@ -694,6 +694,23 @@ public sealed class WorkbenchBridgeCodecTests
         sessionId));
   }
 
+  [Fact]
+  public void NumericExcelExportIsBoundToAStructuredResource()
+  {
+    Guid session = Guid.NewGuid();
+    const string uri = "https://app.vibeocr/__resource/0123456789abcdef0123456789abcdef";
+    WorkbenchCommand Parse(object args) => ParseForTest(
+      CommandJson(session, "recognition", "export", JsonSerializer.Serialize(args)), session).Command;
+    Assert.Equal(
+      new ExportRecognitionResultCommand("xlsx_numeric", ResourceUri: uri),
+      Parse(new { format = "xlsx_numeric", resourceUri = uri }));
+    Assert.Throws<WorkbenchBridgeProtocolException>(() => Parse(new { format = "xlsx_numeric" }));
+    Assert.Throws<WorkbenchBridgeProtocolException>(() =>
+      Parse(new { format = "xlsx_numeric", resourceUri = uri, textMode = "line" }));
+    Assert.Throws<WorkbenchBridgeProtocolException>(() =>
+      Parse(new { format = "xlsx", resourceUri = uri }));
+  }
+
   [Theory]
   [InlineData("docx")]
   [InlineData("xlsx")]

@@ -121,6 +121,7 @@
     "statusMessage": "作业 recognition-job 的取消结果未确认（请求 recognition-request）",
     "canEditTableCells": false,
     "canEditTableRanges": false,
+    "canExportNumericTables": false,
     "resultEditOrigin": null,
     "recognitionModes": [],
     "input": {

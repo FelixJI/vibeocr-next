@@ -595,6 +595,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       StatusMessage: RecognitionStatusMessage(statusCode),
       CanEditTableCells: CanEditTableCells,
       CanEditTableRanges: CanEditTableRanges,
+      CanExportNumericTables: CanExportNumericTables,
       ResultEditOrigin: resultEditOrigin);
 
   /// <summary>通道会话状态：按通道目标 scope 发布（recognition/imageEdit/pinEdit）。</summary>
@@ -2996,6 +2997,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       StatusMessage: RecognitionStatusMessage(statusCode),
       CanEditTableCells: CanEditTableCells,
       CanEditTableRanges: CanEditTableRanges,
+      CanExportNumericTables: CanExportNumericTables,
       ResultEditOrigin: resultEditOrigin);
   }
 
@@ -3466,6 +3468,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     return null;
   }
 
+  private bool CanExportNumericTables => resultActions?.HasTable is true &&
+    settingsOwner.CurrentModel?.RecognitionSelection?.Catalog.SupportsNumericTableExport is true;
   private bool CanEditTableRanges => settingsOwner.CurrentModel?.RecognitionSelection?.Catalog.SupportsTableRangeEdit is true;
   private bool CanEditTableCells => settingsOwner.CurrentModel?.RecognitionSelection?.Catalog.SupportsTableCellEdit is true;
 
@@ -3569,12 +3573,19 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     // 权威快照：选择器 await 期间结果被替换/编辑时拒绝导出旧内容。
     ResultActions actions = resultActions ??
       throw new InvalidOperationException("No recognition result is available.");
+    if (command.Format == "xlsx_numeric")
+    {
+      if (!CanExportNumericTables || command.ResourceUri is null || command.TextMode is not null)
+        throw new InvalidOperationException("当前结果不支持导出 Excel 数值副表。");
+      EnsureCurrentStructuredResource(command.ResourceUri);
+    }
     ResultExportFormat format = command.Format switch
     {
       "docx" => ResultExportFormat.Docx,
       "html" => ResultExportFormat.Html,
       "markdown" => ResultExportFormat.Markdown,
       "xlsx" => ResultExportFormat.Xlsx,
+      "xlsx_numeric" => ResultExportFormat.XlsxNumeric,
       _ => ResultExportFormat.Text,
     };
     // 模式化导出：仅对 lines 结果生效（结构化结果保留原 raw_text）。
@@ -3603,7 +3614,9 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       rawOverride,
       rawOverride,
       // 选择器 await 期间结果被替换/编辑时，写盘前拒绝导出旧内容。
-      () => ReferenceEquals(resultActions, actions));
+      () => ReferenceEquals(resultActions, actions) &&
+        (format != ResultExportFormat.XlsxNumeric ||
+          (CanExportNumericTables && latestStructuredUri == command.ResourceUri)));
     return await CurrentRecognitionStateAsync(
       export is null ? "recognition.exportCancelled" : export.Incomplete ? "recognition.exportedIncomplete" : "recognition.exported",
       cancellationToken);

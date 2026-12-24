@@ -609,6 +609,28 @@ public sealed class StructuredResultWorkbenchTests
   }
 
   [Theory]
+  [InlineData(false, true)]
+  [InlineData(true, false)]
+  public async Task NumericExportRequiresBothATableAndRuntimeSupport(bool enabled, bool table)
+  {
+    using var content = JsonDocument.Parse("""
+      {"type":"table","table":{"schema_version":1,"row_count":1,"column_count":1,
+      "cells":[{"row":0,"column":0,"rowspan":1,"colspan":1,"text":"36"}]}}
+      """);
+    var client = new PlainLinesInferenceClient
+    {
+      NumericExport = enabled,
+      ContentBlocks = table ? [content.RootElement.Clone()] : [],
+    };
+    await using var fixture = await ResultHandlerFixture.CreateAsync(client);
+    Assert.False(fixture.Completed.CanExportNumericTables);
+    var numeric = new ExportRecognitionResultCommand(
+      "xlsx_numeric", ResourceUri: fixture.Completed.StructuredResult!.Url);
+    Assert.NotNull((await fixture.Handler.ExecuteAsync(numeric, TestContext.Current.CancellationToken)).Error);
+    Assert.Null(client.ExportRequest);
+  }
+
+  [Theory]
   [InlineData(false)]
   [InlineData(true)]
   public async Task TableEditCommitsOnlyCurrentAnchorsAndRebindsCopyAndExport(bool supported)
@@ -629,6 +651,7 @@ public sealed class StructuredResultWorkbenchTests
         reading.TrySetResult();
         return releaseImage.Task.WaitAsync(token);
       },
+      NumericExport = true,
       ContentBlocks = [prose, Table("旧"), JsonSerializer.SerializeToElement(new {
         type = "image", image = new { job_id = "job-lines", item_id = "it-0", asset_id = "figure" },
       })],
@@ -693,7 +716,14 @@ public sealed class StructuredResultWorkbenchTests
     Assert.Equal("新\n\n", fixture.Clipboard.Tsv);
     Assert.Contains("rowspan=\"2\"", fixture.Clipboard.Html);
     Assert.Null((await fixture.Handler.ExecuteAsync(new ExportRecognitionResultCommand("xlsx"), ct)).Error);
-    Assert.Equal("旧\n新", client.ExportRequest!.RawText);
+    Assert.Equal("xlsx", client.ExportRequest!.Format);
+    Assert.True(state.CanExportNumericTables);
+    var numeric = new ExportRecognitionResultCommand("xlsx_numeric", ResourceUri: uri);
+    Assert.NotNull((await fixture.Handler.ExecuteAsync(numeric, ct)).Error);
+    Assert.Equal("xlsx", client.ExportRequest.Format);
+    Assert.Null((await fixture.Handler.ExecuteAsync(numeric with { ResourceUri = state.StructuredResult.Url }, ct)).Error);
+    Assert.Equal("xlsx_numeric", client.ExportRequest.Format);
+    Assert.Equal("旧\n新", client.ExportRequest.RawText);
     Assert.Equal("旧\n\n| 新 |", client.ExportRequest.MarkdownText);
     Assert.Equal("新", client.ExportRequest.ContentBlocks![1].GetProperty("text").GetString());
     Assert.Equal("旧", client.ExportRequest.ContentBlocks[0].GetProperty("text").GetString());
@@ -997,6 +1027,7 @@ public sealed class StructuredResultWorkbenchTests
   {
     public JsonElement[]? Blocks { get; init; }
     public JsonElement[]? ContentBlocks { get; init; }
+    public bool NumericExport { get; init; }
     public Func<Wire.TableCellEditRequest, Wire.TableCellEditResponse>? TableEditor { get; init; }
     public Func<Wire.TableRangeEditRequest, Wire.TableCellEditResponse>? TableRangeEditor { get; init; }
 
@@ -1023,8 +1054,9 @@ public sealed class StructuredResultWorkbenchTests
       CancellationToken cancellationToken) => Task.FromResult(new VibeOCR.Runtime.Contracts.Generated.Wire.Health
       {
         SchemaVersion = 2, InstanceId = "lines-test", ProtocolVersion = 2,
-        Ready = true, Draining = false, Capabilities = TableRangeEditor is not null ? new[] { "ocr.table-range-edit.v1" }
-          : TableEditor is null ? Array.Empty<string>() : new[] { "ocr.table-cell-edit.v1" },
+        Ready = true, Draining = false, Capabilities = (TableRangeEditor is not null ? new[] { "ocr.table-range-edit.v1" }
+          : TableEditor is null ? Array.Empty<string>() : new[] { "ocr.table-cell-edit.v1" })
+          .Concat(NumericExport ? ["export.xlsx-numeric.v1"] : Array.Empty<string>()).ToArray(),
       });
 
     public override Task<SettingsSnapshot> GetSettingsAsync(CancellationToken cancellationToken) =>

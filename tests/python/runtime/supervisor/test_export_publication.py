@@ -37,6 +37,106 @@ async def test_existing_target_requires_overwrite(client, tmp_path, options):
     assert response.json()["detail"]["reason"] == "target_exists"
 
 
+async def test_numeric_xlsx_keeps_the_original_and_only_converts_decimal_cells(
+    client, tmp_path
+):
+    from contextlib import closing
+
+    from openpyxl import load_workbook
+    from vibeocr.runtime.documents.tables.html_adapter import table_model_from_html
+
+    table = table_model_from_html(
+        '<table><tr><th colspan="3">2026</th></tr>'
+        "<tr><td>000075</td><td>-2</td><td>1,155.00</td></tr>"
+        "<tr><td>621098765432109876</td><td>0</td><td>12.50</td></tr>"
+        "</table>",
+        table_id="receipt",
+    ).to_payload()
+    # 校对过的结构化单元格优先于旧 HTML。
+    table["cells"][-1]["text"] = "-16.50"
+    protected = [
+        "=1+2",
+        "+1",
+        "-1+2",
+        "@SUM(A1)",
+        "#N/A",
+        "04-05",
+        "1E3",
+        "1,234",
+        "1,23.00",
+        "1O0",
+        "0.1234567890123456",
+        "https://example.org",
+        "多行\n12",
+    ]
+    from html import escape
+
+    cells = "".join(f"<td>{escape(value)}</td>" for value in protected)
+    blocks = [
+        {"type": "text", "text": "仓库清单"},
+        {
+            "type": "table",
+            "block_id": "receipt",
+            "table": table,
+            "table_body": "<table><tr><td>12.50</td></tr></table>",
+        },
+        {"type": "table", "table_body": f"<table><tr>{cells}</tr></table>"},
+    ]
+    for fmt in ("xlsx", "xlsx_numeric"):
+        target = tmp_path / f"{fmt}.xlsx"
+        response = await client.post(
+            "/v2/export", json=payload(target, "", format=fmt, raw_blocks=blocks)
+        )
+        assert response.status_code == 200, response.text
+        with closing(load_workbook(target)) as book:
+            assert book["文本汇总"]["A1"].value == "仓库清单"
+            sheet = book["表格 1"]
+            assert sheet["B2"].value == "-2"
+            assert sheet["C2"].value == "1,155.00"
+            assert sheet["C3"].value == "-16.50"
+            if fmt == "xlsx":
+                assert book.sheetnames == ["文本汇总", "表格 1", "表格 2"]
+                continue
+            values = book["数值 1"]
+            assert book.active is values
+            assert values["A1"].value == "2026" and "A1:C1" in values.merged_cells
+            assert values["A2"].value == "000075"
+            assert values["A3"].value == "621098765432109876"
+            assert [values[pos].value for pos in ("B2", "B3", "C2", "C3")] == [
+                -2,
+                0,
+                1155,
+                -16.5,
+            ]
+            assert values["C2"].number_format == "#,##0.00"
+            assert values["C3"].number_format == "0.00"
+            for name in ("表格 2", "数值 2"):
+                row = book[name][1]
+                assert [c.value for c in row] == protected
+                assert all(c.data_type == "s" and c.hyperlink is None for c in row)
+
+
+async def test_numeric_xlsx_no_table_or_overlong_value_keeps_target(client, tmp_path):
+    target = tmp_path / "receipt.xlsx"
+    target.write_bytes(b"previous")
+    for blocks in (
+        [],
+        [{"type": "table", "table_body": "<tr><td>" + "字" * 32768 + "</td></tr>"}],
+    ):
+        response = await client.post(
+            "/v2/export",
+            json=payload(
+                target,
+                "无表格",
+                format="xlsx_numeric",
+                raw_blocks=blocks,
+                overwrite=True,
+            ),
+        )
+        assert response.status_code == 400
+        assert target.read_bytes() == b"previous"
+
+
 async def test_xlsx_overlong_cell_preserves_existing_workbook(client, tmp_path):
     from contextlib import closing
 

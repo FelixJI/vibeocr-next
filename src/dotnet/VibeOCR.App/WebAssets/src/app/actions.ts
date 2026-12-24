@@ -201,7 +201,8 @@ type NonDocumentAction =
     >
   | Action<
       "recognition.export",
-      { format: ExportFormat; textMode?: ResultTextMode }
+      | { format: ExportFormat; textMode?: ResultTextMode }
+      | (Resource & { format: "xlsx_numeric" })
     >
   | SetPaddleOptionsAction
   | SetTaskEngineAction<Exclude<TaskScope, "pdf">>

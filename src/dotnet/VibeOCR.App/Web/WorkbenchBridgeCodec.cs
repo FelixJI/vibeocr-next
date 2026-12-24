@@ -130,7 +130,7 @@ public static class WorkbenchBridgeCodec
     ["resourceUri", "mode"];
   private static readonly HashSet<string> CellsCopyArgumentFields =
     ["resourceUri", "blockIndex", "rowStart", "rowEnd", "columnStart", "columnEnd"];
-  private static readonly HashSet<string> PdfStructureExportArgumentFields = ["resourceUri", "format"];
+  private static readonly HashSet<string> StructuredExportArgumentFields = ["resourceUri", "format"];
   private static readonly HashSet<string> TableRangeEditArgumentFields = ["resourceUri", "blockIndex", "edits"];
   private static readonly HashSet<string> TableCellChangeFields = ["row", "column", "expectedOldText", "newText"];
   private static readonly HashSet<string> TableCellEditArgumentFields =
@@ -831,7 +831,7 @@ public static class WorkbenchBridgeCodec
       }
       case ("pdf", "exportStructure"):
       {
-        string structureFormat = ParseFormat(arguments, ["text", "markdown", "html", "docx", "xlsx"], PdfStructureExportArgumentFields);
+        string structureFormat = ParseFormat(arguments, ["text", "markdown", "html", "docx", "xlsx"], StructuredExportArgumentFields);
         return new ExportPdfStructureCommand(ParseResultResourceUri(arguments), structureFormat switch
         {
           "docx" => ResultExportFormat.Docx,
@@ -860,6 +860,10 @@ public static class WorkbenchBridgeCodec
       }
       case ("recognition", "export"):
       {
+        if (arguments.TryGetProperty("resourceUri", out _))
+          return new ExportRecognitionResultCommand(
+            ParseFormat(arguments, ["xlsx_numeric"], StructuredExportArgumentFields),
+            ResourceUri: ParseResultResourceUri(arguments));
         // textMode 可选：lines 结果按选定排版模式重建导出文本（宿主权威）。
         bool withTextMode = arguments.TryGetProperty("textMode", out _);
         string exportFormat = ParseFormat(arguments, ["text", "markdown", "html", "docx", "xlsx"],
@@ -1916,6 +1920,7 @@ public static class WorkbenchBridgeCodec
       recognition.StatusMessage,
       recognition.CanEditTableCells,
       recognition.CanEditTableRanges,
+      recognition.CanExportNumericTables,
       recognition.ResultEditOrigin,
       recognitionModes = recognition.RecognitionModes ?? [],
       recognition.Input,

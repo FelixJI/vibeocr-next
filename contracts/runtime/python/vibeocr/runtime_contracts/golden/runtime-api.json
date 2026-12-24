@@ -25,6 +25,7 @@
       "ocr.recognition-modes.v1",
       "ocr.vl-region.v1",
       "ocr.vl-document.v1",
+      "export.xlsx-numeric.v1",
       "runtime.download-sources.v1",
       "runtime.component-selection.v1",
       "ocr.mineru-config.v1",
@@ -77,6 +78,14 @@
         "name": "ocr.vl-document.v1",
         "lifecycle": "active",
         "introduced_in": "2.15.0",
+        "deprecated_in": null,
+        "sunset_at": null,
+        "replacement": null
+      },
+      {
+        "name": "export.xlsx-numeric.v1",
+        "lifecycle": "active",
+        "introduced_in": "2.16.0",
         "deprecated_in": null,
         "sunset_at": null,
         "replacement": null

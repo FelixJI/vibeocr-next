@@ -29,6 +29,7 @@ public static class RuntimeProtocol
     public const string OCR_TABLE_RANGE_EDIT_V1 = "ocr.table-range-edit.v1";
     public const string OCR_VL_REGION_V1 = "ocr.vl-region.v1";
     public const string OCR_VL_DOCUMENT_V1 = "ocr.vl-document.v1";
+    public const string EXPORT_XLSX_NUMERIC_V1 = "export.xlsx-numeric.v1";
     public const int ReadyEnvelopeVersion = 1;
     public const int ProtocolVersion = 2;
     public const int SchemaVersion = 2;
@@ -58,7 +59,8 @@ public static class RuntimeProtocol
         "ocr.table-cell-edit.v1",
         "ocr.table-range-edit.v1",
         "ocr.vl-region.v1",
-        "ocr.vl-document.v1"
+        "ocr.vl-document.v1",
+        "export.xlsx-numeric.v1"
         };
     public static IReadOnlyList<RuntimeOperation> Operations { get; } =
         new RuntimeOperation[]

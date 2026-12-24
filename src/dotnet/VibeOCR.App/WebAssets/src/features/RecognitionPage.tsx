@@ -1025,6 +1025,21 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                             {label}
                           </MenuItem>
                         ))}
+                        {state.canExportNumericTables === true &&
+                          displayedTableResult && (
+                            <MenuItem
+                              title="保留原表，另附可求和的数值表。请核对小数点、编号和仍为文本的内容。"
+                              onClick={() => {
+                                void history.runAfterSave({
+                                  type: "recognition.export",
+                                  format: "xlsx_numeric",
+                                  resourceUri: displayedTableResult.url,
+                                });
+                              }}
+                            >
+                              Excel（原文＋数值）
+                            </MenuItem>
+                          )}
                       </MenuList>
                     </MenuPopover>
                   </Menu>
