@@ -151,24 +151,35 @@ for (const width of [1100, 1440]) {
   });
 }
 
-test("仅更换长图时清除旧悬停，保留相同的文字资源", async ({ page }) => {
-  const { rawLine, box, recognition } = await mountLongResult(page);
-  await rawLine(832).hover();
-  await expectVisibleLine(page, 832);
-  await sendState(page, "recognition", {
-    ...recognition,
-    resultImage: { ...recognition.resultImage, url: "/replacement.svg" },
+for (const mode of ["悬停", "低置信定位"]) {
+  test(`仅更换长图时清除旧${mode}，保留相同的文字资源`, async ({ page }) => {
+    const { rawLine, box, recognition } = await mountLongResult(page);
+    if (mode === "低置信定位") {
+      await page.getByRole("button", { name: "下一个低置信行" }).click();
+      await expect(rawLine(832)).toBeFocused();
+    } else {
+      await rawLine(832).hover();
+    }
+    await expectVisibleLine(page, 832);
+    await sendState(page, "recognition", {
+      ...recognition,
+      resultImage: { ...recognition.resultImage, url: "/replacement.svg" },
+    });
+    await expect(
+      page.getByRole("img", { name: "识别结果参考图" }),
+    ).toHaveAttribute("src", "/replacement.svg");
+    await expect(
+      page.getByRole("region", { name: "长图局部校对" }),
+    ).toBeVisible();
+    await expect(page.locator(".overlay-line.hovered")).toHaveCount(0);
+    await expect(rawLine(832)).not.toHaveClass(/line-hovered/);
+    await expect(box(1)).toBeInViewport({ ratio: 1 });
+    if (mode === "低置信定位") {
+      await page.getByRole("button", { name: "下一个低置信行" }).click();
+      await expectVisibleLine(page, 832);
+    }
   });
-  await expect(
-    page.getByRole("img", { name: "识别结果参考图" }),
-  ).toHaveAttribute("src", "/replacement.svg");
-  await expect(
-    page.getByRole("region", { name: "长图局部校对" }),
-  ).toBeVisible();
-  await expect(box(1)).toBeInViewport({ ratio: 1 });
-  await expect(rawLine(832)).not.toHaveClass(/line-hovered/);
-  await expect(page.locator(".overlay-line.hovered")).toHaveCount(0);
-});
+}
 
 test("图上滚动、双击与键盘激活按宿主行号，不提交右侧草稿", async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 740 });

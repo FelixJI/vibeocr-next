@@ -271,17 +271,24 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     typeof state.resultEditOrigin === "string" && structuredUrl
       ? state.resultEditOrigin
       : structuredUrl;
+  const [locateLineRequest, setLocateLineRequest] = useState<
+    { index: number } | undefined
+  >(undefined);
   const [locatedLine, setLocatedLine] = useState<{
     origin: string | undefined;
+    imageUrl: string | undefined;
     index: number;
     switchedToLines: boolean;
   }>();
   if (
     locatedLine &&
     (locatedLine.origin !== reviewOrigin ||
+      locatedLine.imageUrl !== resultImage?.url ||
       (linesInfo !== undefined && locatedLine.index >= linesInfo.lines.length))
-  )
+  ) {
     setLocatedLine(undefined);
+    setLocateLineRequest(undefined);
+  }
   const lowConfidenceLines = useMemo(
     () => (linesInfo ? lowConfidenceIndexes(linesInfo.lines) : []),
     [linesInfo],
@@ -322,9 +329,6 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
       : undefined;
   // 手动校正别的行时，原定位仅作下次导航的进度，不能盖住当前编辑行。
   const highlightedLine = hoveredLine ?? editingLineIndex ?? locatedHighlight;
-  const [locateLineRequest, setLocateLineRequest] = useState<
-    { index: number } | undefined
-  >(undefined);
   // 结果区消费后归还请求：每次只生效一次，重挂结果树时不重复滚动夺焦。
   const locateLineHandled = useCallback(
     () => setLocateLineRequest(undefined),
@@ -364,7 +368,12 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
       locateSegments,
     );
     if (switchedToLines) setResultTextMode("line");
-    setLocatedLine({ origin: reviewOrigin, index, switchedToLines });
+    setLocatedLine({
+      origin: reviewOrigin,
+      imageUrl: resultImage?.url,
+      index,
+      switchedToLines,
+    });
     setLocateLineRequest({ index });
   };
   const session = screenshotSession(state.screenshotSession);
