@@ -351,6 +351,8 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
       direction,
     );
     if (index === undefined) return;
+    // 明确定位时让旧悬停退让，后续移入仍可临时查看其他行。
+    setHoveredLine(undefined);
     // 当前排版无法精确对应目标行时切到每行模式按行下标定位（与 bbox
     // 双击跳转同一语义）并明示。
     const switchedToLines = !canLocateLineInMode(

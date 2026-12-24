@@ -3,6 +3,7 @@ import katex from "katex";
 import {
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -699,7 +700,9 @@ function LinesBlock({
     { index: number } | undefined
   >(undefined);
   const listRef = useRef<HTMLOListElement | null>(null);
-  useEffect(() => {
+  // 编辑器移除时必须在同一帧撤下待发布结果的编辑入口，避免下一次
+  // Enter 在旧资源上开启随重挂丢失的草稿。
+  useLayoutEffect(() => {
     if (editing === undefined) return;
     onEditingChange?.(true);
     return () => onEditingChange?.(false);
@@ -841,7 +844,10 @@ function LinesBlock({
             segment.lineIndex === undefined ? (
               segment.text
             ) : editing === segment.lineIndex && onUpdateLine ? (
-              <span key={position}>
+              <span
+                key={position}
+                onMouseLeave={() => onHoverLine?.(undefined)}
+              >
                 {renderLineEditor(segment.lineIndex, lines[segment.lineIndex]!)}
               </span>
             ) : (

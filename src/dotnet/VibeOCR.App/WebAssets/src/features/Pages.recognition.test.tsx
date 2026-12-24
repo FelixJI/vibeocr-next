@@ -6,6 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppActions, AppViewState } from "../app/types";
 import { feature } from "./FeatureValues";
@@ -1153,6 +1154,40 @@ it.each([true, false])(
       screen.getByRole("button", { name: "下一个低置信行" }),
     ).toBeEnabled();
     expect(run).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each(["raw", "smart"])(
+  "%s 退出行内编辑后定位，旧悬停不会盖住核对目标",
+  async (mode) => {
+    const user = userEvent.setup();
+    Element.prototype.scrollIntoView = vi.fn();
+    const { viewState, actions, run } = setup(true);
+    render(<RecognitionPage viewState={viewState} actions={actions} />);
+    await screen.findByText("第一段行一");
+    const image = screen.getByRole("img", { name: "识别结果参考图" });
+    Object.defineProperties(image, {
+      naturalWidth: { value: 800 },
+      naturalHeight: { value: 400 },
+    });
+    fireEvent.load(image);
+    if (mode === "smart")
+      await user.selectOptions(
+        screen.getByRole("combobox", { name: "排版模式" }),
+        mode,
+      );
+    const next = screen.getByRole("button", { name: "下一个低置信行" });
+    await user.click(screen.getByText("第一段行一"));
+    expect(screen.getByRole("textbox", { name: "编辑第 1 行" })).toHaveFocus();
+    await user.hover(next);
+    await user.keyboard("{Escape}");
+    await user.click(next);
+    const target = screen.getByText("第一段行二");
+    expect(target).toHaveFocus();
+    expect(target).toHaveClass("line-hovered");
+    expect(screen.getByLabelText("第一段行二")).toHaveClass("hovered");
+    expect(screen.getByLabelText("第一段行一")).not.toHaveClass("hovered");
+    expect(run).not.toHaveBeenCalled();
   },
 );
 
