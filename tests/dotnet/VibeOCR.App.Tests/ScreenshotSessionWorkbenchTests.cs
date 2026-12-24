@@ -4826,6 +4826,75 @@ public sealed class ScreenshotSessionWorkbenchTests
     }
   }
 
+  private sealed class ImportClock : TimeProvider
+  {
+    internal Action? OnLease { get; set; }
+
+    public override DateTimeOffset GetUtcNow()
+    {
+      var callback = OnLease;
+      OnLease = null;
+      callback?.Invoke();
+      return DateTimeOffset.UtcNow;
+    }
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task DirectResultSurvivesAbandonedBaselinePublication(bool cancelDocument)
+  {
+    var ct = TestContext.Current.CancellationToken;
+    string root = TemporaryRoot();
+    try
+    {
+      var reader = new BaselineReader();
+      var client = new CompletedImageSelectionClient();
+      var inputs = new SelectionActionCaptureInput(ScreenshotSelectionAction.Recognize, "windows_text");
+      var settings = new SettingsViewModel(client);
+      await settings.LoadSelectionAsync(ct);
+      var clock = new ImportClock();
+      using var broker = new WorkbenchResourceBroker(root, clock);
+      using var annotations = new WorkbenchAnnotationStore(root);
+      await using var handler = CreateHandler(new RecognitionViewModel(client, inputs), root, broker,
+        annotations, settings, inferenceAttached: () => true, systemImportReader: reader);
+
+      using var captured = new RecognitionStateAwaiter(handler, state => !state.IsBusy && state.Result is not null);
+      await handler.ExecuteAsync(new CaptureScreenshotSessionCommand(), ct);
+      var initial = await captured.Task;
+      Assert.Null(initial.ScreenshotSession);
+      var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+      using var cancelled = new RecognitionStateAwaiter(handler, state => !state.IsBusy);
+      await handler.ExecuteAsync(new SelectRecognitionImageCommand(), ct);
+      var state = await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      Assert.Equal("recognition.cancelled", state.StatusCode);
+      var edit = await handler.ExecuteAsync(new UpdateRecognitionLineCommand(
+        state.StructuredResult!.Url, 0, "selection text", "金额 1120.30"), ct);
+      var edited = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(edit.States));
+      using var document = CancellationTokenSource.CreateLinkedTokenSource(ct);
+      using var settled = new RecognitionStateAwaiter(handler, next => !next.IsBusy);
+      var import = handler.ExecuteAsync(new ImportDroppedScreenshotContentCommand(package.GetView()), document.Token);
+      clock.OnLease = cancelDocument ? document.Cancel : () => throw new IOException("synthetic write failure");
+      reader.Next.SetResult(new ImportedSystemContent(
+        (SystemImportImageItem[])[new SystemImportImageItem(CaptureBytes, "image/bmp", 1, 1)],
+        null, ImportedSystemContent.BitmapSource));
+      await import;
+      var current = await settled.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      Assert.Null(clock.OnLease);
+      Assert.Null(current.ScreenshotSession);
+      Assert.Equal(edited.Input, current.Input);
+      Assert.Equal(edited.Result, current.Result);
+      Assert.Equal(edited.StructuredResult, current.StructuredResult);
+      Assert.Null((await handler.ExecuteAsync(new UpdateRecognitionLineCommand(
+        edited.StructuredResult!.Url, 0, "金额 1120.30", "已复核"), ct)).Error);
+      Assert.Single(client.Requests);
+    }
+    finally
+    {
+      Directory.Delete(root, recursive: true);
+    }
+  }
+
   [Theory]
   [InlineData(false)]
   [InlineData(true)]

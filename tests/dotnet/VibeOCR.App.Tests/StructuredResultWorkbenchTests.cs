@@ -1119,6 +1119,59 @@ public sealed class StructuredResultWorkbenchTests
     }
   }
 
+  [Fact]
+  public async Task AnEarlierBaselineDropCannotClaimTheSessionCreatedByTheRecognitionInFlight()
+  {
+    var ct = TestContext.Current.CancellationToken;
+    var client = new PlainLinesInferenceClient();
+    await using var fixture = await ResultHandlerFixture.CreateAsync(client);
+    var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var read = new TaskCompletionSource<ImportedSystemContent?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var result = new TaskCompletionSource<RecognitionWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+    fixture.Inputs.Read = () => Task.FromResult<RecognitionInput?>(
+      new RecognitionInput(RecognitionPng, "image/png", "second.png", "file"));
+    client.BeforeObserve = async token =>
+    {
+      started.TrySetResult();
+      await finish.Task.WaitAsync(token);
+    };
+    var handler = fixture.Handler;
+    await using var app = new WorkbenchApplication([], WorkbenchRoute.Recognition, handler);
+    handler.StateChanged += state =>
+    {
+      if (state is RecognitionWorkbenchState { ScreenshotSession: not null, Result: { } text } current &&
+          text != fixture.Completed.Result) result.TrySetResult(current);
+    };
+    try
+    {
+      Assert.Null((await handler.ExecuteAsync(new SelectRecognitionImageCommand(), ct)).Error);
+      await started.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      fixture.Inputs.ObjectDrop = read.Task;
+      var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+      var drop = handler.ExecuteAsync(new ImportDroppedScreenshotContentCommand(package.GetView()), ct);
+      finish.SetResult();
+      var completed = await result.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      var edit = await app.ExecuteAsync(new WorkbenchCommandEnvelope(Guid.NewGuid(), new UpdateRecognitionLineCommand(
+        completed.StructuredResult!.Url, 0, "第一段行一", "校对后")), ct);
+      Assert.Null(edit.Error);
+      read.SetResult(new ImportedSystemContent(
+        (SystemImportImageItem[])[new SystemImportImageItem(RecognitionPng, "image/png", 1, 1)], null, ImportedSystemContent.BitmapSource));
+      await drop;
+      var current = Assert.IsType<RecognitionWorkbenchState>((await app.BootstrapAsync(ct)).States
+        .Single(state => state.Scope == "recognition").State);
+      Assert.False(current.IsBusy);
+      Assert.Equal("second.png", fixture.ViewModel.CurrentInput!.DisplayName);
+      Assert.Null((await handler.ExecuteAsync(new CopyRecognitionLinesCommand(current.StructuredResult!.Url, "raw"), ct)).Error);
+      Assert.Equal("校对后\n第二段行二", fixture.Clipboard.Text);
+    }
+    finally
+    {
+      finish.TrySetResult();
+      read.TrySetResult(null);
+    }
+  }
+
   [Theory]
   [InlineData(false)]
   [InlineData(true)]

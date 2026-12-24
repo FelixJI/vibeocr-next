@@ -173,10 +173,16 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
         RunInputAsync(ct => _inputs.ReadDroppedFileAsync(path, ct), cancellationToken,
             recognize: false, persistCurrentInput: true);
 
-    /// <summary>已由宿主读取并校验的同一导入快照直接建立基准，避免二次读取剪贴板。</summary>
-    internal Task OpenImportedImageForEditAsync(RecognitionInput input, CancellationToken cancellationToken) =>
-        RunInputAsync(_ => Task.FromResult<RecognitionInput?>(input), cancellationToken,
-            recognize: false, persistCurrentInput: true);
+    /// <summary>宿主已完成快照读取及基准文件写入。同步接纳，避免在两者之间丢失旧结果。</summary>
+    internal void AdoptImportedImage(RecognitionInput input)
+    {
+        ModelPreparationFailure = null;
+        CaptureRefusalStatusCode = null;
+        TerminalState = null;
+        AdoptInput(input);
+        SupersedeScreenshotRevision();
+        Status = "截图已捕获，可编辑标注";
+    }
     public void ReleaseInput()
     {
         CurrentInput?.DisposeCaptureScene();

@@ -1013,16 +1013,34 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       if (content?.Images.FirstOrDefault() is { } image)
       {
         var input = new RecognitionInput(image.Data, image.MediaType, "import", "drop");
-        lock (import)
+        // 基准文件也属于读取候选。保留原结果和取消入口直到最后一个异步步骤结束。
+        var prepared = await resources.PublishBytesAsync(input.Data, input.MediaType,
+          WorkbenchResourcesOwner.ExtensionForMediaType(input.MediaType), token);
+        try
         {
-          token.ThrowIfCancellationRequested();
-          if (import.ActiveRequestId != requestId || generation != Volatile.Read(ref channel.Generation))
-            throw new ImageImportRefusedException("workbench.error.screenshotSessionStale");
-          import.ActiveRequestId = null;
-          import.ActiveCancellation = null;
+          lock (import)
+          {
+            token.ThrowIfCancellationRequested();
+            if (import.ActiveRequestId != requestId || generation != Volatile.Read(ref channel.Generation) ||
+                channel.SessionId is not null)
+              throw new ImageImportRefusedException("workbench.error.screenshotSessionStale");
+            import.ActiveRequestId = null;
+            import.ActiveCancellation = null;
+            var viewModel = channel.ViewModel ??= recognitionFactory();
+            long accepted = AdvanceImageGeneration(channel);
+            if (accepted != Volatile.Read(ref channel.Generation)) return null;
+            viewModel.AdoptImportedImage(input);
+            if (accepted != Volatile.Read(ref channel.Generation)) return null;
+            InstallImageEdit(channel, prepared);
+            prepared = null;
+          }
+          operations.PublishTerminal(SessionState(channel, false, "recognition.session"));
+          return null;
         }
-        return StartImageEdit(channel,
-          viewModel => viewModel.OpenImportedImageForEditAsync(input, cancellationToken), cancellationToken);
+        finally
+        {
+          if (prepared is not null) resources.ReleaseResource(prepared);
+        }
       }
       if (content?.Text is not null)
         throw new ImageImportRefusedException("workbench.error.imageImportOpenFirst");
@@ -1324,6 +1342,19 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     }
   }
 
+  private void InstallImageEdit(ImageSessionChannel channel, WorkbenchResourceReference input)
+  {
+    if (channel == recognitionChannel) ReleaseRecognitionSession();
+    else
+    {
+      ClearScreenshotSession(channel);
+      InvalidateScreenshotTextLayer(channel);
+    }
+    channel.SessionId = Guid.NewGuid();
+    channel.Revision = 0;
+    channel.SessionInput = input;
+  }
+
   private WorkbenchState? StartImageEdit(
     ImageSessionChannel channel,
     Func<RecognitionViewModel, Task> loadImage,
@@ -1362,15 +1393,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         resources.ReleaseResource(input);
         return;
       }
-      if (channel == recognitionChannel) ReleaseRecognitionSession();
-      else
-      {
-        ClearScreenshotSession(channel);
-        InvalidateScreenshotTextLayer(channel);
-      }
-      channel.SessionId = Guid.NewGuid();
-      channel.Revision = 0;
-      channel.SessionInput = input;
+      InstallImageEdit(channel, input);
       operations.PublishTerminal(SessionState(channel, false, "recognition.session"));
     }
     catch (Exception error) when (error is IOException or UnauthorizedAccessException or
@@ -3510,6 +3533,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     {
       return state;
     }
+    // 推理时从空画布开始的拖放不能转交给刚建立的会话，即使图片代际没有变化。
+    ReleaseChannelImports(recognitionImport);
     recognitionChannel.SessionId = Guid.NewGuid();
     recognitionChannel.Revision = 0;
     recognitionChannel.TextSelectionRequested = false;
