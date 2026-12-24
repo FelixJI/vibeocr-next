@@ -255,7 +255,9 @@ function followLineEdge(event: MouseEvent) {
     }
     if (!inStart && target === node) return;
     edge = { target, offset };
-    align();
+    // 首次移动就越出起点时，先让浏览器开始原生拖选。提前扩展折叠的
+    // 选区会把这次手势变成拖放文字，后续就收不到选择终点。
+    if (e.type === "mouseup" || !document.getSelection()?.isCollapsed) align();
   };
   // 原生拖选的默认行为在 mousemove 之后更新选区。只在偏离目标时重设，
   // 向其他行移动时立即放回原生跨行选择。

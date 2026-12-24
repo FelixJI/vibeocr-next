@@ -1041,6 +1041,43 @@ test("截图取字缩放后保留行内空格、前导零与标点", async ({ pa
   );
 });
 
+test("从金额反向快速拖至编号时跨过中间的跨行文字", async ({ page }) => {
+  await mountScene(page, 1280, 720, { initialTool: "select" });
+  await expect(page.getByLabel("图片检查画布")).toHaveAttribute(
+    "data-frame-ready",
+    "true",
+  );
+  await sendState(
+    page,
+    "recognition",
+    textLayerState(0, [
+      { text: "跨两行", x1: 340, x2: 490, y1: 101, y2: 158 },
+      { text: "编号甲", x1: 80, x2: 230, y1: 100, y2: 140 },
+      { text: "金额甲", x1: 640, x2: 790, y1: 100, y2: 140 },
+      { text: "编号乙", x1: 80, x2: 230, y1: 141, y2: 158 },
+      { text: "金额乙", x1: 640, x2: 790, y1: 141, y2: 158 },
+    ]),
+  );
+  const point = async (text: string, end: boolean) => {
+    const glyphs = page
+      .locator(".editor-selectable-text")
+      .getByText(text, { exact: true });
+    await expect(glyphs).toBeVisible();
+    const box = (await glyphs.boundingBox())!;
+    return {
+      x: end ? box.x + box.width - 1 : box.x + 1,
+      y: box.y + box.height / 2,
+    };
+  };
+  // 快速拖动时，首个移动事件已越过起点的行框。
+  await dragText(
+    page,
+    "编号甲\n金额甲",
+    await point("金额甲", true),
+    await point("编号甲", false),
+  );
+});
+
 test("截图取字反向拖到另一行时保留换行和首尾子串", async ({ page }) => {
   const point = await mountTextRows(page, 1);
   await dragText(
