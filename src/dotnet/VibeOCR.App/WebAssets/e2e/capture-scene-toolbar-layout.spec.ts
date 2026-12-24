@@ -748,35 +748,39 @@ function textLayerState(
   };
 }
 
+const textRows = ["项目验收第一组", "预算 000921, A-101", "验收结束"];
+function captureTextRows(columns: number, firstRight = 360) {
+  return textLayerState(
+    0,
+    textRows.flatMap((text, index) =>
+      Array.from({ length: columns }, (_, col) => ({
+        text: col ? "右侧 " + (index + 1) + " 元" : text,
+        x1: 90 + 480 * col,
+        x2: col ? 840 : firstRight,
+        y1: 135 + 175 * index,
+        y2: 235 + 175 * index,
+      })),
+    ),
+  );
+}
+
 async function mountTextRows(
   page: Page,
   columns: number,
   width = 1280,
   firstRight = 360,
 ) {
-  const rows = ["项目验收第一组", "预算 000921, A-101", "验收结束"];
   await mountScene(page, width, (width * 9) / 16, { initialTool: "select" });
-  await sendState(
-    page,
-    "recognition",
-    textLayerState(
-      0,
-      rows.flatMap((text, index) =>
-        Array.from({ length: columns }, (_, col) => ({
-          text: col ? "右侧 " + (index + 1) + " 元" : text,
-          x1: 90 + 480 * col,
-          x2: col ? 840 : firstRight,
-          y1: 135 + 175 * index,
-          y2: 235 + 175 * index,
-        })),
-      ),
-    ),
+  await expect(page.getByLabel("图片检查画布")).toHaveAttribute(
+    "data-frame-ready",
+    "true",
   );
+  await sendState(page, "recognition", captureTextRows(columns, firstRight));
   // 用排版后的字形边界拖选，越界时则以整行框为准。
   return async (row: number, offset: number | "left" | "right") => {
     const glyphs = page
       .locator(".editor-selectable-text")
-      .getByText(rows[row]!, { exact: true });
+      .getByText(textRows[row]!, { exact: true });
     await expect(glyphs).toBeVisible();
     // 首帧就应能按当前行框取点，不能拖到被裁掉的字形上。
     expect(
@@ -804,9 +808,8 @@ async function mountTextRows(
   };
 }
 
-async function dragText(
+async function selectText(
   page: Page,
-  expected: string,
   from: { x: number; y: number },
   ...path: { x: number; y: number; steps?: number }[]
 ) {
@@ -815,6 +818,13 @@ async function dragText(
   for (const p of path)
     await page.mouse.move(p.x, p.y, { steps: p.steps ?? 8 });
   await page.mouse.up();
+}
+
+async function expectTextCopy(
+  page: Page,
+  expected: string,
+  menuAt?: { x: number; y: number },
+) {
   expect(await page.evaluate(() => document.getSelection()?.toString())).toBe(
     expected,
   );
@@ -833,13 +843,173 @@ async function dragText(
   );
   await page.keyboard.press("Control+c");
   await expect(page.locator("body")).toHaveAttribute("data-copied", expected);
-  await page.getByRole("button", { name: "复制所选", exact: true }).click();
+  if (menuAt) await page.mouse.click(menuAt.x, menuAt.y, { button: "right" });
+  const buttons = page.getByRole("button", { name: "复制所选", exact: true });
+  await expect(buttons).toHaveCount(menuAt ? 2 : 1);
+  await buttons.last().click();
   await expectCommand(page, {
     scope: "recognition",
     action: "copyScreenshotSelection",
     arguments: { sessionId: "toolbar-layout", revision: 0, text: expected },
   });
 }
+
+async function dragText(
+  page: Page,
+  expected: string,
+  from: { x: number; y: number },
+  ...path: { x: number; y: number }[]
+) {
+  await selectText(page, from, ...path);
+  await expectTextCopy(page, expected);
+}
+
+for (const reverse of [false, true]) {
+  test(`截图取字${reverse ? "反" : "正"}向只选本列，保留首尾子串与复制内容`, async ({
+    page,
+  }) => {
+    const point = await mountTextRows(page, 2, reverse ? 1024 : 1280);
+    const start = await point(0, 4);
+    const end = await point(2, 2);
+    const selected = () =>
+      page.evaluate(() => document.getSelection()?.toString());
+    const cross = "第一组\n右侧 1 元\n预算 000921, A-101\n右侧 2 元\n验收";
+    await selectText(page, reverse ? end : start, reverse ? start : end);
+    expect(await selected()).toBe(cross);
+    const restrict = page.getByRole("button", { name: "只选本列（3 行）" });
+    await restrict.click();
+    const expected = "第一组\n预算 000921, A-101\n验收";
+    expect(await selected()).toBe(expected);
+    await page.getByRole("button", { name: "还原选区（5 行）" }).click();
+    expect(await selected()).toBe(cross);
+    await restrict.click();
+    await sendState(page, "recognition", captureTextRows(2));
+    await expect(page.getByRole("button", { name: /还原选区/ })).toBeVisible();
+    if (!reverse) {
+      await page.keyboard.press("Shift+ArrowLeft");
+      await expectTextCopy(page, expected.slice(0, -1));
+    } else {
+      await expectTextCopy(page, expected, await point(1, 5));
+    }
+  });
+}
+
+test("在复制按钮外松开，恢复选区后键盘复制使用当前文字", async ({ page }) => {
+  const point = await mountTextRows(page, 2);
+  await selectText(page, await point(0, 4), await point(2, 2));
+  await page.getByRole("button", { name: /只选本列/ }).click();
+  const copy = page.getByRole("button", { name: "复制所选", exact: true });
+  await copy.hover();
+  await page.mouse.down();
+  await page.mouse.move(1, 1);
+  await page.mouse.up();
+  await page.getByRole("button", { name: /还原选区/ }).click();
+  await copy.focus();
+  await page.keyboard.press("Enter");
+  const expected = "第一组\n右侧 1 元\n预算 000921, A-101\n右侧 2 元\n验收";
+  await expectCommand(page, {
+    scope: "recognition",
+    action: "copyScreenshotSelection",
+    arguments: { sessionId: "toolbar-layout", revision: 0, text: expected },
+  });
+});
+
+test("列选区之外的同排文字提示首行跨列，保留普通选区", async ({ page }) => {
+  await mountScene(page, 1280, 720, { initialTool: "select" });
+  await expect(page.getByLabel("图片检查画布")).toHaveAttribute(
+    "data-frame-ready",
+    "true",
+  );
+  const line = (text: string, x1: number, x2: number, y1: number) => ({
+    text,
+    x1,
+    x2,
+    y1,
+    y2: y1 + 120,
+  });
+  await sendState(
+    page,
+    "recognition",
+    textLayerState(0, [
+      line("合并甲乙", 40, 520, 120),
+      line("上丙", 600, 790, 120),
+      line("下甲", 40, 220, 350),
+      line("下乙", 280, 520, 350),
+      line("下丙", 600, 790, 350),
+    ]),
+  );
+  const glyphs = page.locator(".editor-selectable-text .image-text-glyphs");
+  await expect(glyphs).toHaveCount(5);
+  const from = (await glyphs.first().boundingBox())!;
+  const to = (await glyphs.nth(2).boundingBox())!;
+  await selectText(
+    page,
+    { x: from.x + 2, y: from.y + from.height / 2 },
+    { x: to.x + to.width - 2, y: to.y + to.height / 2 },
+  );
+  await expect(page.getByRole("button", { name: "复制所选" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /只选本列/ })).toHaveCount(0);
+  await expectTextCopy(page, "合并甲乙\n上丙\n下甲");
+});
+
+for (const clear of [false, true])
+  test(`选列后打开右键菜单再${clear ? "清空" : "缩短"}选区不复制旧文本`, async ({
+    page,
+  }) => {
+    const point = await mountTextRows(page, 2);
+    await selectText(page, await point(0, 4), await point(2, 2));
+    await page.getByRole("button", { name: /只选本列/ }).click();
+    const inside = await point(1, 5);
+    await page.mouse.click(inside.x, inside.y, { button: "right" });
+    const buttons = page.getByRole("button", { name: "复制所选", exact: true });
+    await expect(buttons).toHaveCount(2);
+    if (clear)
+      await page.evaluate(() => document.getSelection()?.removeAllRanges());
+    else await page.keyboard.press("Shift+ArrowLeft");
+    await expect(buttons).toHaveCount(clear ? 0 : 1);
+    if (!clear) await expectTextCopy(page, "第一组\n预算 000921, A-101\n验");
+  });
+
+test("按列选取后可以直接拖选刚才排除的旁栏，再换一张图", async ({ page }) => {
+  const point = await mountTextRows(page, 2);
+  const select = async () => {
+    await selectText(page, await point(0, 0), await point(2, 4));
+    await page.getByRole("button", { name: /只选本列/ }).click();
+    await expect(page.getByRole("button", { name: /还原选区/ })).toBeVisible();
+  };
+  await select();
+  const b = (await page
+    .locator(".editor-selectable-text")
+    .getByText("右侧 1 元", { exact: true })
+    .boundingBox())!;
+  const y = b.y + b.height / 2;
+  await dragText(
+    page,
+    "右侧 1 元",
+    { x: b.x + 2, y },
+    { x: b.x + b.width - 2, y },
+  );
+  await expect(
+    page.getByRole("button", { name: /只选本列|还原选区/ }),
+  ).toHaveCount(0);
+  await select();
+  await sendState(
+    page,
+    "recognition",
+    textLayerState(1, [
+      { text: "另一份文件", x1: 50, y1: 100, x2: 300, y2: 200 },
+    ]),
+  );
+  await expect(page.getByText("项目验收第一组", { exact: true })).toHaveCount(
+    0,
+  );
+  await expect(
+    page.getByRole("button", { name: /复制所选|只选本列|还原选区/ }),
+  ).toHaveCount(0);
+  expect(await page.evaluate(() => document.getSelection()?.toString())).toBe(
+    "",
+  );
+});
 
 for (const columns of [1, 2])
   for (const reverse of [false, true]) {
