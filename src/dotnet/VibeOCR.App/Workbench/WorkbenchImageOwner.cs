@@ -736,6 +736,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   private sealed class ImportChannelState
   {
     public string? ActiveRequestId;
+    public long SessionGeneration = -1;
     // 仅投影当前唯一暂存批次的同一描述符；builder无锁读取，生命周期仍由Unacknowledged管理。
     public ImageEditImportState? PendingDescriptor;
     public CancellationTokenSource? ActiveCancellation;
@@ -847,7 +848,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         ImportError = error,
       };
     // 原生拖放的结束只结算对象导入，不能打断同时进行的选图或粘贴。
-    var current = ActiveRecognitionState() ?? (recognitionChannel.SessionId is null && resultActions is not null
+    var current = ActiveRecognitionState(includeImport: false) ?? (recognitionChannel.SessionId is null && resultActions is not null
       ? ScreenshotCaptureState(isBusy, "recognition.completed")
       : SessionRecognitionState(isBusy, recognitionChannel.SessionId is null
         ? "recognition.ready" : SessionStatusCode(recognitionChannel)));
@@ -1001,6 +1002,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         cancellation.Dispose();
         return Task.CompletedTask;
       }
+      if (channel == recognitionChannel) BeginResultAction();
+      import.SessionGeneration = generation;
       Task completion = Task.CompletedTask;
       operations.Start(
         SessionState(channel, true, "recognition.running"),
@@ -3053,9 +3056,16 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     AdoptPlainText(null, null);
   }
 
-  private RecognitionWorkbenchState? ActiveRecognitionState()
+  private bool ReadingObjects => recognitionChannel.SessionId is not null &&
+    recognitionImport.ActiveRequestId is not null &&
+    recognitionImport.SessionGeneration == Volatile.Read(ref recognitionChannel.Generation);
+
+  private RecognitionWorkbenchState? ActiveRecognitionState(bool includeImport = true)
   {
     var read = CurrentRead;
+    // 对象导入也在读取图片。文字层可以先返回，但不能让尚未导入的画布可识别。
+    if (includeImport && ReadingObjects && PendingRead is null)
+      return SessionRecognitionState(true, "recognition.running");
     if (read?.Outcome is { } finished)
       return read.WithExportNotice(PreservedInputState(finished.Code, finished.Message));
     if (recognitionChannel.RecognitionDemand is not { } demand) return null;
@@ -3128,7 +3138,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         if (cancellationToken.IsCancellationRequested)
           state = new RecognitionWorkbenchState(false, "recognition.cancelled");
         read.Outcome = (state.StatusCode, state.StatusMessage);
-        state = read.WithExportNotice(PreservedInputState(state.StatusCode, state.StatusMessage));
+        state = ReadingObjects ? SessionRecognitionState(true, "recognition.running")
+          : read.WithExportNotice(PreservedInputState(state.StatusCode, state.StatusMessage));
       }
       if (ReferenceEquals(recognitionChannel.RecognitionDemand, demand))
         recognitionChannel.RecognitionDemand = null;
@@ -3715,6 +3726,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     // 权威快照：选择器 await 期间结果被替换/编辑时拒绝导出旧内容。
     ResultActions actions = resultActions ??
       throw new InvalidOperationException("No recognition result is available.");
+    // 同一张图的校正会更新 actions 和资源地址，仍须告知已写入文件的缺图情况。
+    string? exportOrigin = resultEditOrigin ?? latestStructuredUri;
     BeginResultAction();
     if (command.Format == "xlsx_numeric")
     {
@@ -3760,7 +3773,9 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       () => ReferenceEquals(resultActions, actions) &&
         (format != ResultExportFormat.XlsxNumeric ||
           (CanExportNumericTables && latestStructuredUri == command.ResourceUri)));
-    if (!ReferenceEquals(resultActions, actions)) return null;
+    bool warnForSameResult = export is { Incomplete: true } && exportOrigin is not null &&
+      resultEditOrigin == exportOrigin && resultActions is not null;
+    if (!ReferenceEquals(resultActions, actions) && !warnForSameResult) return null;
     if (export is { Incomplete: true } && CurrentRead is { } read) read.ExportIncomplete = true;
     return await CurrentRecognitionStateAsync(
       export is null ? "recognition.exportCancelled" : export.Incomplete ? "recognition.exportedIncomplete" : "recognition.exported",
