@@ -746,21 +746,27 @@ public sealed class StructuredResultWorkbenchTests
     Assert.Equal("新\n\n", fixture.Clipboard.Tsv);
     Assert.Contains("rowspan=\"2\"", fixture.Clipboard.Html);
     Assert.Null((await fixture.Handler.ExecuteAsync(new ExportRecognitionResultCommand("xlsx"), ct)).Error);
-    Assert.Equal("xlsx", client.ExportRequest!.Format);
+    ExportRequest original = Assert.IsType<ExportRequest>(client.ExportRequest);
+    AssertCorrectedExport(original, "xlsx");
     Assert.True(state.CanExportNumericTables);
     var numeric = new ExportRecognitionResultCommand("xlsx_numeric", ResourceUri: uri);
     Assert.NotNull((await fixture.Handler.ExecuteAsync(numeric, ct)).Error);
-    Assert.Equal("xlsx", client.ExportRequest.Format);
+    Assert.Same(original, client.ExportRequest);
     Assert.Null((await fixture.Handler.ExecuteAsync(numeric with { ResourceUri = state.StructuredResult.Url }, ct)).Error);
-    Assert.Equal("xlsx_numeric", client.ExportRequest.Format);
-    Assert.Equal("旧\n新", client.ExportRequest.RawText);
-    Assert.Equal("旧\n\n| 新 |", client.ExportRequest.MarkdownText);
-    Assert.Equal("新", client.ExportRequest.ContentBlocks![1].GetProperty("text").GetString());
-    Assert.Equal("旧", client.ExportRequest.ContentBlocks[0].GetProperty("text").GetString());
+    AssertCorrectedExport(Assert.IsType<ExportRequest>(client.ExportRequest), "xlsx_numeric");
     Assert.Equal(0.75, fixture.ViewModel.Result!.RawBlocks![0].GetProperty("score").GetDouble());
     Assert.Equal("新", fixture.ViewModel.Result.RawBlocks[0].GetProperty("text").GetString());
     await fixture.Handler.ExecuteAsync(new CancelRecognitionCommand(), ct);
     await Assert.ThrowsAsync<WorkbenchResourceAccessException>(async () => await fixture.OpenAsync(imageUri, ct));
+
+    static void AssertCorrectedExport(ExportRequest request, string format)
+    {
+      Assert.Equal(format, request.Format);
+      Assert.Equal("旧\n新", request.RawText);
+      Assert.Equal("旧\n\n| 新 |", request.MarkdownText);
+      Assert.Equal("新", request.ContentBlocks![1].GetProperty("text").GetString());
+      Assert.Equal("旧", request.ContentBlocks[0].GetProperty("text").GetString());
+    }
   }
 
   [Fact]
