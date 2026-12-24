@@ -182,8 +182,8 @@ function followLineEdge(event: MouseEvent) {
     const inStart = e.clientY >= box.top && e.clientY < box.bottom;
     const left = e.clientX < box.left;
     if (!left && e.clientX < box.right) return;
-    // 空隙前已完整越过另一栏时，终点应在该栏。按实际位置计算，
-    // 即使浏览器合并了中间的鼠标事件，或折回两栏之间也能正确命中。
+    // 以鼠标横向到达的最远一栏为终点。按实际位置计算，浏览器合并
+    // 中间的鼠标事件或指针折回两栏之间时也能正确命中。
     neighbors ??= Array.from(line.parentElement?.children ?? []).filter(
       (item) => {
         if (item === line) return false;
@@ -204,14 +204,14 @@ function followLineEdge(event: MouseEvent) {
     let last = box;
     for (const other of neighbors) {
       const rect = other.getBoundingClientRect();
-      // 同排字框的上下沿未必对齐。已越过整栏后，在两框的联合
-      // 高度内微调仍保留该栏，横向折回栏间才缩回起点。
+      // 同排字框的上下沿未必对齐。在两框的联合高度内微调时
+      // 保留已到达的栏，横向折回栏间才缩回起点。
       if (!inStart && (e.clientY < rect.top || e.clientY >= rect.bottom))
         continue;
-      const crossed = left
-        ? e.clientX < rect.left && rect.left < last.left
-        : e.clientX >= rect.right && rect.right > last.right;
-      if (!crossed) continue;
+      const reached = left
+        ? e.clientX < rect.right && rect.left < last.left
+        : e.clientX >= rect.left && rect.right > last.right;
+      if (!reached) continue;
       const glyphs = other.querySelector(".image-text-glyphs")?.firstChild;
       if (glyphs instanceof Text) {
         target = glyphs;
@@ -219,7 +219,24 @@ function followLineEdge(event: MouseEvent) {
       }
     }
     if (!inStart && target === node) return;
-    edge = { target, offset: left ? 0 : target.length };
+    let offset = left ? 0 : target.length;
+    // 鼠标在矮栏的上方或下方时，投影到该栏中线，沿用浏览器真实的
+    // 字符边界。字形右侧的留白只算到末字，不包含 DOM 中的换行。
+    if (e.clientX >= last.left && e.clientX < last.right) {
+      const bounds = target.parentElement?.getBoundingClientRect();
+      if (!bounds) return;
+      if (e.clientX >= bounds.right) offset = target.length;
+      else if (e.clientX < bounds.left) offset = 0;
+      else {
+        const caret = document.caretPositionFromPoint(
+          e.clientX,
+          last.top + last.height / 2,
+        );
+        if (caret?.offsetNode !== target) return;
+        offset = caret.offset;
+      }
+    }
+    edge = { target, offset };
     align();
   };
   // 原生拖选的默认行为在 mousemove 之后更新选区。只在偏离目标时重设，

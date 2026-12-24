@@ -969,8 +969,14 @@ for (const reverse of [false, true]) {
   });
 }
 
-for (const reverse of [false, true]) {
-  test(`同排字框高度不同时，${reverse ? "反" : "正"}向越过矮框再微调不丢掉该栏`, async ({
+for (const [reverse, finish] of [
+  [false, "外侧"],
+  [true, "外侧"],
+  [false, "字尾留白"],
+  [false, "子串"],
+  [true, "子串"],
+] as const) {
+  test(`同排字框高度不同时，${reverse ? "反" : "正"}向越过矮框再微调到${finish}`, async ({
     page,
   }) => {
     await mountScene(page, 1280, 720, { initialTool: "select" });
@@ -1004,8 +1010,13 @@ for (const reverse of [false, true]) {
       return line.evaluate((el, right) => {
         const box = el.parentElement!.getBoundingClientRect();
         const glyphs = el.getBoundingClientRect();
+        const prefix = document.createRange();
+        prefix.setStart(el.firstChild!, 2);
+        prefix.collapse(true);
         const y = box.top + box.height / 2;
         return {
+          second: prefix.getBoundingClientRect().x,
+          padding: box.right - 4,
           inside: { x: right ? glyphs.right - 2 : glyphs.left + 2, y },
           outside: { x: right ? box.right + 4 : box.left - 4, y },
           bottom: box.bottom,
@@ -1014,14 +1025,22 @@ for (const reverse of [false, true]) {
     };
     const start = await endpoint(reverse);
     const end = await endpoint(!reverse);
-    await dragText(
-      page,
-      "项目验收第一组\n右侧 1 元",
-      start.inside,
+    const path = [
       end.inside,
       end.outside,
       { x: end.outside.x, y: start.bottom - 1 },
-    );
+    ];
+    let expected = "项目验收第一组\n右侧 1 元";
+    if (finish === "字尾留白")
+      path.push({ x: end.padding, y: start.bottom - 1 });
+    if (finish === "子串") {
+      path.push(
+        { x: end.second, y: end.inside.y },
+        { x: end.second, y: start.bottom - 1 },
+      );
+      expected = reverse ? "验收第一组\n右侧 1 元" : "项目验收第一组\n右侧";
+    }
+    await dragText(page, expected, start.inside, ...path);
   });
 }
 
