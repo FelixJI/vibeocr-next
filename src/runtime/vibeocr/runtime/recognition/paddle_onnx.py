@@ -636,7 +636,7 @@ class _MissingTableLayoutPostprocess:
         return result
 
 
-def _install_lossless_doc_rotation(preprocessor):
+def _install_lossless_doc_rotation(preprocessor, *, long_images_only: bool = False):
     """Keep the pinned PaddleX preprocessing flow, replacing only right-angle resampling."""
     import inspect
     from types import FunctionType, MethodType
@@ -660,7 +660,9 @@ def _install_lossless_doc_rotation(preprocessor):
         raise PaddleOnnxError("Unsupported PaddleX document rotation boundary")
 
     def rotate(image, angle):
-        if angle in (0, 90, 180, 270):
+        if angle in (0, 90, 180, 270) and (
+            not long_images_only or _long_image_detection_limit(image) is not None
+        ):
             return np.ascontiguousarray(np.rot90(image, int(angle) // 90))
         return rotate_image(image, angle)
 
@@ -680,21 +682,77 @@ def _install_lossless_doc_rotation(preprocessor):
     node.predict = MethodType(benchmark.timeit(scoped), node)
 
 
-class _DocumentOrientation:
-    """Recheck half turns outside the classifier's single 224px center crop."""
+def _plain_ocr(snapshot: dict) -> bool:
+    return snapshot.get("pipeline_id") == "OCR" and not snapshot.get(
+        "selections", {}
+    ).get("use_doc_unwarping")
 
-    def __init__(self, predictor):
+
+def _long_orientation_tiles(image):
+    import numpy as np
+
+    height, width = image.shape[:2]
+    short, long = sorted((height, width))
+    # The classifier sees a 224px center crop. Keep narrow strips intact
+    # across the short axis, otherwise inspect both sides at a larger scale.
+    side = short // 2 if short >= 2 * 224 else short
+    vertical = height > width
+    view = image if vertical else image.swapaxes(0, 1)
+    for across in (0, short - side) if side < short else (0,):
+        strip = view[:, across : across + side]
+        # Score detail across each line. A plain margin or a horizontal
+        # ruler alone should not outvote text between the page landmarks.
+        sample = strip[:, :: max(1, side // 96)]
+        edges = np.count_nonzero(sample[:, 1:] != sample[:, :-1], axis=(1, 2))
+        sums = np.cumsum(np.insert(edges, 0, 0))
+        scores = sums[side:] - sums[:-side]
+        offset = 0
+        for section in np.array_split(scores, 5):
+            start = offset + int(section.argmax())
+            offset += len(section)
+            if not scores[start]:
+                continue
+            tile = strip[start : start + side]
+            # Normalize dark UI screenshots only for this orientation vote.
+            if tile[::8, ::8].mean() < 128:
+                tile = 255 - tile
+            yield tile if vertical else tile.swapaxes(0, 1)
+
+
+class _DocumentOrientation:
+    """Check orientation outside the classifier's single center crop."""
+
+    def __init__(self, predictor, *, long_ocr: bool):
         # Keep the same session visible to owned_runners and close().
         self._pipeline = predictor
+        self._long_ocr = long_ocr
 
     def __call__(self, images):
         predictions = list(self._pipeline(images))
         for image, prediction in zip(images, predictions, strict=True):
-            if int(prediction["label_names"][0]) == 180 and self._upright(image):
-                # The document preprocessor consumes only the winning label.
-                yield {"label_names": ["0"]}
-            else:
-                yield prediction
+            initial = int(prediction["label_names"][0])
+            angle = initial
+            if self._long_ocr and _long_image_detection_limit(image) is not None:
+                angle = self._long_angle(image, initial, float(prediction["scores"][0]))
+            elif initial == 180 and self._upright(image):
+                angle = 0
+            # The document preprocessor consumes only the winning label.
+            yield prediction if angle == initial else {"label_names": [str(angle)]}
+
+    def _long_angle(self, image, initial: int, score: float) -> int:
+        tiles = list(_long_orientation_tiles(image))
+        if not tiles:
+            return initial
+        evidence = {initial: score}
+        for region in self._pipeline(tiles):
+            if cancelled():
+                raise PaddleOnnxCancelled("Paddle ONNX task cancelled")
+            confidence = float(region["scores"][0])
+            # A local vote must outweigh the other three directions combined.
+            if confidence > 0.5:
+                angle = int(region["label_names"][0])
+                evidence[angle] = evidence.get(angle, 0.0) + confidence
+        return max(evidence, key=evidence.__getitem__)
 
     def _upright(self, image):
         import numpy as np
@@ -728,8 +786,16 @@ def _materialize_table_nodes(pipeline, snapshot):
         node = _unwrap(preprocessor)
         classifier = getattr(node, "doc_ori_classify_model", None)
         if classifier is not None:
-            node.doc_ori_classify_model = _DocumentOrientation(classifier)
+            node.doc_ori_classify_model = _DocumentOrientation(
+                classifier, long_ocr=_plain_ocr(snapshot)
+            )
     if snapshot["pipeline_id"] == "OCR":
+        if (
+            preprocessor is not None
+            and _plain_ocr(snapshot)
+            and snapshot.get("selections", {}).get("use_doc_orientation_classify")
+        ):
+            _install_lossless_doc_rotation(preprocessor, long_images_only=True)
         return
     if preprocessor is not None:
         _install_lossless_doc_rotation(preprocessor)
@@ -1101,12 +1167,7 @@ class PaddleOnnxPipeline:
                     kwargs.update(dict.fromkeys(_RETIRED, False))
                     kwargs.setdefault("use_e2e_wireless_table_rec_model", False)
                     kwargs.setdefault("use_wireless_table_cells_trans_to_html", False)
-                if (
-                    self.snapshot.get("pipeline_id") == "OCR"
-                    and not self.snapshot.get("selections", {}).get("use_doc_unwarping")
-                    and not args
-                    and "input" in kwargs
-                ):
+                if _plain_ocr(self.snapshot) and not args and "input" in kwargs:
                     images = kwargs.pop("input")
                     yield from _predict_ocr_images(self.pipeline, images, kwargs)
                     return

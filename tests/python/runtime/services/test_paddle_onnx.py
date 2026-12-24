@@ -75,6 +75,54 @@ def test_document_half_turn_checks_other_regions(shape, regions, expected):
     assert calls == [3, len(regions)]
 
 
+@pytest.mark.parametrize(
+    "shape, initial, expected",
+    [
+        ((14_584, 720), 180, 0),
+        ((660, 12_064), 270, 180),
+        ((48, 9450), 90, 0),
+    ],
+)
+def test_long_ocr_corroborates_direction_with_local_print(shape, initial, expected):
+    import numpy as np
+
+    image = np.zeros((*shape, 3), dtype=np.uint8)
+    # Small print only near the far end. Blank regions must not outvote it.
+    image[-25:-10, -18:-12] = 255
+    images = [image]
+    calls = []
+
+    def classify(batch):
+        calls.append(len(batch))
+        if batch is images:
+            return iter([{"label_names": [str(initial)], "scores": [0.69]}])
+        assert all(
+            tile.any() and min(tile.shape[:2]) >= min(224, *shape) for tile in batch
+        )
+        return iter({"label_names": [str(expected)], "scores": [0.92]} for _ in batch)
+
+    node = SimpleNamespace(doc_ori_classify_model=classify)
+    pipeline = SimpleNamespace(
+        paddlex_pipeline=SimpleNamespace(doc_preprocessor_pipeline=node)
+    )
+    onnx._materialize_table_nodes(pipeline, {"pipeline_id": "OCR"})
+    result = list(node.doc_ori_classify_model(images))
+    assert int(result[0]["label_names"][0]) == expected
+    assert calls == [1, 1]
+
+
+def test_long_direction_finds_sparse_text_between_rulers_on_a_dark_background():
+    import numpy as np
+
+    image = np.zeros((9_400, 328, 3), dtype=np.uint8)
+    image[::24] = 35
+    image[1050:1210:3, 10:246:4] = 210
+    original = image.copy()
+    tiles = list(onnx._long_orientation_tiles(image))
+    assert tiles and all(tile.mean() > 128 and tile.min() < 64 for tile in tiles)
+    np.testing.assert_array_equal(image, original)
+
+
 def test_admission_snapshot_keeps_source_models_environment_and_device(monkeypatch):
     from vibeocr.runtime.recognition import directml_devices
 
@@ -1196,6 +1244,24 @@ def test_doc_rotation_is_lossless_scoped_and_keeps_single_preprocessing(
     np.testing.assert_array_equal(
         next(other.predict(image, angle))["output_img"], image + 1
     )
+
+    # Plain OCR retains its ordinary-image path, even after a long screenshot.
+    ocr = cls()
+    ocr.doc_ori_classify_model = orientation
+    onnx._materialize_table_nodes(
+        SimpleNamespace(
+            paddlex_pipeline=SimpleNamespace(doc_preprocessor_pipeline=ocr)
+        ),
+        {"pipeline_id": "OCR", "selections": {"use_doc_orientation_classify": True}},
+    )
+    tall = np.arange(8200 * 32 * 3, dtype=np.uint8).reshape(8200, 32, 3)
+    rotated = next(ocr.predict(tall, angle))["output_img"]
+    expected = np.rot90(tall, angle // 90) if angle % 90 == 0 else tall + 1
+    np.testing.assert_array_equal(rotated, expected)
+    np.testing.assert_array_equal(
+        next(ocr.predict(image, angle))["output_img"], image + 1
+    )
+
     with pytest.raises(onnx.PaddleOnnxError, match="Unsupported PaddleX"):
         onnx._install_lossless_doc_rotation(SimpleNamespace(predict=lambda: None))
 
