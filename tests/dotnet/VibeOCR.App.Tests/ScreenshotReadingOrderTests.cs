@@ -90,6 +90,8 @@ public sealed class ScreenshotReadingOrderTests
   }
 
   [Theory]
+  [InlineData(81, 77, 102, 100)]
+  [InlineData(110, 39.5, 100, 100)]
   [InlineData(101, 57, 100, 100)]
   [InlineData(100, 58, 100, 100)]
   [InlineData(100, 58, 102, 101)]
@@ -119,5 +121,7 @@ public sealed class ScreenshotReadingOrderTests
     // 前两格纵向重叠 70%。末格虽与中间格接近，与首格仅重叠 40%。
     var lines = Project(Block("右", 670, 50), Block("左", 110, 62), Block("下", 360, 74));
     Assert.Equal((string[])["左", "右", "下"], lines.Select(line => line.Text));
+    var reversedSlope = Project(Block("左", 110, 50), Block("右", 670, 62), Block("下", 360, 74));
+    Assert.Equal((string[])["左", "右", "下"], reversedSlope.Select(line => line.Text));
   }
 }

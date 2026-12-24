@@ -1076,6 +1076,19 @@ test("从金额反向快速拖至编号时跨过中间的跨行文字", async ({
     await point("金额甲", true),
     await point("编号甲", false),
   );
+  // 跨排框排在两行之前。在框外空隙松手，不应把首排内容带进次排。
+  const start = await point("编号乙", false);
+  const span = await point("跨两行", true);
+  const gap = { x: span.x + 5, y: start.y };
+  await dragText(page, "编号乙", start, gap);
+  const right = await page
+    .locator(".editor-selectable-text")
+    .getByText("跨两行", { exact: true })
+    .evaluate((el) => el.parentElement!.getBoundingClientRect().right);
+  await dragText(page, "编号乙", start, await point("金额乙", true), {
+    x: right + 4,
+    y: start.y,
+  });
 });
 
 test("截图取字反向拖到另一行时保留换行和首尾子串", async ({ page }) => {

@@ -3228,35 +3228,37 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   {
     // 引擎未提供完整读序时，先按上沿找出可能同排的字段。与编号、金额
     // 同时起始的跨排框也要一起判断，不能任由它把本排拆成两组。
-    RecognitionTextLayerLine[]? result = null;
-    for (int start = 0, end; start < original.Length; start = end)
+    RecognitionTextLayerLine[] result = [.. original];
+    for (int start = 0, end; start < result.Length; start = end)
     {
-      double top = original[start].Y1;
-      double shortest = original[start].Y2 - top;
-      for (end = start + 1; end < original.Length; end++)
+      double top = result[start].Y1;
+      double shortest = result[start].Y2 - top;
+      for (end = start + 1; end < result.Length; end++)
       {
-        var candidate = original[end];
+        var candidate = result[end];
         double height = candidate.Y2 - candidate.Y1;
         if (candidate.Y1 - top > Math.Min(shortest, height) / 2) break;
         shortest = Math.Min(shortest, height);
       }
       if (end - start < 2) continue;
-      var row = original[start..end];
-      double boundary = NextRowCenter(original, end, row);
+      var row = result[start..end];
+      var boundary = NextRowBoundary(result, end, row);
       bool Spanning(RecognitionTextLayerLine line) =>
-        line.Y2 >= boundary && line.Y2 - line.Y1 > shortest;
+        line.Y2 >= boundary.Center && line.Y2 - line.Y1 > Math.Min(shortest, boundary.Height);
 
-      int offset = start;
       if (row.Any(Spanning))
       {
         // 跨行字段独立于各行，放在该组之前。保留它们之间的原始顺序。
-        result ??= [.. original];
+        int offset = start;
         foreach (var field in row)
           if (Spanning(field)) result[offset++] = field;
-        row = [.. row.Where(field => !Spanning(field))];
-        row.CopyTo(result, offset);
+        end = offset;
+        foreach (var field in row)
+          if (!Spanning(field)) result[offset++] = field;
+        // 高框可能比本排上沿更高。只消费已分出的高框，留下的字段
+        // 与后续内容仍按上沿排列，从新的上沿重新找齐同排各栏。
+        continue;
       }
-      if (row.Length < 2) continue;
       // 下沿偏差过大或横向重叠过半时，不能可靠断定字段在同一行。
       double bottom = row.Max(line => line.Y2);
       if (bottom - row.Min(line => line.Y2) > shortest / 2 ||
@@ -3274,19 +3276,19 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         }
       }
       if (!separate) continue;
-      result ??= [.. original];
-      row.CopyTo(result, offset);
+      row.CopyTo(result, start);
     }
-    return result ?? original;
+    return result;
   }
 
   // 若本排有字段和下排纵向分明，覆盖下排中心的高框不参与横排排序。
-  // 不依赖缩进或高框在本排出现的先后。等高的斜排字段不是跨行框。
-  private static double NextRowCenter(RecognitionTextLayerLine[] original, int end,
+  // 与两排中的较小字号比较。等高的斜排不因此切开，小字号下排也不被穿插。
+  private static (double Center, double Height) NextRowBoundary(RecognitionTextLayerLine[] original, int end,
     RecognitionTextLayerLine[] row)
   {
     double bottom = row.Max(line => line.Y2);
     double boundary = double.PositiveInfinity;
+    double height = double.PositiveInfinity;
     for (int index = end; index < original.Length && original[index].Y1 < bottom; index++)
     {
       var next = original[index];
@@ -3296,10 +3298,11 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       {
         if (field.Y2 - next.Y1 >= Math.Min(field.Y2 - field.Y1, next.Y2 - next.Y1) / 2) continue;
         boundary = center;
+        height = next.Y2 - next.Y1;
         break;
       }
     }
-    return boundary;
+    return (boundary, height);
   }
 
   private void ClearScreenshotSession(ImageSessionChannel channel, bool notifyDetached = true)
