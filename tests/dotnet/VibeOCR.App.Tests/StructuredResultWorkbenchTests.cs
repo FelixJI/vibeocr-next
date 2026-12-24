@@ -1375,6 +1375,46 @@ public sealed class StructuredResultWorkbenchTests
     Assert.Contains("图片缺失", settled.ExportWarning);
   }
 
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task DropFailureSurvivesAnEarlierTableCorrection(bool cancel)
+  {
+    var ct = TestContext.Current.CancellationToken;
+    var read = new TaskCompletionSource<ImportedSystemContent?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var correction = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    await using var fixture = await ResultHandlerFixture.CreateAsync(EditablePriceClient(correction.Task));
+    var handler = fixture.Handler;
+    fixture.Inputs.Read = () => Task.FromResult<RecognitionInput?>(null);
+    handler.StateChanged += state =>
+    {
+      if (state is RecognitionWorkbenchState { IsBusy: false, StatusCode: "recognition.cancelled" })
+        cancelled.TrySetResult();
+    };
+    await using var app = new WorkbenchApplication([], WorkbenchRoute.Recognition, handler);
+    await handler.ExecuteAsync(new SelectRecognitionImageCommand(), ct);
+    await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    var editing = app.ExecuteAsync(new WorkbenchCommandEnvelope(Guid.NewGuid(), new UpdateRecognitionTableCellCommand(
+      fixture.Completed.StructuredResult!.Url, 0, 0, 0, "125O", "1250")), ct);
+    Assert.False(editing.IsCompleted);
+    fixture.Inputs.ObjectDrop = read.Task;
+    var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+    var drop = handler.ExecuteAsync(new ImportDroppedScreenshotContentCommand(package.GetView()), ct);
+    if (cancel) await handler.ExecuteAsync(new CancelRecognitionCommand(), ct);
+    read.SetException(new InvalidDataException("invalid image"));
+    await drop;
+    correction.SetResult();
+    Assert.Null((await editing).Error);
+    var edited = Assert.IsType<RecognitionWorkbenchState>((await app.BootstrapAsync(ct)).States
+      .Single(state => state.Scope == "recognition").State);
+    Assert.False(edited.IsBusy);
+    Assert.Equal(cancel ? "cancelled" : "invalid", edited.ImportError);
+    Assert.Null((await handler.ExecuteAsync(new CopyStructuredCellsCommand(
+      edited.StructuredResult!.Url, 0, 0, 0, 0, 0), ct)).Error);
+    Assert.Equal("1250\n", fixture.Clipboard.Tsv);
+  }
+
   [Fact]
   public async Task SlowCorrectionKeepsTheReadFailureAfterFinishing()
   {

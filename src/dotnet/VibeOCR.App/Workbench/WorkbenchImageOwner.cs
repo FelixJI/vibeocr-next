@@ -247,6 +247,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   private ResultActions? resultActions;
   // 已写入的文件可能缺图。导入、选图与校正进度不能覆盖这一独立提示。
   private string? exportWarning;
+  private string? recognitionImportError;
   /// <summary>当前结果最近发布的结构化资源 URL；与新发布/失效同步维护。</summary>
   private WorkbenchResourceReference? latestStructuredResult;
   private RecognizeResponse? latestStructuredResponse;
@@ -289,6 +290,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   {
     // 用户随后主动操作旧结果时让出状态栏。文字层等后台刷新不清除读取结论。
     if (CurrentRead?.Outcome is not null) readingReplacement = null;
+    recognitionImportError = null;
   }
 
   private void SetResultImage(
@@ -629,6 +631,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       CanEditTableRanges: CanEditTableRanges,
       CanExportNumericTables: CanExportNumericTables,
       ResultEditOrigin: resultEditOrigin,
+      ImportError: recognitionImportError,
       ExportWarning: exportWarning);
 
   /// <summary>通道会话状态：按通道目标 scope 发布（recognition/imageEdit/pinEdit）。</summary>
@@ -695,6 +698,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       lock (recognitionImport)
       {
         recognitionImport.RecognitionOutcome = null;
+        recognitionImportError = null;
         if (recognitionImport.ActiveRequestId is not null && recognitionImport.SessionGeneration != generation)
         {
           recognitionImport.ActiveRequestId = null;
@@ -877,6 +881,10 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     {
       current = ScreenshotCaptureState(false, "recognition.ownershipUnknown");
     }
+    // 已在途的校正、导出或文字层刷新会再次推送整帧。保留当前结果的
+    // 导入结论，直至下一次主动操作，不能被旧任务回执覆盖为识别成功。
+    // 并行选图仍持有进度时，拒绝拖入只给当次回执，不延续到选图结束。
+    if (!isBusy && !current.IsBusy) recognitionImportError = resultActions is null ? null : error;
     return current with
     {
       Import = import,
@@ -954,10 +962,10 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
             error is ImageImportInProgressException ? import.Unacknowledged.Values.FirstOrDefault()?.Descriptor : null, reason,
             isBusy: import.ActiveRequestId is not null));
         }
-        if (error is InvalidDataException)
-          throw new SystemImportRejectException("invalid", "无法读取导入图片。", error);
-        throw;
       }
+      if (error is InvalidDataException)
+        throw new SystemImportRejectException("invalid", "无法读取导入图片。", error);
+      throw;
     }
   }
   // 调用者持有导入锁。无编辑会话的直接识别结果也会展示导入进度；
@@ -1018,22 +1026,12 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
           WorkbenchResourcesOwner.ExtensionForMediaType(input.MediaType), token);
         try
         {
-          lock (import)
+          if (!TryAdoptImportedBaseline(channel, import, requestId, generation, input, prepared, token))
           {
             token.ThrowIfCancellationRequested();
-            if (import.ActiveRequestId != requestId || generation != Volatile.Read(ref channel.Generation) ||
-                channel.SessionId is not null)
-              throw new ImageImportRefusedException("workbench.error.screenshotSessionStale");
-            import.ActiveRequestId = null;
-            import.ActiveCancellation = null;
-            var viewModel = channel.ViewModel ??= recognitionFactory();
-            long accepted = AdvanceImageGeneration(channel);
-            if (accepted != Volatile.Read(ref channel.Generation)) return null;
-            viewModel.AdoptImportedImage(input);
-            if (accepted != Volatile.Read(ref channel.Generation)) return null;
-            InstallImageEdit(channel, prepared);
-            prepared = null;
+            throw new ImageImportRefusedException("workbench.error.screenshotSessionStale");
           }
+          prepared = null;
           operations.PublishTerminal(SessionState(channel, false, "recognition.session"));
           return null;
         }
@@ -1079,6 +1077,29 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       }
     }
   }
+
+  // 在同步方法内完成所有权交接。取消和过期回执离开锁以后再抛给异步调用方；
+  // 跨线程关闭工作台时必须能够立即重新取得这把锁。
+  private bool TryAdoptImportedBaseline(
+    ImageSessionChannel channel, ImportChannelState import, string requestId, long generation,
+    RecognitionInput input, WorkbenchResourceReference prepared, CancellationToken token)
+  {
+    lock (import)
+    {
+      if (token.IsCancellationRequested || import.ActiveRequestId != requestId ||
+          generation != Volatile.Read(ref channel.Generation) || channel.SessionId is not null) return false;
+      var viewModel = channel.ViewModel ??= recognitionFactory();
+      import.ActiveRequestId = null;
+      import.ActiveCancellation = null;
+      long accepted = AdvanceImageGeneration(channel);
+      if (accepted != Volatile.Read(ref channel.Generation)) return false;
+      viewModel.AdoptImportedImage(input);
+      if (accepted != Volatile.Read(ref channel.Generation)) return false;
+      InstallImageEdit(channel, prepared);
+      return true;
+    }
+  }
+
   private Task StartSystemImport(
     ImageSessionChannel channel,
     ImportChannelState import,
@@ -3253,6 +3274,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       CanEditTableRanges: CanEditTableRanges,
       CanExportNumericTables: CanExportNumericTables,
       ResultEditOrigin: resultEditOrigin,
+      ImportError: recognitionImportError,
       ExportWarning: exportWarning);
   }
 
@@ -3484,7 +3506,13 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       if (input is not null && !inputReused) resources.ReleaseResource(input);
       throw;
     }
-    if (generation != Volatile.Read(ref recognitionChannel.Generation) || !ReferenceEquals(response, viewModel.Result))
+    bool CurrentResult() => generation == Volatile.Read(ref recognitionChannel.Generation) &&
+      ReferenceEquals(response, viewModel.Result);
+    // 推理时从空画布开始的拖入不能转交给新结果，包括不建立编辑会话的截图直接识别。
+    // 撤回导入时可能同步运行取消回调，交接前须重新确认结果仍归本次请求所有。
+    if (response is not null && recognitionChannel.SessionId is null && CurrentResult())
+      ReleaseChannelImports(recognitionImport);
+    if (!CurrentResult())
     {
       // 本次运行已被取代（取消/新输入/新交接）：仅回收本次新发布候选，
       // 复用命中的权威资源与共享字段不被撤销。
@@ -3533,8 +3561,6 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     {
       return state;
     }
-    // 推理时从空画布开始的拖放不能转交给刚建立的会话，即使图片代际没有变化。
-    ReleaseChannelImports(recognitionImport);
     recognitionChannel.SessionId = Guid.NewGuid();
     recognitionChannel.Revision = 0;
     recognitionChannel.TextSelectionRequested = false;

@@ -4746,6 +4746,66 @@ public sealed class ScreenshotSessionWorkbenchTests
   [Theory]
   [InlineData(false)]
   [InlineData(true)]
+  public async Task DropFromBeforeDirectRecognitionCannotTakeTheNewResult(bool reload)
+  {
+    var ct = TestContext.Current.CancellationToken;
+    string root = TemporaryRoot();
+    try
+    {
+      var reader = new BaselineReader();
+      var client = new CompletedImageSelectionClient();
+      var inputs = new SelectionActionCaptureInput(ScreenshotSelectionAction.Recognize, "windows_text");
+      var settings = new SettingsViewModel(client);
+      await settings.LoadSelectionAsync(ct);
+      using var broker = new WorkbenchResourceBroker(root);
+      using var annotations = new WorkbenchAnnotationStore(root);
+      await using var handler = CreateHandler(new RecognitionViewModel(client, inputs), root, broker,
+        annotations, settings, inferenceAttached: () => true, systemImportReader: reader);
+
+      await using var app = new WorkbenchApplication([], WorkbenchRoute.Recognition, handler);
+      await using var host = new WebWorkbenchHost(app, broker, annotations, applicationOwner: false);
+      object document = new();
+      host.RegisterBridge(document, _ => { }, action => { action(); return true; });
+      string bootstrap = JsonSerializer.Serialize(new
+      {
+        version = 2, kind = "request", id = Guid.NewGuid(), type = "app.bootstrap", payload = new { },
+      });
+      await host.ReceiveWebMessageAsync(bootstrap, document);
+      using var captured = new RecognitionStateAwaiter(handler, state => !state.IsBusy && state.Result is not null);
+      client.SubmitGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      await handler.ExecuteAsync(new CaptureScreenshotSessionCommand(), ct);
+      await UntilAsync(() => client.Requests.Count == 1);
+      var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+      var pending = host.ImportDroppedContentAsync(package.GetView(), WorkbenchRoute.Recognition).AsTask();
+      client.SubmitGate.SetResult();
+      var initial = await captured.Task;
+      var edit = await app.ExecuteAsync(new WorkbenchCommandEnvelope(Guid.NewGuid(), new UpdateRecognitionLineCommand(
+        initial.StructuredResult!.Url, 0, "selection text", "金额 1120.30")), ct);
+      Assert.Null(edit.Error);
+      if (reload) host.ResetWebDocument();
+      reader.Next.SetResult(new ImportedSystemContent(
+        (SystemImportImageItem[])[new SystemImportImageItem(CaptureBytes, "image/bmp", 1, 1)],
+        null, ImportedSystemContent.BitmapSource));
+      await pending;
+      if (reload) await host.ReceiveWebMessageAsync(bootstrap, document);
+      var current = Assert.IsType<RecognitionWorkbenchState>((await app.BootstrapAsync(ct)).States
+        .Single(state => state.Scope == "recognition").State);
+      Assert.False(current.IsBusy);
+      Assert.Null(current.ScreenshotSession);
+      Assert.NotNull(current.StructuredResult);
+      Assert.Null((await handler.ExecuteAsync(new UpdateRecognitionLineCommand(
+        current.StructuredResult.Url, 0, "金额 1120.30", "已复核"), ct)).Error);
+      Assert.Single(client.Requests);
+    }
+    finally
+    {
+      Directory.Delete(root, recursive: true);
+    }
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
   public async Task DirectResultRetiresThePendingDropWithItsWebDocument(bool reload)
   {
     var ct = TestContext.Current.CancellationToken;
@@ -4888,6 +4948,9 @@ public sealed class ScreenshotSessionWorkbenchTests
       Assert.Null((await handler.ExecuteAsync(new UpdateRecognitionLineCommand(
         edited.StructuredResult!.Url, 0, "金额 1120.30", "已复核"), ct)).Error);
       Assert.Single(client.Requests);
+      // 异步导入的线程可能碰巧也是关闭线程。用另一个线程确认没有遗留导入锁。
+      await Task.Factory.StartNew(() => handler.DisposeAsync().AsTask(),
+        ct, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap().WaitAsync(TimeSpan.FromSeconds(5), ct);
     }
     finally
     {
