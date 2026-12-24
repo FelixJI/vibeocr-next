@@ -3255,7 +3255,20 @@ public sealed class ScreenshotSessionWorkbenchTests
       await handler.ExecuteAsync(new PrepareScreenshotTextLayerCommand(upload.ResourceUri.AbsoluteUri, id, 0), ct);
       var lines = (await ready.Task).TextLayer!.Lines!;
       Assert.Equal((string[])["编号007", "金额16"], lines.Select(line => line.Text));
-      Assert.Equal("金额16\n编号007", Assert.Single(history.Projection(null).Entries).RecognizedText);
+      var saved = Assert.Single(history.Projection(null).Entries);
+      Assert.Equal("金额16\n编号007", saved.RecognizedText);
+
+      // 现场按画面读序选字，历史仍须打开首次记录的原文。
+      history.SetEnabled(false);
+      Assert.Null((await handler.ExecuteAsync(new ListPinHistoryCommand("编号007"), ct)).Error);
+      var result = await handler.ExecuteAsync(new PreviewPinHistoryTextCommand(saved.EntryId), ct);
+      Assert.Null(result.Error);
+      var state = Assert.IsType<PinEditWorkbenchState>(Assert.Single(result.States));
+      var preview = Assert.IsType<PinHistoryTextPreview>(state.History!.TextPreview);
+      Assert.Equal("编号007", preview.Match);
+      await using var response = await broker.OpenAsync(new Uri(preview.Resource.Url), ct);
+      using var reader = new StreamReader(response.Content);
+      Assert.Equal("金额16\n编号007", await reader.ReadToEndAsync(ct));
     }
     finally { Directory.Delete(root, recursive: true); }
   }
