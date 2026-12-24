@@ -616,15 +616,16 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     }
   }
 
-  // 旧服务的文字不能留在 WebView 原生选区中。首次连接和同服务的
-  // 设置变更不属于实例替换，仍按各模式现有的有效期处理。
-  internal void InvalidatePreviousServiceTextLayers()
+  // 替换服务或更换实际生效的计算设备时，清除已失效的文字和原生选区。
+  // 旧版轻量模式仍沿用不绑定设备偏好的有效期。
+  internal void InvalidateChangedTextEnvironment()
   {
     string instance = supervisorInstanceId() ?? string.Empty;
     foreach (ImageSessionChannel channel in new[] { recognitionChannel, imageEditChannel, pinEditChannel })
     {
       if (channel.TextLayer is not { Status: "textlayer.ready" or "textlayer.preparing" or "textlayer.cancelling" } layer ||
-        (layer.ServiceInstance ?? channel.TextSelection?.ServiceInstance) == instance)
+        ((layer.ServiceInstance ?? channel.TextSelection?.ServiceInstance) == instance &&
+          TextLayerSelectionMatches(channel.TextSelection)))
         continue;
       InvalidateScreenshotTextLayer(channel, channel.Revision);
       PublishTextLayerState(channel, "textlayer.unavailable", "textlayer.selectionChanged");
@@ -2753,11 +2754,15 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         lines,
         LinesResource: linesResource);
       if (generation != Volatile.Read(ref channel.TextGeneration) ||
-        channel.SessionId != sessionId ||
-        channel.Revision != revision ||
-        (supervisorInstanceId() ?? string.Empty) != serviceInstance || !TextLayerSelectionMatches(frozen))
+        channel.SessionId != sessionId || channel.Revision != revision)
       {
         ReleaseTextLayerResources(ready);
+        return;
+      }
+      if ((supervisorInstanceId() ?? string.Empty) != serviceInstance || !TextLayerSelectionMatches(frozen))
+      {
+        ReleaseTextLayerResources(ready);
+        PublishTextLayerState(channel, "textlayer.unavailable", "textlayer.selectionChanged");
         return;
       }
       // 取消也可能发生在文件已写好、最后一次租约登记返回前。
@@ -2822,6 +2827,10 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       else channel.TextLayerViewModel?.Cancel();
       return null;
     }
+    // 首次读目录时尚无 preparing 状态，只让尚未登记的旧请求失效。
+    // 已在取消中的任务仍须按原代次接收终态。
+    if (channel.TextLayer is not { Status: "textlayer.cancelling" })
+      Interlocked.Increment(ref channel.TextGeneration);
     return SessionState(channel, false, SessionStatusCode(channel));
   }
 

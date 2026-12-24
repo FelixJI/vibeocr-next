@@ -2933,19 +2933,30 @@ public sealed class ScreenshotSessionWorkbenchTests
   [InlineData("failed", "textlayer.failed")]
   [InlineData("cancelCommand", "textlayer.cancelled")]
   [InlineData("oldCommand", "textlayer.ready")]
-  public async Task TextLinePublicationHonorsCancellationForTheCurrentRevision(string action, string status)
+  [InlineData("changeDevice", "textlayer.unavailable")]
+  public async Task TextLinePublicationHonorsCancellationAndEnvironmentForTheCurrentRevision(string action, string status)
   {
     string root = TemporaryRoot();
     try
     {
-      var inference = new DenseTextLayerRecognitionClient();
+      var inference = new DenseTextLayerRecognitionClient { OrtTextReady = action == "changeDevice" };
       var inputs = new FixedCaptureInput();
+      var settings = new SettingsViewModel(inference);
+      if (action == "changeDevice") await settings.LoadSelectionAsync(TestContext.Current.CancellationToken);
       var clock = new LeaseClock();
       using var broker = new WorkbenchResourceBroker(root, clock);
       using var annotations = new WorkbenchAnnotationStore(root);
       await using var handler = CreateHandler(new RecognitionViewModel(inference, inputs),
-        root, broker, annotations, new SettingsViewModel(inference), inferenceAttached: () => true,
+        root, broker, annotations, settings, inferenceAttached: () => true,
         textLayerRecognitionFactory: () => new RecognitionViewModel(inference, inputs));
+      CancellationToken ct = TestContext.Current.CancellationToken;
+      if (action == "changeDevice")
+      {
+        Assert.Null((await handler.ExecuteAsync(new SetTaskEngineCommand("paddle_text"), ct)).Error);
+        Assert.Null((await handler.ExecuteAsync(new SetRecognitionOptionsCommand("paddle_text",
+          new PaddleModeOptions { ModelPreset = "medium", Device = "cpu", UseDocUnwarping = false }), ct)).Error);
+        Assert.Null((await handler.ExecuteAsync(new SetTaskModelPresetCommand("tiny"), ct)).Error);
+      }
       RecognitionWorkbenchState captured;
       using (var capture = new RecognitionStateAwaiter(handler,
         state => !state.IsBusy && state.ScreenshotSession is not null))
@@ -2954,14 +2965,13 @@ public sealed class ScreenshotSessionWorkbenchTests
         captured = await capture.Task;
       }
       Guid id = Guid.Parse(captured.ScreenshotSession!.SessionId);
-      CancellationToken ct = TestContext.Current.CancellationToken;
       await handler.ExecuteAsync(new NotifyScreenshotSessionRevisionCommand(id, 1), ct);
-      WorkbenchCommandOutcome? cancellation = null;
+      WorkbenchCommandOutcome? interrupt = null;
       string folder = Path.Combine(root, "session");
       string[] before = Directory.GetFiles(folder);
       int leases = broker.ActiveResourceCount;
       using var finished = new RecognitionStateAwaiter(handler,
-        state => state.TextLayer?.Status is "textlayer.ready" or "textlayer.failed" or "textlayer.cancelled");
+        state => state.TextLayer?.Status is "textlayer.ready" or "textlayer.failed" or "textlayer.cancelled" or "textlayer.unavailable");
       // 第一笔是已识别图片，第二笔是大行集。在两份文件都写完、第二笔登记之前中断。
       bool sawBoth = false;
       clock.BeforeLease = () => clock.BeforeLease = () =>
@@ -2970,8 +2980,10 @@ public sealed class ScreenshotSessionWorkbenchTests
           Directory.GetFiles(folder, "*.json").Length == 1;
         if (action == "cancelled") throw new OperationCanceledException();
         if (action == "failed") throw new IOException("Synthetic line resource failure");
-        cancellation = handler.ExecuteAsync(new CancelScreenshotTextLayerCommand(id, action == "oldCommand" ? 0 : 1),
-          ct).GetAwaiter().GetResult();
+        WorkbenchCommand command = action == "changeDevice"
+          ? new SetRecognitionDeviceCommand("directml")
+          : new CancelScreenshotTextLayerCommand(id, action == "oldCommand" ? 0 : 1);
+        interrupt = handler.ExecuteAsync(command, ct).GetAwaiter().GetResult();
       };
       WorkbenchAnnotationLease upload = UploadAnnotation(annotations, AnnotationPng);
       await handler.ExecuteAsync(new PrepareScreenshotTextLayerCommand(upload.ResourceUri.AbsoluteUri, id, 1), ct);
@@ -2980,24 +2992,33 @@ public sealed class ScreenshotSessionWorkbenchTests
       Assert.Equal(status, layer.Status);
       if (action == "oldCommand")
       {
-        Assert.Equal("screenshot_session_stale", cancellation?.Error?.Code);
+        Assert.Equal("screenshot_session_stale", interrupt?.Error?.Code);
         Assert.Equal(DenseTextLayerRecognitionClient.DenseLineCount, layer.Lines?.Count);
         Assert.NotNull(layer.LinesResource);
         return;
       }
-      if (action == "cancelCommand")
+      if (action is "cancelCommand" or "changeDevice")
       {
-        Assert.NotNull(cancellation);
-        Assert.Null(cancellation.Error);
+        Assert.NotNull(interrupt);
+        Assert.Null(interrupt.Error);
       }
       Assert.Null(layer.Image);
       Assert.Null(layer.LinesResource);
       Assert.Null(layer.Lines);
+      if (action == "changeDevice")
+        await UntilAsync(() => broker.ActiveResourceCount == leases && !Directory.EnumerateFiles(folder, "*.json").Any());
       Assert.Equal(leases, broker.ActiveResourceCount);
       Assert.Equal(before.Order(StringComparer.Ordinal), Directory.GetFiles(folder).Order(StringComparer.Ordinal));
       await using var baseline = await broker.OpenAsync(new Uri(captured.Input!.Url),
         TestContext.Current.CancellationToken);
       Assert.Equal(CaptureBytes.Length, baseline.ContentLength);
+      if (action == "changeDevice")
+      {
+        using var retry = new RecognitionStateAwaiter(handler, state => state.TextLayer?.Status == "textlayer.ready");
+        WorkbenchAnnotationLease next = UploadAnnotation(annotations, AnnotationPng);
+        await handler.ExecuteAsync(new PrepareScreenshotTextLayerCommand(next.ResourceUri.AbsoluteUri, id, 1), ct);
+        Assert.NotNull((await retry.Task).TextLayer!.LinesResource);
+      }
     }
     finally { Directory.Delete(root, recursive: true); }
   }
@@ -3044,8 +3065,10 @@ public sealed class ScreenshotSessionWorkbenchTests
     finally { Directory.Delete(root, recursive: true); }
   }
 
-  [Fact]
-  public async Task PreparingTextLayerRechecksRevisionAfterLoadingTheCatalog()
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task PreparingTextLayerRechecksRevisionAndCancellationAfterLoadingTheCatalog(bool cancel)
   {
     string root = TemporaryRoot();
     try
@@ -3079,16 +3102,27 @@ public sealed class ScreenshotSessionWorkbenchTests
       try
       {
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
-        Assert.Null((await handler.ExecuteAsync(new NotifyScreenshotSessionRevisionCommand(id, 1), ct)).Error);
+        WorkbenchCommand interrupt = cancel
+          ? new CancelScreenshotTextLayerCommand(id, 0)
+          : new NotifyScreenshotSessionRevisionCommand(id, 1);
+        Assert.Null((await handler.ExecuteAsync(interrupt, ct)).Error);
       }
       finally { release.TrySetResult(); }
-      Assert.Equal("screenshot_session_stale", (await stale).Error?.Code);
+      WorkbenchCommandOutcome outcome = await stale;
+      if (cancel)
+      {
+        Assert.Null(outcome.Error);
+        RecognitionWorkbenchState state = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(outcome.States));
+        Assert.Null(state.TextLayer);
+      }
+      else Assert.Equal("screenshot_session_stale", outcome.Error?.Code);
       Assert.Equal(0, inference.SubmitCalls);
       using var finished = new RecognitionStateAwaiter(handler, state => state.TextLayer?.Status == "textlayer.ready");
       WorkbenchAnnotationLease next = UploadAnnotation(annotations, AnnotationPng);
-      await handler.ExecuteAsync(new PrepareScreenshotTextLayerCommand(next.ResourceUri.AbsoluteUri, id, 1), ct);
+      int revision = cancel ? 0 : 1;
+      await handler.ExecuteAsync(new PrepareScreenshotTextLayerCommand(next.ResourceUri.AbsoluteUri, id, revision), ct);
       RecognitionTextLayerState layer = (await finished.Task).TextLayer!;
-      Assert.Equal(1, layer.Binding?.Revision);
+      Assert.Equal(revision, layer.Binding?.Revision);
       Assert.NotNull(layer.LinesResource);
       Assert.Equal(1, inference.SubmitCalls);
     }
@@ -3746,6 +3780,9 @@ public sealed class ScreenshotSessionWorkbenchTests
   private sealed class DenseTextLayerRecognitionClient : TextLayerRecognitionClient
   {
     public const int DenseLineCount = 840;
+
+    public override Task<SettingsSnapshot> UpdateSettingsAsync(
+      SettingsSnapshot settings, CancellationToken cancellationToken) => Task.FromResult(settings);
 
     public override async Task<JobUpdate> ObserveAsync(
       string jobId,
