@@ -1840,7 +1840,7 @@ select {
 }
 
 /* #238 截图历史管理面板：主窗图片编辑页底部可折叠区。 */
-.pin-history > summary {
+.pin-history > details > summary {
   cursor: pointer;
   padding: 6px 0;
   user-select: none;
@@ -1879,6 +1879,8 @@ select {
   gap: 8px;
 }
 .pin-history-name {
+  color: var(--colorNeutralForeground2);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .pin-history-text {
@@ -1886,11 +1888,33 @@ select {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  opacity: 0.8;
+  color: var(--colorNeutralForeground1);
+  font-weight: var(--fontWeightSemibold);
 }
 .pin-history-actions {
   display: inline-flex;
   gap: 4px;
+}
+
+.pin-history-caption {
+  color: var(--colorNeutralForeground2);
+  margin: 0 0 12px;
+  font-variant-numeric: tabular-nums;
+}
+.pin-history-original {
+  box-sizing: border-box;
+  width: 100%;
+  height: clamp(120px, 38vh, 320px);
+  padding: 12px;
+  border: 1px solid var(--colorNeutralStroke1);
+  border-radius: var(--borderRadiusMedium);
+  background: var(--colorNeutralBackground2);
+  color: var(--colorNeutralForeground1);
+  font: inherit;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+  resize: vertical;
+  user-select: text;
 }
 
 .editor-color-popup {

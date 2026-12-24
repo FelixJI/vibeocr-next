@@ -612,6 +612,13 @@ public static class WorkbenchBridgeCodec
       case ("pinEdit", "listHistory"):
         EnsureObjectWithFields(arguments, ListHistoryArgumentFields, "command arguments");
         return new ListPinHistoryCommand(ParseHistoryQuery(arguments));
+      case ("pinEdit", "previewHistoryText"):
+        EnsureObjectWithFields(arguments, EntryIdArgumentFields, "command arguments");
+        return new PreviewPinHistoryTextCommand(
+          arguments.GetProperty("entryId").ValueKind == JsonValueKind.Null ? null : ParseHistoryEntryId(arguments));
+      case ("pinEdit", "copyHistoryText"):
+        EnsureObjectWithFields(arguments, ResourceUriArgumentFields, "command arguments");
+        return new CopyPinHistoryTextCommand(ParseResultResourceUri(arguments));
       case ("pinEdit", "reopenHistoryEntry"):
         EnsureObjectWithFields(arguments, EntryIdArgumentFields, "command arguments");
         return new ReopenPinHistoryEntryCommand(ParseHistoryEntryId(arguments));
@@ -1916,6 +1923,8 @@ public static class WorkbenchBridgeCodec
       history = pinEdit.History is null ? null : new
       {
         enabled = pinEdit.History.Enabled,
+        pinEdit.History.CanReadText,
+        pinEdit.History.TextPreview,
         error = pinEdit.History.Error,
         count = pinEdit.History.Count,
         totalBytes = pinEdit.History.TotalBytes,

@@ -59,6 +59,138 @@ describe("parsePinHistory", () => {
   });
 });
 
+const textUrl = "https://app.vibeocr/__resource/";
+const recordId = validHistory.entries[0]!.entryId;
+const available = { ...validHistory, canReadText: true };
+function selected(key: string, entryId = recordId) {
+  return {
+    ...available,
+    textPreview: {
+      entryId,
+      resource: {
+        url: textUrl + key.repeat(32),
+        mediaType: "text/plain; charset=utf-8",
+        byteLength: 30,
+      },
+    },
+  };
+}
+
+describe("截图历史文字", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("旧宿主或没有已存文字时不提供查看，忽略其他记录和非正文资源", () => {
+    const run = actions();
+    const { rerender } = render(
+      <PinHistoryPanel
+        actions={run}
+        history={parsePinHistory(validHistory)}
+        connected
+      />,
+    );
+    expect(screen.queryByText("查看文字")).toBeNull();
+    rerender(
+      <PinHistoryPanel
+        actions={run}
+        history={parsePinHistory(available)}
+        connected
+      />,
+    );
+    expect(screen.getAllByText("查看文字")).toHaveLength(1);
+    expect(
+      parsePinHistory(selected("c", "a".repeat(32)))?.textPreview,
+    ).toBeUndefined();
+    const { textPreview } = selected("c");
+    for (const patch of [
+      { mediaType: "image/png" },
+      { url: "https://example.invalid/sample" },
+      { url: textPreview.resource.url + "?other" },
+    ]) {
+      const value = {
+        ...available,
+        textPreview: {
+          ...textPreview,
+          resource: { ...textPreview.resource, ...patch },
+        },
+      };
+      expect(parsePinHistory(value)?.textPreview).toBeUndefined();
+    }
+  });
+
+  it("读取失败后重新获取授权，复制被拒时不能显示成功", async () => {
+    const user = userEvent.setup();
+    const run = vi.fn().mockResolvedValue(true);
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("", { status: 410 }))
+      .mockResolvedValueOnce(new Response("完整的已存文字"));
+    vi.stubGlobal("fetch", read);
+    const panel = (state: unknown) => (
+      <PinHistoryPanel
+        history={parsePinHistory(state)}
+        actions={actions(run)}
+        connected
+      />
+    );
+    const { rerender } = render(panel(available));
+    await user.click(screen.getByRole("button", { name: "查看文字" }));
+    rerender(panel(selected("c")));
+    await screen.findByText(/无法读取这条记录/);
+    expect(screen.queryByText("复制全部文字")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "重新读取" }));
+    expect(read).toHaveBeenCalledTimes(1);
+    rerender(panel(selected("d")));
+    await screen.findByDisplayValue("完整的已存文字");
+    run.mockResolvedValueOnce(false);
+    await user.click(screen.getByRole("button", { name: "复制全部文字" }));
+    expect(run).toHaveBeenLastCalledWith({
+      type: "pinEdit.copyHistoryText",
+      resourceUri: textUrl + "d".repeat(32),
+    });
+    await screen.findByText(/复制未完成/);
+    expect(screen.queryByText("已复制全部文字。")).toBeNull();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("旧请求被拒或资源迟到都不能在删除或断线重连后打开", async () => {
+    const user = userEvent.setup();
+    const run = vi.fn().mockResolvedValue(true);
+    let finish!: (response: Response) => void;
+    const old = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    const read = vi.fn().mockReturnValueOnce(old);
+    vi.stubGlobal("fetch", read);
+    const panel = (state: unknown, connected = true) => (
+      <PinHistoryPanel
+        history={parsePinHistory(state)}
+        actions={actions(run)}
+        connected={connected}
+      />
+    );
+    const { rerender } = render(panel(available));
+    run.mockResolvedValueOnce(false);
+    await user.click(screen.getByText("查看文字"));
+    rerender(panel(selected("b")));
+    await screen.findByText(/无法读取这条记录/);
+    expect(read).not.toHaveBeenCalled();
+    await user.click(screen.getByText("重新读取"));
+    rerender(panel(selected("c")));
+    expect(read).toHaveBeenCalledTimes(1);
+    rerender(panel({ ...available, entries: [] }));
+    expect(read.mock.calls[0]![1].signal.aborted).toBe(true);
+    finish(new Response("不应出现的旧记录"));
+    rerender(panel(selected("c")));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.click(screen.getByText("查看文字"));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    rerender(panel(selected("d"), false));
+    rerender(panel(selected("d")));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("PinHistoryPanel", () => {
   it("dispatches enable toggle, reopen, delete and clear commands", async () => {
     const user = userEvent.setup();

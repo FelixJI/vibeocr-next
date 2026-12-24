@@ -1,4 +1,6 @@
 import { isRecord } from "../app/valueGuards";
+import { resource, type ResourceReference } from "../features/FeatureValues";
+
 /** #238 宿主 pinEdit.history 投影的严格形状解析（camelCase）；
  * 畸形输入整体忽略（fail closed，不渲染半份列表）。 */
 
@@ -13,6 +15,12 @@ export interface PinHistoryEntry {
 
 export interface PinHistory {
   readonly enabled: boolean;
+  readonly canReadText?: boolean;
+  readonly textPreview?: {
+    readonly entryId: string;
+    readonly resource: ResourceReference;
+    readonly match?: string;
+  };
   readonly error?: string | null;
   readonly count: number;
   readonly totalBytes: number;
@@ -66,8 +74,28 @@ export function parsePinHistory(value: unknown): PinHistory | undefined {
       recognizedText: recognizedText ?? null,
     });
   }
+  let textPreview: PinHistory["textPreview"];
+  if (value.canReadText === true && isRecord(value.textPreview)) {
+    const { entryId } = value.textPreview;
+    const reference = resource(value.textPreview.resource);
+    if (
+      typeof entryId === "string" &&
+      parsed.some((e) => e.entryId === entryId && e.recognizedText) &&
+      reference?.mediaType === "text/plain; charset=utf-8" &&
+      /^https:\/\/app\.vibeocr\/__resource\/[0-9a-f]{32}$/.test(reference.url)
+    ) {
+      const { match } = value.textPreview;
+      textPreview = {
+        entryId,
+        resource: reference,
+        ...(typeof match === "string" && match.length <= 128 ? { match } : {}),
+      };
+    }
+  }
   return {
     enabled,
+    canReadText: value.canReadText === true,
+    ...(textPreview ? { textPreview } : {}),
     error: typeof value.error === "string" ? value.error : null,
     count,
     totalBytes,

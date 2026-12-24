@@ -116,6 +116,22 @@ public sealed class WorkbenchBridgeCodecTests
   }
 
   [Fact]
+  public void HistoryPreviewUsesAnEntryIdAndCopyAcceptsOnlyAResourceReference()
+  {
+    Guid session = Guid.NewGuid();
+    WorkbenchCommand Parse(string name, object args) =>
+      ParseForTest(CommandJson(session, "pinEdit", name, JsonSerializer.Serialize(args)), session).Command;
+    string entryId = Guid.NewGuid().ToString("N");
+    string resourceUri = $"https://app.vibeocr/__resource/{Guid.NewGuid():N}";
+    Assert.Equal(new PreviewPinHistoryTextCommand(entryId), Parse("previewHistoryText", new { entryId }));
+    Assert.Equal(new PreviewPinHistoryTextCommand(null), Parse("previewHistoryText", new { entryId = (string?)null }));
+    Assert.Equal(new CopyPinHistoryTextCommand(resourceUri), Parse("copyHistoryText", new { resourceUri }));
+    Assert.Throws<WorkbenchBridgeProtocolException>(() => Parse("previewHistoryText", new { entryId = "missing" }));
+    Assert.Throws<WorkbenchBridgeProtocolException>(() => Parse("copyHistoryText", new { resourceUri, text = "替换" }));
+    Assert.Throws<WorkbenchBridgeProtocolException>(() => Parse("copyHistoryText", new { resourceUri = "other" }));
+  }
+
+  [Fact]
   public void PinEditPresetOutputRequiresSessionBindingAndKeepsOpaqueResourceBoundary()
   {
     // #239×#238 连接：pinEdit.savePresetImage 与既有预设输出同一资源/路径
