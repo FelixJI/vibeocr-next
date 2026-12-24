@@ -773,6 +773,7 @@ interface ImageCanvasEditorProps {
     readonly onActivateLine?: (index: number) => void;
     /** 双向高亮：右侧结果行悬停时对应行框加亮。 */
     readonly highlightIndex?: number;
+    readonly revealLine?: { readonly index: number };
     readonly onHoverLine?: (index: number | undefined) => void;
   };
   /** 预览模式：有 proofread 数据时显示校对层，否则完整展示输入图片。 */
@@ -8800,6 +8801,7 @@ export function ImageCanvasEditor({
             onUpdateLine={proofread?.onUpdateLine}
             onActivateLine={proofread?.onActivateLine}
             highlightIndex={proofread?.highlightIndex}
+            revealLine={proofread?.revealLine}
             onHoverLine={proofread?.onHoverLine}
             fit
           />

@@ -181,6 +181,46 @@ for (const mode of ["悬停", "低置信定位"]) {
   });
 }
 
+for (const mode of ["再次定位", "右侧悬停"]) {
+  test(`手动滚动后${mode}同一行可回到原图`, async ({ page }) => {
+    await page.setViewportSize({ width: 1100, height: 740 });
+    const { rawLine, box } = await mountLongResult(page);
+    const next = page.getByRole("button", { name: "下一个低置信行" });
+    await next.click();
+    await expectVisibleLine(page, 832);
+    const view = page.getByRole("region", { name: "长图局部校对" });
+    const bounds = await view.boundingBox();
+    if (!bounds) throw new Error("没有原图视口");
+    const before = await view.evaluate((el) => el.scrollTop);
+    await page.mouse.move(bounds.x + bounds.width - 40, bounds.y + 90);
+    await page.mouse.wheel(0, -1200);
+    await expect
+      .poll(() => view.evaluate((el) => el.scrollTop))
+      .toBe(before - 1200);
+    await page.mouse.move(bounds.x + bounds.width - 40, bounds.y - 12);
+    await expect(box(832)).not.toBeInViewport();
+    if (mode === "再次定位") await next.click();
+    else await rawLine(832).hover();
+    await expectVisibleLine(page, 832);
+  });
+}
+
+test("光标在原图上也能用键盘定位低置信行", async ({ page }) => {
+  const { rawLine } = await mountLongResult(page);
+  const view = page.getByRole("region", { name: "长图局部校对" });
+  const next = page.getByRole("button", { name: "下一个低置信行" });
+  await next.focus();
+  await view.hover({
+    position: {
+      x: Math.floor((await view.evaluate((el) => el.clientWidth)) * 0.85),
+      y: 30,
+    },
+  });
+  await page.keyboard.press("Enter");
+  await expect(rawLine(832)).toBeFocused();
+  await expectVisibleLine(page, 832);
+});
+
 test("图上滚动、双击与键盘激活按宿主行号，不提交右侧草稿", async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 740 });
   const { rawLine, box } = await mountLongResult(page);

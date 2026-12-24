@@ -146,7 +146,10 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   const editingResult = editingLine || !!editingTable;
   const [resultTextMode, setResultTextMode] = useState<ResultTextMode>("raw");
   // OCR 双向高亮：左侧图上行框与右侧结果行悬停任一侧，两侧同步加亮。
-  const [hoveredLine, setHoveredLine] = useState<number | undefined>(undefined);
+  const [hoveredLine, setHoveredLine] = useState<{
+    index: number;
+    fromImage: boolean;
+  }>();
   // 双击左侧 bbox 的跳转编辑请求：每次双击生成新对象触发结果区行进入
   // 编辑并滚动到位；行编辑随后由结果区 LinesBlock 承载。
   const [activateLineRequest, setActivateLineRequest] = useState<
@@ -328,7 +331,8 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
       ? locatedLine.index
       : undefined;
   // 手动校正别的行时，原定位仅作下次导航的进度，不能盖住当前编辑行。
-  const highlightedLine = hoveredLine ?? editingLineIndex ?? locatedHighlight;
+  const highlightedLine =
+    hoveredLine?.index ?? editingLineIndex ?? locatedHighlight;
   // 结果区消费后归还请求：每次只生效一次，重挂结果树时不重复滚动夺焦。
   const locateLineHandled = useCallback(
     () => setLocateLineRequest(undefined),
@@ -415,7 +419,13 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                 })
               : Promise.resolve(false),
           highlightIndex: highlightedLine,
-          onHoverLine: setHoveredLine,
+          revealLine:
+            locateLineRequest ??
+            (hoveredLine?.fromImage ? undefined : hoveredLine),
+          onHoverLine: (index: number | undefined) =>
+            setHoveredLine(
+              index === undefined ? undefined : { index, fromImage: true },
+            ),
           // 双击 bbox → 结果区对应行承载编辑：先切“每行”模式（宿主合成
           // lines 区块时 line 模式必发布），再发起跳转请求；图上不再原位
           // 打开编辑器。
@@ -961,7 +971,13 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                       model={displayedTableResult.model}
                       mode={effectiveMode}
                       highlightLineIndex={highlightedLine}
-                      onHoverLine={setHoveredLine}
+                      onHoverLine={(index) =>
+                        setHoveredLine(
+                          index === undefined
+                            ? undefined
+                            : { index, fromImage: false },
+                        )
+                      }
                       activateLineRequest={activateLineRequest}
                       locateLineRequest={locateLineRequest}
                       onLocateLineHandled={locateLineHandled}

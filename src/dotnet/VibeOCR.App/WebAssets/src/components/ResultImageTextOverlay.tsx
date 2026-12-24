@@ -60,6 +60,7 @@ export function ResultImageTextOverlay({
   onUpdateLine,
   onActivateLine,
   highlightIndex,
+  revealLine,
   onHoverLine,
 }: {
   readonly imageUrl: string;
@@ -71,6 +72,8 @@ export function ResultImageTextOverlay({
   readonly onActivateLine?: (index: number) => void;
   /** 双向高亮：右侧结果行悬停时对应行框加亮（同一宿主行下标）。 */
   readonly highlightIndex?: number;
+  /** 来自结果区的新定位请求。同一行也可以再次定位，图上悬停只改变高亮。 */
+  readonly revealLine?: { readonly index: number };
   readonly onHoverLine?: (index: number | undefined) => void;
 }) {
   const [figure, setFigure] = useState<HTMLElement | null>(null);
@@ -134,13 +137,16 @@ export function ResultImageTextOverlay({
 
   // 高亮由两侧共用。图上悬停及移出后恢复的原高亮都不触发定位。
   useLayoutEffect(() => {
-    if (overImage.current || target === lastTarget.current) return;
+    const requested =
+      revealLine !== undefined && revealLine.index === highlightIndex;
+    if (!requested && (overImage.current || target === lastTarget.current))
+      return;
     lastTarget.current = target;
     if (target === undefined) return;
     position.current.center = target;
     if (detail && viewport.current)
       restorePosition(viewport.current, position.current);
-  }, [detail, target]);
+  }, [detail, highlightIndex, revealLine, target]);
 
   // 高度改变可能只影响视口。切换全图时也可能只有舞台在下一次布局变高。
   useLayoutEffect(() => {
