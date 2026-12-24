@@ -1415,6 +1415,20 @@ export function ImageCanvasEditor({
     if (captureGeometry?.scrolling) updateOverview();
   }, [captureGeometry, zoom, sceneViewport, toolsHeight, displayCanvas]);
   const [spaceHeld, setSpaceHeld] = useState(false);
+  // 平移途中焦点可离开编辑器，不能只等画布内部收到松键。
+  useLayoutEffect(() => {
+    if (!spaceHeld) return;
+    const release = () => setSpaceHeld(false);
+    const up = (event: KeyboardEvent) => {
+      if (event.code === "Space") release();
+    };
+    window.addEventListener("keyup", up, true);
+    window.addEventListener("blur", release);
+    return () => {
+      window.removeEventListener("keyup", up, true);
+      window.removeEventListener("blur", release);
+    };
+  }, [spaceHeld]);
   const panStart = useRef<
     | {
         x: number;
@@ -6231,13 +6245,14 @@ export function ImageCanvasEditor({
       ? readingChoice.active
       : state === EMPTY && !projectFrame);
   // 长图以实际尺寸平移，按住空格时保留滚动容器中的内容和偏移量。
-  const wantsLayer = layerMatches && (!spaceHeld || readTall);
-  const layerImageFailed = wantsLayer && decoded?.image === null;
+  const layerImageFailed = layerMatches && decoded?.image === null;
   // 文字框按原图映射到编辑画布。仅有预览图片还不能拖选。
-  const sourceFailed = wantsLayer && !imageForLayer && failedSource === source;
-  const layerReady = wantsLayer && !!layerImage && !!imageForLayer;
+  const sourceFailed =
+    layerMatches && !imageForLayer && failedSource === source;
+  const imagesReady = layerMatches && !!layerImage && !!imageForLayer;
+  const layerReady = imagesReady && (!spaceHeld || readTall);
   useEffect(() => {
-    if (!wantsLayer || !layerImageUrl || decoded) return;
+    if (!layerMatches || !layerImageUrl || decoded) return;
     const image = new Image();
     image.decoding = "async";
     image.alt = "取字预览";
@@ -6249,7 +6264,7 @@ export function ImageCanvasEditor({
       image.onload = null;
       image.onerror = null;
     };
-  }, [wantsLayer, layerImageUrl, decoded]);
+  }, [layerMatches, layerImageUrl, decoded]);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const zoomAnchor = useRef<{ key: string; x: number; y: number } | undefined>(
@@ -6381,12 +6396,16 @@ export function ImageCanvasEditor({
     y: number;
     key: typeof layerSelectionKey;
   }>();
+  const [copyTooLong, setCopyTooLong] = useState(false);
   useEffect(() => {
-    if (!copyMenu) return;
-    const dismiss = () => setCopyMenu(undefined);
+    if (!copyMenu && !copyTooLong) return;
+    const dismiss = () => {
+      setCopyMenu(undefined);
+      setCopyTooLong(false);
+    };
     document.addEventListener("selectionchange", dismiss);
     return () => document.removeEventListener("selectionchange", dismiss);
-  }, [copyMenu]);
+  }, [copyMenu, copyTooLong]);
   async function copySelectedText() {
     const text = readLayerSelection();
     if (!imageCommands || !session || !text || !layerSelectionKey.key) return;
@@ -6394,9 +6413,8 @@ export function ImageCanvasEditor({
     // 与 WorkbenchBridgeCodec.ParseSelectionText 使用相同的 UTF-16 长度。
     // 保留原生选区，长文本仍可通过浏览器的复制操作交付。
     if (text.length > 16_384) {
-      setOperationMessage(
-        "所选文字过长，请按 Ctrl+C 直接复制，或缩短选区后重试。",
-      );
+      setOperationMessage("");
+      setCopyTooLong(true);
       return;
     }
     // 浮层按钮即将卸载：把焦点还给始终可见且可聚焦的图片视口容器
@@ -6423,7 +6441,7 @@ export function ImageCanvasEditor({
   const textLayerStatus =
     sourceFailed || layerImageFailed
       ? "textlayer.readFailed"
-      : wantsLayer && !layerReady
+      : layerMatches && !imagesReady
         ? "textlayer.reading"
         : textLayer?.status;
   const textLayerHint = sourceFailed
@@ -7398,6 +7416,11 @@ export function ImageCanvasEditor({
             复制所选
           </Button>
         )}
+      {copyTooLong && hasSelection && (
+        <span role="status">
+          所选文字过长，请按 Ctrl+C 直接复制，或缩短选区后重试。
+        </span>
+      )}
     </>
   );
 
@@ -8407,9 +8430,6 @@ export function ImageCanvasEditor({
           event.preventDefault();
           setSpaceHeld(true);
         }
-      }}
-      onKeyUp={(event) => {
-        if (event.code === "Space") setSpaceHeld(false);
       }}
     >
       {captureStyle &&

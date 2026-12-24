@@ -1,10 +1,9 @@
 /* 长图取字时为原图保留可读宽度，窄窗口仍保留右侧识别结果。 */
 .recognition-workspace
   .inspection-grid:has(#recognition-preview .editor-long-reading) {
-  grid-template-columns: minmax(
-      min(480px, 66%),
-      var(--preview-weight, 1.2fr)
-    ) minmax(0, 1fr);
+  grid-template-columns:
+    minmax(min(480px, 66%), var(--preview-weight, 1.2fr))
+    minmax(0, 1fr);
 }
 
 /* 在已有滚动视口中按识别输入的实际比例取字，超宽时从左侧开始滚动。 */

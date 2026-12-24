@@ -50,6 +50,7 @@ async function open(
   route: "recognition" | "imageEdit",
   url: string,
   ownPreview = false,
+  picture = preview,
 ) {
   await page.route(
     ownPreview
@@ -58,7 +59,7 @@ async function open(
     (route) =>
       route.fulfill({
         contentType: "image/svg+xml",
-        body: preview,
+        body: picture,
       }),
   );
   await mountHost(page, {
@@ -124,7 +125,14 @@ test("超过桌面复制上限时保留高亮，提示用 Ctrl+C 且不发送超
   await page.route(url, (route) =>
     route.fulfill({ contentType: "application/json", body: json }),
   );
-  await open(page, "imageEdit", url);
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await open(
+    page,
+    "imageEdit",
+    url,
+    false,
+    preview.replace('width="800" height="1600"', 'width="336" height="23544"'),
+  );
   const glyphs = page.locator(".image-text-glyphs");
   await expect(glyphs).toHaveCount(lines.length);
   const expected = lines.map((line) => line.text).join("\n");
@@ -150,7 +158,9 @@ test("超过桌面复制上限时保留高亮，提示用 Ctrl+C 且不发送超
     );
   });
   await page.getByRole("button", { name: "复制所选", exact: true }).click();
-  await expect(page.getByText(/所选文字过长.*Ctrl\+C/)).toBeVisible();
+  const warning = page.getByText(/所选文字过长.*Ctrl\+C/);
+  await expect(warning).toBeVisible();
+  await expect(warning).toBeInViewport();
   expect(
     await page.evaluate(() =>
       (
@@ -160,6 +170,8 @@ test("超过桌面复制上限时保留高亮，提示用 Ctrl+C 且不发送超
   ).not.toContain("copyScreenshotSelection");
   await page.keyboard.press("Control+c");
   await expect(page.locator("body")).toHaveAttribute("data-copied", expected);
+  await page.evaluate(() => getSelection()?.removeAllRanges());
+  await expect(warning).toHaveCount(0);
 });
 
 for (const scope of ["recognition", "imageEdit"] as const)
@@ -366,6 +378,14 @@ test("文字行已读取但配套图片失败时只重读图片", async ({ page,
     release();
   }
   await expect(retry).toBeVisible();
+  const stage = page.getByLabel("图片视口", { exact: true });
+  await stage.focus();
+  await page.keyboard.down("Space");
+  await page.getByRole("button", { name: "切换主题" }).focus();
+  await page.keyboard.up("Space");
+  await expect(page.getByText(/在图片上拖动选择文字/)).toHaveCount(0);
+  await expect(retry).toBeVisible();
+  await expect(stage).not.toHaveClass(/is-panning/);
   await expect(glyphs).toHaveCount(0);
   await sendState(page, "imageEdit", stateFor(url));
   expect(loads).toBe(1);
