@@ -1,8 +1,17 @@
 import { readyImageRecognitionModes } from "./workbench-host";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { expectCommand, mountHost, snapshot } from "./workbench-host";
-import { activateToolbarTool, clickToolbarAction } from "./toolSelection";
+import {
+  expectCommand,
+  mountHost,
+  snapshot,
+  sendState,
+} from "./workbench-host";
+import {
+  activateToolbarTool,
+  clickToolbarAction,
+  clickToolbarControl,
+} from "./toolSelection";
 import { recordAnnotationUploads } from "./annotation-uploads";
 
 interface DecodedImage {
@@ -82,6 +91,92 @@ const SOURCE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="
   <text x="12" y="46" font-family="Arial" font-size="14" fill="#eeeeee">机密123</text>
   <text x="104" y="14" font-family="Arial" font-size="10" fill="#202020">A1</text>
 </svg>`;
+
+test("恢复同一张图后仍可粘贴画布上的屏蔽框，换图后不可粘贴", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.route("**/exclusion-*.svg", (route) =>
+    route.fulfill({
+      contentType: "image/svg+xml",
+      body: SOURCE_SVG,
+    }),
+  );
+  await page.route("**/exclusion-result.txt", (route) =>
+    route.fulfill({
+      contentType: "text/plain",
+      body: "A1",
+    }),
+  );
+  const input = {
+    url: "/exclusion-before.svg",
+    mediaType: "image/png",
+    byteLength: 4096,
+  };
+  const state = {
+    isBusy: false,
+    statusCode: "recognition.completed",
+    recognitionModes: readyImageRecognitionModes,
+    input,
+    result: {
+      url: "/exclusion-result.txt",
+      mediaType: "text/plain",
+      byteLength: 2,
+    },
+    screenshotSession: {
+      sessionId: "paste-after-restore",
+      revision: 0,
+      excludeBoxes: [{ x: 100, y: 100, width: 220, height: 230 }],
+    },
+  };
+  await mountHost(page, {
+    ...snapshot,
+    capabilities: [
+      "recognition.results",
+      "recognition.annotation",
+      "recognition.screenshotSession",
+      "recognition.renewResult",
+    ],
+    features: { recognition: state },
+  });
+  const canvas = page.getByLabel("图片检查画布");
+  const edit = async () => {
+    await page.getByRole("button", { name: "编辑图片", exact: true }).click();
+    await expect(canvas).toBeVisible();
+    await clickToolbarControl(page, "选择");
+    await expect(page.getByText(/原图 160×80/)).toBeAttached();
+    await canvas.focus();
+  };
+  await edit();
+  await canvas.press("Control+a");
+  await canvas.press("Control+c");
+  await expect(page.getByText(/已复制 1 个对象到编辑器剪贴板/)).toBeAttached();
+  await page.getByRole("button", { name: "恢复校对", exact: true }).click();
+  await expectCommand(page, {
+    scope: "recognition",
+    action: "renewResult",
+    arguments: { resourceUri: state.result.url },
+  });
+  await sendState(page, "recognition", {
+    ...state,
+    input: { ...input, url: "/exclusion-after.svg", displayKey: input.url },
+  });
+  await edit();
+  await canvas.press("Control+v");
+  await expect(page.getByText(/已粘贴 1 个对象副本/)).toBeAttached();
+  await canvas.press("Control+a");
+  await canvas.press("Control+c");
+  await expect(page.getByText(/已复制 2 个对象到编辑器剪贴板/)).toBeAttached();
+  await sendState(page, "recognition", {
+    ...state,
+    input: { ...input, url: "/exclusion-another.svg" },
+  });
+  await edit();
+  await canvas.press("Control+v");
+  await canvas.press("Control+a");
+  await canvas.press("Control+c");
+  await expect(page.getByText(/已复制 1 个对象到编辑器剪贴板/)).toBeAttached();
+});
 
 test("exclusion regions bake opaque white pixels into the recognition upload only", async ({
   page,

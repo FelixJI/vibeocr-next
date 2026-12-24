@@ -960,7 +960,7 @@ public sealed class StructuredResultWorkbenchTests
     Assert.NotNull((await fixture.Handler.ExecuteAsync(new CopyRecognitionLinesCommand(old, "raw"), ct)).Error);
   }
 
-  private static PlainLinesInferenceClient EditablePriceClient(Task? pendingEdit = null)
+  private static PlainLinesInferenceClient EditablePriceClient(Task? pendingEdit = null, bool figure = false)
   {
     static JsonElement Table(string value) => JsonSerializer.SerializeToElement(new
     {
@@ -970,7 +970,11 @@ public sealed class StructuredResultWorkbenchTests
     });
     return new PlainLinesInferenceClient
     {
-      ContentBlocks = [Table("125O")], Blocks = [], PendingEdit = pendingEdit, NumericExport = true,
+      ContentBlocks = figure ? [Table("125O"), JsonSerializer.SerializeToElement(new
+      {
+        type = "image", image = new { job_id = "job-lines", item_id = "it-0", asset_id = "figure" },
+      })] : [Table("125O")],
+      Blocks = [], PendingEdit = pendingEdit, NumericExport = true,
       TableEditor = request => new Wire.TableCellEditResponse
       {
         Block = Table(request.NewText).Deserialize<Dictionary<string, JsonElement>>()!, TextBlockIndex = null,
@@ -980,9 +984,11 @@ public sealed class StructuredResultWorkbenchTests
   }
 
   [Theory]
-  [InlineData(true)]
-  [InlineData(false)]
-  public async Task WarningTracksTheFileWrittenWhileTheSameImageIsCorrected(bool incomplete)
+  [InlineData(true, false)]
+  [InlineData(false, false)]
+  [InlineData(true, true)]
+  [InlineData(false, true)]
+  public async Task WarningTracksTheFileWrittenWhileTheSameImageIsCorrected(bool incomplete, bool afterRecovery)
   {
     var ct = TestContext.Current.CancellationToken;
     var client = EditablePriceClient();
@@ -998,8 +1004,15 @@ public sealed class StructuredResultWorkbenchTests
     client.ExportReceipt = written.Task;
     var read = new TaskCompletionSource<RecognitionInput?>(TaskCreationOptions.RunContinuationsAsynchronously);
     fixture.Inputs.Read = () => read.Task;
+    var current = fixture.Completed;
+    if (afterRecovery)
+    {
+      fixture.Clock.Elapsed = TimeSpan.FromHours(2);
+      var outcome = await fixture.Handler.ExecuteAsync(RenewResult(current.Result!.Url), ct);
+      current = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(outcome.States));
+    }
     await fixture.Handler.ExecuteAsync(new SelectRecognitionImageCommand(), ct);
-    string uri = fixture.Completed.StructuredResult!.Url;
+    string uri = current.StructuredResult!.Url;
     var export = fixture.Handler.ExecuteAsync(new ExportRecognitionResultCommand("xlsx_numeric", ResourceUri: uri), ct);
     try
     {
@@ -1680,6 +1693,202 @@ public sealed class StructuredResultWorkbenchTests
   }
 
   [Fact]
+  public async Task RenewalKeepsCorrectionsOnASharedTableImageWithoutFetchingItAgain()
+  {
+    var ct = TestContext.Current.CancellationToken;
+    var client = EditablePriceClient(figure: true);
+    await using var fixture = await ResultHandlerFixture.CreateAsync(client);
+    var current = fixture.Completed;
+    string image = await fixture.GetPublishedImageUriAsync(current.StructuredResult!.Url, 1, ct);
+    await using (await fixture.OpenAsync(image, ct)) { }
+    int leases = fixture.ResourceCount;
+    fixture.Clock.Elapsed = TimeSpan.FromMinutes(45);
+    async Task<RecognitionWorkbenchState> Correct(string from, string to)
+    {
+      var edit = await fixture.Handler.ExecuteAsync(
+        new UpdateRecognitionTableCellCommand(current.StructuredResult!.Url, 0, 0, 0, from, to), ct);
+      Assert.Null(edit.Error);
+      return Assert.IsType<RecognitionWorkbenchState>(Assert.Single(edit.States));
+    }
+    current = await Correct("125O", "1250");
+    var before = current;
+    string previous = image;
+    for (int round = 0; round < 24; round++)
+    {
+      // 第一次只有原图、插图过期。之后整批到期，穿插一次校正。
+      fixture.Clock.Elapsed = TimeSpan.FromMinutes(75 + round * 90);
+      var outcome = await fixture.Handler.ExecuteAsync(RenewResult(current.Result!.Url), ct);
+      Assert.Null(outcome.Error);
+      current = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(outcome.States));
+      if (round == 0)
+      {
+        Assert.Equal(before.StructuredResult!.Url, current.StructuredResult!.Url);
+        Assert.Equal(before.Result, current.Result);
+        Assert.NotEqual(before.Input, current.Input);
+      }
+      if (round == 1) current = await Correct("1250", "1250.00");
+      var map = current.StructuredResult!.ImageUrls!;
+      Assert.Single(map);
+      string fresh = map[image];
+      await Assert.ThrowsAsync<WorkbenchResourceAccessException>(() => fixture.OpenAsync(previous, ct).AsTask());
+      await using var opened = await fixture.OpenAsync(fresh, ct);
+      Assert.True(opened.Content.ReadByte() >= 0);
+      Assert.Equal(leases, fixture.ResourceCount);
+      previous = fresh;
+    }
+    Assert.Equal(1, client.FigureReads);
+    Assert.Null((await fixture.Handler.ExecuteAsync(
+      new CopyStructuredCellsCommand(current.StructuredResult!.Url, 0, 0, 0, 0, 0), ct)).Error);
+    Assert.Equal("1250.00\n", fixture.Clipboard.Tsv);
+    await fixture.Handler.ExecuteAsync(new CloseScreenshotSessionCommand(), ct);
+    Assert.Equal(0, fixture.ResourceCount);
+    Assert.Empty(fixture.PublishedFiles);
+  }
+
+  [Fact]
+  public async Task MissingFigureDoesNotPreventRecoveryOfTheOriginalText()
+  {
+    var ct = TestContext.Current.CancellationToken;
+    var client = EditablePriceClient(figure: true);
+    await using var fixture = await ResultHandlerFixture.CreateAsync(client);
+    var original = fixture.Completed;
+    await using (await fixture.OpenAsync(original.Result!.Url, ct)) { }
+    File.Delete(Assert.Single(fixture.TextFiles));
+    string image = await fixture.GetPublishedImageUriAsync(original.StructuredResult!.Url, 1, ct);
+    var files = fixture.PublishedFiles.ToArray();
+    await using (await fixture.OpenAsync(image, ct)) { }
+    File.Delete(Assert.Single(fixture.PublishedFiles.Except(files)));
+    fixture.Clock.Elapsed = TimeSpan.FromHours(2);
+    var reply = await fixture.Handler.ExecuteAsync(RenewResult(original.Result.Url), ct);
+    Assert.Null(reply.Error);
+    var current = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(reply.States));
+    Assert.Contains("部分", current.StatusMessage);
+    Assert.Equal("", current.StructuredResult!.ImageUrls![image]);
+    await using var restored = await fixture.OpenAsync(current.Result!.Url, ct);
+    using var reader = new StreamReader(restored.Content);
+    Assert.Equal(fixture.ViewModel.Result!.Text, await reader.ReadToEndAsync(ct));
+    Assert.Equal(1, client.FigureReads);
+  }
+
+  [Theory]
+  [InlineData(false, true)]
+  [InlineData(true, true)]
+  [InlineData(false, false)]
+  [InlineData(true, false)]
+  public async Task RevisionOrCloseDuringRenewalDiscardsAllCandidates(bool close, bool fullReview)
+  {
+    var ct = TestContext.Current.CancellationToken;
+    await using var fixture = await ResultHandlerFixture.CreateAsync(new PlainLinesInferenceClient());
+    var original = fixture.Completed;
+    var renew = fullReview ? RenewResult(original.Result!.Url) : new RenewRecognitionTextCommand(original.Result!.Url);
+    fixture.Clock.Elapsed = TimeSpan.FromHours(2);
+    WorkbenchCommand interrupt = close ? new CloseScreenshotSessionCommand()
+      : new NotifyScreenshotSessionRevisionCommand(Guid.Parse(original.ScreenshotSession!.SessionId), 1);
+    fixture.Clock.Callback = () => fixture.Handler.ExecuteAsync(interrupt, ct).GetAwaiter().GetResult();
+    var reply = await fixture.Handler.ExecuteAsync(renew, ct);
+    Assert.Null(fixture.Clock.Callback);
+    Assert.NotNull(reply.Error);
+    Assert.Empty(reply.States);
+    Assert.Equal(close ? 0 : 1, fixture.ResourceCount);
+    Assert.NotNull((await fixture.Handler.ExecuteAsync(renew, ct)).Error);
+    Assert.Empty(fixture.TextFiles);
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task RevisionDuringRenewalReplyDoesNotExposeTheOldFrame(bool fullReview)
+  {
+    var ct = TestContext.Current.CancellationToken;
+    await using var fixture = await ResultHandlerFixture.CreateAsync(EditablePriceClient());
+    var original = fixture.Completed;
+    var renew = fullReview ? RenewResult(original.Result!.Url) : new RenewRecognitionTextCommand(original.Result!.Url);
+    // 同一批有效租约可反复恢复。在最后一次核验能力时修订，避免绑定具体查询次数。
+    int reads = 0;
+    void CountReads()
+    {
+      reads++;
+      fixture.Clock.Callback = CountReads;
+    }
+    fixture.Clock.Callback = CountReads;
+    var first = await fixture.Handler.ExecuteAsync(renew, ct);
+    fixture.Clock.Callback = null;
+    Assert.Null(first.Error);
+    Assert.True(Assert.IsType<RecognitionWorkbenchState>(Assert.Single(first.States)).CanExportNumericTables);
+    Assert.True(reads > 0);
+    var revise = new NotifyScreenshotSessionRevisionCommand(Guid.Parse(original.ScreenshotSession!.SessionId), 1);
+    void Interrupt()
+    {
+      if (--reads > 0) fixture.Clock.Callback = Interrupt;
+      else fixture.Handler.ExecuteAsync(revise, ct).GetAwaiter().GetResult();
+    }
+    fixture.Clock.Callback = Interrupt;
+    var reply = await fixture.Handler.ExecuteAsync(renew, ct);
+    Assert.Equal(0, reads);
+    Assert.NotNull(reply.Error);
+    Assert.Empty(reply.States);
+    Assert.Equal(1, fixture.ResourceCount);
+    Assert.NotNull((await fixture.Handler.ExecuteAsync(renew, ct)).Error);
+    Assert.Empty(fixture.TextFiles);
+  }
+
+  private static WorkbenchCommand RenewResult(string resourceUri)
+  {
+    Guid session = Guid.NewGuid();
+    return WorkbenchBridgeCodec.ParseCommand(JsonSerializer.Serialize(new
+    {
+      version = 2,
+      kind = "request",
+      id = Guid.NewGuid(),
+      type = "app.command",
+      payload = new
+      {
+        sessionId = session,
+        command = new { scope = "recognition", action = "renewResult", arguments = new { resourceUri } },
+      },
+    }), session).Command;
+  }
+
+  [Fact]
+  public async Task RenewResultRestoresEditedLinesWithoutRevivingExpiredLinks()
+  {
+    await using var fixture = await ResultHandlerFixture.CreateAsync(new PlainLinesInferenceClient());
+    CancellationToken ct = TestContext.Current.CancellationToken;
+    var edit = await fixture.Handler.ExecuteAsync(new UpdateRecognitionLineCommand(
+      fixture.Completed.StructuredResult!.Url, 0, "第一段行一", "校对后"), ct);
+    Assert.Null(edit.Error);
+    var before = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(edit.States));
+    var response = fixture.ViewModel.Result;
+    var renew = RenewResult(before.Result!.Url);
+    var active = await fixture.Handler.ExecuteAsync(renew, ct);
+    Assert.Null(active.Error);
+    var unchanged = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(active.States));
+    Assert.Equal(before.Result, unchanged.Result);
+    Assert.Equal(before.Input, unchanged.Input);
+    Assert.Equal(before.StructuredResult, unchanged.StructuredResult);
+    Assert.Equal(before.ResultImage, unchanged.ResultImage);
+    fixture.Clock.Elapsed = TimeSpan.FromHours(2);
+    var outcome = await fixture.Handler.ExecuteAsync(renew, ct);
+    Assert.Null(outcome.Error);
+    var fresh = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(outcome.States));
+    Assert.Equal(before.ScreenshotSession!.SessionId, fresh.ScreenshotSession!.SessionId);
+    Assert.Equal(before.ScreenshotSession.Revision, fresh.ScreenshotSession.Revision);
+    Assert.Equal(before.ResultEditOrigin, fresh.ResultEditOrigin);
+    Assert.Same(response, fixture.ViewModel.Result);
+    foreach (var previous in new[] { before.Input!, before.Result!, before.StructuredResult!, before.ResultImage! })
+      await Assert.ThrowsAsync<WorkbenchResourceAccessException>(() => fixture.OpenAsync(previous.Url, ct).AsTask());
+    foreach (var current in new[] { fresh.Input!, fresh.Result!, fresh.StructuredResult!, fresh.ResultImage! })
+    {
+      await using var resource = await fixture.OpenAsync(current.Url, ct);
+      Assert.True(resource.Content.ReadByte() >= 0);
+    }
+    Assert.NotNull((await fixture.Handler.ExecuteAsync(renew, ct)).Error);
+    Assert.Null((await fixture.Handler.ExecuteAsync(new CopyRecognitionLinesCommand(fresh.StructuredResult!.Url, "raw"), ct)).Error);
+    Assert.Equal("校对后\n第二段行二", fixture.Clipboard.Text);
+    Assert.Single(fixture.TextFiles);
+  }
+
+  [Fact]
   public async Task ExpiredRawTextCanBeReadAgainWithoutReplacingTheStructuredResult()
   {
     await using var fixture = await ResultHandlerFixture.CreateAsync(new PlainLinesInferenceClient());
@@ -1726,6 +1935,8 @@ public sealed class StructuredResultWorkbenchTests
     internal CallbackTimeProvider Clock { get; } = new();
     internal Action? PickingPath { get; set; }
     internal Task<string?>? PendingExportPath { get; set; }
+    internal int ResourceCount => broker.ActiveResourceCount;
+    internal IEnumerable<string> PublishedFiles => Directory.EnumerateFiles(Path.Combine(root, "session"));
     internal IEnumerable<string> TextFiles => Directory.EnumerateFiles(Path.Combine(root, "session"), "*.txt");
     internal PlainLinesInferenceClient Client { get; }
     internal RecognitionViewModel ViewModel { get; }

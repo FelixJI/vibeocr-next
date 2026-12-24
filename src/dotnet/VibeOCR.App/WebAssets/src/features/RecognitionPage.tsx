@@ -142,6 +142,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   // 保留旧表及其草稿，直至提交成功或用户取消。
   const [editingTable, setEditingTable] = useState<{
     url: string;
+    key: string;
     model: StructuredResultModel;
   }>();
   const editingResult = editingLine || !!editingTable;
@@ -177,13 +178,51 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   const input = resource(state.input);
   const result = resource(state.result);
   const structured = resource(state.structuredResult);
-  const structuredText = useResourceText(structured);
+  const canRestore =
+    !!result && viewState.capabilities.includes("recognition.renewResult");
+  const [attempt, setAttempt] = useState(0);
+  const [restoring, setRestoring] = useState(false);
+  const [failedRestore, setFailedRestore] = useState<string>();
+  const structuredText = useResourceText(
+    structured,
+    canRestore ? attempt : undefined,
+  );
+  const restoreFailed = !!result && failedRestore === result.url;
+  const structuredUnavailable =
+    canRestore && structuredText.status === "failed";
   const structuredUrl = structured?.url;
+  const structuredKey = structured?.displayKey ?? structuredUrl;
   const history = useResultHistory(
     actions,
     structuredUrl,
-    state.resultEditOrigin,
+    state.resultEditOrigin ?? structuredKey,
   );
+  async function restoreReview() {
+    if (
+      !canRestore ||
+      !result ||
+      restoring ||
+      history.pending ||
+      booleanValue(state.isBusy)
+    )
+      return;
+    setRestoring(true);
+    setFailedRestore(undefined);
+    try {
+      if (
+        await actions.run({
+          type: "recognition.renewResult",
+          resourceUri: result.url,
+        })
+      )
+        setAttempt((value) => value + 1);
+      else setFailedRestore(result.url);
+    } catch {
+      setFailedRestore(result.url);
+    } finally {
+      setRestoring(false);
+    }
+  }
   const resultArea = useRef<HTMLDivElement>(null);
   function applyHistory(direction: "undo" | "redo") {
     const draft = resultArea.current?.querySelector<HTMLTextAreaElement>(
@@ -195,19 +234,19 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
       document.execCommand(direction);
     } else history.apply(direction);
   }
+  const imageUrls = structured?.imageUrls;
   const resultModel = useMemo(
     () =>
       structuredText.status === "ready" && structuredText.text
-        ? projectStructuredResult(structuredText.text)
+        ? projectStructuredResult(structuredText.text, imageUrls)
         : undefined,
-    [structuredText.status, structuredText.text],
+    [structuredText.status, structuredText.text, imageUrls],
   );
+  const staleTable = !!editingTable && editingTable.key !== structuredKey;
   const displayedTableResult =
-    editingTable ??
-    (structuredUrl && resultModel
-      ? { url: structuredUrl, model: resultModel }
-      : undefined);
-  const staleTable = !!editingTable && editingTable.url !== structured?.url;
+    !staleTable && structuredUrl && structuredKey && resultModel
+      ? { url: structuredUrl, key: structuredKey, model: resultModel }
+      : editingTable;
   const canEditTableCells = state.canEditTableCells === true;
   const updateLine: LineEditHandler = (
     lineIndex,
@@ -270,7 +309,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   const reviewOrigin =
     typeof state.resultEditOrigin === "string" && structuredUrl
       ? state.resultEditOrigin
-      : structuredUrl;
+      : structuredKey;
   // 同源校正的新 URL 先于正文到达，读取失败后也可重试。只记已确认的
   // 排版，不保留旧正文或旧命令。复制和导出始终针对宿主当前的结果。
   const [publishedMode, setPublishedMode] = useState<{
@@ -325,7 +364,8 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   const publishedLine = resumeLine?.url ? resumeLine : undefined;
 
   // 图层重挂时旧框不一定触发 mouseleave。图或文字资源换掉都需清空悬停。
-  const hoverBindingKey = `${resultImage?.url ?? ""}:${structured?.url ?? ""}`;
+  const imageKey = resultImage?.displayKey ?? resultImage?.url;
+  const hoverBindingKey = `${imageKey ?? ""}:${structuredKey ?? ""}`;
   const [hoverBinding, setHoverBinding] = useState(hoverBindingKey);
   if (hoverBinding !== hoverBindingKey) {
     setHoverBinding(hoverBindingKey);
@@ -363,11 +403,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     document.addEventListener("focusin", moved);
     return () => document.removeEventListener("focusin", moved);
   }, [resumeLine]);
-  const review = useLineReview(
-    reviewOrigin,
-    resultImage?.url,
-    linesInfo?.lines,
-  );
+  const review = useLineReview(reviewOrigin, imageKey, linesInfo?.lines);
   const { request: locateLineRequest, handled } = review;
   const canFind = !!linesInfo?.hasLines && resultModel?.entries.length === 1;
   const reviewDisabled =
@@ -485,7 +521,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     [linesInfo],
   );
   // 同源校正会更换文字 URL。等待新文字时只保留原图和视口，旧框立即移除。
-  const proofreadKey = JSON.stringify([resultImage?.url, reviewOrigin]);
+  const proofreadKey = JSON.stringify([imageKey, reviewOrigin]);
   const loadingLines =
     proofreadBindingKey === proofreadKey && structuredText.status === "loading";
   const proofread =
@@ -854,6 +890,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                   )}
                   session={session}
                   source={input.url}
+                  sourceKey={input.displayKey}
                   sourceByteLength={input.byteLength}
                   textLayer={textLayer}
                   systemImport={imageEditImport(state.import)}
@@ -1001,6 +1038,22 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                   >
                     复制文本
                   </CapabilityGate>
+                  {canRestore && (
+                    <Button
+                      size="small"
+                      appearance="subtle"
+                      title="校对或复制失效时，恢复当前图片、文字和表格，无需重新识别"
+                      disabled={
+                        restoring ||
+                        history.pending ||
+                        booleanValue(state.isBusy)
+                      }
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={restoreReview}
+                    >
+                      {restoring ? "正在恢复…" : "恢复校对"}
+                    </Button>
+                  )}
                   {/* 多个导出格式收纳进菜单：复制仍是最高频的直接按钮，
                    * 导出按当前排版模式提交，与原按钮同一命令与禁用边界。 */}
                   <Menu>
@@ -1063,9 +1116,20 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                   </Menu>
                 </div>
               </Toolbar>
-              {!displayedTableResult && (
-                <ResultNotice content={structuredText} />
+              {restoreFailed && (
+                <p className="form-note" role="alert">
+                  恢复失败。请确认当前图片仍可用，然后重试。
+                </p>
               )}
+              {!displayedTableResult &&
+                !restoreFailed &&
+                (structuredUnavailable ? (
+                  <p className="form-note" role="alert">
+                    校对内容暂时无法读取，请选择“恢复校对”。
+                  </p>
+                ) : (
+                  <ResultNotice content={structuredText} />
+                ))}
               {displayedTableResult && (
                 <InlineResultEditing.Provider value={true}>
                   <div
@@ -1128,7 +1192,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                     }}
                   >
                     <StructuredResult
-                      key={displayedTableResult.url}
+                      key={displayedTableResult.key}
                       onEditingLineChange={editingChanged}
                       onTableEditingChange={(editing) =>
                         setEditingTable(
@@ -1198,9 +1262,18 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
               )}
               {result && !staleTable && (
                 <RawTextDetails
-                  key={structured?.url ?? result.url}
+                  key={structuredKey ?? result.displayKey ?? result.url}
+                  recovery={
+                    canRestore
+                      ? {
+                          attempt,
+                          noticeShown: restoreFailed || structuredUnavailable,
+                        }
+                      : undefined
+                  }
                   resource={result}
                   refresh={
+                    (!canRestore || restoreFailed) &&
                     viewState.capabilities.includes("recognition.renewText")
                       ? () =>
                           actions.run({

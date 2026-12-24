@@ -741,6 +741,9 @@ public static class WorkbenchBridgeCodec
       case ("recognition", "cancel"):
         EnsureObjectWithFields(arguments, EmptyFields, "command arguments");
         return new CancelRecognitionCommand();
+      case ("recognition", "renewResult"):
+        EnsureObjectWithFields(arguments, ResourceUriArgumentFields, "command arguments");
+        return new RenewRecognitionTextCommand(ParseResultResourceUri(arguments), RestoreReview: true);
       case ("recognition", "renewText"):
         EnsureObjectWithFields(arguments, ResourceUriArgumentFields, "command arguments");
         return new RenewRecognitionTextCommand(ParseResultResourceUri(arguments));

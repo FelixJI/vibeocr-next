@@ -24,6 +24,8 @@ export interface ResourceReference {
   readonly url: string;
   readonly mediaType: string;
   readonly byteLength: number;
+  readonly displayKey?: string;
+  readonly imageUrls?: Readonly<Record<string, unknown>>;
 }
 
 export function resource(value: unknown): ResourceReference | undefined {
@@ -37,7 +39,13 @@ export function resource(value: unknown): ResourceReference | undefined {
     !isCount(byteLength)
   )
     return undefined;
-  return { url, mediaType, byteLength };
+  return {
+    url,
+    mediaType,
+    byteLength,
+    displayKey: stringValue(value.displayKey),
+    imageUrls: isRecord(value.imageUrls) ? value.imageUrls : undefined,
+  };
 }
 
 export function numberValue(value: unknown): number {
@@ -169,20 +177,31 @@ export type ResourceText =
 
 export function useResourceText(
   reference: ResourceReference | undefined,
+  recoveryAttempt?: number,
 ): ResourceText {
   // 文本与来源 URL 绑定。切换后的首帧也不显示旧内容，迟到响应不能覆盖新资源。
   const url = reference?.url;
+  const displayKey = reference?.displayKey ?? url;
+  const identity = useMemo(() => ({ displayKey }), [displayKey]);
   const [attempt, setAttempt] = useState(0);
   const resource = useMemo(
-    () => (url ? { url, attempt } : undefined),
-    [url, attempt],
+    () => (url ? { url, attempt, identity, recoveryAttempt } : undefined),
+    [url, attempt, identity, recoveryAttempt],
   );
   const [entry, setEntry] = useState<{
-    resource: { url: string };
+    resource: { url: string; identity: typeof identity };
     content: ResourceText;
   }>();
+  // 续发只改变读取地址。同一内容已载入时保留编辑器，读取失败则用新地址重试。
+  const retained =
+    resource &&
+    entry?.resource.identity === identity &&
+    entry.resource !== resource &&
+    entry.content.status === "ready"
+      ? entry.content
+      : undefined;
   useEffect(() => {
-    if (!resource) return undefined;
+    if (!resource || retained) return undefined;
     const cancellation = new AbortController();
     void fetch(resource.url, {
       cache: "no-store",
@@ -212,7 +231,8 @@ export function useResourceText(
           });
       });
     return () => cancellation.abort();
-  }, [resource]);
+  }, [resource, retained]);
+  if (retained) return retained;
   if (!resource) return { status: "idle", text: "" };
   return entry?.resource === resource
     ? entry.content

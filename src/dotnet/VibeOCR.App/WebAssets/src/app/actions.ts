@@ -170,6 +170,7 @@ type NonDocumentAction =
       Resource & { blockIndex: number; format: "table" | "latex" }
     >
   | Action<"recognition.renewText", Resource>
+  | Action<"recognition.renewResult", Resource>
   | Action<"recognition.copyLines", Resource & { mode: ResultTextMode }>
   | Action<
       "recognition.copyStructuredCells",

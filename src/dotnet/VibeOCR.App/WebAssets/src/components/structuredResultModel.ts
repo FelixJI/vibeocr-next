@@ -88,7 +88,9 @@ function parseTable(value: unknown): Block["table"] {
   };
 }
 
-function parseImage(value: unknown): Block["image"] {
+type ImageUrls = Readonly<Record<string, unknown>>;
+
+function parseImage(value: unknown, imageUrls?: ImageUrls): Block["image"] {
   if (!isRecord(value)) return undefined;
   const { resource, reason } = value;
   if (isRecord(resource)) {
@@ -99,13 +101,25 @@ function parseImage(value: unknown): Block["image"] {
       typeof mediaType === "string" &&
       mediaType.startsWith("image/") &&
       (byteLength === undefined || isCount(byteLength))
-    )
-      return { resource: { url, mediaType, byteLength } };
+    ) {
+      const replacement = imageUrls?.[url];
+      if (replacement === "") return { reason: "配图已失效，仍可核对文字。" };
+      return {
+        resource: {
+          url: typeof replacement === "string" ? replacement : url,
+          mediaType,
+          byteLength,
+        },
+      };
+    }
   }
   return { reason: typeof reason === "string" ? reason : undefined };
 }
 
-function blocksFrom(value: string): readonly BlockEntry[] | undefined {
+function blocksFrom(
+  value: string,
+  imageUrls?: ImageUrls,
+): readonly BlockEntry[] | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(value);
@@ -125,7 +139,7 @@ function blocksFrom(value: string): readonly BlockEntry[] | undefined {
     const { type, lines, modes } = item;
     const text = typeof item.text === "string" ? item.text : undefined;
     const table = type === "table" ? parseTable(item.table) : undefined;
-    const image = parseImage(item.image);
+    const image = parseImage(item.image, imageUrls);
     if (
       !table &&
       !image &&
@@ -155,9 +169,12 @@ export interface StructuredResultModel {
   };
 }
 
-export function projectStructuredResult(source: string): StructuredResultModel {
+export function projectStructuredResult(
+  source: string,
+  imageUrls?: ImageUrls,
+): StructuredResultModel {
   const started = renderWorkStart();
-  const parsed = blocksFrom(source);
+  const parsed = blocksFrom(source, imageUrls);
   // 行编辑没有区块下标，只有宿主发布的唯一、完整的行列表能安全参与校对。
   const lineBlocks =
     parsed?.filter(({ block }) => block.type === "lines") ?? [];

@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { PdfActionIntent } from "../app/actions";
 import type { AppActions } from "../app/types";
 import { StructuredResult } from "../components/StructuredResult";
-import { ResultNotice } from "./FeaturePanels";
+import { PreviewError, ResultNotice } from "./FeaturePanels";
 import { type ResourceReference, useResourceText } from "./FeatureValues";
 
 // PDF 命令须交回当前页面绑定文档身份与修订，批量命令使用队列项的资源。
@@ -74,14 +74,41 @@ export function DocumentResult(props: DocumentProps) {
   );
 }
 
+type ReviewRecovery = {
+  readonly attempt: number;
+  readonly noticeShown: boolean;
+};
+
 export function TextResult({
   resource,
   refresh,
+  recovery,
 }: {
   readonly resource: ResourceReference;
+  readonly recovery?: ReviewRecovery;
   readonly refresh?: () => Promise<boolean>;
 }) {
-  const content = useResourceText(resource);
+  const content = useResourceText(resource, recovery?.attempt);
+  if (recovery && content.status === "failed") {
+    if (refresh)
+      return (
+        <PreviewError
+          retry={async () => {
+            if (!(await refresh())) return false;
+            content.retry();
+          }}
+        >
+          可先单独取回原始文本。
+        </PreviewError>
+      );
+    if (recovery.noticeShown)
+      return <p className="form-note">原文暂时无法读取。</p>;
+    return (
+      <p className="form-note" role="alert">
+        原文暂时无法读取，请使用“恢复校对”重试。
+      </p>
+    );
+  }
   return content.status === "ready" && content.text ? (
     <pre className="result-document">{content.text}</pre>
   ) : (
@@ -93,8 +120,10 @@ export function RawTextDetails({
   resource,
   expanded,
   refresh,
+  recovery,
 }: {
   readonly resource: ResourceReference;
+  readonly recovery?: ReviewRecovery;
   readonly expanded: boolean;
   readonly refresh?: () => Promise<boolean>;
 }) {
@@ -108,7 +137,7 @@ export function RawTextDetails({
     >
       <summary>原始文本</summary>
       {(expanded || requested) && (
-        <TextResult resource={resource} refresh={refresh} />
+        <TextResult resource={resource} refresh={refresh} recovery={recovery} />
       )}
     </details>
   );

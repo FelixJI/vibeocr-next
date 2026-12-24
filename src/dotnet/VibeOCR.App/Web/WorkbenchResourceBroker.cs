@@ -62,8 +62,8 @@ public sealed class WorkbenchResourceBroker : IDisposable
     TimeSpan lifetime) => Register(relativePath, contentType, lifetime, null);
 
   internal WorkbenchResourceLease LeaseDeferred(
-    string relativePath, string contentType, TimeSpan lifetime, Func<Task> prepare) =>
-    Register(relativePath, contentType, lifetime, new Lazy<Task>(prepare));
+    string relativePath, string contentType, TimeSpan lifetime, Lazy<Task> preparation) =>
+    Register(relativePath, contentType, lifetime, preparation);
 
   private WorkbenchResourceLease Register(
     string relativePath, string contentType, TimeSpan lifetime, Lazy<Task>? preparation)

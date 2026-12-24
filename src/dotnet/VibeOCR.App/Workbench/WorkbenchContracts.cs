@@ -479,7 +479,7 @@ public sealed record ReadRecognitionClipboardCommand : WorkbenchCommand;
 
 public sealed record CancelRecognitionCommand : WorkbenchCommand;
 
-public sealed record RenewRecognitionTextCommand(string ResourceUri) : WorkbenchCommand;
+public sealed record RenewRecognitionTextCommand(string ResourceUri, bool RestoreReview = false) : WorkbenchCommand;
 
 public sealed record CopyRecognitionResultCommand(string Format) : WorkbenchCommand;
 
@@ -1272,7 +1272,16 @@ public sealed record DiagnosticsWorkbenchState(
 public sealed record WorkbenchResourceReference(
   string Url,
   string MediaType,
-  long ByteLength);
+  long ByteLength)
+{
+  // 仅供视图识别相同内容。读取、编辑等命令始终使用当前 Url。
+  [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+  public string? DisplayKey { get; init; }
+
+  // 结构化 JSON 中的原始图片地址到本次可用地址，避免为续发重写正在校对的内容。
+  [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+  public IReadOnlyDictionary<string, string>? ImageUrls { get; init; }
+}
 
 public sealed record WorkbenchCommandEnvelope(Guid Id, WorkbenchCommand Command);
 
