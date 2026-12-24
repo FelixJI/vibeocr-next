@@ -679,7 +679,11 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
       }
     >
       <StatusLine>
-        {importError && <span>{importError} </span>}
+        {importError && showTaskStatus ? (
+          <span>{importError} </span>
+        ) : (
+          importError
+        )}
         {showTaskStatus &&
           (stringValue(state.statusMessage) ??
             statusLabel(

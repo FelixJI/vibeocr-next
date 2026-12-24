@@ -1889,11 +1889,12 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         if (state.Result is not null && RecognitionVm.Result is { } recognized)
           EnrichHistoryText(recognitionChannel, recognized.RawText ?? recognized.Text);
       }
-      // typed 意图在显式识别链路中的终态由调用方按代际发布。
+      // 历史编码与通知期间，同一代的原生拖入、校正可能已更新投影。
+      // 只沿用推理结论，进度、失败提示和校正引用都以当前工作台为准。
       if (generation == Volatile.Read(ref recognitionChannel.Generation))
       {
         ReleaseCaptureGuard(captureOwner);
-        operations.PublishTerminal(state);
+        operations.PublishTerminal(ActiveRecognitionState() ?? ScreenshotCaptureState(state.IsBusy, state.StatusCode));
         terminalVisible = true;
       }
     }

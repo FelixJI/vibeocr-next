@@ -4746,6 +4746,68 @@ public sealed class ScreenshotSessionWorkbenchTests
   [Theory]
   [InlineData(false)]
   [InlineData(true)]
+  public async Task ScreenshotHistoryCannotHideADropWhichStartedAfterRecognition(bool rejected)
+  {
+    var ct = TestContext.Current.CancellationToken;
+    string root = TemporaryRoot();
+    try
+    {
+      byte[] bmp = InputService.EncodeTopDownBmp(HistoryPixels, 2, 2, 8);
+      var reader = new BaselineReader();
+      var client = new CompletedImageSelectionClient();
+      var inputs = new SelectionActionCaptureInput(ScreenshotSelectionAction.Recognize, "windows_text", bmp);
+      var settings = new SettingsViewModel(client);
+      await settings.LoadSelectionAsync(ct);
+      using var broker = new WorkbenchResourceBroker(root);
+      using var annotations = new WorkbenchAnnotationStore(root);
+      var history = new PinHistoryStore(root);
+      history.SetEnabled(true);
+      await using var handler = CreateHandler(new RecognitionViewModel(client, inputs), root, broker,
+        annotations, settings, inferenceAttached: () => true, pinHistory: history, systemImportReader: reader);
+      var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      handler.ScreenshotCaptureFinished += () => finished.TrySetResult();
+      RecognitionWorkbenchState? current = null;
+      var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+      Task? drop = null;
+      handler.StateChanged += state =>
+      {
+        if (state is RecognitionWorkbenchState recognition) current = recognition;
+        if (state is not PinEditWorkbenchState { StatusCode: "pinEdit.historyUpdated" } || drop is not null) return;
+        if (rejected) reader.Next.SetException(new IOException("bad image"));
+        drop = handler.ExecuteAsync(new ImportDroppedScreenshotContentCommand(package.GetView()), ct).AsTask();
+      };
+      try
+      {
+        await handler.ExecuteAsync(new CaptureScreenshotSessionCommand(), ct);
+        await finished.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.NotNull(drop);
+        Assert.Equal(rejected, drop.IsCompleted);
+        Assert.NotNull(current);
+        Assert.NotNull(current.StructuredResult);
+        Assert.Equal(!rejected, current.IsBusy);
+        Assert.Equal(rejected ? "invalid" : null, current.ImportError);
+        if (!rejected) await handler.ExecuteAsync(new CancelRecognitionCommand(), ct);
+        reader.Next.TrySetResult(null);
+        await drop.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.False(current.IsBusy);
+        Assert.Equal(rejected ? "invalid" : "cancelled", current.ImportError);
+        Assert.Null((await handler.ExecuteAsync(new UpdateRecognitionLineCommand(
+          current.StructuredResult!.Url, 0, "selection text", "已复核"), ct)).Error);
+        Assert.Single(client.Requests);
+        Assert.Single(history.Projection("selection text").Entries);
+      }
+      finally
+      {
+        reader.Next.TrySetResult(null);
+        if (drop is not null) await drop;
+      }
+    }
+    finally { Directory.Delete(root, recursive: true); }
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
   public async Task DropFromBeforeDirectRecognitionCannotTakeTheNewResult(bool reload)
   {
     var ct = TestContext.Current.CancellationToken;
