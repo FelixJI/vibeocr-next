@@ -1894,7 +1894,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       if (generation == Volatile.Read(ref recognitionChannel.Generation))
       {
         ReleaseCaptureGuard(captureOwner);
-        operations.PublishTerminal(ActiveRecognitionState() ?? ScreenshotCaptureState(state.IsBusy, state.StatusCode));
+        operations.PublishTerminal(CompletionAfterResultPublication(state));
         terminalVisible = true;
       }
     }
@@ -3229,6 +3229,11 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     return read is null ? running : running with { StatusMessage = "正在读取新图片…" };
   }
 
+  // 推理结束后，保存历史或补载目录仍可能让出执行权。投影由两个
+  // 入口共享，只复用原任务结论，进度、校正与资源引用须取当前值。
+  private RecognitionWorkbenchState CompletionAfterResultPublication(RecognitionWorkbenchState completed) =>
+    ActiveRecognitionState() ?? ScreenshotCaptureState(completed.IsBusy, completed.StatusCode);
+
   private RecognitionWorkbenchState? StartRecognition(
     Func<RecognitionViewModel, CancellationToken, Action?, Task> action,
     CancellationToken cancellationToken)
@@ -3295,6 +3300,10 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
           state = new RecognitionWorkbenchState(false, "recognition.cancelled");
         read.Outcome = (state.StatusCode, state.StatusMessage);
         state = ReadingObjects ? ImportProgress() : PreservedInputState(state.StatusCode, state.StatusMessage);
+      }
+      else if (recognitionChannel.SessionResult is not null)
+      {
+        state = CompletionAfterResultPublication(state);
       }
       if (ReferenceEquals(recognitionChannel.RecognitionDemand, demand))
         recognitionChannel.RecognitionDemand = null;

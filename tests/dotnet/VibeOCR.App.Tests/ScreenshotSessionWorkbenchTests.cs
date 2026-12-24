@@ -4746,6 +4746,86 @@ public sealed class ScreenshotSessionWorkbenchTests
   [Theory]
   [InlineData(false)]
   [InlineData(true)]
+  public async Task ColdCatalogRefreshDoesNotRewindACorrectedResultOrHideANativeDrop(bool rejection)
+  {
+    var ct = TestContext.Current.CancellationToken;
+    string root = TemporaryRoot();
+    try
+    {
+      var reader = new BaselineReader();
+      var client = new CompletedImageSelectionClient();
+      var submit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      client.SubmitGate = submit;
+      var settings = new SettingsViewModel(client);
+      bool attached = false;
+      using var broker = new WorkbenchResourceBroker(root);
+      using var annotations = new WorkbenchAnnotationStore(root);
+      await using var handler = CreateHandler(new RecognitionViewModel(client, new FixedCaptureInput()), root, broker,
+        annotations, settings, inferenceAttached: () => attached, systemImportReader: reader);
+      var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      var published = new TaskCompletionSource<RecognitionWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+      RecognitionWorkbenchState? progress = null;
+      handler.StateChanged += state =>
+      {
+        if (state is not RecognitionWorkbenchState next) return;
+        if (next.IsBusy && next.Result is not null) progress = next;
+        if (release.Task.IsCompleted) published.TrySetResult(next);
+      };
+      Task? drop = null;
+      try
+      {
+        await handler.ExecuteAsync(new SelectRecognitionImageCommand(), ct);
+        await UntilAsync(() => client.Requests.Count == 1);
+        attached = true;
+        settings.SmokeBeforeSelectionRead = token =>
+        {
+          entered.TrySetResult();
+          return release.Task.WaitAsync(token);
+        };
+        var refresh = settings.RefreshSelectionAsync(ct);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        submit.SetResult();
+        await UntilAsync(() => handler.CurrentImageSessionId is not null);
+        var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        drop = handler.ExecuteAsync(new ImportDroppedScreenshotContentCommand(package.GetView()), ct).AsTask();
+        var original = Assert.IsType<RecognitionWorkbenchState>(progress);
+        var update = await handler.ExecuteAsync(new UpdateRecognitionLineCommand(
+          original.StructuredResult!.Url, 0, "selection text", "金额 1120.30"), ct);
+        Assert.Null(update.Error);
+        var corrected = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(update.States));
+        Assert.True(corrected.IsBusy);
+        if (rejection)
+        {
+          reader.Next.SetException(new IOException("bad image"));
+          await drop.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        }
+        release.SetResult();
+        await refresh;
+        var current = await published.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(!rejection, current.IsBusy);
+        Assert.Equal(rejection ? "invalid" : null, current.ImportError);
+        Assert.Equal(corrected.Result, current.Result);
+        Assert.Equal(corrected.StructuredResult, current.StructuredResult);
+        Assert.NotEqual(original.StructuredResult.Url, current.StructuredResult!.Url);
+        Assert.Null((await handler.ExecuteAsync(new UpdateRecognitionLineCommand(
+          current.StructuredResult.Url, 0, "金额 1120.30", "已复核"), ct)).Error);
+        Assert.Single(client.Requests);
+      }
+      finally
+      {
+        submit.TrySetResult();
+        release.TrySetResult();
+        reader.Next.TrySetResult(null);
+        if (drop is not null) await drop;
+      }
+    }
+    finally { Directory.Delete(root, recursive: true); }
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
   public async Task ScreenshotHistoryCannotHideADropWhichStartedAfterRecognition(bool rejected)
   {
     var ct = TestContext.Current.CancellationToken;
