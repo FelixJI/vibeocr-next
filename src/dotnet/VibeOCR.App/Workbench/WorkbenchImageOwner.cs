@@ -3271,7 +3271,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   }
 
   // 小字号的下一行可能被另一列的高框覆盖，单看本行的高度差无法识别。
-  // 只在下方存在同列、纵向分开的文字时保留原序，避免把高框插入两行之间。
+  // 若下一行完全落在本排高度内，即使缩进到与上行水平错开，也不能把高框
+  // 插到这两行之间。只覆盖一部分时，仍要有同列的证据，避免串接斜排。
   private static bool SpansNextRow(RecognitionTextLayerLine[] row, RecognitionTextLayerLine[] original, int end)
   {
     double bottom = row.Max(line => line.Y2);
@@ -3282,8 +3283,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       foreach (var cell in row)
       {
         if (cell.Y2 - next.Y1 >= Math.Min(cell.Y2 - cell.Y1, next.Y2 - next.Y1) / 2) continue;
-        double overlap = Math.Min(next.X2, cell.X2) - Math.Max(next.X1, cell.X1);
-        if (overlap >= Math.Min(cell.X2 - cell.X1, next.X2 - next.X1) / 2) return true;
+        if (next.Y2 <= bottom || (next.X1 < cell.X2 && next.X2 > cell.X1)) return true;
       }
     }
     return false;

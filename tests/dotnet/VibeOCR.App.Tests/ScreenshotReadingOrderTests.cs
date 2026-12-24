@@ -70,6 +70,22 @@ public sealed class ScreenshotReadingOrderTests
     Assert.Equal((string[])["跨两行", "第一行", "第二行"], lines.Select(line => line.Text));
   }
 
+  [Theory]
+  [InlineData(500, 80, 160)]
+  [InlineData(500, 80, 270)]
+  [InlineData(80, 500, 420)]
+  public void IndentedLinesStayTogetherBesideASpanningField(double spanning, double first, double second)
+  {
+    JsonElement[] blocks = [
+      Block("跨两行", spanning, 100, 58),
+      Block("第一行", first, 101),
+      Block("缩进小字", second, 141, 17),
+    ];
+    var lines = Project(blocks);
+    Assert.Equal((string[])["跨两行", "第一行", "缩进小字"], lines.Select(line => line.Text));
+    Assert.Equal(lines, Project([.. blocks.Reverse()]));
+  }
+
   [Fact]
   public void StaggeredNeighborsCannotChainIntoTheNextRow()
   {
