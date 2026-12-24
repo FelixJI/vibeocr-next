@@ -221,6 +221,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     nextLine.current = undefined;
     setResumeLine({
       origin: reviewOrigin,
+      lineCount: displayedTableResult.model.linesInfo?.lines.length ?? 0,
       index: target?.index ?? lineIndex,
       caret: target?.caret,
       focus: !target && trigger === "save" ? "restore" : "preserve",
@@ -287,11 +288,19 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
       : structuredUrl;
   // 先登记意图。新资源读取失败时即使回执未到也能取消，重读时不重放。
   const [resumeLine, setResumeLine] = useState<
-    LocateLineRequest & { origin?: string; url?: string; caret?: number }
+    LocateLineRequest & {
+      origin?: string;
+      url?: string;
+      caret?: number;
+      lineCount: number;
+    }
   >();
   if (
     resumeLine &&
     (resumeLine.origin !== reviewOrigin ||
+      // 校正只改变行内文字。缺行时即使下标仍在范围内，也可能已指向另一行。
+      (structuredText.status === "ready" &&
+        linesInfo?.lines.length !== resumeLine.lineCount) ||
       (resumeLine.url ? resumeLine.url !== structuredUrl : !history.pending) ||
       structuredText.status === "failed")
   )

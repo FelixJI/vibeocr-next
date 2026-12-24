@@ -305,6 +305,50 @@ test.describe("同源校正后保持阅读连续性", () => {
       expect(await scroller.evaluate((el) => el.scrollTop)).toBe(0);
     });
   }
+  for (const count of [2, 3]) {
+    test(`新资源缺少${count === 2 ? "末" : "中间"}行时不再按旧下标编辑`, async ({
+      page,
+    }) => {
+      const input = lines.slice(0, count);
+      const text = "第一行校正";
+      const { target, editor, panel, layout } = await edit(
+        page,
+        0,
+        text,
+        "raw",
+        input,
+      );
+      await panel.locator('[data-line-index="1"]').click();
+      await expect(editor).toHaveCount(0);
+      const updated = input.map((line, i) =>
+        i === 0 ? { ...line, text } : line,
+      );
+      async function show(url: string, rows: typeof lines) {
+        await page.route(url, (r) => r.fulfill({ json: payload(rows) }));
+        await sendState(page, "recognition", {
+          ...state,
+          resultEditOrigin: original,
+          structuredResult: resource(url),
+        });
+        await expect(target).toContainText(rows[0]!.text);
+        await expect(layout).toHaveValue("raw");
+        await expect(
+          panel.getByRole("textbox", { name: /编辑第/ }),
+        ).toHaveCount(0);
+      }
+      await show(
+        published,
+        updated.filter((_, i) => i !== 1),
+      );
+      // 再发布完整资源。已失效的请求也不能在这里重新打开原下标。
+      const restored = [
+        { ...updated[0], text: text + "已同步" },
+        ...updated.slice(1),
+      ];
+      await show("/complete.json", restored);
+    });
+  }
+
   test("同图重新识别不沿用旧行号", async ({ page }) => {
     const { submit, publish, scroller, target } = await edit(
       page,
