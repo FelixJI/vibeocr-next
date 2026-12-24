@@ -894,6 +894,26 @@ for (const reverse of [false, true]) {
   });
 }
 
+test("在复制按钮外松开，恢复选区后键盘复制使用当前文字", async ({ page }) => {
+  const point = await mountTextRows(page, 2);
+  await selectText(page, await point(0, 4), await point(2, 2));
+  await page.getByRole("button", { name: /只选本列/ }).click();
+  const copy = page.getByRole("button", { name: "复制所选", exact: true });
+  await copy.hover();
+  await page.mouse.down();
+  await page.mouse.move(1, 1);
+  await page.mouse.up();
+  await page.getByRole("button", { name: /还原选区/ }).click();
+  await copy.focus();
+  await page.keyboard.press("Enter");
+  const expected = "第一组\n右侧 1 元\n预算 000921, A-101\n右侧 2 元\n验收";
+  await expectCommand(page, {
+    scope: "recognition",
+    action: "copyScreenshotSelection",
+    arguments: { sessionId: "toolbar-layout", revision: 0, text: expected },
+  });
+});
+
 test("列选区之外的同排文字提示首行跨列，保留普通选区", async ({ page }) => {
   await mountScene(page, 1280, 720, { initialTool: "select" });
   await expect(page.getByLabel("图片检查画布")).toHaveAttribute(

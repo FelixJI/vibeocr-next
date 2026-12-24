@@ -6295,18 +6295,8 @@ export function ImageCanvasEditor({
     document.addEventListener("selectionchange", dismiss);
     return () => document.removeEventListener("selectionchange", dismiss);
   }, [copyMenu]);
-  const copyButtonSelection = useRef<
-    { text: string; key: typeof layerSelectionKey } | undefined
-  >(undefined);
-  async function copySelectedText(frozen?: {
-    text: string;
-    key: typeof layerSelectionKey;
-  }) {
-    const text = frozen
-      ? frozen.key === layerSelectionKey
-        ? frozen.text
-        : ""
-      : readLayerSelection();
+  async function copySelectedText() {
+    const text = readLayerSelection();
     if (!imageCommands || !session || !text || !layerSelectionKey.key) return;
     setCopyMenu(undefined);
     // 浮层按钮即将卸载：把焦点还给始终可见且可聚焦的图片视口容器
@@ -7263,17 +7253,8 @@ export function ImageCanvasEditor({
             appearance="primary"
             icon={captureStyle ? undefined : <ToolbarIcon name="copy" />}
             size="small"
-            onPointerDown={() => {
-              const text = readLayerSelection();
-              copyButtonSelection.current = text
-                ? { text, key: layerSelectionKey }
-                : undefined;
-            }}
-            onClick={() => {
-              const frozen = copyButtonSelection.current;
-              copyButtonSelection.current = undefined;
-              void copySelectedText(frozen);
-            }}
+            onPointerDown={(event) => event.preventDefault()}
+            onClick={() => void copySelectedText()}
           >
             复制所选
           </Button>
