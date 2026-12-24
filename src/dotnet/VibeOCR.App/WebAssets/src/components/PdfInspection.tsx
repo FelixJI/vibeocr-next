@@ -212,6 +212,9 @@ export function PdfInspection({
       : "",
   );
   const [submitting, setSubmitting] = useState(false);
+  // 同页选块守卫被触发后的提示；草稿恢复原文、取消或真正切换后清除。
+  const [switchNotice, setSwitchNotice] = useState(false);
+  const noticeRef = useRef<HTMLParagraphElement>(null);
   const alive = useRef(true);
   const actionsRef = useRef(actions);
   useEffect(() => {
@@ -512,6 +515,7 @@ export function PdfInspection({
     setSelection(null);
     setDraft("");
     setError("");
+    setSwitchNotice(false);
     if (submitting) void actions.run({ type: "pdf.cancel" });
     return consumed;
   };
@@ -541,6 +545,7 @@ export function PdfInspection({
         if (ok) {
           setSelection(null);
           setDraft("");
+          setSwitchNotice(false);
         } else
           setError("校正未确认，请查看操作反馈；原稿保留。失联时请重开复检。");
       }
@@ -598,11 +603,29 @@ export function PdfInspection({
             confidences.length) *
             100,
         );
-  const selectFromList = (block: Block) => {
+  // 同页选块守卫：当前 OCR 块草稿已偏离原文（含清空）时，切到其他块会丢稿。
+  // 图框与列表共用：此时保留选择、草稿与提交身份，只提示先提交或取消；同一
+  // 块重复点击不丢稿，草稿恢复原文或显式取消后可直接切换。
+  const draftPending =
+    selected !== null &&
+    selected.source === "ocr" &&
+    !selected.textTruncated &&
+    draft !== selected.text;
+  const selectBlock = (block: Block) => {
     if (submitting) return;
+    const same =
+      selection?.source === block.source && selection.index === block.index;
+    if (!same && draftPending) {
+      setSwitchNotice(true);
+      // 窄屏下编辑器位于原图下方，提示可能在屏幕之外。
+      requestAnimationFrame(() =>
+        noticeRef.current?.scrollIntoView?.({ block: "nearest" }),
+      );
+      return;
+    }
     setSelection({ source: block.source, index: block.index });
-    if (selection?.source !== block.source || selection.index !== block.index)
-      setDraft(block.text);
+    if (!same) setDraft(block.text);
+    setSwitchNotice(false);
     setError("");
     requestAnimationFrame(() => {
       viewport.current
@@ -614,7 +637,7 @@ export function PdfInspection({
   };
   return (
     <div
-      className="pdf-inspection"
+      className={`pdf-inspection${layerInfoOpen || selected ? " has-side" : ""}`}
       aria-busy={busy || submitting}
       onKeyDown={(event) => {
         // 组件内任意位置的 Esc 先取消校正选择/草稿/在途提交；只有真的取消
@@ -724,7 +747,10 @@ export function PdfInspection({
           </Button>
         </Tooltip>
       </div>
-      <p className="pdf-inspection-hint">切页或修订变化会丢弃未提交草稿。</p>
+      <p className="pdf-inspection-hint">
+        {canEdit && "换文字块前请先提交或取消校正。"}
+        切页或修订变化会丢弃未提交的草稿。
+      </p>
       {(status === "pdf.inspect.failed" ||
         error ||
         imageFailed ||
@@ -856,20 +882,7 @@ export function PdfInspection({
                   }}
                   title={blockLabel(block)}
                   aria-label={blockLabel(block)}
-                  onClick={() => {
-                    if (!submitting) {
-                      setSelection({
-                        source: block.source,
-                        index: block.index,
-                      });
-                      if (
-                        selection?.source !== block.source ||
-                        selection.index !== block.index
-                      )
-                        setDraft(block.text);
-                      setError("");
-                    }
-                  }}
+                  onClick={() => selectBlock(block)}
                 />
               ))}
           </div>
@@ -885,97 +898,124 @@ export function PdfInspection({
           内容完整保留；截断的文字块仅供检查。
         </p>
       )}
-      {layerInfoOpen && (
-        <section
-          className="pdf-layer-info"
-          id={layerInfoId}
-          aria-label="文字层信息"
-        >
-          <p className="pdf-layer-info-summary">
-            {blocks.length === 0
-              ? "当前页没有可检查的文字块。"
-              : `共 ${blocks.length} 块 · OCR ${ocrCount} · 已有文字层 ${nativeCount}${
-                  editedCount ? ` · 人工修改 ${editedCount}` : ""
-                }${
-                  averageConfidence === null
-                    ? ""
-                    : ` · 平均置信度 ${averageConfidence}%`
-                }`}
-          </p>
-          {blocks.length > 0 && (
-            <ol className="pdf-layer-list">
-              {blocks.map((block) => (
-                <li key={`${block.source}:${block.index}`}>
-                  <button
-                    type="button"
-                    className={`pdf-layer-item ${block.source}${
-                      selected === block ? " is-active" : ""
+      {/* 宽屏下原图占满左侧剩余高度，文字层列表与校正编辑器收在右侧栏并各自
+       滚动，展开列表与选块都不再挤占原图高度（样式见 PdfPage.css）；窄屏
+       退回纵向流。 */}
+      {(layerInfoOpen || selected) && (
+        <div className="pdf-inspection-side">
+          {layerInfoOpen && (
+            <section
+              className="pdf-layer-info"
+              id={layerInfoId}
+              aria-label="文字层信息"
+            >
+              <p className="pdf-layer-info-summary">
+                {blocks.length === 0
+                  ? "当前页没有可检查的文字块。"
+                  : `共 ${blocks.length} 块 · OCR ${ocrCount} · 已有文字层 ${nativeCount}${
+                      editedCount ? ` · 人工修改 ${editedCount}` : ""
+                    }${
+                      averageConfidence === null
+                        ? ""
+                        : ` · 平均置信度 ${averageConfidence}%`
                     }`}
-                    aria-current={selected === block ? "true" : undefined}
-                    title={blockLabel(block)}
-                    onClick={() => selectFromList(block)}
-                  >
-                    <span className="pdf-layer-item-source">
-                      {block.source === "ocr" ? "OCR" : "已有文字层"}
-                    </span>
-                    {block.confidence !== undefined && (
-                      <span className="pdf-layer-item-confidence">
-                        {Math.round(block.confidence * 100)}%
-                      </span>
-                    )}
-                    {block.edited && (
-                      <span className="pdf-layer-item-edited">人工修改</span>
-                    )}
-                    <span className="pdf-layer-item-text">{block.text}</span>
-                  </button>
-                </li>
-              ))}
-            </ol>
-          )}
-        </section>
-      )}
-      {selected && (
-        <div className="pdf-block-editor" aria-label="文字块检查">
-          <p>{blockLabel(selected)}</p>
-          {selected.source === "ocr" && canEdit && !selected.textTruncated ? (
-            <>
-              <Textarea
-                aria-label="校正文字"
-                value={draft}
-                resize="vertical"
-                disabled={busy || submitting}
-                onChange={(_, data) => setDraft(data.value)}
-                // Esc 由组件根统一处理：先取消草稿，输入法组合中的 Esc
-                // 只关候选，不与输入法一次按键关闭两层。
-              />
-              <div className="pdf-inspection-tools">
-                <Button
-                  appearance="primary"
-                  disabled={
-                    busy ||
-                    submitting ||
-                    !draft.trim() ||
-                    draft === selected.text ||
-                    !sessionId
-                  }
-                  onClick={() => void submit()}
-                >
-                  提交校正
-                </Button>
-                <Button onClick={cancel}>取消校正</Button>
-              </div>
-              <p>
-                提交写入当前文档，点击保存后才落盘。取消不能撤销已经完成的写入。
               </p>
-            </>
-          ) : (
-            <p>
-              {selected.textTruncated
-                ? "仅检查：文字预览已截断，不能用预览提交校正。"
-                : selected.source === "ocr"
-                  ? "仅检查：当前 Runtime 不支持原子文字校正。"
-                  : "仅检查：已有 PDF 文字层没有可信 OCR 块身份。"}
-            </p>
+              {blocks.length > 0 && (
+                <ol className="pdf-layer-list">
+                  {blocks.map((block) => (
+                    <li key={`${block.source}:${block.index}`}>
+                      <button
+                        type="button"
+                        className={`pdf-layer-item ${block.source}${
+                          selected === block ? " is-active" : ""
+                        }`}
+                        aria-current={selected === block ? "true" : undefined}
+                        title={blockLabel(block)}
+                        onClick={() => selectBlock(block)}
+                      >
+                        <span className="pdf-layer-item-source">
+                          {block.source === "ocr" ? "OCR" : "已有文字层"}
+                        </span>
+                        {block.confidence !== undefined && (
+                          <span className="pdf-layer-item-confidence">
+                            {Math.round(block.confidence * 100)}%
+                          </span>
+                        )}
+                        {block.edited && (
+                          <span className="pdf-layer-item-edited">
+                            人工修改
+                          </span>
+                        )}
+                        <span className="pdf-layer-item-text">
+                          {block.text}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </section>
+          )}
+          {selected && (
+            <div className="pdf-block-editor" aria-label="文字块检查">
+              {switchNotice && draftPending && (
+                <p
+                  ref={noticeRef}
+                  className="pdf-block-switch-notice"
+                  role="status"
+                >
+                  {canEdit
+                    ? "草稿已保留。请先「提交校正」或「取消校正」，再选择其他文字块。"
+                    : "草稿已保留。当前无法提交，按 Esc 取消校正后可选择其他文字块。"}
+                </p>
+              )}
+              <p className="pdf-block-editor-label">{blockLabel(selected)}</p>
+              {selected.source === "ocr" &&
+              canEdit &&
+              !selected.textTruncated ? (
+                <>
+                  <Textarea
+                    aria-label="校正文字"
+                    value={draft}
+                    resize="vertical"
+                    disabled={busy || submitting}
+                    onChange={(_, data) => {
+                      setDraft(data.value);
+                      if (data.value === selected.text) setSwitchNotice(false);
+                    }}
+                    // Esc 由组件根统一处理：先取消草稿，输入法组合中的 Esc
+                    // 只关候选，不与输入法一次按键关闭两层。
+                  />
+                  <div className="pdf-inspection-tools">
+                    <Button
+                      appearance="primary"
+                      disabled={
+                        busy ||
+                        submitting ||
+                        !draft.trim() ||
+                        draft === selected.text ||
+                        !sessionId
+                      }
+                      onClick={() => void submit()}
+                    >
+                      提交校正
+                    </Button>
+                    <Button onClick={cancel}>取消校正</Button>
+                  </div>
+                  <p className="pdf-block-editor-note">
+                    提交写入当前文档，点击保存后才落盘。取消不能撤销已经完成的写入。
+                  </p>
+                </>
+              ) : (
+                <p>
+                  {selected.textTruncated
+                    ? "仅检查：文字预览已截断，不能用预览提交校正。"
+                    : selected.source === "ocr"
+                      ? "仅检查：当前 Runtime 不支持原子文字校正。"
+                      : "仅检查：已有 PDF 文字层没有可信 OCR 块身份。"}
+                </p>
+              )}
+            </div>
           )}
         </div>
       )}
