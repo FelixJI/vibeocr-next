@@ -166,6 +166,7 @@ import { ResultImageTextOverlay } from "./ResultImageTextOverlay";
 import type {
   IndexedResultLine,
   OverlayLineEditHandler,
+  OverlayLinePosition,
 } from "./ResultImageTextOverlay";
 import { ToolbarIcon } from "./ToolbarIcon";
 import type { ToolbarIconName } from "./toolbarIconData";
@@ -773,7 +774,7 @@ interface ImageCanvasEditorProps {
     readonly onActivateLine?: (index: number) => void;
     /** 双向高亮：右侧结果行悬停时对应行框加亮。 */
     readonly highlightIndex?: number;
-    readonly revealLine?: { readonly index: number };
+    readonly revealLine?: OverlayLinePosition;
     readonly onHoverLine?: (index: number | undefined) => void;
   };
   /** 预览模式：有 proofread 数据时显示校对层，否则完整展示输入图片。 */

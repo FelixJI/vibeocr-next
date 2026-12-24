@@ -275,6 +275,34 @@ test("图上滚动、双击与键盘激活按宿主行号，不提交右侧草�
   expect(updates).toHaveLength(1);
 });
 
+test("编辑开头一行后手动滚动离开原图不跳回", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 740 });
+  const { box } = await mountLongResult(page);
+  const view = page.getByRole("region", { name: "长图局部校对" });
+  const readTop = () => view.evaluate((el) => el.scrollTop);
+  await box(4).dblclick();
+  const draft = page.getByRole("textbox", { name: "编辑第 4 行" });
+  await expect(draft).toBeFocused();
+  await draft.fill("尚未核完");
+  const before = await readTop();
+  await page.mouse.wheel(0, 1200);
+  await expect.poll(readTop).toBe(before + 1200);
+  await box(48).hover();
+  await expect(box(48)).toHaveClass(/hovered/);
+  const after = await readTop();
+  await page.mouse.move(4, 4);
+  await expect(box(4)).toHaveClass(/hovered/);
+  await expect(draft).toBeFocused();
+  await expect(draft).toHaveValue("尚未核完");
+  expect(await readTop()).toBe(after);
+  const commands = await page.evaluate(
+    () =>
+      (window as Window & { __testHost: { commands: { action: string }[] } })
+        .__testHost.commands,
+  );
+  expect(commands.filter((c) => c.action === "updateLine")).toHaveLength(0);
+});
+
 test("240×32768 长图在窄窗、改变高度及收起展开后保留末行", async ({ page }) => {
   await page.setViewportSize({ width: 800, height: 600 });
   const { rawLine, box } = await mountLongResult(page, 240, 32768);

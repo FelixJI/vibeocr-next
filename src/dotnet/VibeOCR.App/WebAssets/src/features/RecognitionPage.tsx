@@ -331,8 +331,8 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
       ? locatedLine.index
       : undefined;
   // 手动校正别的行时，原定位仅作下次导航的进度，不能盖住当前编辑行。
-  const highlightedLine =
-    hoveredLine?.index ?? editingLineIndex ?? locatedHighlight;
+  const reviewAnchor = editingLineIndex ?? locatedHighlight;
+  const highlightedLine = hoveredLine?.index ?? reviewAnchor;
   // 结果区消费后归还请求：每次只生效一次，重挂结果树时不重复滚动夺焦。
   const locateLineHandled = useCallback(
     () => setLocateLineRequest(undefined),
@@ -419,9 +419,12 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                 })
               : Promise.resolve(false),
           highlightIndex: highlightedLine,
-          revealLine:
-            locateLineRequest ??
-            (hoveredLine?.fromImage ? undefined : hoveredLine),
+          revealLine: {
+            anchor: reviewAnchor,
+            request:
+              locateLineRequest ??
+              (hoveredLine?.fromImage ? undefined : hoveredLine),
+          },
           onHoverLine: (index: number | undefined) =>
             setHoveredLine(
               index === undefined ? undefined : { index, fromImage: true },
