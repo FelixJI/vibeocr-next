@@ -206,16 +206,22 @@ function adjacentColumns(line: Element, box: DOMRect, engineOrdered: boolean) {
       for (const [index, other] of rest.entries()) {
         const peer = peers[index];
         if (!peer || separate(other, peer)) break;
-        if (!peers[index + 1]) return false;
+        const partner = peers[index + 1];
+        if (!partner || overlap(other, partner) <= 0) return false;
       }
       return true;
     }
     return candidates
       .filter(
         ({ rect }) =>
-          rect.height <= box.height ||
-          ((!above || rect.top > center(above) || hasPeer(rect, above)) &&
-            (!below || rect.bottom < center(below) || hasPeer(rect, below))),
+          (!above ||
+            rect.top > center(above) ||
+            rect.height <= Math.min(box.height, above.height) ||
+            hasPeer(rect, above)) &&
+          (!below ||
+            rect.bottom < center(below) ||
+            rect.height <= Math.min(box.height, below.height) ||
+            hasPeer(rect, below)),
       )
       .map(({ item }) => item);
   }

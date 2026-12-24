@@ -3424,6 +3424,9 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
             !SeparateRows(next, cell) && !SeparateRows(cell, next))
         {
           if (Next(cell, ref right) is not { } below) return true;
+          // 必须还有一排真正相交的字段。仅在本列更远处单列的页尾合计
+          // 不能补齐上面的空缺，否则会把小计和跨排标签都夹回前两排。
+          if (Math.Min(next.Y2, below.Y2) <= Math.Max(next.Y1, below.Y1)) return true;
           other = next;
           cell = below;
         }

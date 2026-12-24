@@ -1318,36 +1318,43 @@ test("斜拍金额比编号略高且越过下排中线，拖到外侧仍复制�
   await dragText(page, "编号甲\n金额甲", start, end, out);
 });
 
-test("跨排标签下的小计与次排仅重叠一个像素，回拖留白不选入编号", async ({
-  page,
-}) => {
-  await mountScene(page, 1280, 720, { initialTool: "select" });
-  const fields = [
-    { text: "跨两行", x1: 340, x2: 490, y1: 110, y2: 156 },
-    { text: "编号甲", x1: 80, x2: 230, y1: 100, y2: 140 },
-    { text: "金额甲", x1: 640, x2: 790, y1: 100, y2: 140 },
-    { text: "编号乙", x1: 80, x2: 230, y1: 141, y2: 158 },
-    { text: "金额乙", x1: 640, x2: 790, y1: 141, y2: 158 },
-    { text: "编号丙", x1: 80, x2: 230, y1: 159, y2: 176 },
-    { text: "小计", x1: 340, x2: 490, y1: 157, y2: 174 },
-    { text: "金额丙", x1: 640, x2: 790, y1: 159, y2: 176 },
-  ].map((line, order) => ({ ...line, order }));
-  await sendState(page, "recognition", textLayerState(0, fields));
-  const glyphs = page.locator(".editor-selectable-text .image-text-glyphs");
-  await expect(glyphs).toHaveCount(8);
-  const { start, end, gap } = await glyphs.evaluateAll((items) => {
-    const a = items[1]!.getBoundingClientRect();
-    const b = items[2]!.getBoundingClientRect();
-    const y = a.top + a.height / 2;
-    return {
-      start: { x: b.right - 1, y },
-      end: { x: a.left + 1, y },
-      gap: { x: items[0]!.parentElement!.getBoundingClientRect().left - 4, y },
-    };
+for (const { title, top, footer } of [
+  { title: "跨排标签下的小计与次排仅重叠一个像素", top: 110, footer: false },
+  { title: "跨排标签与首排等高", top: 116, footer: false },
+  { title: "小计下方还有独立合计", top: 110, footer: true },
+]) {
+  test(`${title}，回拖留白不选入编号`, async ({ page }) => {
+    await mountScene(page, 1280, 720, { initialTool: "select" });
+    const fields = [
+      { text: "跨两行", x1: 340, x2: 490, y1: top, y2: 156 },
+      { text: "编号甲", x1: 80, x2: 230, y1: 100, y2: 140 },
+      { text: "金额甲", x1: 640, x2: 790, y1: 100, y2: 140 },
+      { text: "编号乙", x1: 80, x2: 230, y1: 141, y2: 158 },
+      { text: "金额乙", x1: 640, x2: 790, y1: 141, y2: 158 },
+      { text: "编号丙", x1: 80, x2: 230, y1: 159, y2: 176 },
+      { text: "小计", x1: 340, x2: 490, y1: 157, y2: 174 },
+      { text: "金额丙", x1: 640, x2: 790, y1: 159, y2: 176 },
+      ...(footer ? [{ text: "合计", x1: 340, x2: 490, y1: 190, y2: 222 }] : []),
+    ].map((line, order) => ({ ...line, order }));
+    await sendState(page, "recognition", textLayerState(0, fields));
+    const glyphs = page.locator(".editor-selectable-text .image-text-glyphs");
+    await expect(glyphs).toHaveCount(footer ? 9 : 8);
+    const { start, end, gap } = await glyphs.evaluateAll((items) => {
+      const a = items[1]!.getBoundingClientRect();
+      const b = items[2]!.getBoundingClientRect();
+      const y = a.top + a.height / 2;
+      return {
+        start: { x: b.right - 1, y },
+        end: { x: a.left + 1, y },
+        gap: {
+          x: items[0]!.parentElement!.getBoundingClientRect().left - 4,
+          y,
+        },
+      };
+    });
+    await dragText(page, "金额甲", start, end, gap);
   });
-  await dragText(page, "金额甲", start, end, gap);
-});
-
+}
 test("完整读序的细字栏上下错开时，拖过金额再到外侧仍保留实选的两栏", async ({
   page,
 }) => {
