@@ -3244,7 +3244,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       var row = result[start..end];
       var boundary = NextRowBoundary(result, end, row);
       bool Spanning(RecognitionTextLayerLine line) =>
-        line.Y2 >= boundary.Center && line.Y2 - line.Y1 > Math.Min(shortest, boundary.Height);
+        line.Y2 >= boundary.Center && line.Y2 - line.Y1 > Math.Min(shortest, boundary.Height) &&
+        !HasSeparateCellBelow(result, end, line, boundary.Center);
 
       if (row.Any(Spanning))
       {
@@ -3279,6 +3280,22 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       row.CopyTo(result, start);
     }
     return result;
+  }
+
+  // 照片中两列可能一起倾斜。金额抵达下一排编号的中线，但若同列的
+  // 下一格与它上下分明，则不能把它当成跨排标题移到本排编号之前。
+  private static bool HasSeparateCellBelow(RecognitionTextLayerLine[] lines, int end,
+    RecognitionTextLayerLine field, double nextCenter)
+  {
+    for (int index = end; index < lines.Length && lines[index].Y1 <= nextCenter; index++)
+    {
+      var next = lines[index];
+      if (next.Y2 < nextCenter ||
+          field.Y2 - next.Y1 >= Math.Min(field.Y2 - field.Y1, next.Y2 - next.Y1) / 2) continue;
+      double overlap = Math.Min(next.X2, field.X2) - Math.Max(next.X1, field.X1);
+      if (overlap >= Math.Min(next.X2 - next.X1, field.X2 - field.X1) / 2) return true;
+    }
+    return false;
   }
 
   // 若本排有字段和下排纵向分明，覆盖下排中心的高框不参与横排排序。

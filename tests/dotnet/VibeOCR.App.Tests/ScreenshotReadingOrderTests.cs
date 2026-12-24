@@ -115,6 +115,16 @@ public sealed class ScreenshotReadingOrderTests
     Assert.Equal(lines, Project([.. blocks.Reverse()]));
   }
 
+  [Theory]
+  [InlineData(109)]
+  [InlineData(110)]
+  public void SlopingColumnsKeepThePriceBesideItsOwnNumber(double priceTop)
+  {
+    var lines = Project(Block("编号甲", 80, 100), Block("金额甲", 640, priceTop),
+      Block("编号乙", 80, 141, 16), Block("金额乙", 640, 149, 16));
+    Assert.Equal((string[])["编号甲", "金额甲", "编号乙", "金额乙"], lines.Select(line => line.Text));
+  }
+
   [Fact]
   public void StaggeredNeighborsCannotChainIntoTheNextRow()
   {
