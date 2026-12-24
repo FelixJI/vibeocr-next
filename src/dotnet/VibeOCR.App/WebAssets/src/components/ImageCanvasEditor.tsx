@@ -1339,14 +1339,15 @@ export function ImageCanvasEditor({
     return `group-${nextGroupIdRef.current}`;
   }
   // 编辑器内对象剪贴板：仅存对象快照，不接系统剪贴板/桥（232 另行导入）。
+  // 同图重新取得访问地址后，剪贴板与编辑历史都仍属于原图和当前会话。
+  const sessionKey = session?.sessionId ?? "";
+  const resetKey = `${sourceKey ?? source}\n${sessionKey}`;
   const [clipboardSnapshot, setClipboardSnapshot] = useState<{
-    source: string;
-    sessionId: string;
+    resetKey: string;
     marks: readonly Mark[];
   }>();
   const clipboard =
-    clipboardSnapshot?.source === source &&
-    clipboardSnapshot.sessionId === (session?.sessionId ?? "")
+    clipboardSnapshot?.resetKey === resetKey
       ? clipboardSnapshot.marks
       : EMPTY.marks;
   const [offscreenIds, setOffscreenIds] = useState<ReadonlySet<string>>(
@@ -1736,8 +1737,6 @@ export function ImageCanvasEditor({
   // 换图（新截图、新输入文件或迟到源替换）或会话切换时重置编辑历史：
   // 旧图标注/裁剪不得导出到新图。按 React 推荐在渲染期随 props 调整状态，
   // 而不是在 effect 中级联 setState。
-  const sessionKey = session?.sessionId ?? "";
-  const resetKey = `${sourceKey ?? source}\n${sessionKey}`;
   const [appliedResetKey, setAppliedResetKey] = useState(resetKey);
   if (appliedResetKey !== resetKey) {
     setAppliedResetKey(resetKey);
@@ -6113,8 +6112,7 @@ export function ImageCanvasEditor({
     const ids = effectiveSelection();
     if (!ids.size) return;
     setClipboardSnapshot({
-      source,
-      sessionId: session?.sessionId ?? "",
+      resetKey,
       marks: state.marks.filter((mark) => ids.has(mark.id)),
     });
     setOperationMessage(
