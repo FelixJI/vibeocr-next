@@ -3361,20 +3361,20 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     RecognitionTextLayerLine field, (double Center, double Height) nextRow,
     RecognitionTextLayerLine[] row, double top)
   {
-    // 只有本排的斜度可以推移下排中线。两侧都有字段时，跨排框自己的
-    // 上沿可能落得更低，不能据此把与次排仅擦边的第三排小计提前。
-    double limit = field.Y1;
-    if (row.Length >= 3 && limit > top)
+    // 两侧都有栏位时，以实际下排为准。只用覆盖该排中线的相邻字段
+    // 支持倾斜，不用跨行框自己的上沿把下一排小计提前，也不逐格传递。
+    double offset = field.Y1 - top;
+    if (offset > 0 && row.Length >= 3 && row.Any(n => n.X2 <= field.X1) && row.Any(n => n.X1 >= field.X2))
     {
-      double left = double.NegativeInfinity, right = double.NegativeInfinity;
-      foreach (var neighbor in row)
+      double lastCenter = nextRow.Center;
+      foreach (var neighbor in lines)
       {
-        if (neighbor.X2 <= field.X1) left = Math.Max(left, neighbor.Y1);
-        if (neighbor.X1 >= field.X2) right = Math.Max(right, neighbor.Y1);
+        if (neighbor.Y1 > nextRow.Center) break;
+        if (!SameColumn(neighbor, field))
+          lastCenter = Math.Max(lastCenter, (neighbor.Y1 + neighbor.Y2) / 2);
       }
-      if (double.IsFinite(left) && double.IsFinite(right)) limit = Math.Min(limit, Math.Max(left, right));
+      offset = Math.Min(offset, lastCenter - nextRow.Center);
     }
-    double offset = limit - top;
     foreach (var next in lines)
     {
       // 字号不同时，下一格不一定覆盖按上沿差推算的单个点。核对实际

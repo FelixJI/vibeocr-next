@@ -169,6 +169,34 @@ public sealed class ScreenshotReadingOrderTests
   }
 
   [Theory]
+  [InlineData(141)]
+  [InlineData(144)]
+  public void ALowerPriceDoesNotMakeTheThirdRowSubtotalPartOfTheSecond(double secondPrice)
+  {
+    JsonElement[] blocks = [
+      Block("编号甲", 80, 100), Block("金额甲", 640, 108, 36), Block("跨两行", 340, 110, 48),
+      Block("编号乙", 80, 141, 17), Block("金额乙", 640, secondPrice, 158 - secondPrice),
+      Block("编号丙", 80, 159, 17), Block("小计", 340, 157, 17), Block("金额丙", 640, 159, 17),
+    ];
+    var lines = Project(blocks);
+    Assert.Equal((string[])["跨两行", "编号甲", "金额甲", "编号乙", "金额乙", "编号丙", "小计", "金额丙"],
+      lines.Select(line => line.Text));
+    Assert.Equal(lines, Project([.. blocks.Reverse()]));
+  }
+
+  [Fact]
+  public void MultipleSlopingColumnsUseTheMeasuredRowToKeepTheirOrder()
+  {
+    var lines = Project(
+      Block("甲一", 45, 109, 36), Block("甲二", 230, 106, 36),
+      Block("甲三", 415, 103, 36), Block("甲四", 600, 100, 36),
+      Block("乙一", 45, 147, 12), Block("乙二", 230, 143, 12),
+      Block("乙三", 415, 140, 12), Block("乙四", 600, 136, 12));
+    Assert.Equal((string[])["甲一", "甲二", "甲三", "甲四", "乙一", "乙二", "乙三", "乙四"],
+      lines.Select(line => line.Text));
+  }
+
+  [Theory]
   [InlineData(109)]
   [InlineData(110)]
   public void SlopingColumnsKeepThePriceBesideItsOwnNumber(double priceTop)
