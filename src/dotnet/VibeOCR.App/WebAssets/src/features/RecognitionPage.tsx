@@ -260,20 +260,6 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   // 识别时真实冻结的参考图（随结果原子替换/失效）：校对视图唯一图源；
   // 缺失时不渲染 bbox，不用会话基准图冒充。
   const resultImage = resource(state.resultImage);
-  // 图层重挂时旧框不一定触发 mouseleave。图或文字资源换掉都需清空悬停。
-  const hoverBindingKey = `${resultImage?.url ?? ""}:${structured?.url ?? ""}`;
-  const [hoverBinding, setHoverBinding] = useState(hoverBindingKey);
-  if (hoverBinding !== hoverBindingKey) {
-    setHoverBinding(hoverBindingKey);
-    if (pointerLine !== undefined) setHoveredLine(undefined);
-    if (holdLocation) setHoldLocation(false);
-    if (
-      activateLineRequest &&
-      (!activateLineRequest.origin ||
-        activateLineRequest.origin !== state.resultEditOrigin)
-    )
-      setActivateLineRequest(undefined);
-  }
   const linesInfo = resultModel?.linesInfo;
   // 宿主未发布某模式（undefined；解析已排除空串）时禁用该项。
   const effectiveMode =
@@ -306,6 +292,22 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   )
     setResumeLine(undefined);
   const publishedLine = resumeLine?.url ? resumeLine : undefined;
+
+  // 图层重挂时旧框不一定触发 mouseleave。图或文字资源换掉都需清空悬停。
+  const hoverBindingKey = `${resultImage?.url ?? ""}:${structured?.url ?? ""}`;
+  const [hoverBinding, setHoverBinding] = useState(hoverBindingKey);
+  if (hoverBinding !== hoverBindingKey) {
+    setHoverBinding(hoverBindingKey);
+    if (pointerLine !== undefined) setHoveredLine(undefined);
+    // 同源校正会重排文字。刚恢复的行应保持可见，直到用户主动移动指针。
+    setHoldLocation(!!resumeLine && resumeLine.origin === reviewOrigin);
+    if (
+      activateLineRequest &&
+      (!activateLineRequest.origin ||
+        activateLineRequest.origin !== state.resultEditOrigin)
+    )
+      setActivateLineRequest(undefined);
+  }
 
   // 排版等控件可能因读取新结果而暂时卸载，届时 BODY 焦点并不代表
   // 用户还在等自动编辑。记住期间的主动移焦，只保留滚动定位。

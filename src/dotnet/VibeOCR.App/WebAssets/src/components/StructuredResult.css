@@ -3,6 +3,18 @@
  * 表格单元格范围选择。
  */
 
+/* 校正后只滚动正文，保留工具栏和当前焦点。原文不再套第二层滚动区。 */
+.recognition-workspace .inline-result:has(.result-lines-summary) {
+  min-height: 6em;
+  overflow: auto;
+}
+
+.recognition-workspace .inline-result .result-lines-summary + .result-document {
+  min-height: 0;
+  max-height: none;
+  overflow: visible;
+}
+
 .result-lines-summary {
   margin: 4px 0;
   opacity: 0.85;

@@ -698,7 +698,7 @@ test("低置信行核对：长列表循环定位、滚入视野并可就地校�
   const next = nav.getByRole("button", { name: "下一个低置信行" });
   const previous = nav.getByRole("button", { name: "上一个低置信行" });
   const panel = page.getByRole("region", { name: "识别结果", exact: true });
-  const scroller = panel.locator(".panel-content");
+  const scroller = panel.locator(".inline-result");
   const overlayLine = (index: number) =>
     page.locator(".overlay-line").nth(index);
   await expect(page.getByText(/共 160 行，低置信（<80%）3 个/)).toBeVisible();

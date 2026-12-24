@@ -101,7 +101,7 @@ async function edit(
     layout,
     copy,
     panel,
-    scroller: panel.locator(".panel-content"),
+    scroller: panel.locator(".inline-result"),
   };
 }
 
@@ -204,6 +204,27 @@ test.describe("同源校正后保持阅读连续性", () => {
       await expect(panel.getByRole("textbox", { name: /编辑第/ })).toHaveCount(
         0,
       );
+    });
+  }
+
+  for (const mode of ["raw", "line"] as const) {
+    test(`${mode} 校正后继续阅读，已聚焦的复制按钮保持可见`, async ({
+      page,
+    }) => {
+      const { submit, publish, target, copy, editor, panel, scroller } =
+        await edit(page, 839, "金额 229.01", mode);
+      await submit();
+      await expect(editor).toHaveCount(0);
+      await copy.focus();
+      await publish();
+      await expect(target).toContainText("金额 229.01");
+      await expect(target).toBeInViewport({ ratio: 1 });
+      await expect(copy).toBeFocused();
+      await expect(copy).toBeInViewport({ ratio: 1 });
+      expect(await scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      expect(
+        await panel.locator(".panel-content").evaluate((el) => el.scrollTop),
+      ).toBe(0);
     });
   }
 
