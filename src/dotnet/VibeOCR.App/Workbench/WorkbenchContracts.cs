@@ -863,7 +863,8 @@ public sealed record RecognitionWorkbenchState(
   bool CanEditTableCells = false,
   bool CanEditTableRanges = false,
   string? ResultEditOrigin = null,
-  bool CanExportNumericTables = false) : WorkbenchState
+  bool CanExportNumericTables = false,
+  string? ExportWarning = null) : WorkbenchState
 {
   public override string Scope => "recognition";
 }

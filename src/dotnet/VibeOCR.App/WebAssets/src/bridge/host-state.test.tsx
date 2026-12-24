@@ -216,6 +216,9 @@ it.each(["inline", "snapshot", "replace"] as const)(
           "作业 recognition-job 的取消结果未确认（请求 recognition-request）",
         ),
       ).toBeVisible();
+      const warning = screen.getByText(fixture.recognition.exportWarning);
+      expect(warning).toBeVisible();
+      expect(warning).toHaveAttribute("role", "alert");
       expect(
         screen.getByText("无法确认识别请求是否已受理（请求 capture-request）"),
       ).toBeVisible();

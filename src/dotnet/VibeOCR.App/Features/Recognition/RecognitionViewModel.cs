@@ -129,15 +129,17 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
 
     public Task RecognizeFileAsync(
         CancellationToken cancellationToken,
-        Func<CancellationToken, Task<RecognitionSubmitSelection?>>? awaitSelectionBeforeFreeze = null) =>
+        Func<CancellationToken, Task<RecognitionSubmitSelection?>>? awaitSelectionBeforeFreeze = null,
+        Action? inputAccepted = null) =>
         RecognizeViaSupervisorAsync(
-            _inputs.PickFileAsync, cancellationToken, awaitSelectionBeforeFreeze);
+            _inputs.PickFileAsync, cancellationToken, awaitSelectionBeforeFreeze, inputAccepted);
 
     public Task RecognizeClipboardAsync(
         CancellationToken cancellationToken,
-        Func<CancellationToken, Task<RecognitionSubmitSelection?>>? awaitSelectionBeforeFreeze = null) =>
+        Func<CancellationToken, Task<RecognitionSubmitSelection?>>? awaitSelectionBeforeFreeze = null,
+        Action? inputAccepted = null) =>
         RecognizeViaSupervisorAsync(
-            _inputs.ReadClipboardAsync, cancellationToken, awaitSelectionBeforeFreeze);
+            _inputs.ReadClipboardAsync, cancellationToken, awaitSelectionBeforeFreeze, inputAccepted);
 
     public Task RecognizeScreenshotAsync(
         CancellationToken cancellationToken,
@@ -148,11 +150,12 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
     public Task RecognizeDroppedFileAsync(
         string path,
         CancellationToken cancellationToken,
-        Func<CancellationToken, Task<RecognitionSubmitSelection?>>? awaitSelectionBeforeFreeze = null) =>
+        Func<CancellationToken, Task<RecognitionSubmitSelection?>>? awaitSelectionBeforeFreeze = null,
+        Action? inputAccepted = null) =>
         RecognizeViaSupervisorAsync(
             ct => _inputs.ReadDroppedFileAsync(path, ct),
             cancellationToken,
-            awaitSelectionBeforeFreeze);
+            awaitSelectionBeforeFreeze, inputAccepted);
 
     /// <summary>
     /// 纯截图会话：只采集输入并建立本地编辑基准，不提交任何 OCR 任务。
@@ -170,10 +173,16 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
         RunInputAsync(ct => _inputs.ReadDroppedFileAsync(path, ct), cancellationToken,
             recognize: false, persistCurrentInput: true);
 
-    /// <summary>已由宿主读取并校验的同一导入快照直接建立基准，避免二次读取剪贴板。</summary>
-    internal Task OpenImportedImageForEditAsync(RecognitionInput input, CancellationToken cancellationToken) =>
-        RunInputAsync(_ => Task.FromResult<RecognitionInput?>(input), cancellationToken,
-            recognize: false, persistCurrentInput: true);
+    /// <summary>宿主已完成快照读取及基准文件写入。同步接纳，避免在两者之间丢失旧结果。</summary>
+    internal void AdoptImportedImage(RecognitionInput input)
+    {
+        ModelPreparationFailure = null;
+        CaptureRefusalStatusCode = null;
+        TerminalState = null;
+        AdoptInput(input);
+        SupersedeScreenshotRevision();
+        Status = "截图已捕获，可编辑标注";
+    }
     public void ReleaseInput()
     {
         CurrentInput?.DisposeCaptureScene();
@@ -397,13 +406,15 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
     public Task RecognizeViaSupervisorAsync(
         Func<CancellationToken, Task<RecognitionInput?>> loadInput,
         CancellationToken cancellationToken,
-        Func<CancellationToken, Task<RecognitionSubmitSelection?>>? awaitSelectionBeforeFreeze = null) =>
+        Func<CancellationToken, Task<RecognitionSubmitSelection?>>? awaitSelectionBeforeFreeze = null,
+        Action? inputAccepted = null) =>
         RunInputAsync(
             loadInput,
             cancellationToken,
             recognize: true,
             persistCurrentInput: true,
-            awaitSelectionBeforeFreeze);
+            awaitSelectionBeforeFreeze,
+            inputAccepted: inputAccepted);
 
     private async Task RunInputAsync(
         Func<CancellationToken, Task<RecognitionInput?>> loadInput,
@@ -412,7 +423,8 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
         bool persistCurrentInput,
         Func<CancellationToken, Task<RecognitionSubmitSelection?>>? awaitSelectionBeforeFreeze = null,
         RecognitionSubmitSelection? frozenSelection = null,
-        Action<RecognitionInput>? stageLocalOutput = null)
+        Action<RecognitionInput>? stageLocalOutput = null,
+        Action? inputAccepted = null)
     {
         ArgumentNullException.ThrowIfNull(loadInput);
         ModelPreparationFailure = null;
@@ -503,6 +515,8 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
             }
             if (recognize) input.DisposeCaptureScene();
 
+            // 取消期间仍可能有读取方返回图片；不可用迟到的输入替换当前会话。
+            if (inputAccepted is not null) run.Token.ThrowIfCancellationRequested();
             if (generation == Volatile.Read(ref _generation))
             {
                 if (persistCurrentInput)
@@ -513,6 +527,7 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
                 _result = null;
                 ResultInput = null;
                 ResultText = string.Empty;
+                inputAccepted?.Invoke();
                 PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Result)));
                 PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasResult)));
                 Status = recognize ? "正在识别" : "截图已捕获，可编辑标注";
