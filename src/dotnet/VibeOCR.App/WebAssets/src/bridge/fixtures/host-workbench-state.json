@@ -122,6 +122,7 @@
     "canEditTableCells": false,
     "canEditTableRanges": false,
     "canExportNumericTables": false,
+    "exportWarning": "上次导出的文件有图片缺失或格式不支持图片，请检查文件。",
     "resultEditOrigin": null,
     "recognitionModes": [],
     "input": {

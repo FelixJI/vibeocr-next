@@ -109,7 +109,8 @@ public sealed class WebWorkbenchCommandDeliveryTests
     [
       shell,
       new RecognitionWorkbenchState(false, "recognition.ownershipUnknown", Input: input, ScreenshotSession: screenshot,
-        TextLayer: captureLayer, StatusMessage: OwnershipMessage("recognition-request", "recognition-job")),
+        TextLayer: captureLayer, StatusMessage: OwnershipMessage("recognition-request", "recognition-job"),
+        ExportWarning: "上次导出的文件有图片缺失或格式不支持图片，请检查文件。"),
       new ImageEditWorkbenchState(false, "imageEdit.ready", Input: input, ScreenshotSession: editor, TextLayer: editorLayer),
       new ImageConversionWorkbenchState(0, []),
       new PinEditWorkbenchState(false, "pinEdit.ready", ScreenshotSession: screenshot),
