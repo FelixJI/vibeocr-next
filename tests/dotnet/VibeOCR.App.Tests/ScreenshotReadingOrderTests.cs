@@ -15,7 +15,7 @@ public sealed class ScreenshotReadingOrderTests
 
   private static IReadOnlyList<RecognitionTextLayerLine> Project(params JsonElement[] blocks)
   {
-    var lines = WorkbenchImageOwner.ProjectTextLayerLines(blocks, out string? error);
+    var lines = WorkbenchImageOwner.ProjectTextLayerLines(blocks, out string? error, out _);
     Assert.Null(error);
     Assert.NotNull(lines);
     return lines;
@@ -57,6 +57,13 @@ public sealed class ScreenshotReadingOrderTests
       Block("带边注", 500, 350), Block("边注", 470, 355));
     Assert.Equal((string[])["上", "缩进", "跨两行", "第一行", "第二行", "带边注", "边注"],
       lines.Select(line => line.Text));
+  }
+
+  [Fact]
+  public void ABoxCoveringTwoTightlySpacedLinesCannotSeparateThem()
+  {
+    var lines = Project(Block("跨两行", 500, 100, 79), Block("第一行", 80, 101), Block("第二行", 80, 139));
+    Assert.Equal((string[])["跨两行", "第一行", "第二行"], lines.Select(line => line.Text));
   }
 
   [Fact]

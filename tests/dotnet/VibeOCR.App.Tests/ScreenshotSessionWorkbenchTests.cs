@@ -3224,6 +3224,43 @@ public sealed class ScreenshotSessionWorkbenchTests
   }
 
   [Fact]
+  public async Task TextLayerReadingOrderLeavesTheCaptureHistoryPreviewUnchanged()
+  {
+    string root = TemporaryRoot();
+    try
+    {
+      var inference = new TextLayerRecognitionClient
+      {
+        TextBlocks = JsonSerializer.SerializeToElement(new[]
+        {
+          new { text = "金额16", bbox = new[] { 520, 110, 810, 150 } },
+          new { text = "编号007", bbox = new[] { 60, 112, 360, 152 } },
+        }),
+      };
+      var inputs = new FixedCaptureInput { Data = InputService.EncodeTopDownBmp(HistoryPixels, 2, 2, 8) };
+      using var broker = new WorkbenchResourceBroker(root);
+      using var annotations = new WorkbenchAnnotationStore(root);
+      var history = new PinHistoryStore(root);
+      history.SetEnabled(true);
+      await using var handler = CreateHandler(new RecognitionViewModel(inference, inputs),
+        root, broker, annotations, new SettingsViewModel(inference), inferenceAttached: () => true,
+        textLayerRecognitionFactory: () => new RecognitionViewModel(inference, inputs), pinHistory: history);
+      CancellationToken ct = TestContext.Current.CancellationToken;
+      using var captured = new RecognitionStateAwaiter(handler,
+        state => !state.IsBusy && state.ScreenshotSession is not null);
+      await handler.ExecuteAsync(new CaptureScreenshotSessionCommand(), ct);
+      Guid id = Guid.Parse((await captured.Task).ScreenshotSession!.SessionId);
+      using var ready = new RecognitionStateAwaiter(handler, state => state.TextLayer?.Status == "textlayer.ready");
+      WorkbenchAnnotationLease upload = UploadAnnotation(annotations, AnnotationPng);
+      await handler.ExecuteAsync(new PrepareScreenshotTextLayerCommand(upload.ResourceUri.AbsoluteUri, id, 0), ct);
+      var lines = (await ready.Task).TextLayer!.Lines!;
+      Assert.Equal((string[])["编号007", "金额16"], lines.Select(line => line.Text));
+      Assert.Equal("金额16\n编号007", Assert.Single(history.Projection(null).Entries).RecognizedText);
+    }
+    finally { Directory.Delete(root, recursive: true); }
+  }
+
+  [Fact]
   public async Task PrepareTextLayerDeduplicatesSameRevision()
   {
     string root = TemporaryRoot();
@@ -3711,6 +3748,7 @@ public sealed class ScreenshotSessionWorkbenchTests
     : TextModeHealthClient(textReady, windowsReady)
   {
     public bool OrtTextReady { get; init; }
+    public JsonElement? TextBlocks { get; init; }
 
     public override async Task<Wire.Health> GetHealthAsync(CancellationToken cancellationToken)
     {
@@ -3788,7 +3826,7 @@ public sealed class ScreenshotSessionWorkbenchTests
             Payload = new Dictionary<string, JsonElement>
             {
               ["raw_text"] = JsonSerializer.SerializeToElement(noText ? "" : "你好\nworld"),
-              ["text_blocks"] = noText
+              ["text_blocks"] = TextBlocks ?? (noText
                 ? JsonSerializer.SerializeToElement(Array.Empty<object>())
                 : JsonSerializer.SerializeToElement(
                   JsonSerializer.Deserialize<JsonElement>(""""
@@ -3798,7 +3836,7 @@ public sealed class ScreenshotSessionWorkbenchTests
                     { "text": "越界框", "bbox": [0, 0, 2000, 100], "order": 2 },
                     { "text": "退化框", "bbox": [10, 10, 10, 50], "order": 3 }
                   ]
-                  """")),
+                  """"))),
             },
           },
         ],

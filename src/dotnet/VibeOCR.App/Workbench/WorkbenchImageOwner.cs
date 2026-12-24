@@ -2862,7 +2862,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     if (viewModel.Result is null)
       throw new PinnedTextPreparationException(viewModel.ModelPreparationFailure ?? "钉图取字未完成，请重试。");
     IReadOnlyList<RecognitionTextLayerLine>? lines =
-      ProjectTextLayerLines(viewModel.Result.RawBlocks, out string? lineError);
+      ProjectTextLayerLines(viewModel.Result.RawBlocks, out string? lineError, out _);
     if (lines is null)
       throw new PinnedTextPreparationException(lineError == "textlayer.tooLarge"
         ? "文字内容过大，无法安全显示为钉图文字层。"
@@ -2946,7 +2946,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         return;
       }
       IReadOnlyList<RecognitionTextLayerLine>? lines =
-        ProjectTextLayerLines(viewModel.Result.RawBlocks, out string? lineError);
+        ProjectTextLayerLines(viewModel.Result.RawBlocks, out string? lineError, out var historyLines);
       if (lines is null)
       {
         PublishTextLayerState(channel,
@@ -3002,7 +3002,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         return;
       }
       channel.TextLayer = ready;
-      EnrichHistoryText(channel, string.Join("\n", lines.Select(line => line.Text)));
+      EnrichHistoryText(channel, string.Join("\n", historyLines.Select(line => line.Text)));
       ScreenshotTextLayerChanged?.Invoke(channel.TextLayer);
       operations.PublishTerminal(SessionState(channel, false, SessionStatusCode(channel)));
     }
@@ -3139,8 +3139,9 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
 
   /// <summary>把 OCR text_blocks 投影为行级几何；越界/退化框整行丢弃。</summary>
   internal static IReadOnlyList<RecognitionTextLayerLine>? ProjectTextLayerLines(
-    JsonElement[]? blocks, out string? error)
+    JsonElement[]? blocks, out string? error, out IReadOnlyList<RecognitionTextLayerLine> historyLines)
   {
+    historyLines = [];
     error = null;
     if (blocks is null || blocks.Length == 0)
     {
@@ -3214,29 +3215,39 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       characterCount += text.Length;
     }
     if (lines.Count == 0) return null;
-    if (lines.All(line => line.Order is not null))
-      return (RecognitionTextLayerLine[])[.. lines.OrderBy(line => line.Order).ThenBy(line => line.Y1).ThenBy(line => line.X1)];
+    bool ordered = lines.All(line => line.Order is not null);
+    RecognitionTextLayerLine[] original = ordered
+      ? [.. lines.OrderBy(line => line.Order).ThenBy(line => line.Y1).ThenBy(line => line.X1)]
+      : [.. lines.OrderBy(line => line.Y1).ThenBy(line => line.X1)];
+    // 历史首次落盘的摘要和搜索文本沿用原顺序。只对取字表面调整同排字段。
+    historyLines = original;
+    return ordered ? original : OrderTextRows(original);
+  }
 
+  private static RecognitionTextLayerLine[] OrderTextRows(RecognitionTextLayerLine[] original)
+  {
     // 引擎未提供完整读序时，同排金额可能比编号高出几个像素。
     // 先按上沿排，再逐排决定能否按横坐标读。禁止在比较器里做模糊相等。
-    RecognitionTextLayerLine[] result = [.. lines.OrderBy(line => line.Y1).ThenBy(line => line.X1)];
-    for (int start = 0, end; start < result.Length; start = end)
+    RecognitionTextLayerLine[]? result = null;
+    for (int start = 0, end; start < original.Length; start = end)
     {
-      double top = result[start].Y1;
-      double shortest = result[start].Y2 - top;
-      double tallest = shortest;
-      for (end = start + 1; end < result.Length; end++)
+      double top = original[start].Y1;
+      double shortest = original[start].Y2 - top;
+      double minBottom = original[start].Y2, maxBottom = minBottom;
+      for (end = start + 1; end < original.Length; end++)
       {
-        var candidate = result[end];
+        var candidate = original[end];
         double height = candidate.Y2 - candidate.Y1;
         shortest = Math.Min(shortest, height);
-        tallest = Math.Max(tallest, height);
-        // 比较整组与首个上沿，避免一串局部重叠的框连到下一排。
-        // 可能跨两排的高框保留原序。
-        if (candidate.Y1 - top > shortest / 2 || tallest >= shortest * 2) break;
+        minBottom = Math.Min(minBottom, candidate.Y2);
+        maxBottom = Math.Max(maxBottom, candidate.Y2);
+        // 整组上下沿都应接近，避免一串局部重叠的框连到下一排，
+        // 也避免在两行略有交叠时把跨行高框当作首行的一格。
+        if (candidate.Y1 - top > shortest / 2 || maxBottom - minBottom > shortest / 2 ||
+            maxBottom - top >= shortest * 2) break;
       }
       if (end - start < 2) continue;
-      var row = result[start..end];
+      var row = original[start..end];
       Array.Sort(row, (a, b) => a.X1.CompareTo(b.X1));
       // 横向重合过半时可能是同一列的上下文字，整组保留原有顺序。
       bool separate = true;
@@ -3250,9 +3261,13 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
           break;
         }
       }
-      if (separate) row.CopyTo(result, start);
+      if (separate)
+      {
+        result ??= [.. original];
+        row.CopyTo(result, start);
+      }
     }
-    return result;
+    return result ?? original;
   }
 
   private void ClearScreenshotSession(ImageSessionChannel channel, bool notifyDetached = true)
