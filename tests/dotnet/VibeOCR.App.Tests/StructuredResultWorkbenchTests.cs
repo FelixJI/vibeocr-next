@@ -3,6 +3,7 @@ using VibeOCR.App.Features.Batch;
 using VibeOCR.App.Features.Pdf;
 using VibeOCR.App.Features.Recognition;
 using VibeOCR.App.Features.Settings;
+using VibeOCR.App.Features.Shell;
 using VibeOCR.App.ViewModels;
 using VibeOCR.App.Web;
 using VibeOCR.App.Workbench;
@@ -1011,9 +1012,151 @@ public sealed class StructuredResultWorkbenchTests
     }
   }
 
+  [Fact]
+  public async Task AStaleDropCannotBlockAnotherDropOrCancelTheCurrentEdit()
+  {
+    var ct = TestContext.Current.CancellationToken;
+    await using var fixture = await ResultHandlerFixture.CreateAsync(new PlainLinesInferenceClient());
+    var old = new TaskCompletionSource<ImportedSystemContent?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var next = new TaskCompletionSource<ImportedSystemContent?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var done = new TaskCompletionSource<RecognitionWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var states = new List<RecognitionWorkbenchState>();
+    var handler = fixture.Handler;
+    handler.StateChanged += state =>
+    {
+      if (state is not RecognitionWorkbenchState current) return;
+      states.Add(current);
+      if (!current.IsBusy) done.TrySetResult(current);
+    };
+    var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+    fixture.Inputs.ObjectDrop = old.Task;
+    var first = handler.ExecuteAsync(new ImportDroppedScreenshotContentCommand(package.GetView()), ct);
+    try
+    {
+      fixture.Inputs.Read = () => Task.FromResult<RecognitionInput?>(null);
+      await handler.ExecuteAsync(new SelectRecognitionImageCommand(), ct);
+      var cancelled = await done.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      var edit = await handler.ExecuteAsync(new UpdateRecognitionLineCommand(
+        cancelled.StructuredResult!.Url, 0, "第一段行一", "金额 1120.30"), ct);
+      var edited = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(edit.States));
+      fixture.Inputs.ObjectDrop = next.Task;
+      var second = handler.ExecuteAsync(new ImportDroppedScreenshotContentCommand(package.GetView()), ct);
+      var progress = states[^1];
+      await handler.ExecuteAsync(new CancelRecognitionCommand(), ct);
+      next.SetResult(null);
+      var reply = await second;
+      old.SetResult(null);
+      await first;
+      Assert.True(progress.IsBusy);
+      Assert.Null((await handler.ExecuteAsync(
+        new CopyRecognitionLinesCommand(edited.StructuredResult!.Url, "raw"), ct)).Error);
+      Assert.Equal("金额 1120.30\n第二段行二", fixture.Clipboard.Text);
+      Assert.Null(reply.Error);
+      Assert.Equal("cancelled", states[^1].ImportError);
+      Assert.False(states[^1].IsBusy);
+    }
+    finally
+    {
+      old.TrySetResult(null);
+      next.TrySetResult(null);
+    }
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task CancelDuringAnObjectDropTargetsTheVisibleOperation(bool finishRecognitionFirst)
+  {
+    var ct = TestContext.Current.CancellationToken;
+    var client = new PlainLinesInferenceClient();
+    await using var fixture = await ResultHandlerFixture.CreateAsync(client);
+    var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var read = new TaskCompletionSource<ImportedSystemContent?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var result = new TaskCompletionSource<RecognitionWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var states = new List<RecognitionWorkbenchState>();
+    client.BeforeObserve = async token =>
+    {
+      started.TrySetResult();
+      await finish.Task.WaitAsync(token);
+    };
+    var handler = fixture.Handler;
+    handler.StateChanged += state =>
+    {
+      if (state is not RecognitionWorkbenchState current) return;
+      states.Add(current);
+      if (current.Result is not null && current.Result != fixture.Completed.Result) result.TrySetResult(current);
+    };
+    try
+    {
+      Assert.Null((await handler.ExecuteAsync(await fixture.CanvasCommandAsync(ct), ct)).Error);
+      await started.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      fixture.Inputs.ObjectDrop = read.Task;
+      var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+      var drop = handler.ExecuteAsync(new ImportDroppedScreenshotContentCommand(package.GetView()), ct);
+      Assert.Contains("正在导入", states[^1].StatusMessage);
+      if (finishRecognitionFirst)
+      {
+        finish.SetResult();
+        Assert.True((await result.Task.WaitAsync(TimeSpan.FromSeconds(5), ct)).IsBusy);
+      }
+      Assert.Null((await handler.ExecuteAsync(new CancelRecognitionCommand(), ct)).Error);
+      read.SetResult(new ImportedSystemContent(
+        (SystemImportImageItem[])[new SystemImportImageItem(RecognitionPng, "image/png", 1, 1)], null, ImportedSystemContent.BitmapSource));
+      Assert.Null((await drop).Error);
+      Assert.Equal("cancelled", states[^1].ImportError);
+      Assert.Null(states[^1].Import);
+      Assert.Equal(!finishRecognitionFirst, states[^1].IsBusy);
+      finish.TrySetResult();
+      await result.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      Assert.False(states[^1].IsBusy);
+      Assert.NotNull(states[^1].StructuredResult);
+    }
+    finally
+    {
+      finish.TrySetResult();
+      read.TrySetResult(null);
+    }
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task StartingAnotherReadSupersedesAnOldCanvasSubmission(bool duringFreeze)
+  {
+    var ct = TestContext.Current.CancellationToken;
+    await using var fixture = await ResultHandlerFixture.CreateAsync(new PlainLinesInferenceClient());
+    var handler = fixture.Handler;
+    var edit = await handler.ExecuteAsync(new UpdateRecognitionLineCommand(
+      fixture.Completed.StructuredResult!.Url, 0, "第一段行一", "金额 1120.30"), ct);
+    var edited = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(edit.States));
+    var command = await fixture.CanvasCommandAsync(ct);
+    var read = new TaskCompletionSource<RecognitionInput?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var done = new TaskCompletionSource<RecognitionWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+    fixture.Inputs.Read = () => read.Task;
+    handler.StateChanged += state =>
+    {
+      if (state is RecognitionWorkbenchState { IsBusy: false } settled) done.TrySetResult(settled);
+    };
+    void StartRead() => handler.ExecuteAsync(new ReadRecognitionClipboardCommand(), ct).GetAwaiter().GetResult();
+    // 资源代理登记冻结图时重入，确认完成 await 后复验代际。
+    if (duringFreeze) fixture.Clock.Callback = StartRead;
+    else StartRead();
+    var old = await handler.ExecuteAsync(command, ct);
+    read.SetResult(null);
+    var final = await done.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    Assert.NotNull(old.Error);
+    Assert.Equal("recognition.cancelled", final.StatusCode);
+    Assert.Equal(edited.StructuredResult, final.StructuredResult);
+    Assert.Null((await handler.ExecuteAsync(
+      new CopyRecognitionLinesCommand(edited.StructuredResult!.Url, "raw"), ct)).Error);
+    Assert.Equal("金额 1120.30\n第二段行二", fixture.Clipboard.Text);
+  }
+
   [Theory]
   [InlineData("delivered")]
   [InlineData("cancel")]
+  [InlineData("cancelInvalid")]
   [InlineData("renew")]
   public async Task ImportAfterAbandoningAPickerKeepsTheResultAndShowsProgress(string action)
   {
@@ -1055,18 +1198,19 @@ public sealed class StructuredResultWorkbenchTests
       new CancelScreenshotTextLayerCommand(Guid.Parse(session.SessionId), session.Revision), ct);
     var reply = action switch
     {
-      "cancel" => await fixture.Handler.ExecuteAsync(new CancelRecognitionCommand(), ct),
+      "cancel" or "cancelInvalid" => await fixture.Handler.ExecuteAsync(new CancelRecognitionCommand(), ct),
       "renew" => await fixture.Handler.ExecuteAsync(new RenewRecognitionTextCommand(edited.Result!.Url), ct),
       _ => null,
     };
-    input.SetResult(new ImportedSystemContent(
+    if (action == "cancelInvalid") input.SetException(new InvalidDataException("Late invalid input"));
+    else input.SetResult(new ImportedSystemContent(
       (SystemImportImageItem[])[new SystemImportImageItem(RecognitionPng, "image/png", 1, 1)], null, ImportedSystemContent.BitmapSource));
     Assert.Null((await drop).Error);
     Assert.NotNull(progress);
     Assert.True(progress.IsBusy);
     Assert.True(Assert.IsType<RecognitionWorkbenchState>(Assert.Single(layer.States)).IsBusy);
     Assert.False(states[^1].IsBusy);
-    if (action == "cancel")
+    if (action is "cancel" or "cancelInvalid")
     {
       Assert.Null(states[^1].Import);
       Assert.Equal("cancelled", states[^1].ImportError);
@@ -1440,7 +1584,8 @@ public sealed class StructuredResultWorkbenchTests
       Handler = new DesktopWorkbenchCommandHandler(
         () => ViewModel, static () => throw new InvalidOperationException(),
         static () => throw new InvalidOperationException(), static () => throw new InvalidOperationException(),
-        () => settings, static () => throw new InvalidOperationException(), static () => throw new InvalidOperationException(),
+        () => settings, () => new ShellViewModel(new StubHotkeyRegistrar(), new StubStartupRegistrar()),
+        static () => throw new InvalidOperationException(),
         new DiagnosticsViewModel("test", new PrerequisiteReport([])), broker, root, static () => 0, annotations,
         structuredClipboard: Clipboard, systemImportReader: Inputs, inferenceAttached: () => true,
         resultActionPlatform: new FixtureResultActionPlatform(() =>
@@ -1448,6 +1593,14 @@ public sealed class StructuredResultWorkbenchTests
           PickingPath?.Invoke();
           return PendingExportPath ?? Task.FromResult(cancelPicker ? null : Path.Combine(root, "export-output"));
         }));
+    }
+
+    internal async Task<RecognizeScreenshotImageCommand> CanvasCommandAsync(CancellationToken ct)
+    {
+      var session = Completed.ScreenshotSession!;
+      var source = await annotations.UploadPngAsync(new MemoryStream(RecognitionPng), ct);
+      return new RecognizeScreenshotImageCommand(
+        source.ResourceUri.AbsoluteUri, Guid.Parse(session.SessionId), session.Revision, []);
     }
 
     internal ValueTask<WorkbenchResourceResponse> OpenAsync(string uri, CancellationToken ct) =>
@@ -1491,6 +1644,23 @@ public sealed class StructuredResultWorkbenchTests
       broker.Dispose();
       Directory.Delete(root, recursive: true);
     }
+  }
+
+  private sealed class StubHotkeyRegistrar : IHotkeyRegistrar
+  {
+    public bool Register(string hotkey, out string? conflict)
+    {
+      conflict = null;
+      return true;
+    }
+
+    public void Unregister() { }
+  }
+
+  private sealed class StubStartupRegistrar : IStartupRegistrar
+  {
+    public bool IsEnabled => false;
+    public bool SetEnabled(bool enabled) => true;
   }
 
   private sealed class FixtureResultActionPlatform(Func<Task<string?>> pickPath) : IResultActionPlatform
@@ -1627,10 +1797,12 @@ public sealed class StructuredResultWorkbenchTests
         ],
       });
 
+    internal Func<CancellationToken, Task>? BeforeObserve { get; set; }
+
     public override Task<JobUpdate> ObserveAsync(
       string jobId,
       int afterSequence,
-      CancellationToken cancellationToken) => Task.FromResult(new JobUpdate
+      CancellationToken cancellationToken) => ObserveAfterAsync(new JobUpdate
       {
         Snapshot = new JobSnapshot
         {
@@ -1662,7 +1834,13 @@ public sealed class StructuredResultWorkbenchTests
           },
         ],
         ThroughSequence = afterSequence,
-      });
+      }, cancellationToken);
+
+    private async Task<JobUpdate> ObserveAfterAsync(JobUpdate completed, CancellationToken cancellationToken)
+    {
+      if (BeforeObserve is { } wait) await wait(cancellationToken);
+      return completed;
+    }
   }
 
   private sealed class RecordingLinesClipboard : IStructuredClipboardPlatform
