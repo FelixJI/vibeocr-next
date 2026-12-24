@@ -142,6 +142,7 @@ async function mountRecognitionResults(page: Page): Promise<void> {
         statusCode: "recognition.completed",
         canEditTableCells: true,
         canEditTableRanges: true,
+        canExportNumericTables: true,
         input: {
           url: INPUT_URL,
           mediaType: "image/png",
@@ -229,6 +230,13 @@ test("reading order renders real content and block actions use original indexes"
       page.getByRole("menuitem", { name: format, exact: true }),
     ).toBeVisible();
   }
+  await page.getByRole("menuitem", { name: "Excel（原文＋数值）" }).click();
+  await expectCommand(page, {
+    scope: "recognition",
+    action: "export",
+    arguments: { format: "xlsx_numeric", resourceUri: STRUCTURED_URL },
+  });
+  await exportTrigger.click();
   await page.getByRole("menuitem", { name: "Word", exact: true }).click();
   await expectCommand(page, {
     scope: "recognition",

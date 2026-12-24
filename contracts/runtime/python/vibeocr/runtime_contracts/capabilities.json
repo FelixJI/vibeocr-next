@@ -24,9 +24,18 @@
     "ocr.table-cell-edit.v1",
     "ocr.table-range-edit.v1",
     "ocr.vl-region.v1",
-    "ocr.vl-document.v1"
+    "ocr.vl-document.v1",
+    "export.xlsx-numeric.v1"
   ],
   "definitions": {
+    "export.xlsx-numeric.v1": {
+      "description": "Opt-in xlsx_numeric export with original text sheets and companion sheets containing conservative decimal values.",
+      "lifecycle": "active",
+      "introduced_in": "2.16.0",
+      "deprecated_in": null,
+      "sunset_at": null,
+      "replacement": null
+    },
     "ocr.vl-document.v1": {
       "description": "Local page layout and VL recognition. Structural coordinates cannot be used as a PDF text layer.",
       "lifecycle": "active",

@@ -541,7 +541,10 @@ public sealed record CopyStructuredResultCommand(
   int BlockIndex,
   string Format) : WorkbenchCommand;
 
-public sealed record ExportRecognitionResultCommand(string Format, string? TextMode = null) : WorkbenchCommand;
+public sealed record ExportRecognitionResultCommand(
+  string Format,
+  string? TextMode = null,
+  string? ResourceUri = null) : WorkbenchCommand;
 
 public sealed record CopyAnnotatedImageCommand(string ResourceUri) : WorkbenchCommand;
 
@@ -859,7 +862,8 @@ public sealed record RecognitionWorkbenchState(
   string? StatusMessage = null,
   bool CanEditTableCells = false,
   bool CanEditTableRanges = false,
-  string? ResultEditOrigin = null) : WorkbenchState
+  string? ResultEditOrigin = null,
+  bool CanExportNumericTables = false) : WorkbenchState
 {
   public override string Scope => "recognition";
 }

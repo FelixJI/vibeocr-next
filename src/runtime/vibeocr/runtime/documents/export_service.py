@@ -8,12 +8,14 @@ import logging
 import math
 import ntpath
 import os
+import re
 import shutil
 import tempfile
 from collections.abc import Callable
 from contextlib import closing
 from copy import copy
 from dataclasses import dataclass
+from functools import partial
 from html import escape
 from itertools import pairwise
 from pathlib import Path
@@ -100,6 +102,40 @@ class XlsxCellTextTooLong(ValueError):
     MAX_LENGTH = 32_767
 
 
+class XlsxTableRequired(ValueError):
+    """请求生成数值副表，但结果中没有可写入的表格。"""
+
+
+# 不推断货币、日期、指数、百分比或只有逗号的区域性小数。
+_XLSX_DECIMAL = re.compile(
+    r"-?(?:(?:0|[1-9][0-9]*)(?:\.[0-9]+)?|[1-9][0-9]{0,2}(?:,[0-9]{3})+\.[0-9]+)"
+)
+
+
+def _xlsx_add_numeric_sheet(wb, original, model: TableModelV1, index: int) -> None:
+    """只修改副本，复用原表的合并、行高、相对列宽和文本保护。"""
+    sheet = wb.copy_worksheet(original)
+    sheet.title = f"数值 {index}"
+    for anchor in model.cells:
+        text = anchor.text
+        if anchor.is_header or len(text) > 21 or not _XLSX_DECIMAL.fullmatch(text):
+            continue
+        plain = text.replace(",", "")
+        whole, _, fraction = plain.partition(".")
+        if len(whole.lstrip("-")) + len(fraction) > 15:
+            continue
+        number = float(plain) if fraction else int(plain)
+        # Excel 数值有精度上限，不静默改变原值或负零。
+        if (
+            number == 0 and text.startswith("-")
+        ) or f"{number:.{len(fraction)}f}" != plain:
+            continue
+        cell = sheet.cell(row=anchor.row + 1, column=anchor.column + 1)
+        cell.value = number
+        pattern = "#,##0" if "," in text else "0"
+        cell.number_format = pattern + ("." + "0" * len(fraction) if fraction else "")
+
+
 def _xlsx_set_text(cell, value: str) -> None:
     # openpyxl 会截断超长文本，并推断公式及错误值；保留 OCR 字面值。
     if isinstance(value, str) and len(value) > XlsxCellTextTooLong.MAX_LENGTH:
@@ -180,7 +216,7 @@ def _remove_export_dir(directory: Path) -> None:
 class ExportService:
     """OCR 结果导出服务"""
 
-    SUPPORTED_FORMATS = ["markdown", "html", "txt", "docx", "xlsx"]
+    SUPPORTED_FORMATS = ["markdown", "html", "txt", "docx", "xlsx", "xlsx_numeric"]
 
     @staticmethod
     def export(
@@ -261,10 +297,13 @@ class ExportService:
                     "html": ExportService._export_html,
                     "txt": ExportService._export_txt,
                     "xlsx": ExportService._export_xlsx,
+                    "xlsx_numeric": partial(
+                        ExportService._export_xlsx, numeric_tables=True
+                    ),
                 }[fmt]
                 if not writer(result, prepared):
                     raise ValueError("export writer did not finish")
-            if fmt in {"docx", "xlsx"}:
+            if fmt in {"docx", "xlsx", "xlsx_numeric"}:
                 _validate_office_document(prepared, fmt)
             # 回执大小取自本次准备文件；提交之后目标可能已再次被替换。
             size = prepared.stat().st_size
@@ -297,6 +336,7 @@ class ExportService:
             "txt": ".txt",
             "docx": ".docx",
             "xlsx": ".xlsx",
+            "xlsx_numeric": ".xlsx",
         }
         return stem + ext_map.get(fmt, ".txt")
 
@@ -624,7 +664,9 @@ class ExportService:
         return True
 
     @staticmethod
-    def _export_xlsx(result: OCRResult, output_path: Path) -> bool:
+    def _export_xlsx(
+        result: OCRResult, output_path: Path, *, numeric_tables: bool = False
+    ) -> bool:
         """导出为 Excel"""
         from openpyxl import Workbook
 
@@ -668,6 +710,7 @@ class ExportService:
                                 fallback_table_id=f"table-{table_count + 1}",
                             ),
                             table_count,
+                            numeric_tables=numeric_tables,
                         )
                     table_footnotes = block.get("table_footnote") or []
                     if table_footnotes:
@@ -728,6 +771,10 @@ class ExportService:
                             ws_text.title = "文本汇总"
                         _xlsx_append_row(ws_text, [f"[代码] {body}"])
 
+        # 数值副表必须与用户看到的结构化表格一一对应。正文中的 HTML 不能代替空表。
+        if numeric_tables and not table_count:
+            raise XlsxTableRequired("No table for numeric Excel export")
+
         # 兜底：content_list 无 table 块时，从 html_text/markdown_text/text_blocks
         # 提取表格 HTML，补写为工作表（前后端分离下表格可能只存活在 html_text）。
         if table_count == 0:
@@ -755,12 +802,16 @@ class ExportService:
             if "Sheet" in wb.sheetnames:
                 del wb["Sheet"]
 
+        if numeric_tables:
+            wb.active = wb["数值 1"]
         wb.save(str(output_path))
         logger.debug("导出 Excel: %s", output_path)
         return True
 
     @staticmethod
-    def _write_xlsx_table_sheet(wb, table_model: TableModelV1, table_count: int) -> int:
+    def _write_xlsx_table_sheet(
+        wb, table_model: TableModelV1, table_count: int, *, numeric_tables: bool = False
+    ) -> int:
         """把 canonical 表格写成一个「表格 N」工作表，返回新的 table_count。
 
         无有效行时计数不变（也不创建空工作表）。
@@ -768,7 +819,7 @@ class ExportService:
         from openpyxl.styles import Alignment
         from openpyxl.utils import get_column_letter
 
-        if not table_model.row_count:
+        if not table_model.row_count or (numeric_tables and not table_model.cells):
             return table_count
         table_count += 1
         ws = wb.create_sheet(title=f"表格 {table_count}")
@@ -815,6 +866,8 @@ class ExportService:
                 end_row=max_row + 1,
                 end_column=max_col + 1,
             )
+        if numeric_tables:
+            _xlsx_add_numeric_sheet(wb, ws, table_model, table_count)
         return table_count
 
     @staticmethod

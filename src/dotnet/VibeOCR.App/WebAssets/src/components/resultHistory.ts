@@ -125,7 +125,13 @@ export function useResultHistory(
           ? { ...copy, resourceUri: url }
           : copy,
       );
-    if (request.exportCommand) void actions.run(request.exportCommand);
+    const exportCommand = request.exportCommand;
+    if (exportCommand)
+      void actions.run(
+        exportCommand.format === "xlsx_numeric"
+          ? { ...exportCommand, resourceUri: url }
+          : exportCommand,
+      );
   }, [actions, origin, phase, url]);
 
   return {

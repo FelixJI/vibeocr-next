@@ -878,6 +878,7 @@ def create_app(
             ExportService,
             ExportTargetExists,
             XlsxCellTextTooLong,
+            XlsxTableRequired,
         )
 
         try:
@@ -895,7 +896,7 @@ def create_app(
             images, images_missing = resolve_export_images(
                 req.raw_blocks, module.resolve_result_asset
             )
-            if req.format in {"txt", "xlsx"}:
+            if req.format in {"txt", "xlsx", "xlsx_numeric"}:
                 images_missing += len(images)
             image_report = ExportImageReport(images_missing)
             bytes_written = write_export(
@@ -906,6 +907,12 @@ def create_app(
                 ErrorCode.VALIDATION_ERROR,
                 instance_id,
                 detail={"reason": "target_exists", "reason_code": "target_exists"},
+            )
+        except XlsxTableRequired:
+            return _error_response(
+                ErrorCode.VALIDATION_ERROR,
+                instance_id,
+                detail={"reason": "xlsx_table_required"},
             )
         except XlsxCellTextTooLong:
             return _error_response(

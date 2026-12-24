@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Windows.ApplicationModel.DataTransfer;
@@ -9,7 +10,7 @@ using VibeOCR.Platform.Inference;
 namespace VibeOCR.App.Features.Recognition;
 
 public enum ResultCopyFormat { Rich, Markdown, Plain }
-public enum ResultExportFormat { Docx, Html, Markdown, Text, Xlsx }
+public enum ResultExportFormat { Docx, Html, Markdown, Text, Xlsx, XlsxNumeric }
 public sealed record RecognitionResultContent(string RawText, string MarkdownText, string HtmlText, System.Text.Json.JsonElement[] RawBlocks, System.Text.Json.JsonElement[]? ContentBlocks = null);
 public sealed class ClipboardBusyException(Exception? inner = null) : Exception("The clipboard is busy.", inner);
 
@@ -26,6 +27,7 @@ public sealed class ResultActions(IInferenceClient inference, IResultActionPlatf
     private RecognitionResultContent? _result;
     private string? _exportPipelineType;
     public bool HasResult => _result is not null;
+    public bool HasTable { get; private set; }
     // 版面文字的保留规则随识别结果传递，不能从当前选择的模式推断。
     internal static string? LayoutPipeline(RecognizeResponse result) =>
         result.Pipeline is "PP-StructureV3" or RecognitionModeCatalog.VlDocumentPipeline ? result.Pipeline : null;
@@ -34,6 +36,13 @@ public sealed class ResultActions(IInferenceClient inference, IResultActionPlatf
     {
         _result = new(response.RawText ?? response.Text, response.MarkdownText ?? response.Text, response.HtmlText ?? response.Text, response.RawBlocks ?? [], response.ContentBlocks ?? []);
         _exportPipelineType = exportPipelineType ?? LayoutPipeline(response);
+        // 只在结果更替时判断一次，发布工作台状态时不重复解析整表。
+        HasTable = response.ContentBlocks?.Any(block =>
+            block.ValueKind == JsonValueKind.Object &&
+            block.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String &&
+            type.ValueEquals("table") && block.TryGetProperty("table", out var table) &&
+            table.ValueKind == JsonValueKind.Object && table.TryGetProperty("cells", out var cells) &&
+            cells.ValueKind == JsonValueKind.Array && cells.GetArrayLength() > 0) is true;
     }
 
     public async Task CopyAsync(ResultCopyFormat format, CancellationToken cancellationToken)
@@ -79,6 +88,7 @@ public sealed class ResultActions(IInferenceClient inference, IResultActionPlatf
             ResultExportFormat.Html => "html",
             ResultExportFormat.Markdown => "markdown",
             ResultExportFormat.Xlsx => "xlsx",
+            ResultExportFormat.XlsxNumeric => "xlsx_numeric",
             _ => "txt",
         };
         return await inference.ExportAsync(new ExportRequest(
@@ -116,7 +126,7 @@ public sealed class WindowsResultActionPlatform(Func<nint> windowHandle) : IResu
             ResultExportFormat.Docx => ".docx",
             ResultExportFormat.Html => ".html",
             ResultExportFormat.Markdown => ".md",
-            ResultExportFormat.Xlsx => ".xlsx",
+            ResultExportFormat.Xlsx or ResultExportFormat.XlsxNumeric => ".xlsx",
             _ => ".txt",
         };
         FileSavePicker picker = new(Microsoft.UI.Win32Interop.GetWindowIdFromWindow(windowHandle())) { SuggestedStartLocation = PickerLocationId.DocumentsLibrary, SuggestedFileName = "ocr-result" };

@@ -608,6 +608,58 @@ public sealed class StructuredResultWorkbenchTests
     Assert.Equal(before, fixture.Clipboard.Html);
   }
 
+  private static PlainLinesInferenceClient NumericTableClient(bool enabled, bool table)
+  {
+    using var content = JsonDocument.Parse("""
+      {"type":"table","table":{"schema_version":1,"row_count":1,"column_count":1,
+      "cells":[{"row":0,"column":0,"rowspan":1,"colspan":1,"text":"36"}]}}
+      """);
+    return new PlainLinesInferenceClient
+    {
+      NumericExport = enabled,
+      ContentBlocks = table ? [content.RootElement.Clone()] : [],
+    };
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task NumericExportChecksResourceExpiryBeforeAndAfterPickingPath(bool expireInPicker)
+  {
+    var client = NumericTableClient(enabled: true, table: true);
+    await using var fixture = await ResultHandlerFixture.CreateAsync(client);
+    var ct = TestContext.Current.CancellationToken;
+    string uri = fixture.Completed.StructuredResult!.Url;
+    Assert.True(fixture.Completed.CanExportNumericTables);
+    if (!expireInPicker) fixture.Clock.Elapsed = TimeSpan.FromHours(2);
+    bool picked = false;
+    fixture.PickingPath = () =>
+    {
+      picked = true;
+      fixture.Clock.Elapsed = TimeSpan.FromHours(2);
+    };
+    var outcome = await fixture.Handler.ExecuteAsync(
+      new ExportRecognitionResultCommand("xlsx_numeric", ResourceUri: uri), ct);
+    await Assert.ThrowsAsync<WorkbenchResourceAccessException>(() => fixture.OpenAsync(uri, ct).AsTask());
+    Assert.NotNull(outcome.Error);
+    Assert.Equal(expireInPicker, picked);
+    Assert.Null(client.ExportRequest);
+  }
+
+  [Theory]
+  [InlineData(false, true)]
+  [InlineData(true, false)]
+  public async Task NumericExportRequiresBothATableAndRuntimeSupport(bool enabled, bool table)
+  {
+    var client = NumericTableClient(enabled, table);
+    await using var fixture = await ResultHandlerFixture.CreateAsync(client);
+    Assert.False(fixture.Completed.CanExportNumericTables);
+    var numeric = new ExportRecognitionResultCommand(
+      "xlsx_numeric", ResourceUri: fixture.Completed.StructuredResult!.Url);
+    Assert.NotNull((await fixture.Handler.ExecuteAsync(numeric, TestContext.Current.CancellationToken)).Error);
+    Assert.Null(client.ExportRequest);
+  }
+
   [Theory]
   [InlineData(false)]
   [InlineData(true)]
@@ -629,6 +681,7 @@ public sealed class StructuredResultWorkbenchTests
         reading.TrySetResult();
         return releaseImage.Task.WaitAsync(token);
       },
+      NumericExport = true,
       ContentBlocks = [prose, Table("旧"), JsonSerializer.SerializeToElement(new {
         type = "image", image = new { job_id = "job-lines", item_id = "it-0", asset_id = "figure" },
       })],
@@ -693,14 +746,27 @@ public sealed class StructuredResultWorkbenchTests
     Assert.Equal("新\n\n", fixture.Clipboard.Tsv);
     Assert.Contains("rowspan=\"2\"", fixture.Clipboard.Html);
     Assert.Null((await fixture.Handler.ExecuteAsync(new ExportRecognitionResultCommand("xlsx"), ct)).Error);
-    Assert.Equal("旧\n新", client.ExportRequest!.RawText);
-    Assert.Equal("旧\n\n| 新 |", client.ExportRequest.MarkdownText);
-    Assert.Equal("新", client.ExportRequest.ContentBlocks![1].GetProperty("text").GetString());
-    Assert.Equal("旧", client.ExportRequest.ContentBlocks[0].GetProperty("text").GetString());
+    ExportRequest original = Assert.IsType<ExportRequest>(client.ExportRequest);
+    AssertCorrectedExport(original, "xlsx");
+    Assert.True(state.CanExportNumericTables);
+    var numeric = new ExportRecognitionResultCommand("xlsx_numeric", ResourceUri: uri);
+    Assert.NotNull((await fixture.Handler.ExecuteAsync(numeric, ct)).Error);
+    Assert.Same(original, client.ExportRequest);
+    Assert.Null((await fixture.Handler.ExecuteAsync(numeric with { ResourceUri = state.StructuredResult.Url }, ct)).Error);
+    AssertCorrectedExport(Assert.IsType<ExportRequest>(client.ExportRequest), "xlsx_numeric");
     Assert.Equal(0.75, fixture.ViewModel.Result!.RawBlocks![0].GetProperty("score").GetDouble());
     Assert.Equal("新", fixture.ViewModel.Result.RawBlocks[0].GetProperty("text").GetString());
     await fixture.Handler.ExecuteAsync(new CancelRecognitionCommand(), ct);
     await Assert.ThrowsAsync<WorkbenchResourceAccessException>(async () => await fixture.OpenAsync(imageUri, ct));
+
+    static void AssertCorrectedExport(ExportRequest request, string format)
+    {
+      Assert.Equal(format, request.Format);
+      Assert.Equal("旧\n新", request.RawText);
+      Assert.Equal("旧\n\n| 新 |", request.MarkdownText);
+      Assert.Equal("新", request.ContentBlocks![1].GetProperty("text").GetString());
+      Assert.Equal("旧", request.ContentBlocks[0].GetProperty("text").GetString());
+    }
   }
 
   [Fact]
@@ -870,6 +936,7 @@ public sealed class StructuredResultWorkbenchTests
     private readonly WorkbenchResourceBroker broker;
     private readonly WorkbenchAnnotationStore annotations;
     internal CallbackTimeProvider Clock { get; } = new();
+    internal Action? PickingPath { get; set; }
     internal IEnumerable<string> TextFiles => Directory.EnumerateFiles(Path.Combine(root, "session"), "*.txt");
     internal PlainLinesInferenceClient Client { get; }
     internal RecognitionViewModel ViewModel { get; }
@@ -890,7 +957,8 @@ public sealed class StructuredResultWorkbenchTests
         () => settings, static () => throw new InvalidOperationException(), static () => throw new InvalidOperationException(),
         new DiagnosticsViewModel("test", new PrerequisiteReport([])), broker, root, static () => 0, annotations,
         structuredClipboard: Clipboard, inferenceAttached: () => true,
-        resultActionPlatform: new FixtureResultActionPlatform(cancelPicker ? null : Path.Combine(root, "export-output")));
+        resultActionPlatform: new FixtureResultActionPlatform(
+          cancelPicker ? null : Path.Combine(root, "export-output"), () => PickingPath?.Invoke()));
     }
 
     internal ValueTask<WorkbenchResourceResponse> OpenAsync(string uri, CancellationToken ct) =>
@@ -936,11 +1004,15 @@ public sealed class StructuredResultWorkbenchTests
     }
   }
 
-  private sealed class FixtureResultActionPlatform(string? path) : IResultActionPlatform
+  private sealed class FixtureResultActionPlatform(string? path, Action pickingPath) : IResultActionPlatform
   {
     public Task WriteClipboardAsync(RecognitionResultContent result, ResultCopyFormat format, CancellationToken cancellationToken) =>
       throw new NotSupportedException();
-    public Task<string?> PickExportPathAsync(ResultExportFormat format, CancellationToken cancellationToken) => Task.FromResult(path);
+    public Task<string?> PickExportPathAsync(ResultExportFormat format, CancellationToken cancellationToken)
+    {
+      pickingPath();
+      return Task.FromResult(path);
+    }
     public Task<bool> ConfirmOverwriteAsync(string target, CancellationToken cancellationToken) => Task.FromResult(true);
   }
 
@@ -997,6 +1069,7 @@ public sealed class StructuredResultWorkbenchTests
   {
     public JsonElement[]? Blocks { get; init; }
     public JsonElement[]? ContentBlocks { get; init; }
+    public bool NumericExport { get; init; }
     public Func<Wire.TableCellEditRequest, Wire.TableCellEditResponse>? TableEditor { get; init; }
     public Func<Wire.TableRangeEditRequest, Wire.TableCellEditResponse>? TableRangeEditor { get; init; }
 
@@ -1023,8 +1096,9 @@ public sealed class StructuredResultWorkbenchTests
       CancellationToken cancellationToken) => Task.FromResult(new VibeOCR.Runtime.Contracts.Generated.Wire.Health
       {
         SchemaVersion = 2, InstanceId = "lines-test", ProtocolVersion = 2,
-        Ready = true, Draining = false, Capabilities = TableRangeEditor is not null ? new[] { "ocr.table-range-edit.v1" }
-          : TableEditor is null ? Array.Empty<string>() : new[] { "ocr.table-cell-edit.v1" },
+        Ready = true, Draining = false, Capabilities = (TableRangeEditor is not null ? new[] { "ocr.table-range-edit.v1" }
+          : TableEditor is null ? Array.Empty<string>() : new[] { "ocr.table-cell-edit.v1" })
+          .Concat(NumericExport ? ["export.xlsx-numeric.v1"] : Array.Empty<string>()).ToArray(),
       });
 
     public override Task<SettingsSnapshot> GetSettingsAsync(CancellationToken cancellationToken) =>
