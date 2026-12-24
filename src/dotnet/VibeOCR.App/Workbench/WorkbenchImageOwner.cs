@@ -3242,6 +3242,21 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       }
       if (end - start < 2) continue;
       var row = result[start..end];
+      double bottom = row.Max(line => line.Y2);
+      bool level = bottom - row.Min(line => line.Y2) <= shortest / 2 && bottom - top < shortest * 2;
+      var columns = level ? SeparateColumns(row) : null;
+      var below = columns is null ? null : ParallelRow(result, end, columns);
+      if (columns is not null && below is not null)
+      {
+        columns.CopyTo(result, start);
+        while (below is not null)
+        {
+          below.CopyTo(result, end);
+          end += below.Length;
+          below = ParallelRow(result, end, below);
+        }
+        continue;
+      }
       var boundary = NextRowBoundary(result, end, row);
       bool Spanning(RecognitionTextLayerLine line) =>
         line.Y2 >= boundary.Center && line.Y2 - line.Y1 > Math.Min(shortest, boundary.Height) &&
@@ -3260,26 +3275,50 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         // 与后续内容仍按上沿排列，从新的上沿重新找齐同排各栏。
         continue;
       }
-      // 下沿偏差过大或横向重叠过半时，不能可靠断定字段在同一行。
-      double bottom = row.Max(line => line.Y2);
-      if (bottom - row.Min(line => line.Y2) > shortest / 2 ||
-          bottom - row[0].Y1 >= shortest * 2) continue;
-      Array.Sort(row, (a, b) => a.X1.CompareTo(b.X1));
-      bool separate = true;
-      for (int index = 1; index < row.Length; index++)
-      {
-        var left = row[index - 1];
-        var right = row[index];
-        if (left.X2 - right.X1 >= Math.Min(left.X2 - left.X1, right.X2 - right.X1) / 2)
-        {
-          separate = false;
-          break;
-        }
-      }
-      if (!separate) continue;
-      row.CopyTo(result, start);
+      columns?.CopyTo(result, start);
     }
     return result;
+  }
+
+  private static bool SameColumn(RecognitionTextLayerLine left, RecognitionTextLayerLine right) =>
+    Math.Min(left.X2, right.X2) - Math.Max(left.X1, right.X1) >=
+      Math.Min(left.X2 - left.X1, right.X2 - right.X1) / 2;
+
+  private static RecognitionTextLayerLine[]? SeparateColumns(RecognitionTextLayerLine[] row)
+  {
+    var fields = row.OrderBy(field => field.X1).ToArray();
+    for (int i = 1; i < fields.Length; i++)
+      if (SameColumn(fields[i - 1], fields[i])) return null;
+    return fields;
+  }
+
+  // 斜拍时，小字下排两端的高度差可能超过半行。整排列位相同且各列的
+  // 上下行距一致，才沿用上一排的方向。缺格、跨排和缩进仍按独立行判断。
+  private static RecognitionTextLayerLine[]? ParallelRow(RecognitionTextLayerLine[] lines, int start,
+    RecognitionTextLayerLine[] above)
+  {
+    int end = start + above.Length;
+    if (end > lines.Length) return null;
+    var row = SeparateColumns(lines[start..end]);
+    if (row is null) return null;
+    double height = row.Min(field => field.Y2 - field.Y1);
+    // 同排不能从中间截断。下一格若已过本排最早一格的下沿，
+    // 即使紧贴斜排另一端，也属于后面的内容。
+    if (lines[end - 1].Y1 - lines[start].Y1 >= height ||
+        end < lines.Length && lines[end].Y1 < lines[start].Y1 + height) return null;
+    double first = double.PositiveInfinity, last = double.NegativeInfinity;
+    for (int i = 0; i < row.Length; i++)
+    {
+      var upper = above[i];
+      var lower = row[i];
+      if (!SameColumn(upper, lower) ||
+          upper.Y2 - lower.Y1 >= Math.Min(upper.Y2 - upper.Y1, height) / 2) return null;
+      double spacing = lower.Y1 - upper.Y1;
+      first = Math.Min(first, spacing);
+      last = Math.Max(last, spacing);
+    }
+    return last - first <= height / 2 &&
+      row.Max(field => field.Y2 - field.Y1) - height <= height / 2 ? row : null;
   }
 
   // 照片中两列可能一起倾斜。金额抵达下一排编号的中线，但若同列的
@@ -3292,8 +3331,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       var next = lines[index];
       if (next.Y2 < nextCenter ||
           field.Y2 - next.Y1 >= Math.Min(field.Y2 - field.Y1, next.Y2 - next.Y1) / 2) continue;
-      double overlap = Math.Min(next.X2, field.X2) - Math.Max(next.X1, field.X1);
-      if (overlap >= Math.Min(next.X2 - next.X1, field.X2 - field.X1) / 2) return true;
+      if (SameColumn(next, field)) return true;
     }
     return false;
   }

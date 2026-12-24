@@ -125,6 +125,22 @@ public sealed class ScreenshotReadingOrderTests
     Assert.Equal((string[])["编号甲", "金额甲", "编号乙", "金额乙"], lines.Select(line => line.Text));
   }
 
+  [Theory]
+  [InlineData(100, 109, 141, 150)]
+  [InlineData(109, 100, 150, 141)]
+  public void ParallelRowsRetainTheirOrderWhenTheSecondRowUsesSmallPrint(
+    double idTop, double amountTop, double nextId, double nextAmount)
+  {
+    JsonElement[] blocks = [
+      Block("编号甲", 80, idTop), Block("金额甲", 640, amountTop),
+      Block("编号乙", 80, nextId, 16), Block("金额乙", 640, nextAmount, 16),
+      Block("编号丙", 80, nextId + 17, 16), Block("金额丙", 640, nextAmount + 17, 16),
+    ];
+    var lines = Project(blocks);
+    Assert.Equal((string[])["编号甲", "金额甲", "编号乙", "金额乙", "编号丙", "金额丙"], lines.Select(line => line.Text));
+    Assert.Equal(lines, Project([.. blocks.Reverse()]));
+  }
+
   [Fact]
   public void StaggeredNeighborsCannotChainIntoTheNextRow()
   {
