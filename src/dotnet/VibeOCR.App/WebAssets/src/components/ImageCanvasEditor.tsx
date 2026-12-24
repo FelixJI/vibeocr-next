@@ -166,6 +166,7 @@ import { ResultImageTextOverlay } from "./ResultImageTextOverlay";
 import type {
   IndexedResultLine,
   OverlayLineEditHandler,
+  OverlayLinePosition,
 } from "./ResultImageTextOverlay";
 import { ToolbarIcon } from "./ToolbarIcon";
 import type { ToolbarIconName } from "./toolbarIconData";
@@ -765,14 +766,16 @@ interface ImageCanvasEditorProps {
    * 保留，文档级 Ctrl+S/Ctrl+W 在校对模式挂起。 */
   readonly proofread?: {
     readonly imageUrl: string;
-    /** 绑定键：参考图或结构化资源变化时校对层整体重挂（清空编辑草稿）。 */
+    /** 参考图或结果来源变化时重挂。同源文字校正保留原图浏览位置。 */
     readonly bindingKey: string;
+    readonly loadingLines?: boolean;
     readonly lines: readonly IndexedResultLine[];
     readonly onUpdateLine?: OverlayLineEditHandler;
     /** 双击/Enter 跳转回调：转发给校对层，由结果区对应行承载编辑。 */
     readonly onActivateLine?: (index: number) => void;
     /** 双向高亮：右侧结果行悬停时对应行框加亮。 */
     readonly highlightIndex?: number;
+    readonly revealLine?: OverlayLinePosition;
     readonly onHoverLine?: (index: number | undefined) => void;
   };
   /** 预览模式：有 proofread 数据时显示校对层，否则完整展示输入图片。 */
@@ -8797,9 +8800,11 @@ export function ImageCanvasEditor({
             key={proofread?.bindingKey ?? source}
             imageUrl={proofread?.imageUrl ?? source ?? ""}
             lines={proofread?.lines ?? []}
+            loadingLines={proofread?.loadingLines}
             onUpdateLine={proofread?.onUpdateLine}
             onActivateLine={proofread?.onActivateLine}
             highlightIndex={proofread?.highlightIndex}
+            revealLine={proofread?.revealLine}
             onHoverLine={proofread?.onHoverLine}
             fit
           />

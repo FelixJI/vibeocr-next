@@ -71,3 +71,62 @@
   box-sizing: border-box;
   overflow: auto;
 }
+
+/* 普通图沿用原有适配。长图把剩余高度交给独立视口，提示和切换按钮保持可见。 */
+.result-image-viewport {
+  display: contents;
+}
+
+.result-image-controls {
+  box-sizing: border-box;
+  width: 100%;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 4px 6px;
+}
+
+.result-image-controls > button {
+  flex: none;
+  white-space: nowrap;
+}
+
+.result-image-controls .form-note {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.result-image-viewport.detail,
+.result-image-viewport.overview {
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  container-type: size;
+}
+
+.result-image-viewport.detail {
+  display: block;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+}
+
+.result-image-viewport.detail .result-image-stage {
+  display: block;
+  overflow: clip;
+}
+
+.result-image-viewport.overview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: clip;
+}
+
+/* 全图下行距可能小于 1px，常驻边框会盖住原图并使相邻命中区重叠。 */
+.result-image-viewport.overview .overlay-line {
+  border: none;
+}

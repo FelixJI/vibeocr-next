@@ -146,7 +146,15 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   const editingResult = editingLine || !!editingTable;
   const [resultTextMode, setResultTextMode] = useState<ResultTextMode>("raw");
   // OCR 双向高亮：左侧图上行框与右侧结果行悬停任一侧，两侧同步加亮。
-  const [hoveredLine, setHoveredLine] = useState<number | undefined>(undefined);
+  const [pointerLine, setHoveredLine] = useState<{
+    index: number;
+    fromImage: boolean;
+  }>();
+  // 两侧定位滚动也会让静止指针触发 mouseenter。记下新指针下的行，
+  // 等用户真正移动、按下或手动滚动时再让悬停接管高亮。
+  const [holdLocation, setHoldLocation] = useState(false);
+  const hoveredLine = holdLocation ? undefined : pointerLine;
+  const resumeHover = holdLocation ? () => setHoldLocation(false) : undefined;
   // 双击左侧 bbox 的跳转编辑请求：每次双击生成新对象触发结果区行进入
   // 编辑并滚动到位；行编辑随后由结果区 LinesBlock 承载。
   const [activateLineRequest, setActivateLineRequest] = useState<
@@ -159,6 +167,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   const editingChanged = useCallback((index: number | undefined) => {
     setEditingLineIndex(index);
     if (index !== undefined) {
+      setHoldLocation(true);
       setHoveredLine(undefined);
       setActivateLineRequest(undefined);
     } else nextLine.current = undefined;
@@ -243,15 +252,16 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
       newText,
     });
   };
-  // 结果身份变化即清空悬停行（render 期派生调整，与下方校对绑定键同型）：
-  // 新结果不得残留旧结果的高亮下标。
-  const [hoverBinding, setHoverBinding] = useState<string | undefined>(
-    undefined,
-  );
-  const hoverBindingKey = structured?.url;
+  // 识别时真实冻结的参考图（随结果原子替换/失效）：校对视图唯一图源；
+  // 缺失时不渲染 bbox，不用会话基准图冒充。
+  const resultImage = resource(state.resultImage);
+  // 图层重挂时旧框不一定触发 mouseleave。图或文字资源换掉都需清空悬停。
+  const hoverBindingKey = `${resultImage?.url ?? ""}:${structured?.url ?? ""}`;
+  const [hoverBinding, setHoverBinding] = useState(hoverBindingKey);
   if (hoverBinding !== hoverBindingKey) {
     setHoverBinding(hoverBindingKey);
-    if (hoveredLine !== undefined) setHoveredLine(undefined);
+    if (pointerLine !== undefined) setHoveredLine(undefined);
+    if (holdLocation) setHoldLocation(false);
     if (
       activateLineRequest &&
       (!activateLineRequest.origin ||
@@ -259,9 +269,6 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     )
       setActivateLineRequest(undefined);
   }
-  // 识别时真实冻结的参考图（随结果原子替换/失效）：校对视图唯一图源；
-  // 缺失时不渲染 bbox，不用会话基准图冒充。
-  const resultImage = resource(state.resultImage);
   const linesInfo = resultModel?.linesInfo;
   // 宿主未发布某模式（undefined；解析已排除空串）时禁用该项。
   const effectiveMode =
@@ -274,17 +281,24 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     typeof state.resultEditOrigin === "string" && structuredUrl
       ? state.resultEditOrigin
       : structuredUrl;
+  const [locateLineRequest, setLocateLineRequest] = useState<
+    { index: number } | undefined
+  >(undefined);
   const [locatedLine, setLocatedLine] = useState<{
     origin: string | undefined;
+    imageUrl: string | undefined;
     index: number;
     switchedToLines: boolean;
   }>();
   if (
     locatedLine &&
     (locatedLine.origin !== reviewOrigin ||
+      locatedLine.imageUrl !== resultImage?.url ||
       (linesInfo !== undefined && locatedLine.index >= linesInfo.lines.length))
-  )
+  ) {
     setLocatedLine(undefined);
+    setLocateLineRequest(undefined);
+  }
   const lowConfidenceLines = useMemo(
     () => (linesInfo ? lowConfidenceIndexes(linesInfo.lines) : []),
     [linesInfo],
@@ -324,10 +338,8 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
       ? locatedLine.index
       : undefined;
   // 手动校正别的行时，原定位仅作下次导航的进度，不能盖住当前编辑行。
-  const highlightedLine = hoveredLine ?? editingLineIndex ?? locatedHighlight;
-  const [locateLineRequest, setLocateLineRequest] = useState<
-    { index: number } | undefined
-  >(undefined);
+  const reviewAnchor = editingLineIndex ?? locatedHighlight;
+  const highlightedLine = hoveredLine?.index ?? reviewAnchor;
   // 结果区消费后归还请求：每次只生效一次，重挂结果树时不重复滚动夺焦。
   const locateLineHandled = useCallback(
     () => setLocateLineRequest(undefined),
@@ -359,6 +371,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     if (index === undefined) return;
     // 明确定位时让旧悬停退让，后续移入仍可临时查看其他行。
     setHoveredLine(undefined);
+    setHoldLocation(true);
     // 当前排版无法精确对应目标行时切到每行模式按行下标定位（与 bbox
     // 双击跳转同一语义）并明示。
     const switchedToLines = !canLocateLineInMode(
@@ -367,7 +380,12 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
       locateSegments,
     );
     if (switchedToLines) setResultTextMode("line");
-    setLocatedLine({ origin: reviewOrigin, index, switchedToLines });
+    setLocatedLine({
+      origin: reviewOrigin,
+      imageUrl: resultImage?.url,
+      index,
+      switchedToLines,
+    });
     setLocateLineRequest({ index });
   };
   const session = screenshotSession(state.screenshotSession);
@@ -387,13 +405,17 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
         : undefined,
     [linesInfo],
   );
+  // 同源校正会更换文字 URL。等待新文字时只保留原图和视口，旧框立即移除。
+  const proofreadKey = JSON.stringify([resultImage?.url, reviewOrigin]);
+  const loadingLines =
+    proofreadBindingKey === proofreadKey && structuredText.status === "loading";
   const proofread =
-    resultImage && proofreadLines?.length
+    resultImage && (proofreadLines?.length || loadingLines)
       ? {
           imageUrl: resultImage.url,
-          // 绑定键：识别参考图+结构化资源任一变化即重挂校对层。
-          bindingKey: `${resultImage.url}:${structured?.url ?? ""}`,
-          lines: proofreadLines,
+          bindingKey: proofreadKey,
+          loadingLines,
+          lines: proofreadLines ?? [],
           onUpdateLine: (
             lineIndex: number,
             expectedOldText: string,
@@ -409,7 +431,17 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                 })
               : Promise.resolve(false),
           highlightIndex: highlightedLine,
-          onHoverLine: setHoveredLine,
+          revealLine: {
+            anchor: locatedHighlight,
+            editingIndex: editingLineIndex,
+            request:
+              locateLineRequest ??
+              (hoveredLine?.fromImage ? undefined : hoveredLine),
+          },
+          onHoverLine: (index: number | undefined) =>
+            setHoveredLine(
+              index === undefined ? undefined : { index, fromImage: true },
+            ),
           // 双击 bbox → 结果区对应行承载编辑：先切“每行”模式（宿主合成
           // lines 区块时 line 模式必发布），再发起跳转请求；图上不再原位
           // 打开编辑器。
@@ -579,6 +611,9 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
       <div
         className={`inspection-grid${previewCollapsed ? " preview-collapsed" : ""}`}
         style={{ "--preview-weight": `${previewRatio}fr` } as CSSProperties}
+        onPointerMoveCapture={resumeHover}
+        onPointerDownCapture={resumeHover}
+        onWheelCapture={resumeHover}
         onLoadCapture={(event) => {
           const image = event.target;
           if (
@@ -955,7 +990,13 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                       model={displayedTableResult.model}
                       mode={effectiveMode}
                       highlightLineIndex={highlightedLine}
-                      onHoverLine={setHoveredLine}
+                      onHoverLine={(index) =>
+                        setHoveredLine(
+                          index === undefined
+                            ? undefined
+                            : { index, fromImage: false },
+                        )
+                      }
                       activateLineRequest={activateLineRequest}
                       locateLineRequest={locateLineRequest}
                       onLocateLineHandled={locateLineHandled}

@@ -1031,8 +1031,11 @@ it("低置信行连续核对：循环定位、Enter 就地校正，同源保存�
   expect(nav()).toHaveTextContent("低置信 1/3 · 第 2 行");
   expect(located(1)).toHaveClass("line-hovered");
   expect(screen.getByLabelText("核对行2")).toHaveClass("hovered");
-  // 临时 hover 不破坏定位：悬停其他行时让位，移开后定位目标重新标示。
+  // 定位滚动也会触发 mouseenter。静止时保留目标，主动悬停让位，移开后恢复。
   fireEvent.mouseEnter(located(4)!);
+  expect(located(1)).toHaveClass("line-hovered");
+  fireEvent.pointerMove(located(4)!);
+  expect(located(4)).toHaveClass("line-hovered");
   expect(located(1)).not.toHaveClass("line-hovered");
   fireEvent.mouseLeave(located(4)!);
   expect(located(1)).toHaveClass("line-hovered");
