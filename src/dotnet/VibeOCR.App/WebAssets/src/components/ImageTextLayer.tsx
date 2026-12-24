@@ -43,8 +43,8 @@ export interface ImageTextLayerProps {
 /**
  * 图片上的原生 DOM 可选文字层：每条 OCR 行渲染为真实文本节点，行框定位
  * 与画布 0° 绘制共享 annotationGeometry 变换；行内子串、跨行与正反
- * Selection、Ctrl+C/右键菜单复制全部交给原生 Range/Selection，组件不
- * 拦截 copy，也不新建文本框。行级对齐限制：OCR 只给整行框，字符水平
+ * Selection、Ctrl+C/右键菜单复制使用原生 Range/Selection，仅在拖到同行
+ * 留白时校准终点，不拦截 copy。行级对齐限制：OCR 只给整行框，字符水平
  * 位置是浏览器排版近似（字号取行框高）；整行按浏览器实测字形宽度压入
  * 行框，不假装拥有字符级识别坐标。
  * 失效（绑定/修订不一致，或旋转/裁剪后 root 重新导出识别）时行文本
@@ -62,6 +62,11 @@ export function ImageTextLayer({
   // 容器引用，才能对游离树判定 contains 并清掉可复制的旧选区。
   const lastLinesRoot = useRef<HTMLDivElement | null>(null);
   const active = isLineBindingActive(binding, activeSession);
+  const drag = useRef<AbortController | undefined>(undefined);
+  useLayoutEffect(
+    () => () => drag.current?.abort(),
+    [active, binding?.sessionId, binding?.revision],
+  );
 
   useEffect(() => {
     // 防御：主流引擎会在移除选中节点时折叠选区（复制为空），但若
@@ -107,6 +112,10 @@ export function ImageTextLayer({
   return (
     <div
       className="image-text-layer"
+      onMouseDown={(event) => {
+        drag.current?.abort();
+        drag.current = followLineEdge(event.nativeEvent);
+      }}
       ref={(node) => {
         if (node) lastLinesRoot.current = node;
       }}
@@ -114,6 +123,153 @@ export function ImageTextLayer({
       {renderedLines}
     </div>
   );
+}
+
+// 鼠标在已选的矮栏上方或下方时，沿原横坐标取该栏中线的原生字符边界。
+// 字形右侧的留白只算到末字，不包含 DOM 中的换行。
+function columnOffset(target: Text, box: DOMRect, x: number) {
+  if (x < box.left) return 0;
+  if (x >= box.right) return target.length;
+  const bounds = target.parentElement?.getBoundingClientRect();
+  if (!bounds) return;
+  if (x >= bounds.right) return target.length;
+  if (x < bounds.left) return 0;
+  const caret = document.caretPositionFromPoint(x, box.top + box.height / 2);
+  return caret?.offsetNode === target ? caret.offset : undefined;
+}
+
+// 字框外是不可选的画布。Chromium 会把同行的空白当作文档末尾，
+// 连带选中另一列甚至整张截图。只校准普通拖选在起始行左右两侧的终点。
+function followLineEdge(event: MouseEvent) {
+  if (
+    event.button !== 0 ||
+    event.detail !== 1 ||
+    event.shiftKey ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    !(event.target instanceof Element)
+  )
+    return;
+  const line = event.target.closest(".image-text-line");
+  const node = line?.querySelector(".image-text-glyphs")?.firstChild;
+  if (!line || !(node instanceof Text)) return;
+  const position = document.caretPositionFromPoint?.(
+    event.clientX,
+    event.clientY,
+  );
+  if (position?.offsetNode !== node) return;
+
+  const anchor = position.offset;
+  const text = node.data;
+  const controller = new AbortController();
+  const options = { signal: controller.signal };
+  const stop = () => controller.abort();
+  let edge: { target: Text; offset: number } | undefined;
+  let neighbors: Element[] | undefined;
+  let reached: Element | undefined;
+  const align = () => {
+    if (edge === undefined) return;
+    if (
+      !node.isConnected ||
+      node.data !== text ||
+      !edge.target.isConnected ||
+      edge.offset > edge.target.length
+    )
+      return stop();
+    const selection = document.getSelection();
+    if (
+      selection &&
+      (selection.anchorNode !== node ||
+        selection.anchorOffset !== anchor ||
+        selection.focusNode !== edge.target ||
+        selection.focusOffset !== edge.offset)
+    )
+      selection.setBaseAndExtent(node, anchor, edge.target, edge.offset);
+  };
+  const move = (e: MouseEvent) => {
+    edge = undefined;
+    if (e.type === "mousemove" && e.buttons !== 1) return stop();
+    const hit =
+      e.target instanceof Element && e.target.closest(".image-text-line");
+    if (hit) {
+      reached = hit;
+      return;
+    }
+    const box = line.getBoundingClientRect();
+    const inStart = e.clientY >= box.top && e.clientY < box.bottom;
+    const left = e.clientX < box.left;
+    if (!left && e.clientX < box.right) return;
+    // 以鼠标横向到达的最远一栏为终点。按实际位置计算，浏览器合并
+    // 中间的鼠标事件或指针折回两栏之间时也能正确命中。
+    neighbors ??= Array.from(line.parentElement?.children ?? []).filter(
+      (item) => {
+        if (item === line) return false;
+        const rect = item.getBoundingClientRect();
+        // 相邻行和相邻栏的 OCR 框都可能交叠。按较小框的中线区分：
+        // 同排的纵向交集覆盖至少半高，横向交集则不到半宽。
+        const overlapY =
+          Math.min(rect.bottom, box.bottom) - Math.max(rect.top, box.top);
+        const overlapX =
+          Math.min(rect.right, box.right) - Math.max(rect.left, box.left);
+        return (
+          overlapY >= Math.min(rect.height, box.height) / 2 &&
+          overlapX < Math.min(rect.width, box.width) / 2
+        );
+      },
+    );
+    // 快速拖动可能只命中首尾两栏。向回微调时，中间的矮栏也已
+    // 被跨过。指针从未到达的旁栏下方仍按空隙处理。
+    const previous =
+      reached && neighbors.includes(reached)
+        ? reached.getBoundingClientRect()
+        : undefined;
+    reached = undefined;
+    let target = node;
+    let offset = left ? 0 : node.length;
+    let last = box;
+    for (const other of neighbors) {
+      const rect = other.getBoundingClientRect();
+      if (left ? e.clientX >= rect.right : e.clientX < rect.left) continue;
+      if (left ? rect.left >= last.left : rect.right <= last.right) continue;
+      if (e.clientY < rect.top || e.clientY >= rect.bottom) {
+        if (
+          !inStart ||
+          !previous ||
+          (left ? rect.left < previous.left : rect.right > previous.right)
+        )
+          continue;
+      }
+      reached = other;
+      const glyphs = other.querySelector(".image-text-glyphs")?.firstChild;
+      if (!(glyphs instanceof Text)) continue;
+      const at = columnOffset(glyphs, rect, e.clientX);
+      if (at === undefined || at === (left ? glyphs.length : 0)) continue;
+      target = glyphs;
+      offset = at;
+      last = rect;
+    }
+    if (!inStart && target === node) return;
+    edge = { target, offset };
+    align();
+  };
+  // 原生拖选的默认行为在 mousemove 之后更新选区。只在偏离目标时重设，
+  // 向其他行移动时立即放回原生跨行选择。
+  document.addEventListener("selectionchange", align, options);
+  window.addEventListener("mousemove", move, options);
+  window.addEventListener(
+    "mouseup",
+    (e) => {
+      if (e.button === 0) move(e);
+      stop();
+    },
+    options,
+  );
+  window.addEventListener("blur", stop, options);
+  window.addEventListener("dragstart", stop, options);
+  window.addEventListener("pointercancel", stop, options);
+  window.addEventListener("keydown", stop, options);
+  return controller;
 }
 
 function FittedLine({

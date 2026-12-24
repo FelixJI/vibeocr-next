@@ -718,11 +718,11 @@ test.describe("高 DPI", () => {
   });
 });
 
-test("默认文字可拖选，绘图和对象拖动优先，修订变化立即移除旧层", async ({
-  page,
-}) => {
-  await mountScene(page, 1280, 720, { initialTool: "select" });
-  const layerState = (revision: number) => ({
+function textLayerState(
+  revision: number,
+  lines: { text: string; x1: number; x2: number; y1: number; y2: number }[],
+) {
+  return {
     isBusy: false,
     recognitionModes: readyImageRecognitionModes,
     input: {
@@ -743,12 +743,400 @@ test("默认文字可拖选，绘图和对象拖动优先，修订变化立即�
         mediaType: "image/png",
         byteLength: 4096,
       },
-      lines: [
-        { text: "可选文字测试", x1: 100, y1: 100, x2: 500, y2: 200 },
-        { text: "另一行文字", x1: 100, y1: 700, x2: 500, y2: 800 },
-      ],
+      lines,
     },
+  };
+}
+
+async function mountTextRows(
+  page: Page,
+  columns: number,
+  width = 1280,
+  firstRight = 360,
+) {
+  const rows = ["项目验收第一组", "预算 000921, A-101", "验收结束"];
+  await mountScene(page, width, (width * 9) / 16, { initialTool: "select" });
+  await sendState(
+    page,
+    "recognition",
+    textLayerState(
+      0,
+      rows.flatMap((text, index) =>
+        Array.from({ length: columns }, (_, col) => ({
+          text: col ? "右侧 " + (index + 1) + " 元" : text,
+          x1: 90 + 480 * col,
+          x2: col ? 840 : firstRight,
+          y1: 135 + 175 * index,
+          y2: 235 + 175 * index,
+        })),
+      ),
+    ),
+  );
+  // 用排版后的字形边界拖选，越界时则以整行框为准。
+  return async (row: number, offset: number | "left" | "right") => {
+    const glyphs = page
+      .locator(".editor-selectable-text")
+      .getByText(rows[row]!, { exact: true });
+    await expect(glyphs).toBeVisible();
+    // 首帧就应能按当前行框取点，不能拖到被裁掉的字形上。
+    expect(
+      await glyphs.evaluate(
+        (el) =>
+          el.getBoundingClientRect().width -
+          el.parentElement!.getBoundingClientRect().width,
+      ),
+    ).toBeLessThanOrEqual(0.5);
+    return glyphs.evaluate((el, at) => {
+      const rect = el.parentElement!.getBoundingClientRect();
+      const y = rect.top + rect.height / 2;
+      if (typeof at !== "number")
+        return { x: at === "left" ? rect.left - 4 : rect.right + 4, y };
+      const range = document.createRange();
+      range.setStart(el.firstChild!, at);
+      range.collapse(true);
+      return {
+        x:
+          range.getBoundingClientRect().x +
+          (at === 0 ? 2 : at === el.textContent!.length ? -2 : 0),
+        y,
+      };
+    }, offset);
+  };
+}
+
+async function dragText(
+  page: Page,
+  expected: string,
+  from: { x: number; y: number },
+  ...path: { x: number; y: number; steps?: number }[]
+) {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  for (const p of path)
+    await page.mouse.move(p.x, p.y, { steps: p.steps ?? 8 });
+  await page.mouse.up();
+  expect(await page.evaluate(() => document.getSelection()?.toString())).toBe(
+    expected,
+  );
+  // 观察原生复制事件，测试不写系统剪贴板。
+  await page.evaluate(() =>
+    window.addEventListener(
+      "copy",
+      (ev) => {
+        if (!ev.defaultPrevented)
+          document.body.dataset.copied =
+            document.getSelection()?.toString() ?? "";
+        ev.preventDefault();
+      },
+      { once: true },
+    ),
+  );
+  await page.keyboard.press("Control+c");
+  await expect(page.locator("body")).toHaveAttribute("data-copied", expected);
+  await page.getByRole("button", { name: "复制所选", exact: true }).click();
+  await expectCommand(page, {
+    scope: "recognition",
+    action: "copyScreenshotSelection",
+    arguments: { sessionId: "toolbar-layout", revision: 0, text: expected },
   });
+}
+
+for (const columns of [1, 2])
+  for (const reverse of [false, true]) {
+    test(
+      "截图取字在" +
+        columns +
+        "栏行尾留白内" +
+        (reverse ? "反向" : "正向") +
+        "停止",
+      async ({ page }) => {
+        const point = await mountTextRows(page, columns);
+        await dragText(
+          page,
+          "项目验收第一组",
+          await point(0, reverse ? 7 : 0),
+          await point(0, reverse ? "left" : "right"),
+        );
+      },
+    );
+  }
+
+test("截图取字缩放后保留行内空格、前导零与标点", async ({ page }) => {
+  const point = await mountTextRows(page, 2, 1024);
+  await dragText(
+    page,
+    "000921, A-101",
+    await point(1, 3),
+    await point(1, "right"),
+  );
+});
+
+test("截图取字反向拖到另一行时保留换行和首尾子串", async ({ page }) => {
+  const point = await mountTextRows(page, 1);
+  await dragText(
+    page,
+    "第一组\n预算 000921, A-101\n验收",
+    await point(2, 2),
+    await point(2, "left"),
+    await point(0, 4),
+  );
+});
+
+for (const [move, firstRight] of [
+  ["正向", 360],
+  ["反向", 360],
+  ["折回栏间", 360],
+  ["正向", 571],
+  ["反向", 571],
+] as const) {
+  test(`横跨同排两栏后${move}，按越过的文字边界结束（${firstRight > 570 ? "行框重叠" : "行框分离"}）`, async ({
+    page,
+  }) => {
+    const point = await mountTextRows(page, 2, 1280, firstRight);
+    const other = page
+      .locator(".editor-selectable-text")
+      .getByText("右侧 1 元", { exact: true });
+    const right = await other.evaluate((el) => {
+      const glyphs = el.getBoundingClientRect();
+      const box = el.parentElement!.getBoundingClientRect();
+      const y = box.top + box.height / 2;
+      return {
+        end: { x: glyphs.right - 2, y },
+        outside: { x: box.right + 4, y },
+      };
+    });
+    const start = await point(0, 0);
+    const both = "项目验收第一组\n右侧 1 元";
+    if (move === "反向") {
+      await dragText(page, both, right.end, start, await point(0, "left"));
+    } else if (move === "正向") {
+      await dragText(page, both, start, right.end, right.outside);
+    } else {
+      await dragText(
+        page,
+        "项目验收第一组",
+        start,
+        right.end,
+        right.outside,
+        await point(0, "right"),
+      );
+    }
+  });
+}
+
+for (const reverse of [false, true]) {
+  test(`上下行轻微重叠时在首行外侧${reverse ? "反" : "正"}向微调仍只选中首行`, async ({
+    page,
+  }) => {
+    await mountScene(page, 1280, 720, { initialTool: "select" });
+    await expect(page.getByLabel("图片检查画布")).toHaveAttribute(
+      "data-frame-ready",
+      "true",
+    );
+    const shift = reverse ? -5 : 5;
+    await sendState(
+      page,
+      "recognition",
+      textLayerState(0, [
+        { text: "项目验收第一组", x1: 90, x2: 360, y1: 135, y2: 235 },
+        { text: "右侧 1 元", x1: 570, x2: 840, y1: 135, y2: 235 },
+        {
+          text: "预算组 A-101",
+          x1: 90 + shift,
+          x2: 360 + shift,
+          y1: 225,
+          y2: 325,
+        },
+      ]),
+    );
+    const first = page
+      .locator(".editor-selectable-text")
+      .getByText("项目验收第一组", { exact: true });
+    await expect(first).toBeVisible();
+    const { start, edge, bottom } = await first.evaluate((el, reverse) => {
+      const box = el.parentElement!.getBoundingClientRect();
+      const glyphs = el.getBoundingClientRect();
+      const y = box.top + box.height / 2;
+      return {
+        start: { x: reverse ? glyphs.right - 2 : glyphs.left + 2, y },
+        edge: { x: reverse ? box.left - 4 : box.right + 4, y },
+        bottom: box.bottom - 1,
+      };
+    }, reverse);
+    await dragText(page, "项目验收第一组", start, edge, {
+      x: edge.x,
+      y: bottom,
+    });
+  });
+}
+
+test("快速跨过矮栏再退回栏间时仍保留中间字段", async ({ page }) => {
+  await mountScene(page, 1280, 720, { initialTool: "select" });
+  const fields = ["项目验收第一组", "件数 002", "合计 17 元"];
+  await sendState(
+    page,
+    "recognition",
+    textLayerState(
+      0,
+      fields.map((text, index) => ({
+        text,
+        x1: 70 + index * 290,
+        x2: 340 + index * 290,
+        y1: 135,
+        y2: index ? 225 : 235,
+      })),
+    ),
+  );
+  const glyphs = page.locator(".editor-selectable-text .image-text-glyphs");
+  await expect(glyphs).toHaveCount(3);
+  const points = await glyphs.evaluateAll((items) => {
+    const [first, middle, last] = items.map((el) =>
+      el.parentElement!.getBoundingClientRect(),
+    );
+    const y = first.top + first.height / 2;
+    return {
+      start: { x: first.left + 2, y },
+      jump: { x: items[2]!.getBoundingClientRect().right - 2, y, steps: 1 },
+      out: { x: last.right + 4, y: first.bottom - 1, steps: 1 },
+      back: { x: middle.right + 4, y: first.bottom - 1, steps: 1 },
+    };
+  });
+  await dragText(
+    page,
+    "项目验收第一组\n件数 002",
+    points.start,
+    points.jump,
+    points.out,
+    points.back,
+  );
+});
+
+for (const [reverse, finish] of [
+  [false, "外侧"],
+  [true, "外侧"],
+  [false, "字尾留白"],
+  [false, "子串"],
+  [true, "子串"],
+  [false, "未触及旁栏"],
+  [true, "未触及旁栏"],
+  [false, "折回零字"],
+  [true, "折回零字"],
+] as const) {
+  test(`同排字框高度不同时，${reverse ? "反" : "正"}向拖选至${finish}`, async ({
+    page,
+  }) => {
+    await mountScene(page, 1280, 720, { initialTool: "select" });
+    await sendState(
+      page,
+      "recognition",
+      textLayerState(0, [
+        {
+          text: "项目验收第一组",
+          x1: 90,
+          x2: 360,
+          y1: 135,
+          y2: reverse ? 225 : 235,
+        },
+        {
+          text: "右侧 1 元",
+          x1: finish === "未触及旁栏" ? 361 : 570,
+          x2: finish === "未触及旁栏" ? 631 : 840,
+          y1: 135,
+          y2: reverse ? 235 : 225,
+        },
+        { text: "预算组 A-101", x1: 90, x2: 360, y1: 310, y2: 410 },
+      ]),
+    );
+    const layer = page.locator(".editor-selectable-text");
+    const endpoint = async (right: boolean) => {
+      const line = layer.getByText(right ? "右侧 1 元" : "项目验收第一组", {
+        exact: true,
+      });
+      await expect(line).toBeVisible();
+      return line.evaluate((el, right) => {
+        const box = el.parentElement!.getBoundingClientRect();
+        const glyphs = el.getBoundingClientRect();
+        const prefix = document.createRange();
+        prefix.setStart(el.firstChild!, 2);
+        prefix.collapse(true);
+        const y = box.top + box.height / 2;
+        return {
+          second: prefix.getBoundingClientRect().x,
+          innerEdge: right ? box.left : box.right,
+          padding: box.right - 4,
+          inside: { x: right ? glyphs.right - 2 : glyphs.left + 2, y },
+          outside: { x: right ? box.right + 4 : box.left - 4, y },
+          bottom: box.bottom,
+        };
+      }, right);
+    };
+    const start = await endpoint(reverse);
+    const end = await endpoint(!reverse);
+    const y = start.bottom - 1;
+    if (finish === "未触及旁栏") {
+      const sign = reverse ? -1 : 1;
+      await dragText(
+        page,
+        reverse ? "右侧 1 元" : "项目验收第一组",
+        start.inside,
+        { x: start.innerEdge - 8 * sign, y },
+        { x: start.innerEdge + 4 * sign, y },
+      );
+      return;
+    }
+    const path = [
+      end.inside,
+      end.outside,
+      { x: end.outside.x, y: start.bottom - 1 },
+    ];
+    let expected = "项目验收第一组\n右侧 1 元";
+    if (finish === "折回零字") {
+      path.push({ x: end.innerEdge + (reverse ? -2 : 2), y });
+      expected = reverse ? "右侧 1 元" : "项目验收第一组";
+    }
+    if (finish === "字尾留白")
+      path.push({ x: end.padding, y: start.bottom - 1 });
+    if (finish === "子串") {
+      path.push(
+        { x: end.second, y: end.inside.y },
+        { x: end.second, y: start.bottom - 1 },
+      );
+      expected = reverse ? "验收第一组\n右侧 1 元" : "项目验收第一组\n右侧";
+    }
+    await dragText(page, expected, start.inside, ...path);
+  });
+}
+
+test("截图取字在空隙中取消拖动后不会重新建立已清除的选区", async ({ page }) => {
+  const point = await mountTextRows(page, 2);
+  const a = await point(0, 0);
+  const b = await point(0, "right");
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move(b.x, b.y, { steps: 8 });
+  const selection = () =>
+    page.evaluate(() => document.getSelection()?.toString());
+  await expect.poll(selection).toBe("项目验收第一组");
+  await page.evaluate(() => {
+    window.dispatchEvent(new PointerEvent("pointercancel"));
+    document.getSelection()?.removeAllRanges();
+  });
+  await page.mouse.up();
+  expect(await selection()).toBe("");
+  await expect(
+    page.getByRole("button", { name: "复制所选", exact: true }),
+  ).toHaveCount(0);
+});
+
+test("默认文字可拖选，绘图和对象拖动优先，修订变化立即移除旧层", async ({
+  page,
+}) => {
+  await mountScene(page, 1280, 720, { initialTool: "select" });
+  const layerState = (revision: number) =>
+    textLayerState(revision, [
+      { text: "可选文字测试", x1: 100, y1: 100, x2: 500, y2: 200 },
+      { text: "另一行文字", x1: 100, y1: 700, x2: 500, y2: 800 },
+    ]);
   await sendState(page, "recognition", layerState(0));
   const first = page
     .locator(".editor-selectable-text")
