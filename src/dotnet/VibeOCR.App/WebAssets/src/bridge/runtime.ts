@@ -220,6 +220,19 @@ export class WorkbenchWebRuntime {
         return;
       }
       this.current = projectEvent(this.current, event);
+      // 邮箱按功能合并。只有批量帧或完整快照能证明队列内容已更新。
+      if (
+        this.current.batchQueueSync &&
+        (event.scope === "batch" || event.snapshot)
+      ) {
+        this.current = {
+          ...this.current,
+          batchQueueSync: {
+            ...this.current.batchQueueSync,
+            observed: event.revision,
+          },
+        };
+      }
       this.reconcileProjectOpen();
       this.projectOpenState();
       const pdf = this.current.features.pdf;
@@ -510,6 +523,7 @@ export class WorkbenchWebRuntime {
       type === "batch.clear" ||
       type === "batch.addFiles" ||
       type === "batch.start";
+    const before = this.current?.revision ?? 0;
     let published = 0;
     if (changesQueue) this.trackBatchQueue(1);
     try {
@@ -539,7 +553,10 @@ export class WorkbenchWebRuntime {
         );
         return "rejected";
       }
-      published = receipt.revision;
+      // 切组等命令直接返回批量帧。start 则先主动发布批量状态再启动任务，
+      // 回执可能包含后续其他页面的修订，因此等首个更新的批量投影即可。
+      if (receipt.revision > before)
+        published = type === "batch.start" ? before + 1 : receipt.revision;
       if (reportGlobally) this.clearCommandProblem();
       return "succeeded";
     } catch (error: unknown) {
@@ -566,6 +583,7 @@ export class WorkbenchWebRuntime {
       batchQueueSync: {
         pending: (sync?.pending ?? 0) + delta,
         revision: Math.max(sync?.revision ?? 0, revision),
+        observed: sync?.observed ?? this.current.revision,
       },
     };
     this.listener(this.current);

@@ -36,6 +36,7 @@ export interface AppViewState {
   readonly batchQueueSync?: {
     readonly pending: number;
     readonly revision: number;
+    readonly observed: number;
   };
   /** 仅当前 Web runtime 内存交接，不进入宿主 wire 或持久化。 */
   readonly projectOpenHandoff?: ProjectOpenHandoffState;

@@ -503,33 +503,67 @@ test("移除回执先到时等待新下标，不让旧页码草稿与定位交�
   expect(await readCommands(page)).toHaveLength(2);
 });
 
-test("手动切组回执先到时不在旧组定位同名文件", async ({ page }) => {
+for (const merged of [false, true])
+  test(`手动切组回执先到时不在旧组定位同名文件（${merged ? "合并投递" : "直接投递"}）`, async ({
+    page,
+  }) => {
+    await openBatch(page);
+    await sendState(page, "batch", group(80, 119, 40));
+    const cancelled = page.getByRole("button", { name: /已取消/ });
+    await deferCommand(page, "setWindow");
+    await page.getByRole("button", { name: "上一组" }).click();
+    await expectCommand(page, {
+      scope: "batch",
+      action: "setWindow",
+      arguments: { start: 40 },
+    });
+    await releaseBeforeState(page);
+    await expect(
+      page.getByRole("button", { name: "重新同步队列" }),
+    ).toBeVisible();
+    if (merged) {
+      // 先前的 batch 状态被更新的同类帧合并，图像与识别投影先到。
+      await sendState(page, "imageEdit", {}, 1);
+      await sendState(page, "recognition", {});
+    }
+    const range = page.getByRole("textbox", { name: "分店.pdf 的页码范围" });
+    await expect(range).toBeDisabled();
+    await expect(range).toHaveValue("1-4");
+    await expect(cancelled).toBeDisabled();
+    await sendState(page, "batch", group(40, 80, 0));
+    await cancelled.click();
+    await expectCommand(page, {
+      scope: "batch",
+      action: "setWindow",
+      arguments: { start: 112 },
+    });
+    await sendState(page, "batch", group(80, 119, 40));
+    await checkItem(page, 113);
+    const preview = page.getByRole("region", { name: "结果预览" });
+    await expect(preview).toContainText("任务已取消");
+    await expect(preview).not.toContainText("发票 42");
+    expect(await readCommands(page)).toHaveLength(2);
+  });
+
+test("开始识别先发布队列时不等待无关页面的修订", async ({ page }) => {
   await openBatch(page);
-  await sendState(page, "batch", group(80, 119, 40));
-  const cancelled = page.getByRole("button", { name: /已取消/ });
-  await deferCommand(page, "setWindow");
-  await page.getByRole("button", { name: "上一组" }).click();
-  await expectCommand(page, {
-    scope: "batch",
-    action: "setWindow",
-    arguments: { start: 40 },
+  await deferCommand(page, "start");
+  await page.getByRole("button", { name: "开始识别" }).click();
+  await expectCommand(page, { scope: "batch", action: "start", arguments: {} });
+  await sendState(page, "batch", {
+    ...group(0, 40, 0),
+    isRunning: true,
+    unconfirmedCount: 0,
+    cancelledCount: 0,
+    nextUnconfirmed: null,
+    nextCancelled: null,
+    nextFailed: null,
   });
-  await releaseBeforeState(page);
-  await expect(
-    page.getByRole("button", { name: "重新同步队列" }),
-  ).toBeVisible();
-  await expect(cancelled).toBeDisabled();
-  await sendState(page, "batch", group(40, 80, 0));
-  await cancelled.click();
-  await expectCommand(page, {
-    scope: "batch",
-    action: "setWindow",
-    arguments: { start: 112 },
-  });
-  await sendState(page, "batch", group(80, 119, 40));
-  await checkItem(page, 113);
-  const preview = page.getByRole("region", { name: "结果预览" });
-  await expect(preview).toContainText("任务已取消");
-  await expect(preview).not.toContainText("发票 42");
-  expect(await readCommands(page)).toHaveLength(2);
+  await sendState(page, "imageEdit", {});
+  await releaseCommand(page, true);
+  await expect(page.getByRole("button", { name: "下一组" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "取消全部" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "重新同步队列" })).toHaveCount(
+    0,
+  );
 });

@@ -216,7 +216,7 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
   const cancelling = booleanValue(state.isCancelling);
   const ranges = useBatchPageRanges(actions);
   const sync = viewState.batchQueueSync;
-  const waitingForQueue = !!sync && sync.revision > viewState.revision;
+  const waitingForQueue = !!sync && sync.revision > sync.observed;
   const updatingQueue = !!sync?.pending || waitingForQueue;
   const canRun = viewState.capabilities.includes("batch.run");
   const targets = canRun
