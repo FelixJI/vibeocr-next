@@ -957,6 +957,105 @@ public sealed class StructuredResultWorkbenchTests
     Assert.NotNull((await fixture.Handler.ExecuteAsync(new CopyRecognitionLinesCommand(old, "raw"), ct)).Error);
   }
 
+  [Fact]
+  public async Task SlowCorrectionKeepsTheReadFailureAfterFinishing()
+  {
+    var ct = TestContext.Current.CancellationToken;
+    var read = new TaskCompletionSource<RecognitionInput?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var correction = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var failure = new TaskCompletionSource<RecognitionWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+    static JsonElement Table(string value) => JsonSerializer.SerializeToElement(new
+    {
+      type = "table", text = value, block_id = "T",
+      table = new { schema_version = 1, row_count = 1, column_count = 1,
+        cells = new[] { new { row = 0, column = 0, rowspan = 1, colspan = 1, text = value } } },
+    });
+    var client = new PlainLinesInferenceClient
+    {
+      ContentBlocks = [Table("125O")], Blocks = [], PendingEdit = correction.Task,
+      TableEditor = request => new Wire.TableCellEditResponse
+      {
+        Block = Table(request.NewText).Deserialize<Dictionary<string, JsonElement>>()!, TextBlockIndex = null,
+        RawText = request.NewText, MarkdownText = request.NewText, HtmlText = request.NewText,
+      },
+    };
+    await using var fixture = await ResultHandlerFixture.CreateAsync(client);
+    fixture.Inputs.Read = () => read.Task;
+    fixture.Handler.StateChanged += state =>
+    {
+      if (state is RecognitionWorkbenchState { IsBusy: false } settled) failure.TrySetResult(settled);
+    };
+    await fixture.Handler.ExecuteAsync(new ReadRecognitionClipboardCommand(), ct);
+    var editing = fixture.Handler.ExecuteAsync(new UpdateRecognitionTableCellCommand(
+      fixture.Completed.StructuredResult!.Url, 0, 0, 0, "125O", "1250"), ct);
+    Assert.False(editing.IsCompleted);
+    read.SetException(new InvalidDataException("invalid image"));
+    var failed = await failure.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    Assert.Equal("recognition.failed", failed.StatusCode);
+    correction.SetResult();
+    var change = await editing;
+    Assert.Null(change.Error);
+    var edited = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(change.States));
+    Assert.Equal(failed.StatusCode, edited.StatusCode);
+    Assert.Equal(failed.StatusMessage, edited.StatusMessage);
+    Assert.Null((await fixture.Handler.ExecuteAsync(
+      new CopyStructuredCellsCommand(edited.StructuredResult!.Url, 0, 0, 0, 0, 0), ct)).Error);
+    Assert.Equal("1250\n", fixture.Clipboard.Tsv);
+  }
+
+  [Fact]
+  public async Task CancellingAnOldExportCannotOverwriteTheNewImageState()
+  {
+    var ct = TestContext.Current.CancellationToken;
+    await using var fixture = await ResultHandlerFixture.CreateAsync(new PlainLinesInferenceClient());
+    var read = new TaskCompletionSource<RecognitionInput?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var path = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var completed = new TaskCompletionSource<RecognitionWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+    fixture.Inputs.Read = () => read.Task;
+    fixture.PendingExportPath = path.Task;
+    fixture.Handler.StateChanged += state =>
+    {
+      if (state is RecognitionWorkbenchState { IsBusy: false } settled) completed.TrySetResult(settled);
+    };
+    await fixture.Handler.ExecuteAsync(new ReadRecognitionClipboardCommand(), ct);
+    var exporting = fixture.Handler.ExecuteAsync(new ExportRecognitionResultCommand("docx"), ct);
+    Assert.False(exporting.IsCompleted);
+    read.SetResult(new RecognitionInput(RecognitionPng, "image/png", "new.png", "file"));
+    var next = await completed.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    Assert.Equal("recognition.completed", next.StatusCode);
+    Assert.NotEqual(fixture.Completed.Input, next.Input);
+    path.SetResult(null);
+    var reply = await exporting;
+    Assert.Null(reply.Error);
+    Assert.Empty(reply.States);
+    Assert.Null(fixture.Client.ExportRequest);
+  }
+
+  [Fact]
+  public async Task RejectedObjectDropDoesNotSettleAnUnrelatedClipboardRead()
+  {
+    var ct = TestContext.Current.CancellationToken;
+    await using var fixture = await ResultHandlerFixture.CreateAsync(new PlainLinesInferenceClient());
+    var read = new TaskCompletionSource<RecognitionInput?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var done = new TaskCompletionSource<RecognitionWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+    RecognitionWorkbenchState? rejected = null;
+    fixture.Inputs.Read = () => read.Task;
+    fixture.Handler.StateChanged += state =>
+    {
+      if (state is RecognitionWorkbenchState { ImportError: not null } error) rejected = error;
+      if (state is RecognitionWorkbenchState { StatusCode: "recognition.cancelled" } end) done.TrySetResult(end);
+    };
+    await fixture.Handler.ExecuteAsync(new ReadRecognitionClipboardCommand(), ct);
+    var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+    await fixture.Handler.ExecuteAsync(new ImportDroppedScreenshotContentCommand(package.GetView()), ct);
+    read.SetResult(null);
+    await done.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    Assert.NotNull(rejected);
+    Assert.True(rejected.IsBusy);
+    Assert.Equal("recognition.running", rejected.StatusCode);
+    Assert.Equal(fixture.Completed.StructuredResult, rejected.StructuredResult);
+  }
+
   [Theory]
   [InlineData(false)]
   [InlineData(true)]
@@ -1108,6 +1207,7 @@ public sealed class StructuredResultWorkbenchTests
     private readonly WorkbenchAnnotationStore annotations;
     internal CallbackTimeProvider Clock { get; } = new();
     internal Action? PickingPath { get; set; }
+    internal Task<string?>? PendingExportPath { get; set; }
     internal IEnumerable<string> TextFiles => Directory.EnumerateFiles(Path.Combine(root, "session"), "*.txt");
     internal PlainLinesInferenceClient Client { get; }
     internal RecognitionViewModel ViewModel { get; }
@@ -1129,8 +1229,11 @@ public sealed class StructuredResultWorkbenchTests
         () => settings, static () => throw new InvalidOperationException(), static () => throw new InvalidOperationException(),
         new DiagnosticsViewModel("test", new PrerequisiteReport([])), broker, root, static () => 0, annotations,
         structuredClipboard: Clipboard, inferenceAttached: () => true,
-        resultActionPlatform: new FixtureResultActionPlatform(
-          cancelPicker ? null : Path.Combine(root, "export-output"), () => PickingPath?.Invoke()));
+        resultActionPlatform: new FixtureResultActionPlatform(() =>
+        {
+          PickingPath?.Invoke();
+          return PendingExportPath ?? Task.FromResult(cancelPicker ? null : Path.Combine(root, "export-output"));
+        }));
     }
 
     internal ValueTask<WorkbenchResourceResponse> OpenAsync(string uri, CancellationToken ct) =>
@@ -1176,15 +1279,12 @@ public sealed class StructuredResultWorkbenchTests
     }
   }
 
-  private sealed class FixtureResultActionPlatform(string? path, Action pickingPath) : IResultActionPlatform
+  private sealed class FixtureResultActionPlatform(Func<Task<string?>> pickPath) : IResultActionPlatform
   {
     public Task WriteClipboardAsync(RecognitionResultContent result, ResultCopyFormat format, CancellationToken cancellationToken) =>
       throw new NotSupportedException();
-    public Task<string?> PickExportPathAsync(ResultExportFormat format, CancellationToken cancellationToken)
-    {
-      pickingPath();
-      return Task.FromResult(path);
-    }
+    public Task<string?> PickExportPathAsync(ResultExportFormat format, CancellationToken cancellationToken) =>
+      pickPath().WaitAsync(cancellationToken);
     public Task<bool> ConfirmOverwriteAsync(string target, CancellationToken cancellationToken) => Task.FromResult(true);
   }
 
@@ -1256,8 +1356,13 @@ public sealed class StructuredResultWorkbenchTests
       assetId == "figure" && ++FigureReads == 1 ? ReadFigure?.Invoke(ct) ?? Task.FromResult(RecognitionPng)
         : throw new IOException("The source job is no longer available.");
 
-    public override Task<Wire.TableCellEditResponse> EditTableCellAsync(Wire.TableCellEditRequest request, CancellationToken cancellationToken) =>
-      Task.FromResult(TableEditor!(request));
+    internal Task? PendingEdit { get; init; }
+
+    public override async Task<Wire.TableCellEditResponse> EditTableCellAsync(Wire.TableCellEditRequest request, CancellationToken cancellationToken)
+    {
+      if (PendingEdit is { } pending) await pending.WaitAsync(cancellationToken);
+      return TableEditor!(request);
+    }
     public ExportRequest? ExportRequest { get; private set; }
 
     public override Task<ExportResult> ExportAsync(ExportRequest request, CancellationToken cancellationToken)
