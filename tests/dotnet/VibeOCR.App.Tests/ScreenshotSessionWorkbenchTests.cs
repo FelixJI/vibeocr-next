@@ -2966,7 +2966,8 @@ public sealed class ScreenshotSessionWorkbenchTests
       }
       Guid id = Guid.Parse(captured.ScreenshotSession!.SessionId);
       await handler.ExecuteAsync(new NotifyScreenshotSessionRevisionCommand(id, 1), ct);
-      WorkbenchCommandOutcome? interrupt = null;
+      // 切换设备可能在命令返回前同步发布 unavailable，分别等待终态和命令回执。
+      var interruption = new TaskCompletionSource<WorkbenchCommandOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
       string folder = Path.Combine(root, "session");
       string[] before = Directory.GetFiles(folder);
       int leases = broker.ActiveResourceCount;
@@ -2983,11 +2984,14 @@ public sealed class ScreenshotSessionWorkbenchTests
         WorkbenchCommand command = action == "changeDevice"
           ? new SetRecognitionDeviceCommand("directml")
           : new CancelScreenshotTextLayerCommand(id, action == "oldCommand" ? 0 : 1);
-        interrupt = handler.ExecuteAsync(command, ct).GetAwaiter().GetResult();
+        interruption.SetResult(handler.ExecuteAsync(command, ct).GetAwaiter().GetResult());
       };
       WorkbenchAnnotationLease upload = UploadAnnotation(annotations, AnnotationPng);
       await handler.ExecuteAsync(new PrepareScreenshotTextLayerCommand(upload.ResourceUri.AbsoluteUri, id, 1), ct);
       RecognitionTextLayerState layer = (await finished.Task).TextLayer!;
+      WorkbenchCommandOutcome? interrupt = action is "failed" or "cancelled"
+        ? null
+        : await interruption.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
       Assert.True(sawBoth);
       Assert.Equal(status, layer.Status);
       if (action == "oldCommand")
