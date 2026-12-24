@@ -3381,23 +3381,32 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     RecognitionTextLayerLine field, (double Center, double Height) nextRow,
     RecognitionTextLayerLine[] row, double top)
   {
-    // 两侧都有栏位时，以实际下排为准。只用覆盖该排中线的相邻字段
-    // 支持倾斜，不用跨行框自己的上沿把下一排小计提前，也不逐格传递。
+    // 对中间栏，取左右紧邻列各自第一格的实际中心。若这一格的下沿
+    // 已覆盖两侧下排中心，则不能用更晚的一行支持本排倾斜。
     double offset = field.Y1 - top;
-    if (offset > 0 && row.Length >= 3 && row.Any(n => n.X1 < field.X1 && !SameColumn(n, field)) &&
-        row.Any(n => n.X1 > field.X1 && !SameColumn(n, field)))
+    if (offset > 0 && row.Length >= 3)
     {
-      // 中间格如果比两侧都更靠下，倾斜不足以解释它跨过下排中心。
-      // 不让下一行的小计替它提供斜率，即使与某一侧仍有少量交叠。
-      if (row.All(n => n.Y2 <= field.Y2)) offset = 0;
-      double lastCenter = nextRow.Center;
-      foreach (var neighbor in lines)
+      RecognitionTextLayerLine? left = null, right = null;
+      foreach (var n in row)
       {
-        if (neighbor.Y1 > nextRow.Center) break;
-        if (!SameColumn(neighbor, field))
-          lastCenter = Math.Max(lastCenter, (neighbor.Y1 + neighbor.Y2) / 2);
+        if (SameColumn(n, field)) continue;
+        if (n.X1 < field.X1 && (left is null || n.X1 > left.X1)) left = n;
+        if (n.X1 > field.X1 && (right is null || n.X1 < right.X1)) right = n;
       }
-      offset = Math.Min(offset, lastCenter - nextRow.Center);
+      if (left is not null && right is not null)
+      {
+        double CenterBelow(RecognitionTextLayerLine above)
+        {
+          foreach (var n in lines)
+          {
+            if (n.Y1 >= nextRow.Center + nextRow.Height / 2) break;
+            if (SameColumn(above, n) && SeparateRows(above, n)) return (n.Y1 + n.Y2) / 2;
+          }
+          return nextRow.Center;
+        }
+        double last = Math.Max(CenterBelow(left), CenterBelow(right));
+        offset = field.Y2 >= last ? 0 : Math.Min(offset, last - nextRow.Center);
+      }
     }
     foreach (var next in lines)
     {
