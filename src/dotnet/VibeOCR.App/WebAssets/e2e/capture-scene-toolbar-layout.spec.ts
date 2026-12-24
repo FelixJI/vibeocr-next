@@ -894,6 +894,62 @@ for (const reverse of [false, true]) {
   });
 }
 
+test("列选区之外的同排文字提示首行跨列，保留普通选区", async ({ page }) => {
+  await mountScene(page, 1280, 720, { initialTool: "select" });
+  await expect(page.getByLabel("图片检查画布")).toHaveAttribute(
+    "data-frame-ready",
+    "true",
+  );
+  const line = (text: string, x1: number, x2: number, y1: number) => ({
+    text,
+    x1,
+    x2,
+    y1,
+    y2: y1 + 120,
+  });
+  await sendState(
+    page,
+    "recognition",
+    textLayerState(0, [
+      line("合并甲乙", 40, 520, 120),
+      line("上丙", 600, 790, 120),
+      line("下甲", 40, 220, 350),
+      line("下乙", 280, 520, 350),
+      line("下丙", 600, 790, 350),
+    ]),
+  );
+  const glyphs = page.locator(".editor-selectable-text .image-text-glyphs");
+  await expect(glyphs).toHaveCount(5);
+  const from = (await glyphs.first().boundingBox())!;
+  const to = (await glyphs.nth(2).boundingBox())!;
+  await selectText(
+    page,
+    { x: from.x + 2, y: from.y + from.height / 2 },
+    { x: to.x + to.width - 2, y: to.y + to.height / 2 },
+  );
+  await expect(page.getByRole("button", { name: "复制所选" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /只选本列/ })).toHaveCount(0);
+  await expectTextCopy(page, "合并甲乙\n上丙\n下甲");
+});
+
+for (const clear of [false, true])
+  test(`选列后打开右键菜单再${clear ? "清空" : "缩短"}选区不复制旧文本`, async ({
+    page,
+  }) => {
+    const point = await mountTextRows(page, 2);
+    await selectText(page, await point(0, 4), await point(2, 2));
+    await page.getByRole("button", { name: /只选本列/ }).click();
+    const inside = await point(1, 5);
+    await page.mouse.click(inside.x, inside.y, { button: "right" });
+    const buttons = page.getByRole("button", { name: "复制所选", exact: true });
+    await expect(buttons).toHaveCount(2);
+    if (clear)
+      await page.evaluate(() => document.getSelection()?.removeAllRanges());
+    else await page.keyboard.press("Shift+ArrowLeft");
+    await expect(buttons).toHaveCount(clear ? 0 : 1);
+    if (!clear) await expectTextCopy(page, "第一组\n预算 000921, A-101\n验");
+  });
+
 test("按列选取后可以直接拖选刚才排除的旁栏，再换一张图", async ({ page }) => {
   const point = await mountTextRows(page, 2);
   const select = async () => {

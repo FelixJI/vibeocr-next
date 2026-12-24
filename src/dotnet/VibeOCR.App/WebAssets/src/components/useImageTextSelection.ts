@@ -14,6 +14,17 @@ function selectedRange(editor: HTMLElement | null) {
   if (layer && editor?.contains(layer)) return range;
 }
 
+function* outsideBoxes(first: Element, last: Element) {
+  for (
+    let row = first.previousElementSibling;
+    row;
+    row = row.previousElementSibling
+  )
+    yield row.getBoundingClientRect();
+  for (let row = last.nextElementSibling; row; row = row.nextElementSibling)
+    yield row.getBoundingClientRect();
+}
+
 function columnFor(range: Range) {
   const { startContainer, endContainer, startOffset, endOffset } = range;
   if (
@@ -44,6 +55,7 @@ function columnFor(range: Range) {
   }
   const excluded = columnExclusions(
     rows.map((row) => row.getBoundingClientRect()),
+    outsideBoxes(first, last),
   );
   if (!excluded) return;
   const indices = new Set(excluded);
@@ -140,7 +152,7 @@ export function useImageTextSelection(
         setSelection(undefined);
         return;
       }
-      // 原生拖选过程中不逐帧测量全部框。松开指针后只检查所选区间。
+      // 原生拖选过程中不逐帧测量全部框。仅在松开指针后判断是否能限定列。
       if (!dragging) column = columnFor(range);
       show();
     };

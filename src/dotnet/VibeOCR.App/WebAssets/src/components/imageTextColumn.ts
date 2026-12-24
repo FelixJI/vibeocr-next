@@ -1,8 +1,11 @@
 type Box = Pick<DOMRect, "left" | "right" | "top" | "bottom">;
 
-// 输入仅限已经选中的可见行，顺序沿用引擎/宿主。只有所有本列行共用
+// 返回值仅指已经选中的可见行，顺序沿用引擎/宿主。只有所有本列行共用
 // 一条竖线，且与旁栏之间存在贯通的空隙时，才提供缩小选区的操作。
-export function columnExclusions(boxes: readonly Box[]): number[] | undefined {
+export function columnExclusions(
+  boxes: readonly Box[],
+  outside: Iterable<Box> = [],
+): number[] | undefined {
   const first = boxes[0];
   const last = boxes.at(-1);
   if (!first || !last || boxes.length < 3) return;
@@ -38,6 +41,17 @@ export function columnExclusions(boxes: readonly Box[]): number[] | undefined {
     if (!box || (box.right > minX && box.left < maxX)) return;
     while (peer && peer.bottom <= box.top) peer = kept[++row];
     if (!peer || peer.top >= box.bottom) return;
+  }
+  // 首行或末行合并了多列时，拆开的相邻框可能刚好在原选区之外。
+  // 这些框只用于排除歧义，不扩展原生选区。
+  for (const box of outside) {
+    if (
+      box.top < last.bottom &&
+      box.bottom > first.top &&
+      box.left < maxX &&
+      box.right > minX
+    )
+      return;
   }
   return skipped;
 }

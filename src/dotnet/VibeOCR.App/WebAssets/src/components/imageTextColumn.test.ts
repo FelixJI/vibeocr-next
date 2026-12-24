@@ -20,6 +20,12 @@ describe("columnExclusions", () => {
     ).toEqual([1, 2, 4]);
   });
 
+  it("rejects an endpoint spanning an unselected neighbor but ignores other rows", () => {
+    const selected = [box(0, 80, 0), box(90, 120, 0), box(0, 30, 20)];
+    expect(columnExclusions(selected, [box(40, 80, 20)])).toBeUndefined();
+    expect(columnExclusions(selected, [box(40, 80, 40)])).toEqual([1]);
+  });
+
   it.each([
     ["单栏", [box(0, 30, 0), box(0, 30, 20), box(0, 30, 40)]],
     ["首尾跨列", [box(0, 30, 0), box(45, 80, 0), box(45, 80, 20)]],

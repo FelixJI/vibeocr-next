@@ -6287,9 +6287,14 @@ export function ImageCanvasEditor({
   const [copyMenu, setCopyMenu] = useState<{
     x: number;
     y: number;
-    text: string;
     key: typeof layerSelectionKey;
   }>();
+  useEffect(() => {
+    if (!copyMenu) return;
+    const dismiss = () => setCopyMenu(undefined);
+    document.addEventListener("selectionchange", dismiss);
+    return () => document.removeEventListener("selectionchange", dismiss);
+  }, [copyMenu]);
   const copyButtonSelection = useRef<
     { text: string; key: typeof layerSelectionKey } | undefined
   >(undefined);
@@ -8739,7 +8744,6 @@ export function ImageCanvasEditor({
           setCopyMenu({
             x: event.clientX - bounds.left + event.currentTarget.scrollLeft,
             y: event.clientY - bounds.top + event.currentTarget.scrollTop,
-            text,
             key: layerSelectionKey,
           });
         }}
@@ -8986,18 +8990,21 @@ export function ImageCanvasEditor({
             captureStyle ? captureGeometry?.width : (projectFrame?.width ?? 900)
           }
         />
-        {copyMenu?.key === layerSelectionKey && copyMenu.text && (
+        {copyMenu?.key === layerSelectionKey && hasSelection && (
           <Button
             appearance="primary"
             size="small"
-            onPointerDown={(event) => event.stopPropagation()}
+            onPointerDown={(event) => {
+              event.stopPropagation();
+              event.preventDefault();
+            }}
             style={{
               position: "absolute",
               left: copyMenu.x,
               top: copyMenu.y,
               zIndex: 2,
             }}
-            onClick={() => copySelectedText(copyMenu)}
+            onClick={() => copySelectedText()}
           >
             复制所选
           </Button>
