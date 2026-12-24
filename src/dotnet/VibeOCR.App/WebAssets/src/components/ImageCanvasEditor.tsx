@@ -1249,13 +1249,15 @@ export function ImageCanvasEditor({
       setToolsHeight(next.height);
       setToolsWidth(next.width);
     };
+    // 主排按实测宽度重新排版后，高度可能少一行。绘制前重新量高，
+    // 避免滚动截图与底部上翻的工具栏等下一次 ResizeObserver 再挪动。
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     const toolbar = element.querySelector(".editor-toolbar-stack");
     if (toolbar) observer.observe(toolbar);
     return () => observer.disconnect();
-  }, [captureGeometry]);
+  }, [captureGeometry, toolsWidth]);
   const [sceneViewport, setSceneViewport] = useState(() => ({
     width: window.innerWidth,
     height: window.innerHeight,

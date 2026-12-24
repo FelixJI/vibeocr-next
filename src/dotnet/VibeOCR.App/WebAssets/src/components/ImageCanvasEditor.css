@@ -7,6 +7,14 @@
    各自作为整体换行，区内再按项换行；1280/1024/窄屏都不出现横向滚动条，
    所有按钮完整可见可点。低频动作（排版/旋转/清空屏蔽）已收进「更多操作」，
    主排自然宽约 1.2k：1280 视口单行、1024/640 两行、360 四行。 */
+/* 首次量出的尺寸必须在本帧生效。全局的缩减动画时长仍会让定位
+   和最大宽高跨帧过渡，导致操作区短暂换行或被裁切。 */
+@media (prefers-reduced-motion: reduce) {
+  .capture-scene-editor {
+    transition-property: none;
+  }
+}
+
 .capture-scene-editor
   .editor-toolbar-stack
   .editor-toolbar.editor-toolbar-main {

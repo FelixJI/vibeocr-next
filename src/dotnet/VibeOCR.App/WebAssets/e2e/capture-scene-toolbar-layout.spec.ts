@@ -132,6 +132,51 @@ test("长截图现场保留原图画布，缩略图可定位且工具栏不随�
     .toBeLessThan(2200);
 });
 
+for (const motion of ["reduce", "no-preference"] as const) {
+  test(`长截图工具栏首帧完整且不跳动（${motion}）`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: motion });
+    await page.addInitScript(() => {
+      const observer = new MutationObserver(() => {
+        const tools = document.querySelector(".capture-scene-editor");
+        if (!tools?.querySelector(".editor-scene-core")) return;
+        observer.disconnect();
+        requestAnimationFrame(() => {
+          const rect = tools.getBoundingClientRect();
+          Object.assign(window, {
+            firstTools: {
+              top: rect.top,
+              left: rect.left,
+              clipped: tools.scrollHeight > tools.clientHeight,
+            },
+          });
+        });
+      });
+      observer.observe(document, { childList: true, subtree: true });
+    });
+    await mountScene(page, 1280, 720, {
+      x: 0,
+      y: 0,
+      width: 800,
+      height: 3200,
+      scrolling: true,
+    });
+    const toolbar = page.locator(".capture-scene-editor");
+    await page.getByRole("button", { name: "长截图导航" }).click();
+    const first = await page.evaluate(
+      () =>
+        (
+          window as Window & {
+            firstTools: { top: number; left: number; clipped: boolean };
+          }
+        ).firstTools,
+    );
+    const settled = (await toolbar.boundingBox())!;
+    expect(first.clipped).toBe(false);
+    expect(Math.abs(settled.y - first.top)).toBeLessThanOrEqual(1);
+    expect(Math.abs(settled.x - first.left)).toBeLessThanOrEqual(1);
+  });
+}
+
 interface SceneLayout {
   readonly rows: number;
   readonly overlayLeft: number;
