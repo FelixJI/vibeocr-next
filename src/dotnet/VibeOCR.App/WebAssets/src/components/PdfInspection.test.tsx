@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PdfActionIntent } from "../app/actions";
@@ -577,6 +578,135 @@ it("reports the original text relationship and clears it on explicit cancel", as
       }),
     ),
   );
+});
+
+describe("same-page block switch draft guard", () => {
+  const other = {
+    index: 5,
+    text: "另一块原文",
+    bbox: [100, 400, 700, 500],
+    score: 0.9,
+  };
+  const native = {
+    text_preview: "已有文字层内容",
+    bbox: [100, 50, 700, 150],
+  };
+  const currentBox = /^OCR · 置信度未知 · 人工修改 · 原文$/;
+  const otherBox = /^OCR · [^·]+ · 另一块原文$/;
+  function mount() {
+    resource({
+      page: 0,
+      ocr_blocks: [ocr, other],
+      native_lines: [native],
+    });
+    const value = props();
+    render(<PdfInspection {...value} layerInfoOpen />);
+    return value;
+  }
+  const list = () => screen.getByRole("region", { name: "文字层信息" });
+  const notice = /请先「提交校正」或「取消校正」，再选择其他文字块/;
+
+  it("keeps a modified draft and its submit identity when another block is clicked", async () => {
+    const value = mount();
+    fireEvent.click(await screen.findByRole("button", { name: currentBox }));
+    fireEvent.change(screen.getByLabelText("校正文字"), {
+      target: { value: "修改中的草稿" },
+    });
+    expect(
+      screen.getByText(/换文字块前请先提交或取消校正/),
+    ).toBeInTheDocument();
+    // 列表与图框两条选块路径都只提示，不切换、不重置、不暗中提交。
+    fireEvent.click(within(list()).getByRole("button", { name: /另一块原文/ }));
+    expect(screen.getByLabelText("校正文字")).toHaveValue("修改中的草稿");
+    expect(
+      screen.getByText("OCR · 置信度未知 · 人工修改 · 原文"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(notice)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: otherBox }));
+    fireEvent.click(
+      within(list()).getByRole("button", { name: /已有文字层内容/ }),
+    );
+    expect(screen.getByLabelText("校正文字")).toHaveValue("修改中的草稿");
+    expect(
+      within(list()).getByRole("button", { name: /人工修改/ }),
+    ).toHaveAttribute("aria-current", "true");
+    expect(
+      value.actions.run.mock.calls.filter(
+        ([command]) => command.type === "pdf.updateBlockText",
+      ),
+    ).toHaveLength(0);
+    await waitFor(() => expect(value.actions.run).toHaveBeenCalled());
+    // 没有把预览位置切到其他块（挂载时的空选择除外）。
+    expect(
+      value.actions.run.mock.calls
+        .filter(([command]) => command.type === "pdf.setPreviewPosition")
+        .every(([command]) => command.position.block !== 5),
+    ).toBe(true);
+    // 同一块重复点击不丢草稿；恢复原文后即可切换。
+    fireEvent.click(screen.getByRole("button", { name: currentBox }));
+    expect(screen.getByLabelText("校正文字")).toHaveValue("修改中的草稿");
+    fireEvent.change(screen.getByLabelText("校正文字"), {
+      target: { value: "原文" },
+    });
+    fireEvent.click(within(list()).getByRole("button", { name: /另一块原文/ }));
+    expect(screen.getByLabelText("校正文字")).toHaveValue("另一块原文");
+    expect(screen.queryByText(notice)).not.toBeInTheDocument();
+  });
+
+  it("protects a cleared draft and releases switching after explicit cancel", async () => {
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: currentBox }));
+    fireEvent.change(screen.getByLabelText("校正文字"), {
+      target: { value: "" },
+    });
+    fireEvent.click(within(list()).getByRole("button", { name: /另一块原文/ }));
+    expect(screen.getByLabelText("校正文字")).toHaveValue("");
+    expect(screen.getByText(notice)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "取消校正" }));
+    await waitFor(() =>
+      expect(screen.queryByLabelText("校正文字")).not.toBeInTheDocument(),
+    );
+    fireEvent.click(within(list()).getByRole("button", { name: /另一块原文/ }));
+    expect(screen.getByLabelText("校正文字")).toHaveValue("另一块原文");
+    expect(screen.queryByText(notice)).not.toBeInTheDocument();
+  });
+
+  it("keeps protecting a rejected draft and preserves its submit identity for retry", async () => {
+    const value = mount();
+    value.actions.run.mockResolvedValue(false);
+    fireEvent.click(await screen.findByRole("button", { name: currentBox }));
+    fireEvent.change(screen.getByLabelText("校正文字"), {
+      target: { value: "被拒的草稿" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "提交校正" }));
+    await screen.findByText(/校正未确认/);
+    fireEvent.click(within(list()).getByRole("button", { name: /另一块原文/ }));
+    expect(screen.getByLabelText("校正文字")).toHaveValue("被拒的草稿");
+    value.actions.run.mockResolvedValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "提交校正" }));
+    expect(value.actions.run).toHaveBeenLastCalledWith({
+      type: "pdf.updateBlockText",
+      sessionId: "doc-7",
+      revision: 7,
+      page: 0,
+      blockIndex: 2,
+      expectedOldText: "原文",
+      newText: "被拒的草稿",
+    });
+    await waitFor(() =>
+      expect(screen.queryByLabelText("校正文字")).not.toBeInTheDocument(),
+    );
+    fireEvent.click(within(list()).getByRole("button", { name: /另一块原文/ }));
+    expect(screen.getByLabelText("校正文字")).toHaveValue("另一块原文");
+  });
+
+  it("switches directly while the draft is untouched", async () => {
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: currentBox }));
+    fireEvent.click(screen.getByRole("button", { name: otherBox }));
+    expect(screen.getByLabelText("校正文字")).toHaveValue("另一块原文");
+    expect(screen.queryByText(notice)).not.toBeInTheDocument();
+  });
 });
 
 it("does not publish zero scroll between image load and its restoration frame", async () => {

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import {
   ensurePdfDetail,
   expectCommand,
@@ -548,3 +549,185 @@ test("横向缩略图按页面比例展示，状态格整格可双击进入详�
   await page.getByRole("button", { name: "返回总览" }).click();
   await expect(grid).toBeVisible();
 });
+
+// #471：800×540 测试页，6 个 OCR 块 + 1 行已有文字层；最后一块贴近页底，
+// 放大到 100% 后必须滚动才能看到。
+const landscapeBlocks = [
+  { index: 0, text: "合计 328.50", bbox: [80, 80, 560, 160], score: 0.93 },
+  { index: 1, text: "售计328.50", bbox: [80, 180, 560, 260], score: 0.91 },
+  { index: 2, text: "日期 2024-01-15", bbox: [80, 280, 560, 340], score: 0.95 },
+  { index: 3, text: "品名 规格胶带", bbox: [80, 360, 560, 420], score: 0.92 },
+  { index: 4, text: "数量 12 卷", bbox: [80, 440, 560, 500], score: 0.9 },
+  {
+    index: 5,
+    text: "备注 此行文字较长用于检查换行与滚动行为 LONGTAIL-005",
+    bbox: [80, 880, 560, 970],
+    score: 0.88,
+  },
+];
+
+async function hostCommands(page: Page) {
+  return page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          __testHost: { commands: { action: string }[] };
+        }
+      ).__testHost.commands,
+  );
+}
+
+for (const viewport of [
+  { width: 1120, height: 765 },
+  { width: 1366, height: 660 },
+  { width: 640, height: 768 },
+]) {
+  test(`PDF 详情展开列表后原图仍可用且同页切块保护草稿 ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await page.route("**/landscape-inspect.json", (route) =>
+      route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          page: 0,
+          ocr_blocks: landscapeBlocks,
+          native_lines: [
+            {
+              text_preview: "已有文字层行 NATIVE-1",
+              bbox: [80, 600, 560, 680],
+            },
+          ],
+        }),
+      }),
+    );
+    await page.route("**/landscape-hd.svg", (route) =>
+      route.fulfill({
+        contentType: "image/svg+xml",
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1080"><rect width="1600" height="1080" fill="white"/><text x="160" y="1800" font-size="64">合成 PDF LONGTAIL-005</text></svg>',
+      }),
+    );
+    const documentId = "abcdef0123456789abcdef0123456789";
+    const pdfState = {
+      documentId,
+      sessionId: "landscape-session",
+      pageCount: 1,
+      selectedPage: 0,
+      selectedPages: [0],
+      revision: 3,
+      isModified: true,
+      pageInspectStatusCode: "pdf.inspect.ready",
+      canInspectPage: true,
+      canCorrectText: true,
+      canDemandPages: true,
+      pagePreview: {
+        url: "/landscape-hd.svg",
+        mediaType: "image/png",
+        byteLength: 100,
+      },
+      pageInspect: {
+        url: "/landscape-inspect.json",
+        mediaType: "application/json",
+        byteLength: 300,
+      },
+      pages: [
+        {
+          index: 0,
+          statusCode: "pdf.page.done",
+          detected: true,
+          hasTextLayer: true,
+          width: 800,
+          height: 540,
+        },
+      ],
+    };
+    await mountHost(page, {
+      ...snapshot,
+      route: "pdf",
+      features: { pdf: pdfState },
+    });
+    await openPdfDetail(page, 0);
+    await expect(page.getByAltText("当前第 1 页高清预览")).toBeVisible();
+    // 展开文字层列表后再选块：适页模式下原图仍有足够的实际显示高度。
+    await page.getByRole("button", { name: "文字层信息" }).click();
+    const region = page.getByRole("region", { name: "高清 PDF 页面" });
+    const sheet = page.locator(".pdf-inspection-sheet");
+    const items = page.locator(".pdf-layer-item");
+    await items.nth(1).click();
+    const input = page.getByLabel("校正文字");
+    await expect(input).toHaveValue("售计328.50");
+    const sheetBox = await sheet.boundingBox();
+    expect(sheetBox!.height).toBeGreaterThanOrEqual(180);
+    const regionBox = (await region.boundingBox())!;
+    // 原图完整落在视口内，没有被列表或编辑器压成细条。
+    expect(sheetBox!.y).toBeGreaterThanOrEqual(regionBox.y);
+    expect(sheetBox!.y + sheetBox!.height).toBeLessThanOrEqual(
+      regionBox.y + regionBox.height + 1,
+    );
+    expect(sheetBox!.x + sheetBox!.width).toBeLessThanOrEqual(
+      regionBox.x + regionBox.width + 1,
+    );
+    // 输入、提交、取消都可达，原文标签可读；窄屏允许纵向滚动。
+    const submit = page.getByRole("button", { name: "提交校正", exact: true });
+    const cancel = page.getByRole("button", { name: "取消校正", exact: true });
+    await submit.scrollIntoViewIfNeeded();
+    await expect(input).toBeInViewport();
+    await expect(submit).toBeInViewport();
+    await expect(cancel).toBeInViewport();
+    await expect(page.locator(".pdf-block-editor-label")).toHaveText(
+      /售计328\.50/,
+    );
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth > innerWidth,
+      ),
+    ).toBe(false);
+    // 放大到 100% 后选页底部的块：目标框仍在视口内可查看。
+    await page.getByRole("button", { name: "100%", exact: true }).click();
+    const bottom = page.locator('.pdf-text-box.ocr[data-block-index="5"]');
+    await bottom.click();
+    await expect(input).toHaveValue(/LONGTAIL-005/);
+    // 组件在下一帧把目标框滚进视口，轮询直到完整可见。
+    await expect
+      .poll(async () => {
+        const box = (await bottom.boundingBox())!;
+        const visible = (await region.boundingBox())!;
+        return (
+          box.y >= visible.y - 1 &&
+          box.y + box.height <= visible.y + visible.height + 1
+        );
+      })
+      .toBe(true);
+    // 同页切块保护：改过草稿后点其他块（列表、图框、已有文字层）不重置、
+    // 不暗中提交，并说明如何继续；取消后才能切换。
+    await input.fill("未提交的修改 LONGTAIL");
+    const before = (await hostCommands(page)).filter(
+      (command) => command.action === "updateBlockText",
+    ).length;
+    await items.nth(4).click();
+    const notice = page.getByText(/请先「提交校正」或「取消校正」/);
+    await expect(notice).toBeInViewport({ ratio: 0.95 });
+    await expect(input).toHaveValue("未提交的修改 LONGTAIL");
+    await expect(items.nth(5)).toHaveAttribute("aria-current", "true");
+    await page.locator(".pdf-layer-item.native").click();
+    await page.locator('.pdf-text-box.ocr[data-block-index="4"]').click();
+    await expect(notice).toBeInViewport({ ratio: 0.95 });
+    await expect(input).toHaveValue("未提交的修改 LONGTAIL");
+    await expect(submit).toBeEnabled();
+    expect(
+      (await hostCommands(page)).filter(
+        (command) => command.action === "updateBlockText",
+      ).length,
+    ).toBe(before);
+    await cancel.click();
+    await expect(input).toHaveCount(0);
+    await expect(page.getByText(/请先「提交校正」/)).toHaveCount(0);
+    await items.nth(4).click();
+    await expect(input).toHaveValue("数量 12 卷");
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth > innerWidth,
+      ),
+    ).toBe(false);
+  });
+}

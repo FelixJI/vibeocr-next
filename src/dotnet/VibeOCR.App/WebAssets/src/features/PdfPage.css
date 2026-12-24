@@ -581,6 +581,34 @@
   white-space: nowrap;
 }
 
+/* 校正编辑器：原文标签限高可滚（长文本不把输入框与按钮推出视野），底部说明
+   紧凑；未提交草稿触发的选块提示用警示色，不复用错误重试区。 */
+.pdf-page .pdf-block-editor {
+  gap: 6px;
+  margin-top: 8px;
+}
+.pdf-block-editor-label {
+  max-height: 60px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.pdf-block-editor-note {
+  margin: 0;
+  color: var(--colorNeutralForeground3);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.pdf-block-switch-notice {
+  margin: 0;
+  padding: 4px 8px;
+  border-left: 3px solid var(--colorStatusWarningBorderActive);
+  border-radius: 4px;
+  background: var(--colorStatusWarningBackground1);
+  color: var(--colorNeutralForeground1);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 /* 后台忙态：阶段、进度、取消与说明合并为一行可换行的横幅。 */
 .pdf-page .pdf-busy {
   display: flex;
@@ -619,6 +647,70 @@
   /* 页面检查占满剩余高度；页脚固定一行，弹出面板不参与布局。 */
   .pdf-page .pdf-main > .work-panel.pdf-inspection-panel {
     flex: 1 1 280px;
+  }
+  /* 页详情双栏（#471）：根节点改为网格，原图占满左侧剩余高度，文字层列表与
+     校正编辑器收在右侧栏并各自滚动，展开列表、选块都不再挤占原图高度。行高
+     只取可用空间而非内容，适页模式下原图视口至少 216px（约 192px 图高）；
+     侧栏内容超出时自身滚动，极矮窗口下整体随面板滚动。视口仍是根节点的直接
+     子元素，工具栏/提示/状态文案的从属关系不变。 */
+  .pdf-page .pdf-inspection {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto auto minmax(216px, 1fr) auto;
+    grid-template-areas:
+      "tools tools"
+      "hint hint"
+      "alert alert"
+      "preview side"
+      "truncated truncated";
+  }
+  /* 右侧栏只在列表展开或有选中块时渲染，列宽写在轨道上（auto 轨道里百分比
+     宽度是循环依赖，Chromium 会按内容撑开再留空），空列不占宽度。 */
+  .pdf-page .pdf-inspection.has-side {
+    grid-template-columns: minmax(0, 1fr) clamp(240px, 28%, 320px);
+    column-gap: 10px;
+  }
+  .pdf-page .pdf-inspection > .pdf-inspection-tools {
+    grid-area: tools;
+  }
+  .pdf-page .pdf-inspection > .pdf-inspection-hint {
+    grid-area: hint;
+  }
+  .pdf-page .pdf-inspection > [role="alert"] {
+    grid-area: alert;
+  }
+  .pdf-page .pdf-inspection > [role="status"] {
+    grid-area: truncated;
+    margin: 4px 0 0;
+  }
+  .pdf-page .pdf-inspection > .pdf-inspection-viewport {
+    grid-area: preview;
+    height: auto;
+    min-height: 0;
+  }
+  .pdf-page .pdf-inspection > .pdf-inspection-side {
+    grid-area: side;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    min-height: 0;
+    overflow: auto;
+  }
+  .pdf-page .pdf-inspection-side .pdf-layer-info {
+    display: flex;
+    flex: 0 1 auto;
+    flex-direction: column;
+    min-height: 96px;
+    max-height: 100%;
+  }
+  .pdf-page .pdf-inspection-side .pdf-layer-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+  }
+  .pdf-page .pdf-inspection-side .pdf-block-editor {
+    margin-top: 0;
   }
 }
 
