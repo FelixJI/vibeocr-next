@@ -66,6 +66,71 @@ def test_office_preserves_structure_titles_and_formula(tmp_path, fmt):
             book.close()
 
 
+@pytest.mark.parametrize("fmt", ["docx", "xlsx"])
+@pytest.mark.parametrize(
+    ("pipeline", "expected"),
+    [
+        ("PP-StructureV3", ["刊名", "摘要", "正文", "旁注", "图题", "引文", "页码"]),
+        ("MinerU", ["正文"]),
+    ],
+)
+def test_layout_export_preserves_pipeline_reading_order(
+    tmp_path, fmt, pipeline, expected
+):
+    blocks = [
+        {"type": "header", "text": "刊名"},
+        {"type": "abstract", "text": "摘要"},
+        {"type": "text", "text": "正文"},
+        {"type": "aside_text", "text": "旁注"},
+        {"type": "figure_title", "text": "图题"},
+        {"type": "reference_content", "text": "引文"},
+        {"type": "footer", "text": "页码"},
+    ]
+    result = OCRResult(pipeline_type=pipeline, content_list=blocks)
+    path = tmp_path / f"layout.{fmt}"
+    assert ExportService.export(result, path, fmt)
+    if fmt == "docx":
+        from docx import Document
+
+        assert [p.text for p in Document(path).paragraphs] == expected
+    else:
+        from openpyxl import load_workbook
+
+        book = load_workbook(path, read_only=True)
+        try:
+            assert list(book["文本汇总"].values) == [(value,) for value in expected]
+        finally:
+            book.close()
+
+
+@pytest.mark.parametrize("fmt", ["docx", "xlsx"])
+def test_vl_algorithm_text_and_explicit_code_body(tmp_path, fmt):
+    result = OCRResult(
+        pipeline_type="PaddleOCR-VL-Document",
+        content_list=[
+            {"type": "code", "text": "x = 1"},
+            {"type": "code", "code_body": "y = 2", "text": "旧值"},
+        ],
+    )
+    path = tmp_path / f"algorithm.{fmt}"
+    assert ExportService.export(result, path, fmt)
+    if fmt == "docx":
+        from docx import Document
+
+        assert [p.text for p in Document(path).paragraphs] == ["x = 1", "y = 2"]
+    else:
+        from openpyxl import load_workbook
+
+        book = load_workbook(path, read_only=True)
+        try:
+            assert list(book["文本汇总"].values) == [
+                ("[代码] x = 1",),
+                ("[代码] y = 2",),
+            ]
+        finally:
+            book.close()
+
+
 class TestExportUnsupportedFormat:
     def test_unknown_format_returns_false(self, tmp_path):
         result = _make_result(raw_text="hello")

@@ -83,6 +83,19 @@ public sealed class RecognitionResultActionTests
     Assert.Empty(client.Request.ContentBlocks!);
   }
 
+  [Theory]
+  [InlineData("PP-StructureV3", "PP-StructureV3")]
+  [InlineData("PaddleOCR-VL-Document", "PaddleOCR-VL-Document")]
+  [InlineData("OCR", null)]
+  public async Task ExportUsesLayoutRulesOfTheRecognizedResult(string pipeline, string? expected)
+  {
+    var client = new ExportClient();
+    var actions = new ResultActions(client, new ExportPlatform("layout.docx", () => { }, () => { }));
+    actions.SetResult(new RecognizeResponse { Text = "页眉", Pipeline = pipeline });
+    await actions.ExportAsync(ResultExportFormat.Docx, TestContext.Current.CancellationToken);
+    Assert.Equal(expected, client.Request!.PipelineType);
+  }
+
   [Fact]
   public async Task CancellingExportKeepsResultAndDoesNotSendWriteRequest()
   {

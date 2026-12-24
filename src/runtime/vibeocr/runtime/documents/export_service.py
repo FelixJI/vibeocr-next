@@ -391,6 +391,20 @@ class ExportService:
                 blocks.append({**block, "type": "title"})
             elif kind == "formula":
                 blocks.append({**block, "type": "equation"})
+            elif result.pipeline_type == "PP-StructureV3" and kind in {
+                "abstract",
+                "algorithm",
+                "content",
+                "figure_title",
+                "footnote",
+                "formula_number",
+                "number",
+                "reference",
+                "reference_content",
+                "vision_footnote",
+            }:
+                # PP-DocLayoutV4 保留版面标签，文字仍在 text 字段中。
+                blocks.append({**block, "type": "text"})
             elif kind == "index" or (
                 result.pipeline_type in {"PP-StructureV3", "PaddleOCR-VL-Document"}
                 and kind in DISCARDED_BLOCK_TYPES - {"seal"}
@@ -404,7 +418,11 @@ class ExportService:
                 )
                 or (
                     kind == "code"
-                    and ("code_caption" in block or "code_footnote" in block)
+                    and (
+                        "code_caption" in block
+                        or "code_footnote" in block
+                        or result.pipeline_type == "PaddleOCR-VL-Document"
+                    )
                 )
             ):
                 prefix = "table" if kind == "table_unparsed" else kind
