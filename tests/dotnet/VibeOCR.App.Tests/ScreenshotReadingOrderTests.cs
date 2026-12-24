@@ -146,14 +146,16 @@ public sealed class ScreenshotReadingOrderTests
   }
 
   [Theory]
-  [InlineData(false)]
-  [InlineData(true)]
-  public void SubtotalBelowAMergedColumnDoesNotBreakEarlierRows(bool includeOtherColumns)
+  [InlineData(false, 159)]
+  [InlineData(true, 159)]
+  [InlineData(true, 157)]
+  [InlineData(false, 157)]
+  public void SubtotalBelowAMergedColumnDoesNotBreakEarlierRows(bool includeOtherColumns, double subtotalTop)
   {
     List<JsonElement> blocks = [
       Block("编号甲", 80, 100), Block("跨两行", 340, 110, 48), Block("金额甲", 640, 100),
       Block("编号乙", 80, 141, 17), Block("金额乙", 640, 141, 17),
-      Block("小计", 340, 159, 17),
+      Block("小计", 340, subtotalTop, 17),
     ];
     if (includeOtherColumns)
     {

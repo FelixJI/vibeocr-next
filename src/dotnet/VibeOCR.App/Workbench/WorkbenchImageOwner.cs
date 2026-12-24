@@ -3265,7 +3265,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       var boundary = NextRowBoundary(below, row);
       bool Spanning(RecognitionTextLayerLine line) =>
         line.Y2 >= boundary.Center && line.Y2 - line.Y1 > Math.Min(shortest, boundary.Height) &&
-        !HasSeparateCellBelow(below, line, boundary, line.Y1 - top);
+        !HasSeparateCellBelow(below, line, boundary, row, top);
 
       if (row.Any(Spanning))
       {
@@ -3358,8 +3358,23 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   // 照片中两列可能一起倾斜。金额抵达下一排编号的中线，但若同列的
   // 下一格与它上下分明，则不能把它当成跨排标题移到本排编号之前。
   private static bool HasSeparateCellBelow(IEnumerable<RecognitionTextLayerLine> lines,
-    RecognitionTextLayerLine field, (double Center, double Height) nextRow, double offset)
+    RecognitionTextLayerLine field, (double Center, double Height) nextRow,
+    RecognitionTextLayerLine[] row, double top)
   {
+    // 只有本排的斜度可以推移下排中线。两侧都有字段时，跨排框自己的
+    // 上沿可能落得更低，不能据此把与次排仅擦边的第三排小计提前。
+    double limit = field.Y1;
+    if (row.Length >= 3 && limit > top)
+    {
+      double left = double.NegativeInfinity, right = double.NegativeInfinity;
+      foreach (var neighbor in row)
+      {
+        if (neighbor.X2 <= field.X1) left = Math.Max(left, neighbor.Y1);
+        if (neighbor.X1 >= field.X2) right = Math.Max(right, neighbor.Y1);
+      }
+      if (double.IsFinite(left) && double.IsFinite(right)) limit = Math.Min(limit, Math.Max(left, right));
+    }
+    double offset = limit - top;
     foreach (var next in lines)
     {
       // 字号不同时，下一格不一定覆盖按上沿差推算的单个点。核对实际
