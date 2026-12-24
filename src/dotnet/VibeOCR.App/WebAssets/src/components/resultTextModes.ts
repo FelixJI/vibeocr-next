@@ -108,8 +108,9 @@ export interface ModeTextSegment {
   readonly lineIndex?: number;
 }
 
-/** 依次消耗宿主原行，不在行内换行处分段。只有独占一段的行才可编辑。
- * 拼接、段间空行和行内换行都保留原文。若任一行不符合宿主顺序，整段只读。 */
+/** 依次消耗宿主原行，核实每个片段的来源，不在行内换行处拆行。
+ * 独占完整显示行的原行可编辑，换行也可能来自相邻行粘贴的文本。
+ * 任一处与宿主顺序不符时保留整段原文，不按文本相似性猜测。 */
 function mapParagraphs(
   text: string,
   lines: readonly ResultTextLine[],
@@ -117,35 +118,34 @@ function mapParagraphs(
 ): readonly ModeTextSegment[] {
   const parts: ModeTextSegment[] = [];
   let offset = 0;
-  let start = 0;
-  let firstLine = 0;
-  for (let index = 0; index < lines.length; index++) {
-    const value = lines[index]!.text;
-    if (!value || !text.startsWith(value, offset)) return [{ text }];
-    offset += value.length;
-    const last = index === lines.length - 1;
-    if (!last) {
-      if (
-        mode === "merged" ||
-        !text.startsWith("\n\n", offset) ||
-        text.startsWith(lines[index + 1]!.text, offset)
-      )
-        continue;
-    }
-    const paragraph = text.slice(start, offset);
-    parts.push(
-      index === firstLine
-        ? { text: paragraph, lineIndex: index }
-        : { text: paragraph },
-    );
-    if (!last) {
-      parts.push({ text: "\n\n" });
+  let plainStart = 0;
+  for (const [index, line] of lines.entries()) {
+    const value = line.text;
+    if (
+      mode === "smart" &&
+      index > 0 &&
+      text.startsWith("\n\n", offset) &&
+      !text.startsWith(value, offset)
+    )
       offset += 2;
-      start = offset;
-      firstLine = index + 1;
+    if (!value || !text.startsWith(value, offset)) return [{ text }];
+    const end = offset + value.length;
+    if (
+      (offset === 0 || text[offset - 1] === "\n") &&
+      (end === text.length ||
+        text[end] === "\n" ||
+        text.startsWith("\r\n", end))
+    ) {
+      if (plainStart < offset)
+        parts.push({ text: text.slice(plainStart, offset) });
+      parts.push({ text: value, lineIndex: index });
+      plainStart = end;
     }
+    offset = end;
   }
-  return offset === text.length ? parts : [{ text }];
+  if (offset !== text.length) return [{ text }];
+  if (plainStart < offset) parts.push({ text: text.slice(plainStart, offset) });
+  return parts;
 }
 
 /** 把宿主预计算的模式文本映射为可悬停片段（raw/merged/smart 共用）。
@@ -157,7 +157,7 @@ function mapParagraphs(
  *     顺序无关）；
  *  3) smart/merged：宿主按行序严格拼接，文本唯一不能证明来源（多行
  *     拼接可能恰与某行相同），改为按行序证明各段是连续整行的拼接，
- *     仅恰为一行的段绑定；对不上时保守不绑定；
+ *     仅对边界完整的原行绑定；对不上时保守不绑定；
  *  4) 其余拼接/改写后的行找不到完整行 —— 保留原文不高亮，不误亮。
  *  片段拼接恒等于原文，原文不做任何规范化。线性一次遍历。 */
 export function mapModeTextLineSegments(

@@ -69,6 +69,25 @@ describe("mapModeTextLineSegments 的模式约束", () => {
     ).toEqual([0, 1, 2]);
   });
 
+  it.each(["smart", "merged"] as const)(
+    "%s 中粘贴的换行能够隔开相邻完整行，不把拼接部分误当作同名行",
+    (mode) => {
+      const lines = [line("a"), line("B\n"), line("c")];
+      expect(mapped("aB\nc", lines, mode)).toEqual([2]);
+      expect(
+        mapped("a\nBc", [line("a"), line("\nB"), line("c")], mode),
+      ).toEqual([0]);
+      expect(
+        mapped(
+          "aB\r\nc\nX\naB",
+          [line("a"), line("B\r\n"), line("c"), line("\nX\n"), line("aB")],
+          mode,
+        ),
+      ).toEqual([2, 4]);
+      expect(mapped("aB\nc!", lines, mode)).toEqual([]);
+    },
+  );
+
   it("智能分段保留行内换行，只绑定有来源的独立段", () => {
     const lines = [line("a\nb"), line("c")];
     expect(mapped("a\nb\n\nc", lines, "smart")).toEqual([0, 1]);
