@@ -226,43 +226,85 @@ test.describe("同源校正后保持阅读连续性", () => {
     });
   }
 
-  test("失败资源重试不重放原来的定位或跨行编辑", async ({ page }) => {
-    const { target, panel, scroller } = await edit(page, 500, "原行校正");
-    await panel.locator('[data-line-index="501"]').click();
-    await expectCommand(page, {
-      scope: "recognition",
-      action: "updateLine",
-      arguments: {
-        resourceUri: original,
-        lineIndex: 500,
-        expectedOldText: lines[500]!.text,
-        newText: "原行校正",
-      },
+  for (const cross of [true, false]) {
+    test(`${cross ? "点击下一行" : "键盘保存"}后移焦排版控件，控件短暂卸载不重启编辑`, async ({
+      page,
+    }) => {
+      const { submit, editor, target, panel, layout, publish } = await edit(
+        page,
+        500,
+        "原行校正",
+      );
+      if (cross) await panel.locator('[data-line-index="501"]').click();
+      else await submit();
+      await expect(editor).toHaveCount(0);
+      await layout.focus();
+      await expect(layout).toBeFocused();
+      await publish();
+      await expect(target).toHaveText("原行校正");
+      await expect(
+        cross ? panel.locator('[data-line-index="501"]') : target,
+      ).toBeInViewport({ ratio: 1 });
+      await expect(layout).toBeEnabled();
+      await expect(target).not.toBeFocused();
+      await expect(panel.getByRole("textbox", { name: /编辑第/ })).toHaveCount(
+        0,
+      );
     });
-    let failed = false;
-    await page.route(published, (r) => {
-      if (!failed) {
-        failed = true;
-        return r.fulfill({ status: 404 });
-      }
-      return r.fulfill({
-        json: payload(
-          lines.map((l, i) => (i === 500 ? { ...l, text: "原行校正" } : l)),
-        ),
-      });
-    });
-    await sendState(page, "recognition", {
-      ...state,
-      resultEditOrigin: original,
-      structuredResult: resource(published),
-    });
-    await expect(page.getByText(/无法读取识别结果/)).toBeVisible();
-    await panel.getByRole("button", { name: "重新读取" }).click();
-    await expect(target).toHaveText("原行校正");
-    await expect(panel.getByRole("textbox", { name: /编辑第/ })).toHaveCount(0);
-    expect(await scroller.evaluate((el) => el.scrollTop)).toBe(0);
-  });
+  }
 
+  for (const late of [false, true]) {
+    test(`失败资源重试${late ? "后才收到回执" : "前已收到回执"}，不重放定位或跨行编辑`, async ({
+      page,
+    }) => {
+      const { target, panel, scroller, editor } = await edit(
+        page,
+        500,
+        "原行校正",
+      );
+      if (late) await deferCommand(page, "updateLine");
+      await panel.locator('[data-line-index="501"]').click();
+      await expectCommand(page, {
+        scope: "recognition",
+        action: "updateLine",
+        arguments: {
+          resourceUri: original,
+          lineIndex: 500,
+          expectedOldText: lines[500]!.text,
+          newText: "原行校正",
+        },
+      });
+      if (!late) await expect(editor).toHaveCount(0);
+      let failed = false;
+      await page.route(published, (r) => {
+        if (!failed) {
+          failed = true;
+          return r.fulfill({ status: 404 });
+        }
+        return r.fulfill({
+          json: payload(
+            lines.map((l, i) => (i === 500 ? { ...l, text: "原行校正" } : l)),
+          ),
+        });
+      });
+      await sendState(page, "recognition", {
+        ...state,
+        resultEditOrigin: original,
+        structuredResult: resource(published),
+      });
+      await expect(page.getByText(/无法读取识别结果/)).toBeVisible();
+      await panel.getByRole("button", { name: "重新读取" }).click();
+      await expect(target).toHaveText("原行校正");
+      if (late) await releaseCommand(page, true);
+      await expect(
+        page.getByRole("button", { name: "撤销", exact: true }),
+      ).toBeEnabled();
+      await expect(panel.getByRole("textbox", { name: /编辑第/ })).toHaveCount(
+        0,
+      );
+      expect(await scroller.evaluate((el) => el.scrollTop)).toBe(0);
+    });
+  }
   test("同图重新识别不沿用旧行号", async ({ page }) => {
     const { submit, publish, scroller, target } = await edit(
       page,

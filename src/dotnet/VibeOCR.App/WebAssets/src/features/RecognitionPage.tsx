@@ -219,6 +219,12 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     if (!displayedTableResult) return Promise.resolve(false);
     const target = nextLine.current;
     nextLine.current = undefined;
+    setResumeLine({
+      origin: reviewOrigin,
+      index: target?.index ?? lineIndex,
+      caret: target?.caret,
+      focus: !target && trigger === "save" ? "restore" : "preserve",
+    });
     return history.submit(
       {
         type: "recognition.updateLine",
@@ -228,13 +234,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
         newText,
       },
       undefined,
-      (url) =>
-        setResumeLine({
-          url,
-          index: target?.index ?? lineIndex,
-          caret: target?.caret,
-          focus: !target && trigger === "save" ? "restore" : "preserve",
-        }),
+      (url) => setResumeLine((current) => current && { ...current, url }),
     );
   };
   const updateTableCell: TableCellEditHandler = (
@@ -285,15 +285,42 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     typeof state.resultEditOrigin === "string" && structuredUrl
       ? state.resultEditOrigin
       : structuredUrl;
-  // 仅恢复本次校正成功发布的文字资源，不重放导航或切换排版。
+  // 先登记意图。新资源读取失败时即使回执未到也能取消，重读时不重放。
   const [resumeLine, setResumeLine] = useState<
-    LocateLineRequest & { url: string; caret?: number }
+    LocateLineRequest & { origin?: string; url?: string; caret?: number }
   >();
   if (
     resumeLine &&
-    (resumeLine.url !== structuredUrl || structuredText.status === "failed")
+    (resumeLine.origin !== reviewOrigin ||
+      (resumeLine.url ? resumeLine.url !== structuredUrl : !history.pending) ||
+      structuredText.status === "failed")
   )
     setResumeLine(undefined);
+  const publishedLine = resumeLine?.url ? resumeLine : undefined;
+
+  // 排版等控件可能因读取新结果而暂时卸载，届时 BODY 焦点并不代表
+  // 用户还在等自动编辑。记住期间的主动移焦，只保留滚动定位。
+  useEffect(() => {
+    if (
+      !resumeLine ||
+      (resumeLine.focus === "preserve" && resumeLine.caret === undefined)
+    )
+      return;
+    const moved = (event: FocusEvent) => {
+      if (
+        event.target === document.body ||
+        (event.target instanceof HTMLElement &&
+          event.target.dataset.lineIndex === String(resumeLine.index))
+      )
+        return;
+      setResumeLine(
+        (current) =>
+          current && { ...current, caret: undefined, focus: "preserve" },
+      );
+    };
+    document.addEventListener("focusin", moved);
+    return () => document.removeEventListener("focusin", moved);
+  }, [resumeLine]);
   const [locateLineRequest, setLocateLineRequest] =
     useState<LocateLineRequest>();
   const [locatedLine, setLocatedLine] = useState<{
@@ -357,17 +384,17 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     // 用户选过的下一行，不再替用户打开编辑器。
     if (
       !locateLineRequest &&
-      resumeLine?.caret !== undefined &&
+      publishedLine?.caret !== undefined &&
       canRestoreLineFocus()
     )
       setActivateLineRequest({
-        index: resumeLine.index,
-        caret: resumeLine.caret,
+        index: publishedLine.index,
+        caret: publishedLine.caret,
         origin: reviewOrigin,
       });
     setLocateLineRequest(undefined);
     setResumeLine(undefined);
-  }, [locateLineRequest, resumeLine, reviewOrigin]);
+  }, [locateLineRequest, publishedLine, reviewOrigin]);
   // 手动切换排版：定位锚点保留；“已切换到每行模式”只描述最近一次定位，
   // 随之清除。
   const selectResultTextMode = (mode: ResultTextMode) => {
@@ -1021,7 +1048,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                         )
                       }
                       activateLineRequest={activateLineRequest}
-                      locateLineRequest={locateLineRequest ?? resumeLine}
+                      locateLineRequest={locateLineRequest ?? publishedLine}
                       onLocateLineHandled={locateLineHandled}
                       onCopy={(blockIndex, format) =>
                         history.runAfterSave({
