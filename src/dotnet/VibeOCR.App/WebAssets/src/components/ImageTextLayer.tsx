@@ -125,6 +125,19 @@ export function ImageTextLayer({
   );
 }
 
+// 鼠标在已选的矮栏上方或下方时，沿原横坐标取该栏中线的原生字符边界。
+// 字形右侧的留白只算到末字，不包含 DOM 中的换行。
+function columnOffset(target: Text, box: DOMRect, x: number) {
+  if (x < box.left) return 0;
+  if (x >= box.right) return target.length;
+  const bounds = target.parentElement?.getBoundingClientRect();
+  if (!bounds) return;
+  if (x >= bounds.right) return target.length;
+  if (x < bounds.left) return 0;
+  const caret = document.caretPositionFromPoint(x, box.top + box.height / 2);
+  return caret?.offsetNode === target ? caret.offset : undefined;
+}
+
 // 字框外是不可选的画布。Chromium 会把同行的空白当作文档末尾，
 // 连带选中另一列甚至整张截图。只校准普通拖选在起始行左右两侧的终点。
 function followLineEdge(event: MouseEvent) {
@@ -154,6 +167,7 @@ function followLineEdge(event: MouseEvent) {
   const stop = () => controller.abort();
   let edge: { target: Text; offset: number } | undefined;
   let neighbors: Element[] | undefined;
+  let reached: Element | undefined;
   const align = () => {
     if (edge === undefined) return;
     if (
@@ -176,8 +190,12 @@ function followLineEdge(event: MouseEvent) {
   const move = (e: MouseEvent) => {
     edge = undefined;
     if (e.type === "mousemove" && e.buttons !== 1) return stop();
-    if (e.target instanceof Element && e.target.closest(".image-text-line"))
+    const hit =
+      e.target instanceof Element && e.target.closest(".image-text-line");
+    if (hit) {
+      reached = hit;
       return;
+    }
     const box = line.getBoundingClientRect();
     const inStart = e.clientY >= box.top && e.clientY < box.bottom;
     const left = e.clientX < box.left;
@@ -200,42 +218,38 @@ function followLineEdge(event: MouseEvent) {
         );
       },
     );
+    // 快速拖动可能只命中首尾两栏。向回微调时，中间的矮栏也已
+    // 被跨过。指针从未到达的旁栏下方仍按空隙处理。
+    const previous =
+      reached && neighbors.includes(reached)
+        ? reached.getBoundingClientRect()
+        : undefined;
+    reached = undefined;
     let target = node;
+    let offset = left ? 0 : node.length;
     let last = box;
     for (const other of neighbors) {
       const rect = other.getBoundingClientRect();
-      // 同排字框的上下沿未必对齐。在两框的联合高度内微调时
-      // 保留已到达的栏，横向折回栏间才缩回起点。
-      if (!inStart && (e.clientY < rect.top || e.clientY >= rect.bottom))
-        continue;
-      const reached = left
-        ? e.clientX < rect.right && rect.left < last.left
-        : e.clientX >= rect.left && rect.right > last.right;
-      if (!reached) continue;
-      const glyphs = other.querySelector(".image-text-glyphs")?.firstChild;
-      if (glyphs instanceof Text) {
-        target = glyphs;
-        last = rect;
+      if (left ? e.clientX >= rect.right : e.clientX < rect.left) continue;
+      if (left ? rect.left >= last.left : rect.right <= last.right) continue;
+      if (e.clientY < rect.top || e.clientY >= rect.bottom) {
+        if (
+          !inStart ||
+          !previous ||
+          (left ? rect.left < previous.left : rect.right > previous.right)
+        )
+          continue;
       }
+      reached = other;
+      const glyphs = other.querySelector(".image-text-glyphs")?.firstChild;
+      if (!(glyphs instanceof Text)) continue;
+      const at = columnOffset(glyphs, rect, e.clientX);
+      if (at === undefined || at === (left ? glyphs.length : 0)) continue;
+      target = glyphs;
+      offset = at;
+      last = rect;
     }
     if (!inStart && target === node) return;
-    let offset = left ? 0 : target.length;
-    // 鼠标在矮栏的上方或下方时，投影到该栏中线，沿用浏览器真实的
-    // 字符边界。字形右侧的留白只算到末字，不包含 DOM 中的换行。
-    if (e.clientX >= last.left && e.clientX < last.right) {
-      const bounds = target.parentElement?.getBoundingClientRect();
-      if (!bounds) return;
-      if (e.clientX >= bounds.right) offset = target.length;
-      else if (e.clientX < bounds.left) offset = 0;
-      else {
-        const caret = document.caretPositionFromPoint(
-          e.clientX,
-          last.top + last.height / 2,
-        );
-        if (caret?.offsetNode !== target) return;
-        offset = caret.offset;
-      }
-    }
     edge = { target, offset };
     align();
   };

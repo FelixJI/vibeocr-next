@@ -808,11 +808,12 @@ async function dragText(
   page: Page,
   expected: string,
   from: { x: number; y: number },
-  ...path: { x: number; y: number }[]
+  ...path: { x: number; y: number; steps?: number }[]
 ) {
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
-  for (const p of path) await page.mouse.move(p.x, p.y, { steps: 8 });
+  for (const p of path)
+    await page.mouse.move(p.x, p.y, { steps: p.steps ?? 8 });
   await page.mouse.up();
   expect(await page.evaluate(() => document.getSelection()?.toString())).toBe(
     expected,
@@ -969,14 +970,59 @@ for (const reverse of [false, true]) {
   });
 }
 
+test("快速跨过矮栏再退回栏间时仍保留中间字段", async ({ page }) => {
+  await mountScene(page, 1280, 720, { initialTool: "select" });
+  const fields = ["项目验收第一组", "件数 002", "合计 17 元"];
+  await sendState(
+    page,
+    "recognition",
+    textLayerState(
+      0,
+      fields.map((text, index) => ({
+        text,
+        x1: 70 + index * 290,
+        x2: 340 + index * 290,
+        y1: 135,
+        y2: index ? 225 : 235,
+      })),
+    ),
+  );
+  const glyphs = page.locator(".editor-selectable-text .image-text-glyphs");
+  await expect(glyphs).toHaveCount(3);
+  const points = await glyphs.evaluateAll((items) => {
+    const [first, middle, last] = items.map((el) =>
+      el.parentElement!.getBoundingClientRect(),
+    );
+    const y = first.top + first.height / 2;
+    return {
+      start: { x: first.left + 2, y },
+      jump: { x: items[2]!.getBoundingClientRect().right - 2, y, steps: 1 },
+      out: { x: last.right + 4, y: first.bottom - 1, steps: 1 },
+      back: { x: middle.right + 4, y: first.bottom - 1, steps: 1 },
+    };
+  });
+  await dragText(
+    page,
+    "项目验收第一组\n件数 002",
+    points.start,
+    points.jump,
+    points.out,
+    points.back,
+  );
+});
+
 for (const [reverse, finish] of [
   [false, "外侧"],
   [true, "外侧"],
   [false, "字尾留白"],
   [false, "子串"],
   [true, "子串"],
+  [false, "未触及旁栏"],
+  [true, "未触及旁栏"],
+  [false, "折回零字"],
+  [true, "折回零字"],
 ] as const) {
-  test(`同排字框高度不同时，${reverse ? "反" : "正"}向越过矮框再微调到${finish}`, async ({
+  test(`同排字框高度不同时，${reverse ? "反" : "正"}向拖选至${finish}`, async ({
     page,
   }) => {
     await mountScene(page, 1280, 720, { initialTool: "select" });
@@ -993,8 +1039,8 @@ for (const [reverse, finish] of [
         },
         {
           text: "右侧 1 元",
-          x1: 570,
-          x2: 840,
+          x1: finish === "未触及旁栏" ? 361 : 570,
+          x2: finish === "未触及旁栏" ? 631 : 840,
           y1: 135,
           y2: reverse ? 235 : 225,
         },
@@ -1016,6 +1062,7 @@ for (const [reverse, finish] of [
         const y = box.top + box.height / 2;
         return {
           second: prefix.getBoundingClientRect().x,
+          innerEdge: right ? box.left : box.right,
           padding: box.right - 4,
           inside: { x: right ? glyphs.right - 2 : glyphs.left + 2, y },
           outside: { x: right ? box.right + 4 : box.left - 4, y },
@@ -1025,12 +1072,28 @@ for (const [reverse, finish] of [
     };
     const start = await endpoint(reverse);
     const end = await endpoint(!reverse);
+    const y = start.bottom - 1;
+    if (finish === "未触及旁栏") {
+      const sign = reverse ? -1 : 1;
+      await dragText(
+        page,
+        reverse ? "右侧 1 元" : "项目验收第一组",
+        start.inside,
+        { x: start.innerEdge - 8 * sign, y },
+        { x: start.innerEdge + 4 * sign, y },
+      );
+      return;
+    }
     const path = [
       end.inside,
       end.outside,
       { x: end.outside.x, y: start.bottom - 1 },
     ];
     let expected = "项目验收第一组\n右侧 1 元";
+    if (finish === "折回零字") {
+      path.push({ x: end.innerEdge + (reverse ? -2 : 2), y });
+      expected = reverse ? "右侧 1 元" : "项目验收第一组";
+    }
     if (finish === "字尾留白")
       path.push({ x: end.padding, y: start.bottom - 1 });
     if (finish === "子串") {
