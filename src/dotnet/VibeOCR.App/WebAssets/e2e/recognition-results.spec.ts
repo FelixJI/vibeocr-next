@@ -731,6 +731,13 @@ test("低置信行核对：长列表循环定位、滚入视野并可就地校�
   await expect(next).toBeDisabled();
   await expect(previous).toBeDisabled();
   await editor.fill("不会保存的草稿");
+  // 直接按坐标点击禁用按钮，避免定位器的可操作性检查替用户挡住误触。
+  for (const control of [next, previous, nav.getByRole("status")]) {
+    const box = (await control.boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(editor).toBeFocused();
+    await expect(editor).toHaveValue("不会保存的草稿");
+  }
   await page.keyboard.press("Escape");
   await expect(editor).toHaveCount(0);
   await expect(first).toHaveText("第 10 行文本");

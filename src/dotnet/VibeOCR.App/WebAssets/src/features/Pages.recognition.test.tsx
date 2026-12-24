@@ -542,6 +542,53 @@ describe("recognition page result actions", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("切换结果后用键盘核对并提交，不重放旧结果中未保存的鼠标落点", async () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    const user = userEvent.setup();
+    const { viewState, actions, run } = setup(false);
+    const page = (suffix: string, origin?: string) => (
+      <RecognitionPage
+        actions={actions}
+        viewState={{
+          ...viewState,
+          features: {
+            recognition: {
+              ...feature(viewState, "recognition"),
+              resultEditOrigin: origin,
+              structuredResult: {
+                url: "https://resource.vibeocr/structured" + suffix + ".json",
+                mediaType: "application/json",
+                byteLength: 4,
+              },
+            },
+          },
+        }}
+      />
+    );
+    const view = render(page(""));
+    await user.click(await screen.findByText("第一段行二"));
+    await user.click(screen.getByText("第一段行一"));
+    expect(screen.getByRole("textbox", { name: "编辑第 1 行" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(run).not.toHaveBeenCalled();
+    view.rerender(page("-new"));
+    const next = () => screen.getByRole("button", { name: "下一个低置信行" });
+    await screen.findByText(/共 2 行/);
+    await user.click(next());
+    await user.keyboard("{Enter}");
+    const editor = screen.getByRole("textbox", { name: "编辑第 2 行" });
+    await user.keyboard("修订");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(editor).not.toBeInTheDocument());
+    expect(run).toHaveBeenCalledTimes(1);
+    view.rerender(
+      page("-edited", "https://resource.vibeocr/structured-new.json"),
+    );
+    await screen.findByText(/共 2 行/);
+    expect(screen.queryByRole("textbox", { name: /编辑第/ })).toBeNull();
+    expect(next()).toBeEnabled();
+  });
+
   it.each([true, false])(
     "跨行跳转只触发一次，下一次保存后不重开编辑器（回执先到 %s）",
     async (receiptFirst) => {

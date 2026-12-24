@@ -152,13 +152,14 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     { index: number; caret?: number; origin?: string } | undefined
   >(undefined);
   // 跳转只交给实际打开目标行的编辑器一次。后续校对会更换资源并重挂结果树。
-  const editingChanged = useCallback((editing: boolean) => {
-    setEditingLine(editing);
-    if (editing) setActivateLineRequest(undefined);
-  }, []);
   const nextLine = useRef<{ index: number; caret: number } | undefined>(
     undefined,
   );
+  const editingChanged = useCallback((editing: boolean) => {
+    setEditingLine(editing);
+    if (editing) setActivateLineRequest(undefined);
+    else nextLine.current = undefined;
+  }, []);
   const state = feature(viewState, "recognition");
   const input = resource(state.input);
   const result = resource(state.result);
@@ -892,11 +893,16 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                   <div
                     ref={resultArea}
                     className="inline-result"
+                    onBlur={() => {
+                      // 只有本次失焦触发的同步提交可以消费鼠标落点。
+                      nextLine.current = undefined;
+                    }}
                     onMouseDownCapture={(event) => {
                       // 失焦提交会轮换资源并重挂编辑器，先记下鼠标落点。
                       nextLine.current = undefined;
                       if (
                         !editingLine ||
+                        history.pending ||
                         event.button !== 0 ||
                         !(event.target instanceof Element)
                       )

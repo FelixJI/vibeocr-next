@@ -34,7 +34,15 @@ export function LowConfidenceNavigator({
         ? `低置信 ${total} · 第 ${line} 行`
         : `低置信 ${position}/${total} · 第 ${line} 行`;
   return (
-    <div className="low-confidence-nav" role="group" aria-label="低置信行核对">
+    <div
+      className="low-confidence-nav"
+      role="group"
+      aria-label="低置信行核对"
+      onPointerDownCapture={(event) => {
+        // 禁用按钮只挡 click，按下时仍可能让草稿失焦并自动提交。
+        if (disabled) event.preventDefault();
+      }}
+    >
       <span className="low-confidence-nav-status" role="status">
         {summary}
         {switchedToLines && (
