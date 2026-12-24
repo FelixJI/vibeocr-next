@@ -117,6 +117,60 @@ for (const scope of ["recognition", "imageEdit"] as const)
     },
   );
 
+test("过长选区切换为单列后可以复制且清除旧提示", async ({ page, baseURL }) => {
+  const url = new URL(resourcePath, baseURL).href;
+  const body = JSON.stringify(
+    lines.map((line, i) => ({
+      ...line,
+      x1: 30 + 500 * (i % 2),
+      x2: 440 + 500 * (i % 2),
+      y1: Math.floor(i / 2),
+      y2: Math.floor(i / 2) + 0.8,
+    })),
+  );
+  await page.route(url, (route) =>
+    route.fulfill({ contentType: "application/json", body }),
+  );
+  await page.route(/\/(tall-layer|text-layer-preview)\.svg$/, (route) =>
+    route.fulfill({ contentType: "image/svg+xml", body: preview }),
+  );
+  const state = stateFor(url);
+  state.textLayer.linesResource.byteLength = Buffer.byteLength(body);
+  await mountHost(page, {
+    ...snapshot,
+    route: "imageEdit",
+    capabilities: ["recognition.annotation", "recognition.screenshotSession"],
+    features: { imageEdit: state },
+  });
+  const glyphs = page.locator(".image-text-glyphs");
+  await expect(glyphs).toHaveCount(lines.length);
+  await glyphs.evaluateAll((nodes) => {
+    const end = nodes.at(-2)!.firstChild!;
+    getSelection()!.setBaseAndExtent(
+      nodes[0]!.firstChild!,
+      0,
+      end,
+      end.textContent!.length,
+    );
+  });
+  const copy = page.getByRole("button", { name: "复制所选", exact: true });
+  const warning = page.getByText(/所选文字过长/);
+  await copy.click();
+  await expect(warning).toBeVisible();
+  await page.getByRole("button", { name: "只选本列（1000 行）" }).click();
+  await expect(warning).toHaveCount(0);
+  await copy.click();
+  const text = lines
+    .filter((_, i) => i % 2 === 0)
+    .map((line) => line.text)
+    .join("\n");
+  await expectCommand(page, {
+    scope: "imageEdit",
+    action: "copyScreenshotSelection",
+    arguments: { ...binding, text },
+  });
+});
+
 test("超过桌面复制上限时保留高亮，提示用 Ctrl+C 且不发送超限命令", async ({
   page,
   baseURL,

@@ -6412,9 +6412,10 @@ export function ImageCanvasEditor({
     setCopyMenu(undefined);
     // 与 WorkbenchBridgeCodec.ParseSelectionText 使用相同的 UTF-16 长度。
     // 保留原生选区，长文本仍可通过浏览器的复制操作交付。
-    if (text.length > 16_384) {
+    const tooLong = text.length > 16_384;
+    setCopyTooLong(tooLong);
+    if (tooLong) {
       setOperationMessage("");
-      setCopyTooLong(true);
       return;
     }
     // 浮层按钮即将卸载：把焦点还给始终可见且可聚焦的图片视口容器
@@ -7394,6 +7395,8 @@ export function ImageCanvasEditor({
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
             setCopyMenu(undefined);
+            // 按列过滤不改变原生 Range，不一定会触发 selectionchange。
+            setCopyTooLong(false);
             column.toggle();
           }}
         >
