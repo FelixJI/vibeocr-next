@@ -75,6 +75,54 @@ def test_document_half_turn_checks_other_regions(shape, regions, expected):
     assert calls == [3, len(regions)]
 
 
+@pytest.mark.parametrize(
+    "shape, initial, expected",
+    [
+        ((14_584, 720), 180, 0),
+        ((660, 12_064), 270, 180),
+        ((48, 9450), 90, 0),
+    ],
+)
+def test_long_ocr_corroborates_direction_with_local_print(shape, initial, expected):
+    import numpy as np
+
+    image = np.zeros((*shape, 3), dtype=np.uint8)
+    # Small print only near the far end. Blank regions must not outvote it.
+    image[-25:-10, -18:-12] = 255
+    images = [image]
+    calls = []
+
+    def classify(batch):
+        calls.append(len(batch))
+        if batch is images:
+            return iter([{"label_names": [str(initial)], "scores": [0.69]}])
+        assert all(
+            tile.any() and min(tile.shape[:2]) >= min(224, *shape) for tile in batch
+        )
+        return iter({"label_names": [str(expected)], "scores": [0.92]} for _ in batch)
+
+    node = SimpleNamespace(doc_ori_classify_model=classify)
+    pipeline = SimpleNamespace(
+        paddlex_pipeline=SimpleNamespace(doc_preprocessor_pipeline=node)
+    )
+    onnx._materialize_table_nodes(pipeline, {"pipeline_id": "OCR"})
+    result = list(node.doc_ori_classify_model(images))
+    assert int(result[0]["label_names"][0]) == expected
+    assert calls == [1, 1]
+
+
+def test_long_direction_finds_sparse_text_between_rulers_on_a_dark_background():
+    import numpy as np
+
+    image = np.zeros((9_400, 328, 3), dtype=np.uint8)
+    image[::24] = 35
+    image[1050:1210:3, 10:246:4] = 210
+    original = image.copy()
+    tiles = list(onnx._long_orientation_tiles(image))
+    assert tiles and all(tile.mean() > 128 and tile.min() < 64 for tile in tiles)
+    np.testing.assert_array_equal(image, original)
+
+
 def test_admission_snapshot_keeps_source_models_environment_and_device(monkeypatch):
     from vibeocr.runtime.recognition import directml_devices
 
@@ -319,6 +367,144 @@ def test_entirely_cpu_session_cannot_masquerade_as_gpu():
             {"provider": "DmlExecutionProvider", "models": dict.fromkeys(range(5))},
         )
     assert all(runner.session is None for runner in runners)
+
+
+@pytest.fixture
+def text_pipeline(monkeypatch):
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "onnxruntime",
+        SimpleNamespace(
+            get_available_providers=lambda: ["DmlExecutionProvider"],
+            ExecutionMode=SimpleNamespace(ORT_SEQUENTIAL="sequential"),
+        ),
+    )
+    native, _ = make_pipeline(count=2)
+    calls = []
+    sizes = []
+
+    def resize(*, imgs, max_side_limit, limit_type):
+        assert limit_type == "min"
+        sizes.extend((image.shape[:2], max_side_limit) for image in imgs)
+        return list(imgs), [image.shape for image in imgs]
+
+    transforms = {"Resize": resize}
+    native.paddlex_pipeline._pipeline.text_det_model.pre_tfs = transforms
+
+    def predict(*, input, **options):
+        batch = input if isinstance(input, list) else [input]
+        calls.append((batch, options))
+        resized, shapes = transforms["Resize"](
+            imgs=batch, max_side_limit=4000, limit_type="min"
+        )
+        assert [image.shape for image in resized] == shapes
+        return [image.shape[:2] for image in batch]
+
+    native.predict = predict
+    native.paddlex_pipeline.predict = predict
+    wrapper = onnx.PaddleOnnxPipeline(
+        native,
+        {
+            "pipeline_id": "OCR",
+            "models": {"det": {}, "rec": {}},
+            "provider": "DmlExecutionProvider",
+            "selections": {"use_doc_unwarping": False},
+        },
+    )
+    return wrapper, calls, sizes, transforms, resize
+
+
+def test_long_screenshot_batch_preserves_native_call_and_per_image_limits(
+    text_pipeline,
+):
+    pipeline, calls, sizes, transforms, resize = text_pipeline
+    images = [
+        SimpleNamespace(shape=shape)
+        for shape in [
+            (1080, 720, 3),
+            (23544, 336, 3),
+            (14584, 2500, 3),
+            (248, 30824, 3),
+        ]
+    ]
+    images.append(images[0])
+    options = {"use_doc_orientation_classify": True, "use_textline_orientation": False}
+    assert list(pipeline.predict(input=images, **options)) == [
+        image.shape[:2] for image in images
+    ]
+    assert calls == [(images, options)]
+    assert [limit for _, limit in sizes] == [4000, 9600, 4000, 12288, 4000]
+    assert transforms["Resize"] is resize
+    list(pipeline.predict(input=images[:1]))
+    assert calls[-1] == (images[:1], {})
+    assert sizes[-1][1] == 4000
+
+
+def test_dense_screenshots_keep_small_print_at_least_half_size(
+    text_pipeline,
+):
+    pipeline, calls, sizes, _, _ = text_pipeline
+    images = [
+        SimpleNamespace(shape=(height, 336, 3))
+        for height in (7976, 8984, 10020, 11980, 12008, 14584)
+    ]
+    list(pipeline.predict(input=images))
+    assert len(calls) == 1
+    assert sizes[0][1] == 4000
+    for (height, _), limit in sizes[1:]:
+        assert height <= 2 * limit <= 2 * 9600
+
+
+@pytest.mark.parametrize("shape", [(32767, 240, 3), (240, 32768, 3)])
+def test_opencv_crop_boundary_keeps_both_ends_and_the_original(text_pipeline, shape):
+    import numpy as np
+
+    pipeline, calls, sizes, _, _ = text_pipeline
+    image = np.zeros(shape, dtype=np.uint8)
+    pixels = image if shape[0] > shape[1] else image.transpose(1, 0, 2)
+    pixels[:4] = 42
+    pixels[-4:] = 233
+    batch = [image]
+    output = list(pipeline.predict(input=batch))
+    assert len(output) == 1
+    assert sizes == [((32766, 240) if shape[0] > shape[1] else (240, 32766), 13056)]
+    assert batch[0] is image and image.shape == shape
+    prepared = calls[0][0][0]
+    assert prepared[0, 0].tolist() == [42] * 3
+    assert prepared[-1, -1].tolist() == [233] * 3
+
+
+def test_long_image_only_affects_plain_ocr_without_unwarping(text_pipeline):
+    pipeline, _, sizes, _, _ = text_pipeline
+    receipt = SimpleNamespace(shape=(23544, 720, 3))
+    pipeline.snapshot["selections"]["use_doc_unwarping"] = True
+    list(pipeline.predict(input=receipt, use_doc_unwarping=True))
+    pipeline.snapshot.update(pipeline_id="TABLE_RECOGNITION", selections={})
+    list(pipeline.predict(input=receipt))
+    assert [limit for _, limit in sizes] == [4000, 4000]
+
+
+@pytest.mark.parametrize("output", [[], [1], [{"error": "bad image"}, 2]])
+def test_long_image_batch_rejects_incomplete_results_and_restores_resize(
+    text_pipeline, output
+):
+    pipeline, _, _, transforms, resize = text_pipeline
+    receipt = SimpleNamespace(shape=(23544, 720, 3))
+    page = SimpleNamespace(shape=(1000, 720, 3))
+    pipeline.pipeline.predict = lambda **kwargs: iter(output)
+    with pytest.raises(onnx.PaddleOnnxError, match="result"):
+        list(pipeline.predict(input=[receipt, page]))
+    assert transforms["Resize"] is resize
+
+
+def test_long_image_batch_observes_cancellation_between_inputs(text_pipeline):
+    pipeline, calls, sizes, transforms, resize = text_pipeline
+    receipt = SimpleNamespace(shape=(23544, 720, 3))
+    with onnx.request_snapshot(pipeline.snapshot, cancelled=lambda: bool(sizes)):
+        with pytest.raises(onnx.PaddleOnnxCancelled):
+            list(pipeline.predict(input=[receipt, receipt]))
+    assert len(calls) == len(sizes) == 1
+    assert transforms["Resize"] is resize
 
 
 def test_dml_run_is_serialized_until_generator_is_consumed(monkeypatch):
@@ -1058,6 +1244,24 @@ def test_doc_rotation_is_lossless_scoped_and_keeps_single_preprocessing(
     np.testing.assert_array_equal(
         next(other.predict(image, angle))["output_img"], image + 1
     )
+
+    # Plain OCR retains its ordinary-image path, even after a long screenshot.
+    ocr = cls()
+    ocr.doc_ori_classify_model = orientation
+    onnx._materialize_table_nodes(
+        SimpleNamespace(
+            paddlex_pipeline=SimpleNamespace(doc_preprocessor_pipeline=ocr)
+        ),
+        {"pipeline_id": "OCR", "selections": {"use_doc_orientation_classify": True}},
+    )
+    tall = np.arange(8200 * 32 * 3, dtype=np.uint8).reshape(8200, 32, 3)
+    rotated = next(ocr.predict(tall, angle))["output_img"]
+    expected = np.rot90(tall, angle // 90) if angle % 90 == 0 else tall + 1
+    np.testing.assert_array_equal(rotated, expected)
+    np.testing.assert_array_equal(
+        next(ocr.predict(image, angle))["output_img"], image + 1
+    )
+
     with pytest.raises(onnx.PaddleOnnxError, match="Unsupported PaddleX"):
         onnx._install_lossless_doc_rotation(SimpleNamespace(predict=lambda: None))
 

@@ -663,11 +663,12 @@ class OCRService(metaclass=SingletonMeta):
         options: OCROptions | None = None,
         asset_sinks: list[Any] | None = None,
     ) -> list[OCRResult]:
-        """对一组图像批量执行 OCR 识别（单次 predict 调用，利用 PaddleOCR 批处理）。
+        """对一组图像批量执行 OCR 识别。
 
-        相比逐张调用 recognize()，本方法将所有图像一次性送入 PaddleOCR 的
-        predict(list)，由其内部的 ImageBatchSampler 按 batch_size 分批，
-        避免每张图重复的管道开销，显著提升 PDF 等多页场景的吞吐。
+        普通图片由 PaddleOCR 的 ImageBatchSampler 按 batch_size 分批处理。
+        通用 OCR 的极长窄图仍在同一批次中。未开启去扭曲时，ONNX 适配层
+        按图调整检测尺寸，必要时缩小超长边界的推理副本。开启方向分类时，
+        还会复核极长窄图的方向并以无损直角旋转归正。
 
         输入图像需为 numpy 数组（RGB，与单次识别路径一致）。结果顺序与输入
         一致。``asset_sinks``（可选）与 images 逐位对齐：结构类管线用它把

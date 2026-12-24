@@ -360,8 +360,8 @@ def _recognize_ocr_batch(
 ) -> list:
     """通用 OCR 批量识别
 
-    将多张图像一次性送入单次 pipeline.predict(list) 调用，由 PaddleOCR 内部
-    的 ImageBatchSampler 按 batch_size 分批处理，避免逐张调用的管道开销。
+    一次调用 pipeline.predict(list)，通常由 PaddleOCR 内部按 batch_size 分批。
+    含极长窄图时 ONNX 适配层逐图选择检测尺寸，避免影响同批的普通图片。
     返回结果顺序与输入 images 一致。文本 OCR 无块级图像，asset_sinks 仅
     保持分发签名一致（不消费）。
 

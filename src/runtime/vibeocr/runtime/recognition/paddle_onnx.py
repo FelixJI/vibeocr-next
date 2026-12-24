@@ -636,7 +636,7 @@ class _MissingTableLayoutPostprocess:
         return result
 
 
-def _install_lossless_doc_rotation(preprocessor):
+def _install_lossless_doc_rotation(preprocessor, *, long_images_only: bool = False):
     """Keep the pinned PaddleX preprocessing flow, replacing only right-angle resampling."""
     import inspect
     from types import FunctionType, MethodType
@@ -660,7 +660,9 @@ def _install_lossless_doc_rotation(preprocessor):
         raise PaddleOnnxError("Unsupported PaddleX document rotation boundary")
 
     def rotate(image, angle):
-        if angle in (0, 90, 180, 270):
+        if angle in (0, 90, 180, 270) and (
+            not long_images_only or _long_image_detection_limit(image) is not None
+        ):
             return np.ascontiguousarray(np.rot90(image, int(angle) // 90))
         return rotate_image(image, angle)
 
@@ -680,21 +682,77 @@ def _install_lossless_doc_rotation(preprocessor):
     node.predict = MethodType(benchmark.timeit(scoped), node)
 
 
-class _DocumentOrientation:
-    """Recheck half turns outside the classifier's single 224px center crop."""
+def _plain_ocr(snapshot: dict) -> bool:
+    return snapshot.get("pipeline_id") == "OCR" and not snapshot.get(
+        "selections", {}
+    ).get("use_doc_unwarping")
 
-    def __init__(self, predictor):
+
+def _long_orientation_tiles(image):
+    import numpy as np
+
+    height, width = image.shape[:2]
+    short, long = sorted((height, width))
+    # The classifier sees a 224px center crop. Keep narrow strips intact
+    # across the short axis, otherwise inspect both sides at a larger scale.
+    side = short // 2 if short >= 2 * 224 else short
+    vertical = height > width
+    view = image if vertical else image.swapaxes(0, 1)
+    for across in (0, short - side) if side < short else (0,):
+        strip = view[:, across : across + side]
+        # Score detail across each line. A plain margin or a horizontal
+        # ruler alone should not outvote text between the page landmarks.
+        sample = strip[:, :: max(1, side // 96)]
+        edges = np.count_nonzero(sample[:, 1:] != sample[:, :-1], axis=(1, 2))
+        sums = np.cumsum(np.insert(edges, 0, 0))
+        scores = sums[side:] - sums[:-side]
+        offset = 0
+        for section in np.array_split(scores, 5):
+            start = offset + int(section.argmax())
+            offset += len(section)
+            if not scores[start]:
+                continue
+            tile = strip[start : start + side]
+            # Normalize dark UI screenshots only for this orientation vote.
+            if tile[::8, ::8].mean() < 128:
+                tile = 255 - tile
+            yield tile if vertical else tile.swapaxes(0, 1)
+
+
+class _DocumentOrientation:
+    """Check orientation outside the classifier's single center crop."""
+
+    def __init__(self, predictor, *, long_ocr: bool):
         # Keep the same session visible to owned_runners and close().
         self._pipeline = predictor
+        self._long_ocr = long_ocr
 
     def __call__(self, images):
         predictions = list(self._pipeline(images))
         for image, prediction in zip(images, predictions, strict=True):
-            if int(prediction["label_names"][0]) == 180 and self._upright(image):
-                # The document preprocessor consumes only the winning label.
-                yield {"label_names": ["0"]}
-            else:
-                yield prediction
+            initial = int(prediction["label_names"][0])
+            angle = initial
+            if self._long_ocr and _long_image_detection_limit(image) is not None:
+                angle = self._long_angle(image, initial, float(prediction["scores"][0]))
+            elif initial == 180 and self._upright(image):
+                angle = 0
+            # The document preprocessor consumes only the winning label.
+            yield prediction if angle == initial else {"label_names": [str(angle)]}
+
+    def _long_angle(self, image, initial: int, score: float) -> int:
+        tiles = list(_long_orientation_tiles(image))
+        if not tiles:
+            return initial
+        evidence = {initial: score}
+        for region in self._pipeline(tiles):
+            if cancelled():
+                raise PaddleOnnxCancelled("Paddle ONNX task cancelled")
+            confidence = float(region["scores"][0])
+            # A local vote must outweigh the other three directions combined.
+            if confidence > 0.5:
+                angle = int(region["label_names"][0])
+                evidence[angle] = evidence.get(angle, 0.0) + confidence
+        return max(evidence, key=evidence.__getitem__)
 
     def _upright(self, image):
         import numpy as np
@@ -728,8 +786,16 @@ def _materialize_table_nodes(pipeline, snapshot):
         node = _unwrap(preprocessor)
         classifier = getattr(node, "doc_ori_classify_model", None)
         if classifier is not None:
-            node.doc_ori_classify_model = _DocumentOrientation(classifier)
+            node.doc_ori_classify_model = _DocumentOrientation(
+                classifier, long_ocr=_plain_ocr(snapshot)
+            )
     if snapshot["pipeline_id"] == "OCR":
+        if (
+            preprocessor is not None
+            and _plain_ocr(snapshot)
+            and snapshot.get("selections", {}).get("use_doc_orientation_classify")
+        ):
+            _install_lossless_doc_rotation(preprocessor, long_images_only=True)
         return
     if preprocessor is not None:
         _install_lossless_doc_rotation(preprocessor)
@@ -960,6 +1026,87 @@ def create_layout_predictor(model_dir: Path, snapshot: dict):
     return predictor
 
 
+def _long_image_detection_limit(image: object) -> int | None:
+    """只给极长窄图增加文字检测像素，避免普通照片和扫描件扩大工作集。"""
+    shape = getattr(image, "shape", ())
+    if len(shape) < 2:
+        return None
+    short, long = sorted(shape[:2])
+    if short < 32 or long <= 8000 or long < 16 * short:
+        return None
+    # 默认长边 4000 会把 1.2 万像素截图的 14px 字压至不足 5px。
+    # 尽可能保留半幅分辨率，按 1024 向上分档减少常驻会话的尺寸变化。
+    # 2.4 万以上的极窄图保留约 40%，避免极小字漏行。检测图按 32
+    # 对齐后至多 9600×608 或 13056×416，不扩大普通图的像素预算。
+    if long > 24_000 and long >= 32 * short:
+        return min(13_056, long * 2 // 5 // 128 * 128)
+    return min(9_600, (long + 2047) // 2048 * 1024)
+
+
+def _opencv_crop_input(image):
+    # PaddleX 逐框透视裁剪仍把整张原图交给 cv2.remap，其源边必须小于
+    # SHRT_MAX。滚动截图允许 32768px，仅缩放推理副本，不截掉首尾。
+    # 归一化和校对参考图均使用同一预处理结果。
+    height, width = image.shape[:2]
+    longest = max(height, width)
+    if longest < 32_767:
+        return image
+
+    import numpy as np
+    from PIL import Image
+
+    scale = 32_766 / longest
+    size = (max(1, round(width * scale)), max(1, round(height * scale)))
+    return np.array(Image.fromarray(image).resize(size, Image.Resampling.BILINEAR))
+
+
+def _predict_ocr_images(pipeline, images, options):
+    batch = images if isinstance(images, list) else [images]
+    limits = [_long_image_detection_limit(image) for image in batch]
+    if not any(limits):
+        yield from pipeline.predict(input=images, **options)
+        return
+
+    # PaddleOCR 3.8 的检测上限由一批图片共享。仅在当前会话的推理锁内
+    # 适配 PaddleX 的检测缩放，保持一次原生多图调用、排序与方向处理。
+    detector = _unwrap(pipeline.paddlex_pipeline).text_det_model
+    transforms = detector.pre_tfs
+    original_resize = transforms["Resize"]
+
+    def resize(imgs, **params):
+        resized, shapes = [], []
+        for image in imgs:
+            if cancelled():
+                raise PaddleOnnxCancelled("Paddle ONNX task cancelled")
+            limit = _long_image_detection_limit(image)
+            values, sizes = original_resize(
+                imgs=[image],
+                **(params if limit is None else {**params, "max_side_limit": limit}),
+            )
+            resized.extend(values)
+            shapes.extend(sizes)
+        return resized, shapes
+
+    prepared = [
+        _opencv_crop_input(image) if limit else image
+        for image, limit in zip(batch, limits, strict=True)
+    ]
+    transforms["Resize"] = resize
+    try:
+        outputs = list(
+            pipeline.predict(
+                input=prepared if isinstance(images, list) else prepared[0], **options
+            )
+        )
+    finally:
+        transforms["Resize"] = original_resize
+    if len(outputs) != len(batch) or any(
+        isinstance(result, dict) and "error" in result for result in outputs
+    ):
+        raise PaddleOnnxError("Expected one OCR result per input image")
+    yield from outputs
+
+
 class PaddleOnnxPipeline:
     def __init__(
         self, pipeline, snapshot: dict, expected_models: list[str] | None = None
@@ -1020,6 +1167,10 @@ class PaddleOnnxPipeline:
                     kwargs.update(dict.fromkeys(_RETIRED, False))
                     kwargs.setdefault("use_e2e_wireless_table_rec_model", False)
                     kwargs.setdefault("use_wireless_table_cells_trans_to_html", False)
+                if _plain_ocr(self.snapshot) and not args and "input" in kwargs:
+                    images = kwargs.pop("input")
+                    yield from _predict_ocr_images(self.pipeline, images, kwargs)
+                    return
                 yield from self.pipeline.predict(*args, **kwargs)
             except Exception as exc:
                 if (
