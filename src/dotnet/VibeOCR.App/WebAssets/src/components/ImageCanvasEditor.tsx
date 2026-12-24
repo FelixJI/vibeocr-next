@@ -766,8 +766,9 @@ interface ImageCanvasEditorProps {
    * 保留，文档级 Ctrl+S/Ctrl+W 在校对模式挂起。 */
   readonly proofread?: {
     readonly imageUrl: string;
-    /** 绑定键：参考图或结构化资源变化时校对层整体重挂（清空编辑草稿）。 */
+    /** 参考图或结果来源变化时重挂。同源文字校正保留原图浏览位置。 */
     readonly bindingKey: string;
+    readonly loadingLines?: boolean;
     readonly lines: readonly IndexedResultLine[];
     readonly onUpdateLine?: OverlayLineEditHandler;
     /** 双击/Enter 跳转回调：转发给校对层，由结果区对应行承载编辑。 */
@@ -8799,6 +8800,7 @@ export function ImageCanvasEditor({
             key={proofread?.bindingKey ?? source}
             imageUrl={proofread?.imageUrl ?? source ?? ""}
             lines={proofread?.lines ?? []}
+            loadingLines={proofread?.loadingLines}
             onUpdateLine={proofread?.onUpdateLine}
             onActivateLine={proofread?.onActivateLine}
             highlightIndex={proofread?.highlightIndex}

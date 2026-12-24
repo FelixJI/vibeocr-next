@@ -26,6 +26,7 @@ export type OverlayLineEditHandler = (
 /** 图上临时悬停只影响高亮。定位跟随右侧正在核对的行或一次明确的跳转请求。 */
 export interface OverlayLinePosition {
   readonly anchor?: number;
+  readonly editingIndex?: number;
   readonly request?: { readonly index: number };
 }
 
@@ -54,8 +55,8 @@ function restorePosition(view: HTMLDivElement, position: ReadingPosition) {
  * 识别时真实冻结的参考图（宿主 state.resultImage，随结果原子替换/失效；
  * 调用方不得用会话基准图冒充）。低置信行提示；双击或聚焦后 Enter 开始
  * 行内联编辑，经宿主 recognition.updateLine 闭环，与结果区行编辑同一
- * 命令同一权威数据；Escape 取消、失败保留草稿可重试。绑定键（参考图
- * URL+结构化资源 URL）由调用方作 key，任一变化即整体重挂。
+ * 命令同一权威数据；Escape 取消、失败保留草稿可重试。绑定键由调用方提供，
+ * 参考图或结果来源变化即整体重挂，同源文字校正保留浏览位置。
  * 布局尺寸经 ResizeObserver 跟踪（含 cleanup），面板缩放/折叠区展开后
  * 行框即时重投影；无 ResizeObserver 环境回退 load 时 1:1 测量。
  */
@@ -63,6 +64,7 @@ export function ResultImageTextOverlay({
   imageUrl,
   fit = false,
   lines,
+  loadingLines = false,
   onUpdateLine,
   onActivateLine,
   highlightIndex,
@@ -72,6 +74,7 @@ export function ResultImageTextOverlay({
   readonly imageUrl: string;
   readonly fit?: boolean;
   readonly lines: readonly IndexedResultLine[];
+  readonly loadingLines?: boolean;
   readonly onUpdateLine?: OverlayLineEditHandler;
   /** 双击/Enter 的跳转回调：传入了即由结果区对应行承载编辑，不再
    * 在图上原位打开编辑器；未传入时保持图上原位编辑（组件层能力）。 */
@@ -92,7 +95,7 @@ export function ResultImageTextOverlay({
   const viewport = useRef<HTMLDivElement>(null);
   const position = useRef<ReadingPosition>({ center: 0, height: 0, top: 0 });
   const overImage = useRef(false);
-  const lastTarget = useRef<number | undefined>(undefined);
+  const lastTarget = useRef<{ center?: number; editingIndex?: number }>({});
 
   const applyStage = (image: HTMLImageElement) => {
     // clientWidth 的整数舍入误差会被长图纵横比放大，使末端行框跨行。
@@ -132,11 +135,12 @@ export function ResultImageTextOverlay({
     fit &&
     !!decoded &&
     aspectRatio <= 1 / 4 &&
-    lines.some(({ line }) => line.bbox);
+    (loadingLines || lines.some(({ line }) => line.bbox));
   const detail = longImage && !overview;
   const request = revealLine?.request;
+  const editingIndex = revealLine?.editingIndex;
   const followIndex = revealLine
-    ? (request?.index ?? revealLine.anchor)
+    ? (request?.index ?? editingIndex ?? revealLine.anchor)
     : highlightIndex;
   const targetBox =
     longImage && followIndex !== undefined
@@ -144,16 +148,30 @@ export function ResultImageTextOverlay({
       : undefined;
   const target = targetBox ? (targetBox[1] + targetBox[3]) / 2000 : undefined;
 
-  // 高亮由两侧共用。图上悬停及移出后恢复的原高亮都不触发定位。
+  // 编辑行变化时即使指针在图上也要能看到新目标。图上双击可见行则保留视口。
+  const highlightOnly = !revealLine;
   useLayoutEffect(() => {
-    if (!request && (overImage.current || target === lastTarget.current))
+    if (loadingLines || (highlightOnly && overImage.current)) return;
+    const previous = lastTarget.current;
+    lastTarget.current = { center: target, editingIndex };
+    const enteringEditor =
+      editingIndex !== undefined && editingIndex !== previous.editingIndex;
+    if (!request && !enteringEditor && target === previous.center) return;
+    if (target === undefined || !targetBox) return;
+    const view = viewport.current;
+    if (
+      !request &&
+      overImage.current &&
+      view &&
+      (targetBox[1] * view.scrollHeight) / 1000 >= view.scrollTop &&
+      (targetBox[3] * view.scrollHeight) / 1000 <=
+        view.scrollTop + view.clientHeight
+    )
       return;
-    lastTarget.current = target;
-    if (target === undefined) return;
     position.current.center = target;
-    // 只有目标或显式请求改变时才定位。视图切换交给下方重测，保留手动位置。
-    if (viewport.current) restorePosition(viewport.current, position.current);
-  }, [request, target]);
+    // 视图切换交给下方重测，保留手动位置。
+    if (view) restorePosition(view, position.current);
+  }, [editingIndex, highlightOnly, loadingLines, request, target, targetBox]);
 
   // 高度改变可能只影响视口。切换全图时也可能只有舞台在下一次布局变高。
   useLayoutEffect(() => {

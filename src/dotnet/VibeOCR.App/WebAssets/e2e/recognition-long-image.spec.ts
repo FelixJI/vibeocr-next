@@ -81,6 +81,7 @@ async function mountLongResult(page: Page, width = 336, height = 23544) {
   ).toHaveAttribute("src", "/frozen.svg");
   return {
     recognition,
+    lines,
     rawLine: (line: number) => page.locator(".result-raw-line").nth(line - 1),
     box: (line: number) =>
       page.locator(".overlay-line").nth(line > 1 ? line - 2 : 0),
@@ -206,7 +207,7 @@ for (const mode of ["再次定位", "右侧悬停"]) {
 }
 
 test("光标在原图上也能用键盘定位低置信行", async ({ page }) => {
-  const { rawLine } = await mountLongResult(page);
+  const { rawLine, box } = await mountLongResult(page);
   const view = page.getByRole("region", { name: "长图局部校对" });
   const next = page.getByRole("button", { name: "下一个低置信行" });
   await next.focus();
@@ -218,6 +219,10 @@ test("光标在原图上也能用键盘定位低置信行", async ({ page }) => 
   });
   await page.keyboard.press("Enter");
   await expect(rawLine(832)).toBeFocused();
+  await expectVisibleLine(page, 832);
+  await page.mouse.wheel(0, -1200);
+  await expect(box(832)).not.toBeInViewport();
+  await page.keyboard.press("Enter");
   await expectVisibleLine(page, 832);
 });
 
@@ -273,6 +278,130 @@ test("图上滚动、双击与键盘激活按宿主行号，不提交右侧草�
     ).__testHost.commands.filter((c) => c.action === "updateLine"),
   );
   expect(updates).toHaveLength(1);
+});
+
+for (const side of ["原图", "文字结果"]) {
+  test("按键定位后静止指针在" + side, async ({ page }) => {
+    await page.setViewportSize({ width: 1100, height: 740 });
+    const { box, rawLine } = await mountLongResult(page);
+    const view = page.getByRole("region", { name: "长图局部校对" });
+    const next = page.getByRole("button", { name: "下一个低置信行" });
+    await next.focus();
+    const bounds = await view.boundingBox();
+    if (!bounds) throw Error("无视口");
+    if (side === "原图")
+      await page.mouse.move(bounds.x + 75, bounds.y + bounds.height / 2 + 28);
+    else await rawLine(5).hover();
+    await page.keyboard.press("Enter");
+    await expect(rawLine(832)).toBeFocused();
+    await expect(box(832)).toBeInViewport({ ratio: 1 });
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await expect(rawLine(832)).toHaveClass(/line-hovered/);
+    await expectVisibleLine(page, 832);
+    // 即使仍在被动进入的同一行框内，主动移动也应能立刻查看它。
+    if (side === "原图") {
+      await page.mouse.move(bounds.x + 78, bounds.y + bounds.height / 2 + 28);
+      await expect(box(833)).toHaveClass(/hovered/);
+      await page.mouse.move(4, 4);
+      await expectVisibleLine(page, 832);
+    } else {
+      await rawLine(830).hover();
+      await expectVisibleLine(page, 830);
+    }
+  });
+}
+
+for (const overview of [false, true]) {
+  test(`同源校正回执保留长图${overview ? "全览" : "局部"}和手动滚动位置`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1100, height: 740 });
+    const { recognition, lines, box } = await mountLongResult(page);
+    const view = page.getByRole("region", { name: "长图局部校对" });
+    const top = () => view.evaluate((el) => el.scrollTop);
+    await box(840).dblclick();
+    const draft = page.getByRole("textbox", { name: "编辑第 840 行" });
+    await expect(draft).toBeFocused();
+    await draft.fill("更新后的末行");
+    await page.mouse.move(4, 4);
+    if (overview) await page.getByRole("button", { name: "查看全图" }).click();
+    const changed = lines.map((line, i) =>
+      i === 839 ? { ...line, text: "更新后的末行" } : line,
+    );
+    const raw = changed.map((l) => l.text).join("\n");
+    await page.route("/corrected.json", (r) =>
+      r.fulfill({
+        json: [
+          {
+            type: "lines",
+            schema_version: 1,
+            lines: changed,
+            modes: { raw, line: raw },
+          },
+        ],
+      }),
+    );
+    if (!overview) expect(await top()).toBeGreaterThan(20000);
+    await draft.press("Control+Enter");
+    await expectCommand(page, {
+      scope: "recognition",
+      action: "updateLine",
+      arguments: {
+        resourceUri: "/lines.json",
+        lineIndex: 839,
+        expectedOldText: "第 840 行",
+        newText: "更新后的末行",
+      },
+    });
+    const update = {
+      ...recognition,
+      resultEditOrigin: recognition.structuredResult.url,
+      structuredResult: {
+        ...recognition.structuredResult,
+        url: "/corrected.json",
+      },
+    };
+    await sendState(page, "recognition", update);
+    await expect(box(840)).toHaveAttribute("aria-label", "更新后的末行");
+    if (overview) await page.getByRole("button", { name: "查看局部" }).click();
+    await expect(box(840)).toBeInViewport({ ratio: 1 });
+    await sendState(page, "recognition", {
+      ...update,
+      resultImage: { ...recognition.resultImage, url: "/replacement.svg" },
+    });
+    await expect(
+      page.getByRole("img", { name: "识别结果参考图" }),
+    ).toHaveAttribute("src", "/replacement.svg");
+    await expect(box(1)).toBeInViewport({ ratio: 1 });
+  });
+}
+test("指针停在原图空白时直接用键盘编辑末行", async ({ page }) => {
+  const { rawLine, box } = await mountLongResult(page);
+  const view = page.getByRole("region", { name: "长图局部校对" });
+  await rawLine(832).focus();
+  await view.hover({
+    position: {
+      x: Math.floor((await view.evaluate((el) => el.clientWidth)) * 0.85),
+      y: 30,
+    },
+  });
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("textbox", { name: "编辑第 832 行" }),
+  ).toBeFocused();
+  await expect(box(832)).toHaveClass(/hovered/);
+  await expectVisibleLine(page, 832);
+  await page.mouse.wheel(0, -1200);
+  await expect(box(832)).not.toBeInViewport();
+  await page.keyboard.press("Escape");
+  await rawLine(832).focus();
+  await page.keyboard.press("Enter");
+  await expectVisibleLine(page, 832);
 });
 
 test("编辑开头一行后手动滚动离开原图不跳回", async ({ page }) => {
