@@ -17,6 +17,7 @@ export function queueTarget(
   return isRecord(value) &&
     isCount(value.index) &&
     value.index < count &&
+    value.index <= 1_000_000 && // WorkbenchBridgeCodec.ParseWindowStart
     typeof value.id === "string" &&
     value.id
     ? { index: value.index, id: value.id }
@@ -34,6 +35,7 @@ const notices = {
 export function useBatchLocate(
   items: readonly BatchItem[],
   start: number,
+  count: number,
   active: boolean,
   hasChanges: boolean,
   targets: Partial<Record<LocateStatus, QueueTarget | undefined>>,
@@ -43,22 +45,36 @@ export function useBatchLocate(
   const [selection, setSelection] = useContext(BatchSelectionContext) ?? local;
   const { current, pending, note } = selection;
   const failed = note === "changed" || note === "rejected";
-  // 其他状态也会重发旧组。只有组号或组外目标已变化，才能核对实际到达的项。
+  // 之前手动翻组的快照也可能在途。切到中间组后隐藏旧预览，
+  // 仍要等到目标下标所在组，或由原组/队列长度确认目标已失效。
   const outside = pending && targets[pending.status];
   const confirming =
     !!pending &&
     (start !== pending.from ||
       outside?.id !== pending.id ||
       outside.index !== pending.index);
+  const resolved =
+    pending &&
+    ((pending.index >= start && pending.index < start + items.length) ||
+      (start === pending.from && confirming) ||
+      pending.index >= count);
   const inspected = confirming
     ? undefined
     : (items.find((item) => item.id === current?.id) ??
       (failed || pending ? undefined : items.find(hasPreview)));
 
   useLayoutEffect(() => {
-    if ((!active && (pending || note)) || (note === "draft" && !hasChanges)) {
+    if (!count && (current || pending || note)) {
+      setSelection({});
+    } else if (!active && pending) {
+      // 开始识别会清除待核对统计。迟到的切组不能自动选中邻项。
+      setSelection({ note: "changed" });
+    } else if (
+      (!active && note && !failed) ||
+      (note === "draft" && !hasChanges)
+    ) {
       setSelection({ current });
-    } else if (pending?.accepted && confirming) {
+    } else if (pending?.accepted && resolved) {
       const item = items[pending.index - start];
       setSelection(
         item?.id === pending.id && item.statusCode === pending.status
@@ -68,8 +84,10 @@ export function useBatchLocate(
     }
   }, [
     active,
-    confirming,
+    count,
     current,
+    failed,
+    resolved,
     hasChanges,
     items,
     note,

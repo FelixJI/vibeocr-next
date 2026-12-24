@@ -354,3 +354,85 @@ test("同起点队列替换后，定位等待期间及确认后均不展示其�
   await expect(page.getByText(/队列已变化/)).toBeVisible();
   await expect(preview).not.toContainText("替换发票");
 });
+
+for (const releaseFirst of [false, true])
+  test(`手动翻组的快照${releaseFirst ? "晚于" : "早于"}定位回执时，仍保护旧组页码`, async ({
+    page,
+  }) => {
+    await openBatch(page);
+    await sendState(page, "batch", group(119, 120, 80));
+    const unknown = page.getByRole("button", { name: /未确认/ });
+    await page.getByRole("button", { name: "上一组" }).click();
+    await expectCommand(page, {
+      scope: "batch",
+      action: "setWindow",
+      arguments: { start: 80 },
+    });
+    await expect(unknown).toBeEnabled();
+    await deferCommand(page, "setWindow");
+    await unknown.click();
+    await expectCommand(page, {
+      scope: "batch",
+      action: "setWindow",
+      arguments: { start: 40 },
+    });
+    if (releaseFirst) await releaseCommand(page, true);
+    await sendState(page, "batch", group(80, 119, 40));
+    if (!releaseFirst) await releaseCommand(page, true);
+    const range = page.getByRole("textbox", { name: "分店.pdf 的页码范围" });
+    await expect(range).toBeVisible();
+    await expect(range).toBeDisabled();
+    await expect(unknown).toBeDisabled();
+    await sendState(page, "batch", group(40, 80, 0));
+    await checkItem(page, 41);
+    const preview = page.getByRole("region", { name: "结果预览" });
+    await expect(preview).not.toContainText("发票 42");
+    expect(await readCommands(page)).toEqual(
+      [80, 40].map((start) => ({
+        scope: "batch",
+        action: "setWindow",
+        arguments: { start },
+      })),
+    );
+  });
+
+test("定位过程中识别启动不认领同名成功邻项，仍可取消识别", async ({ page }) => {
+  await openBatch(page);
+  const preview = page.getByRole("region", { name: "结果预览" });
+  await page.getByRole("button", { name: "开始识别" }).click();
+  const unknown = page.getByRole("button", { name: /未确认/ });
+  await expect(unknown).toBeEnabled();
+  await deferCommand(page, "setWindow");
+  await unknown.click();
+  await expectCommand(page, {
+    scope: "batch",
+    action: "setWindow",
+    arguments: { start: 40 },
+  });
+  const running = (start: number) => ({
+    ...group(start, start + 40, 0),
+    isRunning: true,
+    unconfirmedCount: 0,
+    cancelledCount: 0,
+    nextFailed: null,
+    nextUnconfirmed: null,
+    nextCancelled: null,
+  });
+  await sendState(page, "batch", running(0));
+  await expect(page.getByRole("button", { name: "取消全部" })).toBeEnabled();
+  await sendState(page, "batch", running(40));
+  await expect(
+    page.locator(".batch-position", { hasText: /^41$/ }),
+  ).toBeVisible();
+  await expect(preview).not.toContainText("发票 42");
+  await releaseCommand(page, true);
+  await expect(preview).not.toContainText("发票 42");
+  await sendState(page, "batch", group(40, 80, 0));
+  await expect(unknown).toBeEnabled();
+  await expect(page.locator('li.batch-item[aria-current="true"]')).toHaveCount(
+    0,
+  );
+  await expect(preview).not.toContainText("发票 42");
+  await unknown.click();
+  await checkItem(page, 41);
+});

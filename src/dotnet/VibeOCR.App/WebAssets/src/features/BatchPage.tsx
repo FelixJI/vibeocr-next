@@ -241,6 +241,7 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
   } = useBatchLocate(
     items,
     start,
+    count,
     count > 0 && !running && !cancelling && viewState.connected,
     ranges.hasChanges,
     targets,

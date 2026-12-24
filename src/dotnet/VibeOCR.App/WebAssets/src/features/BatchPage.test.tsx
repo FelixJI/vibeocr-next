@@ -735,3 +735,28 @@ it("hides zero counts and handles an unavailable target without sending a comman
   }
   expect(run).not.toHaveBeenCalled();
 });
+
+it("uses the bridge's inclusive upper limit when locating a file", async () => {
+  const user = userEvent.setup();
+  const run = vi.fn<AppActions["run"]>(async () => true);
+  const group = (index: number) =>
+    queue(
+      {
+        itemCount: 1_000_002,
+        failedCount: 1,
+        nextFailed: { index, id: "target" },
+        items: [pdf],
+      },
+      run,
+    );
+  const { rerender } = render(group(1_000_001));
+  await user.click(failedLink());
+  expect(screen.getByText("没有可定位的目标。")).toBeVisible();
+  expect(run).not.toHaveBeenCalled();
+  rerender(group(1_000_000));
+  await user.click(failedLink());
+  expect(run).toHaveBeenCalledWith({
+    type: "batch.setWindow",
+    start: 1_000_000,
+  });
+});
