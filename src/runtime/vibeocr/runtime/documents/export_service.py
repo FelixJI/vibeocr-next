@@ -39,6 +39,17 @@ from vibeocr.runtime.recognition.models.ocr_result import (
 logger = logging.getLogger(__name__)
 
 
+def _office_fallback_tables(result: OCRResult) -> list[str]:
+    # 两条版面管线在结构块中明确标识表格。原文和 Markdown 也可能只是
+    # 代码示例，不能把其中的 HTML 字面量再导出为一张表。
+    if result.content_list and result.pipeline_type in {
+        "PP-StructureV3",
+        "PaddleOCR-VL-Document",
+    }:
+        return []
+    return tables_from_result(result)
+
+
 def _relative_column_widths(table: TableModelV1) -> list[float]:
     """按逻辑列边界还原宽度。合并格只提供外边界，不均分内部列。"""
     if table.coordinate_space == CoordinateSpace.UNKNOWN or not table.column_count:
@@ -554,7 +565,7 @@ class ExportService:
         # 兜底：content_list 无 table 块时，从 html_text/markdown_text/text_blocks/
         # raw_text 提取表格 HTML 补写为 Word 表格。
         if not table_written:
-            for html in tables_from_result(result):
+            for html in _office_fallback_tables(result):
                 if html in written_table_htmls:
                     continue
                 written_table_htmls.add(html)
@@ -720,7 +731,7 @@ class ExportService:
         # 兜底：content_list 无 table 块时，从 html_text/markdown_text/text_blocks
         # 提取表格 HTML，补写为工作表（前后端分离下表格可能只存活在 html_text）。
         if table_count == 0:
-            for html in tables_from_result(result):
+            for html in _office_fallback_tables(result):
                 if html in written_table_htmls:
                     continue
                 written_table_htmls.add(html)

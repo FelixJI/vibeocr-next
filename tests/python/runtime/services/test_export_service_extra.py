@@ -131,6 +131,38 @@ def test_vl_algorithm_text_and_explicit_code_body(tmp_path, fmt):
             book.close()
 
 
+@pytest.mark.parametrize("fmt", ["docx", "xlsx"])
+@pytest.mark.parametrize(
+    ("pipeline", "kind"),
+    [("PP-StructureV3", "algorithm"), ("PaddleOCR-VL-Document", "code")],
+)
+def test_layout_code_does_not_create_a_phantom_table(tmp_path, fmt, pipeline, kind):
+    literal = 'print("<table><tr><td>标记</td></tr></table>")'
+    result = OCRResult(
+        pipeline_type=pipeline,
+        raw_text=literal,
+        markdown_text=f"```\n{literal}\n```",
+        content_list=[{"type": kind, "text": literal}],
+    )
+    path = tmp_path / f"literal.{fmt}"
+    assert ExportService.export(result, path, fmt)
+    if fmt == "docx":
+        from docx import Document
+
+        doc = Document(path)
+        assert [p.text for p in doc.paragraphs] == [literal]
+        assert not doc.tables
+    else:
+        from openpyxl import load_workbook
+
+        book = load_workbook(path, read_only=True)
+        try:
+            assert book.sheetnames == ["文本汇总"]
+            assert book.active["A1"].value.endswith(literal)
+        finally:
+            book.close()
+
+
 class TestExportUnsupportedFormat:
     def test_unknown_format_returns_false(self, tmp_path):
         result = _make_result(raw_text="hello")
