@@ -2718,17 +2718,17 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       }
       // 展示资源就是识别输入的同一最终 PNG 字节。
       // 仅在大列表会挤占状态帧时单独发布。原生贴图和历史仍消费全量行。
-      CancellationToken publishToken = cancellationToken.IsCancellationRequested ? operations.Token : cancellationToken;
+      cancellationToken.ThrowIfCancellationRequested();
       WorkbenchResourceReference image = await resources.PublishBytesAsync(
         input.Data,
         input.MediaType,
         WorkbenchResourcesOwner.ExtensionForMediaType(input.MediaType),
-        publishToken);
+        cancellationToken);
       WorkbenchResourceReference? linesResource = null;
       try
       {
         if (WorkbenchBridgeCodec.ExternalTextLayerLines(lines) is { } json)
-          linesResource = await resources.PublishBytesAsync(json, "application/json", ".json", publishToken);
+          linesResource = await resources.PublishBytesAsync(json, "application/json", ".json", cancellationToken);
       }
       catch
       {
@@ -2750,6 +2750,13 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         (supervisorInstanceId() ?? string.Empty) != serviceInstance || !TextLayerSelectionMatches(frozen))
       {
         ReleaseTextLayerResources(ready);
+        return;
+      }
+      // 取消也可能发生在文件已写好、最后一次租约登记返回前。
+      if (cancellationToken.IsCancellationRequested)
+      {
+        ReleaseTextLayerResources(ready);
+        PublishTextLayerState(channel, "textlayer.cancelled", null);
         return;
       }
       channel.TextLayer = ready;
@@ -2797,10 +2804,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     ImageSessionChannel channel, IScreenshotSessionTarget command)
   {
     _ = channel.ViewModel ??= recognitionFactory();
-    if (channel.SessionId != command.SessionId)
-    {
-      throw new ScreenshotSessionStaleException();
-    }
+    ValidateScreenshotSession(channel, command.SessionId, command.Revision);
     if (channel.TextLayer is { Status: "textlayer.preparing" } textLayer)
     {
       channel.TextLayer = textLayer with { Status = "textlayer.cancelling" };

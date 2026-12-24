@@ -2929,9 +2929,11 @@ public sealed class ScreenshotSessionWorkbenchTests
   }
 
   [Theory]
-  [InlineData(true, "textlayer.cancelled")]
-  [InlineData(false, "textlayer.failed")]
-  public async Task InterruptedTextLinePublicationReleasesPreviewAndPartialFile(bool cancel, string status)
+  [InlineData("cancelled", "textlayer.cancelled")]
+  [InlineData("failed", "textlayer.failed")]
+  [InlineData("cancelCommand", "textlayer.cancelled")]
+  [InlineData("oldCommand", "textlayer.ready")]
+  public async Task TextLinePublicationHonorsCancellationForTheCurrentRevision(string action, string status)
   {
     string root = TemporaryRoot();
     try
@@ -2952,24 +2954,42 @@ public sealed class ScreenshotSessionWorkbenchTests
         captured = await capture.Task;
       }
       Guid id = Guid.Parse(captured.ScreenshotSession!.SessionId);
+      CancellationToken ct = TestContext.Current.CancellationToken;
+      await handler.ExecuteAsync(new NotifyScreenshotSessionRevisionCommand(id, 1), ct);
+      WorkbenchCommandOutcome? cancellation = null;
       string folder = Path.Combine(root, "session");
       string[] before = Directory.GetFiles(folder);
       int leases = broker.ActiveResourceCount;
-      using var finished = new RecognitionStateAwaiter(handler, state => state.TextLayer?.Status == status);
+      using var finished = new RecognitionStateAwaiter(handler,
+        state => state.TextLayer?.Status is "textlayer.ready" or "textlayer.failed" or "textlayer.cancelled");
       // 第一笔是已识别图片，第二笔是大行集。在两份文件都写完、第二笔登记之前中断。
       bool sawBoth = false;
       clock.BeforeLease = () => clock.BeforeLease = () =>
       {
         sawBoth = Directory.GetFiles(folder, "*.png").Length == 1 &&
           Directory.GetFiles(folder, "*.json").Length == 1;
-        if (cancel) throw new OperationCanceledException();
-        throw new IOException("Synthetic line resource failure");
+        if (action == "cancelled") throw new OperationCanceledException();
+        if (action == "failed") throw new IOException("Synthetic line resource failure");
+        cancellation = handler.ExecuteAsync(new CancelScreenshotTextLayerCommand(id, action == "oldCommand" ? 0 : 1),
+          ct).GetAwaiter().GetResult();
       };
       WorkbenchAnnotationLease upload = UploadAnnotation(annotations, AnnotationPng);
-      await handler.ExecuteAsync(new PrepareScreenshotTextLayerCommand(upload.ResourceUri.AbsoluteUri, id, 0),
-        TestContext.Current.CancellationToken);
+      await handler.ExecuteAsync(new PrepareScreenshotTextLayerCommand(upload.ResourceUri.AbsoluteUri, id, 1), ct);
       RecognitionTextLayerState layer = (await finished.Task).TextLayer!;
       Assert.True(sawBoth);
+      Assert.Equal(status, layer.Status);
+      if (action == "oldCommand")
+      {
+        Assert.Equal("screenshot_session_stale", cancellation?.Error?.Code);
+        Assert.Equal(DenseTextLayerRecognitionClient.DenseLineCount, layer.Lines?.Count);
+        Assert.NotNull(layer.LinesResource);
+        return;
+      }
+      if (action == "cancelCommand")
+      {
+        Assert.NotNull(cancellation);
+        Assert.Null(cancellation.Error);
+      }
       Assert.Null(layer.Image);
       Assert.Null(layer.LinesResource);
       Assert.Null(layer.Lines);
