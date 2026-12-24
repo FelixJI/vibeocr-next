@@ -161,6 +161,7 @@ import { renderWorkEnd, renderWorkStart } from "./renderWorkProbe";
 import type { CaptureScene } from "../bridge/captureScene";
 import { CapturePixelPresentation } from "./capturePixelPresentation";
 import { ImageTextLayer } from "./ImageTextLayer";
+import { useImageTextSelection } from "./useImageTextSelection";
 import { toImageTextLines } from "./imageTextLayerGeometry";
 import { ResultImageTextOverlay } from "./ResultImageTextOverlay";
 import type {
@@ -6273,58 +6274,35 @@ export function ImageCanvasEditor({
       ),
     [layerLines, layerExclusionRects],
   );
-  const [selection, setSelection] = useState<
-    { key: string; text: string } | undefined
-  >();
-  const layerSelectionKey =
+  const bindingForSelection =
     layerReady && layerImageUrl
       ? `${layerImageUrl}:${sessionKeyForLayer}:${localRevision}`
       : "";
-  const selectionText =
-    selection?.key === layerSelectionKey && layerSelectionKey
-      ? selection.text
-      : "";
+  const {
+    hasSelection,
+    column,
+    readLayerSelection,
+    source: layerSelectionKey,
+  } = useImageTextSelection(editorRef, bindingForSelection, visibleLayerLines);
   const [copyMenu, setCopyMenu] = useState<{
     x: number;
     y: number;
     text: string;
-    key: string;
+    key: typeof layerSelectionKey;
   }>();
-  const copyButtonSelection = useRef<{ text: string; key: string } | undefined>(
-    undefined,
-  );
-  const readLayerSelection = useCallback(() => {
-    const current = document.getSelection();
-    const range = current?.rangeCount ? current.getRangeAt(0) : undefined;
-    const root = Array.from(
-      editorRef.current?.querySelectorAll(".image-text-layer") ?? [],
-    ).find(
-      (layer) =>
-        current?.anchorNode &&
-        current.focusNode &&
-        range &&
-        layer.contains(current.anchorNode) &&
-        layer.contains(current.focusNode) &&
-        layer.contains(range.commonAncestorContainer),
-    );
-    return layerSelectionKey &&
-      root &&
-      range &&
-      current?.anchorNode &&
-      current.focusNode &&
-      root.contains(current.anchorNode) &&
-      root.contains(current.focusNode) &&
-      root.contains(range.commonAncestorContainer)
-      ? range.toString()
-      : "";
-  }, [layerSelectionKey]);
-  async function copySelectedText(frozen?: { text: string; key: string }) {
+  const copyButtonSelection = useRef<
+    { text: string; key: typeof layerSelectionKey } | undefined
+  >(undefined);
+  async function copySelectedText(frozen?: {
+    text: string;
+    key: typeof layerSelectionKey;
+  }) {
     const text = frozen
       ? frozen.key === layerSelectionKey
         ? frozen.text
         : ""
       : readLayerSelection();
-    if (!imageCommands || !session || !text || !layerSelectionKey) return;
+    if (!imageCommands || !session || !text || !layerSelectionKey.key) return;
     setCopyMenu(undefined);
     // 浮层按钮即将卸载：把焦点还给始终可见且可聚焦的图片视口容器
     // （layerReady 时画布 display:none 不可聚焦），避免焦点落到 body 后
@@ -6346,19 +6324,6 @@ export function ImageCanvasEditor({
       setOperationMessage("复制所选文字失败；请查看操作错误并重试。");
     }
   }
-  useEffect(() => {
-    if (!layerSelectionKey) return undefined;
-    const readSelection = () => {
-      const text = readLayerSelection();
-      setSelection((current) =>
-        current?.key === layerSelectionKey && current.text === text
-          ? current
-          : { key: layerSelectionKey, text },
-      );
-    };
-    document.addEventListener("selectionchange", readSelection);
-    return () => document.removeEventListener("selectionchange", readSelection);
-  }, [layerSelectionKey, layerLines, stageSize, readLayerSelection]);
 
   const textLayerHint = textLayerStatusLabel(textLayer);
 
@@ -7236,7 +7201,7 @@ export function ImageCanvasEditor({
       textLayerStatus === "textlayer.unavailable" ||
       textLayerStatus === "textlayer.failed" ||
       textLayerStatus === "textlayer.cancelled" ||
-      selectionText.length > 0);
+      hasSelection);
   const textLayerControls = (
     <>
       {(tool === "select" || tool === "textSelect") &&
@@ -7272,8 +7237,22 @@ export function ImageCanvasEditor({
             重新准备
           </ToolbarButton>
         )}
+      {hasSelection && session && column && (
+        <Button
+          size="small"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            setCopyMenu(undefined);
+            column.toggle();
+          }}
+        >
+          {column.active
+            ? `还原选区（${column.total} 行）`
+            : `只选本列（${column.count} 行）`}
+        </Button>
+      )}
       {(tool === "select" || tool === "textSelect") &&
-        selectionText.length > 0 &&
+        hasSelection &&
         session && (
           <Button
             appearance="primary"

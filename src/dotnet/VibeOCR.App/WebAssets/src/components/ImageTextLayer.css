@@ -24,6 +24,11 @@
   color: transparent;
 }
 
+.image-text-line[data-outside-column] {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 .image-text-glyphs {
   display: inline-block;
   transform-origin: left top;
