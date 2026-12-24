@@ -3045,6 +3045,57 @@ public sealed class ScreenshotSessionWorkbenchTests
   }
 
   [Fact]
+  public async Task PreparingTextLayerRechecksRevisionAfterLoadingTheCatalog()
+  {
+    string root = TemporaryRoot();
+    try
+    {
+      var inference = new DenseTextLayerRecognitionClient();
+      var inputs = new FixedCaptureInput();
+      var settings = new SettingsViewModel(inference);
+      using var broker = new WorkbenchResourceBroker(root);
+      using var annotations = new WorkbenchAnnotationStore(root);
+      await using var handler = CreateHandler(new RecognitionViewModel(inference, inputs),
+        root, broker, annotations, settings, inferenceAttached: () => true,
+        textLayerRecognitionFactory: () => new RecognitionViewModel(inference, inputs));
+      RecognitionWorkbenchState captured;
+      using (var capture = new RecognitionStateAwaiter(handler,
+        state => !state.IsBusy && state.ScreenshotSession is not null))
+      {
+        await handler.ExecuteAsync(new CaptureScreenshotSessionCommand(), TestContext.Current.CancellationToken);
+        captured = await capture.Task;
+      }
+      Guid id = Guid.Parse(captured.ScreenshotSession!.SessionId);
+      CancellationToken ct = TestContext.Current.CancellationToken;
+      var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      settings.SmokeBeforeSelectionRead = token =>
+      {
+        entered.TrySetResult();
+        return release.Task.WaitAsync(token);
+      };
+      WorkbenchAnnotationLease first = UploadAnnotation(annotations, AnnotationPng);
+      var stale = handler.ExecuteAsync(new PrepareScreenshotTextLayerCommand(first.ResourceUri.AbsoluteUri, id, 0), ct);
+      try
+      {
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Null((await handler.ExecuteAsync(new NotifyScreenshotSessionRevisionCommand(id, 1), ct)).Error);
+      }
+      finally { release.TrySetResult(); }
+      Assert.Equal("screenshot_session_stale", (await stale).Error?.Code);
+      Assert.Equal(0, inference.SubmitCalls);
+      using var finished = new RecognitionStateAwaiter(handler, state => state.TextLayer?.Status == "textlayer.ready");
+      WorkbenchAnnotationLease next = UploadAnnotation(annotations, AnnotationPng);
+      await handler.ExecuteAsync(new PrepareScreenshotTextLayerCommand(next.ResourceUri.AbsoluteUri, id, 1), ct);
+      RecognitionTextLayerState layer = (await finished.Task).TextLayer!;
+      Assert.Equal(1, layer.Binding?.Revision);
+      Assert.NotNull(layer.LinesResource);
+      Assert.Equal(1, inference.SubmitCalls);
+    }
+    finally { Directory.Delete(root, recursive: true); }
+  }
+
+  [Fact]
   public async Task PrepareTextLayerDeduplicatesSameRevision()
   {
     string root = TemporaryRoot();

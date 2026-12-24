@@ -2466,7 +2466,15 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         channel.TextLayer.Status is "textlayer.preparing" or "textlayer.ready")
       return SessionState(channel, false, SessionStatusCode(channel));
     if (inferenceAttached?.Invoke() != false)
+    {
+      long beforeLoad = Volatile.Read(ref channel.TextGeneration);
       await selectionPolicy.EnsureSelectionLoadedAsync(cancellationToken);
+      // 目录首次加载时可能已经换图、修订，或有同一修订的请求先完成登记。
+      // 在修改通道代次或发布状态前，重新验证这条命令仍属于当前内容。
+      ValidateScreenshotSession(channel, command.SessionId, command.Revision);
+      if (beforeLoad != Volatile.Read(ref channel.TextGeneration))
+        return SessionState(channel, false, SessionStatusCode(channel));
+    }
     if (inferenceAttached?.Invoke() == false || FindReadyLocalTextMode(out _) is null)
     {
       _ = FindReadyLocalTextMode(out string? reason);
