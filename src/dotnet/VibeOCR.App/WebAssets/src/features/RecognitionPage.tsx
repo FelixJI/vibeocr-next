@@ -82,9 +82,9 @@ import { TaskEngineSelector } from "./TaskEngineSelection";
 
 import { recognitionEngines } from "./TaskEngineValues";
 
+import { useScreenshotTextLayer } from "./useScreenshotTextLayer";
 import {
   screenshotSession,
-  screenshotTextLayer,
   imageEditImport,
   importErrorLabel,
   imageRecognitionModes,
@@ -465,7 +465,10 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     } else changeFind({ query: "", digitsOnly: false });
   }, [canFind, reviewDisabled, changeFind]);
   const session = screenshotSession(state.screenshotSession);
-  const textLayer = screenshotTextLayer(state.textLayer);
+  const textLayer = useScreenshotTextLayer(
+    state.textLayer,
+    session?.sceneEditing ? undefined : session,
+  );
   const sessionCapable = viewState.capabilities.includes(
     "recognition.screenshotSession",
   );

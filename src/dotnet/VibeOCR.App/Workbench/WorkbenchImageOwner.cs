@@ -616,6 +616,27 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     }
   }
 
+  // 旧服务的文字不能留在 WebView 原生选区中。首次连接和同服务的
+  // 设置变更不属于实例替换，仍按各模式现有的有效期处理。
+  internal void InvalidatePreviousServiceTextLayers()
+  {
+    string instance = supervisorInstanceId() ?? string.Empty;
+    foreach (ImageSessionChannel channel in new[] { recognitionChannel, imageEditChannel, pinEditChannel })
+    {
+      if (channel.TextLayer is not { Status: "textlayer.ready" or "textlayer.preparing" or "textlayer.cancelling" } layer ||
+        (layer.ServiceInstance ?? channel.TextSelection?.ServiceInstance) == instance)
+        continue;
+      InvalidateScreenshotTextLayer(channel, channel.Revision);
+      PublishTextLayerState(channel, "textlayer.unavailable", "textlayer.selectionChanged");
+    }
+  }
+
+  private void ReleaseTextLayerResources(RecognitionTextLayerState? layer)
+  {
+    if (layer?.Image is { } image) resources.ReleaseResource(image);
+    if (layer?.LinesResource is { } lines) resources.ReleaseResource(lines);
+  }
+
   /// <summary>取消在途文字层准备并丢弃旧层；编辑/换图/维护/关闭后调用。</summary>
   private void InvalidateScreenshotTextLayer(
     ImageSessionChannel channel, long? editedRevision = null)
@@ -623,7 +644,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     Interlocked.Increment(ref channel.TextGeneration);
     channel.TextPreparation?.Cancel();
     channel.TextLayerViewModel?.Cancel();
-    if (channel.TextLayer?.Image is { } image) resources.ReleaseResource(image);
+    ReleaseTextLayerResources(channel.TextLayer);
     channel.TextLayer = null;
     channel.TextSelection = null;
     if (editedRevision is { } revision && channel.SessionId is { } id)
@@ -2449,6 +2470,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     if (inferenceAttached?.Invoke() == false || FindReadyLocalTextMode(out _) is null)
     {
       _ = FindReadyLocalTextMode(out string? reason);
+      InvalidateScreenshotTextLayer(channel);
       channel.TextLayer = new RecognitionTextLayerState("textlayer.unavailable",
         inferenceAttached?.Invoke() == false ? "textlayer.serviceUnavailable" : reason,
         new RecognitionScreenshotSessionState(command.SessionId.ToString("N"), command.Revision),
@@ -2695,27 +2717,42 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         return;
       }
       // 展示资源就是识别输入的同一最终 PNG 字节。
+      // 仅在大列表会挤占状态帧时单独发布。原生贴图和历史仍消费全量行。
+      CancellationToken publishToken = cancellationToken.IsCancellationRequested ? operations.Token : cancellationToken;
       WorkbenchResourceReference image = await resources.PublishBytesAsync(
         input.Data,
         input.MediaType,
         WorkbenchResourcesOwner.ExtensionForMediaType(input.MediaType),
-        cancellationToken.IsCancellationRequested ? operations.Token : cancellationToken);
-      if (generation != Volatile.Read(ref channel.TextGeneration) ||
-        channel.SessionId != sessionId ||
-        channel.Revision != revision ||
-        (supervisorInstanceId() ?? string.Empty) != serviceInstance || !TextLayerSelectionMatches(frozen))
+        publishToken);
+      WorkbenchResourceReference? linesResource = null;
+      try
+      {
+        if (WorkbenchBridgeCodec.ExternalTextLayerLines(lines) is { } json)
+          linesResource = await resources.PublishBytesAsync(json, "application/json", ".json", publishToken);
+      }
+      catch
       {
         resources.ReleaseResource(image);
-        return;
+        throw;
       }
-      channel.TextLayer = new RecognitionTextLayerState(
+      var ready = new RecognitionTextLayerState(
         "textlayer.ready",
         null,
         new RecognitionScreenshotSessionState(sessionId.ToString("N"), revision),
         modeId,
         serviceInstance,
         image,
-        lines);
+        lines,
+        LinesResource: linesResource);
+      if (generation != Volatile.Read(ref channel.TextGeneration) ||
+        channel.SessionId != sessionId ||
+        channel.Revision != revision ||
+        (supervisorInstanceId() ?? string.Empty) != serviceInstance || !TextLayerSelectionMatches(frozen))
+      {
+        ReleaseTextLayerResources(ready);
+        return;
+      }
+      channel.TextLayer = ready;
       EnrichHistoryText(channel, string.Join("\n", lines.Select(line => line.Text)));
       ScreenshotTextLayerChanged?.Invoke(channel.TextLayer);
       operations.PublishTerminal(SessionState(channel, false, SessionStatusCode(channel)));
@@ -2740,7 +2777,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   private void PublishTextLayerState(
     ImageSessionChannel channel, string status, string? reason, string? message = null)
   {
-    if (channel.TextLayer?.Image is { } image) resources.ReleaseResource(image);
+    ReleaseTextLayerResources(channel.TextLayer);
     RecognitionScreenshotSessionState? binding = channel.SessionId is { } id
       ? new RecognitionScreenshotSessionState(id.ToString("N"), channel.Revision)
       : null;

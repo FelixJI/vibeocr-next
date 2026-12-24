@@ -3,6 +3,7 @@ using Wire = VibeOCR.Runtime.Contracts.Generated.Wire;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using VibeOCR.App.Workbench;
 using VibeOCR.App.Features.Recognition;
 using VibeOCR.App.Features.Pdf;
@@ -1840,21 +1841,36 @@ public static class WorkbenchBridgeCodec
     patches = projectOpen.Patches ?? [],
   };
 
-  private static object? SerializeTextLayerState(RecognitionTextLayerState? layer) => layer is null ? null : new
+  // 状态帧还包括会话、模式目录、遮挡和其他资源引用。最多用一半传行，
+  // 过大的列表用相同编码交由资源代理持有，整帧仍执行原有的严格预算校验。
+  internal static byte[]? ExternalTextLayerLines(IReadOnlyList<RecognitionTextLayerLine> lines)
   {
-    layer.Status,
-    layer.Reason,
-    binding = layer.Binding is null ? null : new
-    {
-      layer.Binding.SessionId,
-      layer.Binding.Revision,
-    },
-    layer.ModeId,
-    layer.ServiceInstance,
-    layer.Image,
-    lines = layer.Lines ?? [],
-    layer.StatusMessage,
-  };
+    byte[] json = JsonSerializer.SerializeToUtf8Bytes(lines, SerializerOptions);
+    return json.Length > MaxMessageBytes / 2 ? json : null;
+  }
+
+  private sealed class TextLayerProjection(RecognitionTextLayerState layer)
+  {
+    public string Status => layer.Status;
+    public string? Reason => layer.Reason;
+    public object? Binding => layer.Binding is { } binding
+      ? new { binding.SessionId, binding.Revision } : null;
+    public string? ModeId => layer.ModeId;
+    public string? ServiceInstance => layer.ServiceInstance;
+    public WorkbenchResourceReference? Image => layer.Image;
+    public IReadOnlyList<RecognitionTextLayerLine> Lines => layer.LinesResource is null ? layer.Lines ?? [] : [];
+    public string? StatusMessage => layer.StatusMessage;
+
+    // 短列表、无文字和任务状态保留原契约，不附加空的资源字段。
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WorkbenchResourceReference? LinesResource => layer.LinesResource;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? LineCount => layer.LinesResource is null ? null : layer.Lines?.Count ?? 0;
+  }
+
+  private static TextLayerProjection? SerializeTextLayerState(RecognitionTextLayerState? layer) =>
+    layer is null ? null : new(layer);
 
   private static object? SerializeWorkbenchState(WorkbenchState? state) => state switch
   {

@@ -2788,6 +2788,135 @@ public sealed class ScreenshotSessionWorkbenchTests
     finally { Directory.Delete(root, recursive: true); }
   }
 
+  /// <summary>
+  /// #487：840 行文字层内联投影超过 64 KiB 桥预算。C# 行完整保留供原生贴图，
+  /// 真实 app.state 帧改为引用本地 JSON 资源并满足预算，经 broker 独立读回
+  /// 逐行校验；修订失效或关闭会话后旧资源不可再读。
+  /// </summary>
+  [Theory]
+  [InlineData("revision")]
+  [InlineData("close")]
+  [InlineData("replace")]
+  [InlineData("service")]
+  public async Task DenseTextLayerDeliversLinesThroughBrokerResourceAndReleasesItOnExpiry(string action)
+  {
+    string root = TemporaryRoot();
+    try
+    {
+      string service = "local-A";
+      var inference = new DenseTextLayerRecognitionClient();
+      var inputs = new FixedCaptureInput();
+      var recognition = new RecognitionViewModel(inference, inputs);
+      using var broker = new WorkbenchResourceBroker(root);
+      using var annotations = new WorkbenchAnnotationStore(root);
+      await using var handler = CreateHandler(recognition, root, broker, annotations,
+        new SettingsViewModel(inference), inferenceAttached: () => true, supervisorInstanceId: () => service,
+        textLayerRecognitionFactory: () => new RecognitionViewModel(inference, inputs));
+      RecognitionWorkbenchState captured;
+      using (var capture = new RecognitionStateAwaiter(handler,
+        state => !state.IsBusy && state.ScreenshotSession is not null))
+      {
+        await handler.ExecuteAsync(new CaptureScreenshotSessionCommand(), TestContext.Current.CancellationToken);
+        captured = await capture.Task;
+      }
+      Guid id = Guid.Parse(captured.ScreenshotSession!.SessionId);
+      RecognitionWorkbenchState ready;
+      using (var layer = new RecognitionStateAwaiter(handler, state => state.TextLayer?.Status == "textlayer.ready"))
+      {
+        WorkbenchAnnotationLease upload = UploadAnnotation(annotations, AnnotationPng);
+        await handler.ExecuteAsync(new PrepareScreenshotTextLayerCommand(upload.ResourceUri.AbsoluteUri, id, 0),
+          TestContext.Current.CancellationToken);
+        ready = await layer.Task;
+      }
+
+      // 原生贴图仍拿到完整 C# 行：首末特别行与中间重复值的非整数坐标/置信度原样保留。
+      IReadOnlyList<RecognitionTextLayerLine> lines = ready.TextLayer!.Lines!;
+      Assert.Equal(DenseTextLayerRecognitionClient.DenseLineCount, lines.Count);
+      Assert.Equal(new RecognitionTextLayerLine("首行·标题", 1.5, 2.25, 998.75, 9.5, 0, 0.984375), lines[0]);
+      Assert.Equal(new RecognitionTextLayerLine("合成重复值文字 1", 0.75, 2.75, 999.625, 4.25, 1, 0.515625), lines[1]);
+      Assert.Equal(new RecognitionTextLayerLine("末行·页脚", 0.75, 990.5, 999.25, 999.875,
+        DenseTextLayerRecognitionClient.DenseLineCount - 1, 0.5), lines[^1]);
+
+      // 真实 app.state 帧（WebWorkbenchHost 的同一序列化入口）：旧实现在此抛超限。
+      string frame = WorkbenchBridgeCodec.SerializeState(Guid.NewGuid(),
+        new WorkbenchStateEnvelope(1, "recognition", WorkbenchStateChange.Replace, ready));
+      Assert.True(System.Text.Encoding.UTF8.GetByteCount(frame) <= WorkbenchBridgeCodec.MaxMessageBytes);
+      using JsonDocument document = JsonDocument.Parse(frame);
+      JsonElement projected = document.RootElement.GetProperty("payload").GetProperty("state").GetProperty("textLayer");
+      Assert.Equal("textlayer.ready", projected.GetProperty("status").GetString());
+      Assert.Empty(projected.GetProperty("lines").EnumerateArray());
+      Assert.Equal(lines.Count, projected.GetProperty("lineCount").GetInt32());
+      JsonElement linesResource = projected.GetProperty("linesResource");
+      string linesUrl = linesResource.GetProperty("url").GetString()!;
+      Assert.StartsWith("https://app.vibeocr/__resource/", linesUrl);
+      Assert.Equal("application/json", linesResource.GetProperty("mediaType").GetString());
+      long byteLength = linesResource.GetProperty("byteLength").GetInt64();
+      Assert.True(byteLength > WorkbenchBridgeCodec.MaxMessageBytes);
+
+      // 经 broker 独立读回：JSON 数组逐行等于 C# 行，字段仅为原始行的驼峰字段。
+      byte[] json;
+      await using (WorkbenchResourceResponse response = await broker.OpenAsync(new Uri(linesUrl),
+        TestContext.Current.CancellationToken))
+      {
+        Assert.Equal("application/json", response.ContentType);
+        Assert.Equal(byteLength, response.ContentLength);
+        using var buffered = new MemoryStream();
+        await response.Content.CopyToAsync(buffered, TestContext.Current.CancellationToken);
+        json = buffered.ToArray();
+      }
+      using JsonDocument delivered = JsonDocument.Parse(json);
+      Assert.Equal(JsonValueKind.Array, delivered.RootElement.ValueKind);
+      JsonElement[] deliveredLines = [.. delivered.RootElement.EnumerateArray()];
+      string[] camelCaseFields = ["text", "x1", "y1", "x2", "y2", "order", "score"];
+      Assert.Equal(lines.Count, deliveredLines.Length);
+      for (int index = 0; index < lines.Count; index++)
+      {
+        JsonElement line = deliveredLines[index];
+        Assert.Equal(camelCaseFields.Order(StringComparer.Ordinal),
+          line.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(lines[index], new RecognitionTextLayerLine(
+          line.GetProperty("text").GetString()!, line.GetProperty("x1").GetDouble(),
+          line.GetProperty("y1").GetDouble(), line.GetProperty("x2").GetDouble(),
+          line.GetProperty("y2").GetDouble(), line.GetProperty("order").GetInt32(),
+          line.GetProperty("score").GetDouble()));
+      }
+
+      // 每次失效都要撤销旧会话的两项资源。
+      if (action == "service")
+      {
+        using var invalidated = new RecognitionStateAwaiter(handler,
+          state => state.TextLayer?.Status == "textlayer.unavailable");
+        service = "local-B";
+        handler.Settings.OnSettingsChanged();
+        RecognitionTextLayerState layer = (await invalidated.Task).TextLayer!;
+        Assert.Null(layer.Lines);
+        Assert.Null(layer.LinesResource);
+        Assert.Null(layer.Image);
+      }
+      else if (action == "replace")
+      {
+        using var replacement = new RecognitionStateAwaiter(handler,
+          state => !state.IsBusy && state.ScreenshotSession is { } session &&
+            session.SessionId != captured.ScreenshotSession.SessionId);
+        await handler.ExecuteAsync(new OpenRecognitionImageForEditCommand(), TestContext.Current.CancellationToken);
+        Assert.Null((await replacement.Task).TextLayer);
+      }
+      else
+      {
+        WorkbenchCommand expire = action == "close"
+          ? new CloseScreenshotSessionCommand() : new NotifyScreenshotSessionRevisionCommand(id, 1);
+        WorkbenchCommandOutcome expired = await handler.ExecuteAsync(expire, TestContext.Current.CancellationToken);
+        Assert.Null(Assert.IsType<RecognitionWorkbenchState>(Assert.Single(expired.States)).TextLayer);
+      }
+      await Assert.ThrowsAsync<WorkbenchResourceAccessException>(async () =>
+        await broker.OpenAsync(new Uri(ready.TextLayer.Image!.Url), TestContext.Current.CancellationToken));
+      await Assert.ThrowsAsync<WorkbenchResourceAccessException>(async () =>
+        await broker.OpenAsync(new Uri(linesUrl), TestContext.Current.CancellationToken));
+      Assert.Single(inference.Requests);
+    }
+    finally { Directory.Delete(root, recursive: true); }
+  }
+
   private sealed class LeaseClock : TimeProvider
   {
     public Action? BeforeLease;
@@ -2797,6 +2926,60 @@ public sealed class ScreenshotSessionWorkbenchTests
       callback?.Invoke();
       return DateTimeOffset.UtcNow;
     }
+  }
+
+  [Theory]
+  [InlineData(true, "textlayer.cancelled")]
+  [InlineData(false, "textlayer.failed")]
+  public async Task InterruptedTextLinePublicationReleasesPreviewAndPartialFile(bool cancel, string status)
+  {
+    string root = TemporaryRoot();
+    try
+    {
+      var inference = new DenseTextLayerRecognitionClient();
+      var inputs = new FixedCaptureInput();
+      var clock = new LeaseClock();
+      using var broker = new WorkbenchResourceBroker(root, clock);
+      using var annotations = new WorkbenchAnnotationStore(root);
+      await using var handler = CreateHandler(new RecognitionViewModel(inference, inputs),
+        root, broker, annotations, new SettingsViewModel(inference), inferenceAttached: () => true,
+        textLayerRecognitionFactory: () => new RecognitionViewModel(inference, inputs));
+      RecognitionWorkbenchState captured;
+      using (var capture = new RecognitionStateAwaiter(handler,
+        state => !state.IsBusy && state.ScreenshotSession is not null))
+      {
+        await handler.ExecuteAsync(new CaptureScreenshotSessionCommand(), TestContext.Current.CancellationToken);
+        captured = await capture.Task;
+      }
+      Guid id = Guid.Parse(captured.ScreenshotSession!.SessionId);
+      string folder = Path.Combine(root, "session");
+      string[] before = Directory.GetFiles(folder);
+      int leases = broker.ActiveResourceCount;
+      using var finished = new RecognitionStateAwaiter(handler, state => state.TextLayer?.Status == status);
+      // 第一笔是已识别图片，第二笔是大行集。在两份文件都写完、第二笔登记之前中断。
+      bool sawBoth = false;
+      clock.BeforeLease = () => clock.BeforeLease = () =>
+      {
+        sawBoth = Directory.GetFiles(folder, "*.png").Length == 1 &&
+          Directory.GetFiles(folder, "*.json").Length == 1;
+        if (cancel) throw new OperationCanceledException();
+        throw new IOException("Synthetic line resource failure");
+      };
+      WorkbenchAnnotationLease upload = UploadAnnotation(annotations, AnnotationPng);
+      await handler.ExecuteAsync(new PrepareScreenshotTextLayerCommand(upload.ResourceUri.AbsoluteUri, id, 0),
+        TestContext.Current.CancellationToken);
+      RecognitionTextLayerState layer = (await finished.Task).TextLayer!;
+      Assert.True(sawBoth);
+      Assert.Null(layer.Image);
+      Assert.Null(layer.LinesResource);
+      Assert.Null(layer.Lines);
+      Assert.Equal(leases, broker.ActiveResourceCount);
+      Assert.Equal(before.Order(StringComparer.Ordinal), Directory.GetFiles(folder).Order(StringComparer.Ordinal));
+      await using var baseline = await broker.OpenAsync(new Uri(captured.Input!.Url),
+        TestContext.Current.CancellationToken);
+      Assert.Equal(CaptureBytes.Length, baseline.ContentLength);
+    }
+    finally { Directory.Delete(root, recursive: true); }
   }
 
   [Fact]
@@ -3482,6 +3665,44 @@ public sealed class ScreenshotSessionWorkbenchTests
       JobRef submitted = await base.SubmitAsync(request, uploads, cancellationToken);
       await completion.Task.WaitAsync(cancellationToken);
       return submitted;
+    }
+  }
+
+  /// <summary>
+  /// #487：约 840 行重复值夹首末特别行、非整数坐标与置信度的文字层结果；
+  /// 内联投影必然超过 64 KiB 桥预算。二进制小数保证 JSON 往返后逐位相等。
+  /// </summary>
+  private sealed class DenseTextLayerRecognitionClient : TextLayerRecognitionClient
+  {
+    public const int DenseLineCount = 840;
+
+    public override async Task<JobUpdate> ObserveAsync(
+      string jobId,
+      int afterSequence,
+      CancellationToken cancellationToken)
+    {
+      JobUpdate done = await base.ObserveAsync(jobId, afterSequence, cancellationToken);
+      Dictionary<string, JsonElement> payload = new(done.Outcomes[0].Payload!);
+      payload["text_blocks"] = JsonSerializer.SerializeToElement(
+        Enumerable.Range(0, DenseLineCount).Select(index => index == 0
+          ? (object)new { text = "首行·标题", bbox = new[] { 1.5, 2.25, 998.75, 9.5 }, order = 0, score = 0.984375 }
+          : index == DenseLineCount - 1
+            ? (object)new { text = "末行·页脚", bbox = new[] { 0.75, 990.5, 999.25, 999.875 }, order = index, score = 0.5 }
+            : (object)new
+            {
+              text = $"合成重复值文字 {index % 8}",
+              bbox = new[]
+              {
+                0.5 + (index % 5) * 0.25, (index % 400) * 2.5 + 0.25,
+                999.75 - (index % 3) * 0.125, (index % 400) * 2.5 + 1.75,
+              },
+              order = index,
+              score = 0.5 + (index % 16) / 64.0,
+            }).ToArray());
+      return done with
+      {
+        Outcomes = (ItemOutcome[])[done.Outcomes[0] with { Payload = payload }],
+      };
     }
   }
 

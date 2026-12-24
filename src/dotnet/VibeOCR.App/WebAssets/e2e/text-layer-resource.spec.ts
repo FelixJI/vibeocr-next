@@ -1,0 +1,252 @@
+import { expect, test, type Page } from "@playwright/test";
+import {
+  expectCommand,
+  mountHost,
+  readyImageRecognitionModes,
+  sendState,
+  snapshot,
+} from "./workbench-host";
+
+const binding = { sessionId: "tall-layer", revision: 0 };
+const image = {
+  url: "/tall-layer.svg",
+  mediaType: "image/png",
+  byteLength: 500,
+};
+const lines = Array.from({ length: 2000 }, (_, index) => ({
+  text: "订单 ００" + String(index).padStart(4, "0"),
+  x1: 30,
+  x2: 540,
+  y1: 0.5 * index,
+  y2: 0.5 * index + 0.4,
+  score: 0.92,
+  order: index,
+}));
+const json = JSON.stringify(lines);
+function stateFor(url: string, session = binding) {
+  return {
+    isBusy: false,
+    recognitionModes: readyImageRecognitionModes,
+    input: image,
+    screenshotSession: session,
+    textLayer: {
+      status: "textlayer.ready",
+      binding: session,
+      image: { ...image, url: "/text-layer-preview.svg" },
+      lines: [],
+      lineCount: lines.length,
+      linesResource: {
+        url,
+        mediaType: "application/json",
+        byteLength: Buffer.byteLength(json),
+      },
+    },
+  };
+}
+const preview =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1600"><rect width="800" height="1600" fill="white"/></svg>';
+async function open(
+  page: Page,
+  route: "recognition" | "imageEdit",
+  url: string,
+  ownPreview = false,
+) {
+  await page.route(
+    ownPreview
+      ? "**/tall-layer.svg"
+      : /\/(tall-layer|text-layer-preview)\.svg$/,
+    (route) =>
+      route.fulfill({
+        contentType: "image/svg+xml",
+        body: preview,
+      }),
+  );
+  await mountHost(page, {
+    ...snapshot,
+    route,
+    capabilities: ["recognition.annotation", "recognition.screenshotSession"],
+    features: { [route]: stateFor(url) },
+  });
+  if (route === "recognition")
+    await page.getByRole("button", { name: "编辑图片", exact: true }).click();
+}
+const resourcePath = "/__resource/0123456789abcdef0123456789abcdef";
+
+for (const scope of ["recognition", "imageEdit"] as const)
+  test(
+    scope + " 长截图从本机资源取全 2000 行并复制末尾两行",
+    async ({ page, baseURL }) => {
+      const url = new URL(resourcePath, baseURL).href;
+      let reads = 0;
+      await page.route(url, (route) => {
+        reads++;
+        return route.fulfill({ contentType: "application/json", body: json });
+      });
+      await open(page, scope, url);
+      const glyphs = page.locator(".image-text-glyphs");
+      await expect(glyphs).toHaveCount(lines.length);
+      expect(await glyphs.allTextContents()).toEqual(
+        lines.map((line) => line.text),
+      );
+      await sendState(page, scope, stateFor(url));
+      const text = await glyphs.evaluateAll((nodes) => {
+        const selection = window.getSelection()!;
+        const end = nodes.at(-1)!.firstChild!;
+        selection.setBaseAndExtent(
+          nodes.at(-2)!.firstChild!,
+          0,
+          end,
+          end.textContent!.length,
+        );
+        return selection.toString();
+      });
+      expect(text).toBe(
+        lines
+          .slice(-2)
+          .map((line) => line.text)
+          .join("\n"),
+      );
+      await page.getByRole("button", { name: "复制所选", exact: true }).click();
+      await expectCommand(page, {
+        scope,
+        action: "copyScreenshotSelection",
+        arguments: { ...binding, text },
+      });
+      expect(reads).toBe(1);
+    },
+  );
+
+test("超过桌面复制上限时保留高亮，提示用 Ctrl+C 且不发送超限命令", async ({
+  page,
+  baseURL,
+}) => {
+  const url = new URL(resourcePath, baseURL).href;
+  await page.route(url, (route) =>
+    route.fulfill({ contentType: "application/json", body: json }),
+  );
+  await open(page, "imageEdit", url);
+  const glyphs = page.locator(".image-text-glyphs");
+  await expect(glyphs).toHaveCount(lines.length);
+  const expected = lines.map((line) => line.text).join("\n");
+  // 这份选区仍放得进桥消息，宿主对单次复制的文字另有限制。
+  expect(expected.length).toBeGreaterThan(16_384);
+  expect(Buffer.byteLength(JSON.stringify(expected))).toBeLessThan(
+    64 * 1024 - 1024,
+  );
+  await glyphs.evaluateAll((nodes) => {
+    const end = nodes.at(-1)!.firstChild!;
+    document
+      .getSelection()!
+      .setBaseAndExtent(nodes[0]!.firstChild!, 0, end, end.textContent!.length);
+    window.addEventListener(
+      "copy",
+      (ev) => {
+        if (!ev.defaultPrevented)
+          document.body.dataset.copied =
+            document.getSelection()?.toString() ?? "";
+        ev.preventDefault();
+      },
+      { once: true },
+    );
+  });
+  await page.getByRole("button", { name: "复制所选", exact: true }).click();
+  await expect(page.getByText(/所选文字过长.*Ctrl\+C/)).toBeVisible();
+  expect(
+    await page.evaluate(() =>
+      (
+        window as Window & { __testHost: { commands: { action: string }[] } }
+      ).__testHost.commands.map((c) => c.action),
+    ),
+  ).not.toContain("copyScreenshotSelection");
+  await page.keyboard.press("Control+c");
+  await expect(page.locator("body")).toHaveAttribute("data-copied", expected);
+});
+
+test("文字行已读取但配套图片失败时只重读图片", async ({ page, baseURL }) => {
+  const url = new URL(resourcePath, baseURL).href;
+  let reads = 0,
+    loads = 0;
+  await page.route(url, (route) => {
+    reads++;
+    return route.fulfill({ contentType: "application/json", body: json });
+  });
+  await page.route("**/text-layer-preview.svg", (route) => {
+    loads++;
+    if (loads === 1) return route.fulfill({ status: 404 });
+    return route.fulfill({ contentType: "image/svg+xml", body: preview });
+  });
+  await open(page, "imageEdit", url, true);
+  const retry = page.getByRole("button", { name: "重新读取文字层" });
+  const glyphs = page.locator(".image-text-glyphs");
+  await expect(retry).toBeVisible();
+  await expect(glyphs).toHaveCount(0);
+  await sendState(page, "imageEdit", stateFor(url));
+  expect(loads).toBe(1);
+  await retry.click();
+  await expect(glyphs).toHaveCount(lines.length);
+  expect(loads).toBe(2);
+  expect(reads).toBe(1);
+});
+
+test("损坏的文字层整体拒绝，显式重读不会再识别", async ({ page, baseURL }) => {
+  const url = new URL(resourcePath, baseURL).href;
+  let reads = 0;
+  await page.route(url, (route) => {
+    reads++;
+    if (reads === 1) return route.fulfill({ status: 404 });
+    return route.fulfill({
+      contentType: "application/json",
+      body: reads === 2 ? json.replace('"x2":540', '"x2":0.5') : json,
+    });
+  });
+  await open(page, "imageEdit", url);
+  const retry = page.getByRole("button", { name: "重新读取文字层" });
+  const glyphs = page.locator(".image-text-glyphs");
+  for (const attempt of [1, 2]) {
+    await expect(retry).toBeVisible();
+    await expect(glyphs).toHaveCount(0);
+    await sendState(page, "imageEdit", stateFor(url));
+    expect(reads).toBe(attempt);
+    await retry.click();
+    await expect.poll(() => reads).toBe(attempt + 1);
+  }
+  await expect(glyphs).toHaveCount(lines.length);
+  await expect(retry).toHaveCount(0);
+  expect(
+    await page.evaluate(() =>
+      (
+        window as Window & { __testHost: { commands: { action: string }[] } }
+      ).__testHost.commands.map((c) => c.action),
+    ),
+  ).not.toContain("prepareScreenshotTextLayer");
+});
+
+test("读取长截图途中换图只保留新会话的短文字", async ({ page, baseURL }) => {
+  const url = new URL(resourcePath, baseURL).href;
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(url, async (route) => {
+    await wait;
+    await route.fulfill({ contentType: "application/json", body: json });
+  });
+  await open(page, "imageEdit", url);
+  await expect(
+    page.getByText("正在读取文字层…", { exact: true }).first(),
+  ).toBeVisible();
+  const session = { sessionId: "next-image", revision: 0 };
+  await sendState(page, "imageEdit", {
+    ...stateFor(url, session),
+    textLayer: {
+      binding: session,
+      status: "textlayer.ready",
+      image,
+      lines: [{ text: "新图", x1: 10, x2: 250, y1: 60, y2: 100 }],
+    },
+  });
+  const glyphs = page.locator(".image-text-glyphs");
+  await expect(glyphs).toHaveText(["新图"]);
+  release();
+  await expect(glyphs).toHaveText(["新图"]);
+});

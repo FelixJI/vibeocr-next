@@ -205,6 +205,7 @@ import { DUPLICATE_MAX_IMAGE_PIXELS } from "./duplicate/duplicateMatch";
 /** 宿主回发的原位文字层状态（recognition.textLayer 投影）。 */
 export interface ScreenshotTextLayerState {
   readonly status: string;
+  readonly retryRead?: () => void;
   readonly reason?: string | null;
   readonly statusMessage?: string | null;
   readonly binding?: {
@@ -1695,7 +1696,7 @@ export function ImageCanvasEditor({
   // 显示的图像就是识别输入的同一最终 PNG，不拿旧层映射。
   const layerImageRef = textLayer?.image;
   const layerImageUrl = layerImageRef?.url;
-  const layerReady =
+  const wantsLayer =
     (tool === "select" || tool === "textSelect") &&
     !spaceHeld &&
     textLayer?.status === "textlayer.ready" &&
@@ -6176,22 +6177,25 @@ export function ImageCanvasEditor({
   const panning = tool === "hand" || spaceHeld;
 
   const [decodedLayer, setDecodedLayer] = useState<
-    { url: string; image: HTMLImageElement } | undefined
+    { url: string; image: HTMLImageElement | null } | undefined
   >();
-  const layerImage =
-    decodedLayer && decodedLayer.url === layerImageUrl
-      ? decodedLayer.image
-      : undefined;
+  const decoded =
+    decodedLayer?.url === layerImageUrl ? decodedLayer : undefined;
+  const layerImage = decoded?.image ?? undefined;
+  const layerImageFailed = wantsLayer && decoded?.image === null;
+  const layerReady = wantsLayer && !!layerImage;
   useEffect(() => {
-    if (!layerReady || !layerImageUrl) return undefined;
+    if (!wantsLayer || !layerImageUrl || decoded) return;
     const image = new Image();
     image.decoding = "async";
     image.onload = () => setDecodedLayer({ url: layerImageUrl, image });
+    image.onerror = () => setDecodedLayer({ url: layerImageUrl, image: null });
     image.src = layerImageUrl;
     return () => {
       image.onload = null;
+      image.onerror = null;
     };
-  }, [layerReady, layerImageUrl]);
+  }, [wantsLayer, layerImageUrl, decoded]);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const [measuredSize, setMeasuredSize] = useState<
@@ -6299,6 +6303,14 @@ export function ImageCanvasEditor({
     const text = readLayerSelection();
     if (!imageCommands || !session || !text || !layerSelectionKey.key) return;
     setCopyMenu(undefined);
+    // 与 WorkbenchBridgeCodec.ParseSelectionText 使用相同的 UTF-16 长度。
+    // 保留原生选区，长文本仍可通过浏览器的复制操作交付。
+    if (text.length > 16_384) {
+      setOperationMessage(
+        "所选文字过长，请按 Ctrl+C 直接复制，或缩短选区后重试。",
+      );
+      return;
+    }
     // 浮层按钮即将卸载：把焦点还给始终可见且可聚焦的图片视口容器
     // （layerReady 时画布 display:none 不可聚焦），避免焦点落到 body 后
     // Tab 从头开始。
@@ -6320,7 +6332,12 @@ export function ImageCanvasEditor({
     }
   }
 
-  const textLayerHint = textLayerStatusLabel(textLayer);
+  const textLayerHint = layerImageFailed
+    ? "文字层图片读取失败。"
+    : textLayerStatusLabel(textLayer);
+  const retryRead = layerImageFailed
+    ? () => setDecodedLayer(undefined)
+    : textLayer?.retryRead;
 
   function closeSession(): Promise<boolean> {
     if (pinSnapshotApply && !window.confirm("放弃当前更改并恢复上次钉图？"))
@@ -7189,16 +7206,37 @@ export function ImageCanvasEditor({
   // 取字上下文操作（按钮，非属性）：主排按工具显示。
   // 取字上下文动作出现条件（textLayerControls 是恒真 fragment，需要独立
   // 布尔驱动第二排收起判定）。
-  const textLayerStatus = textLayer?.status;
+  const textLayerStatus = layerImageFailed
+    ? "textlayer.readFailed"
+    : textLayer?.status;
   const textLayerActionsActive =
     (tool === "select" || tool === "textSelect") &&
-    (textLayerStatus === "textlayer.preparing" ||
+    (textLayerStatus === "textlayer.reading" ||
+      textLayerStatus === "textlayer.readFailed" ||
+      textLayerStatus === "textlayer.preparing" ||
       textLayerStatus === "textlayer.unavailable" ||
       textLayerStatus === "textlayer.failed" ||
       textLayerStatus === "textlayer.cancelled" ||
       hasSelection);
   const textLayerControls = (
     <>
+      {(tool === "select" || tool === "textSelect") &&
+        (textLayerStatus === "textlayer.reading" ||
+          textLayerStatus === "textlayer.readFailed") && (
+          <>
+            <span role="status">{textLayerHint}</span>
+            {retryRead && (
+              <ToolbarButton
+                aria-label="重新读取文字层"
+                icon={captureStyle ? undefined : <ToolbarIcon name="refresh" />}
+                title="重新读取文字层"
+                onClick={retryRead}
+              >
+                重新读取文字层
+              </ToolbarButton>
+            )}
+          </>
+        )}
       {(tool === "select" || tool === "textSelect") &&
         textLayer?.status === "textlayer.preparing" &&
         imageCommands &&
@@ -9023,6 +9061,10 @@ function textLayerStatusLabel(
     return "自动选字：进入或新截图后自动用本地轻量文字引擎准备可选文字层。";
   }
   switch (layer.status) {
+    case "textlayer.reading":
+      return "正在读取文字层…";
+    case "textlayer.readFailed":
+      return "文字层读取失败。";
     case "textlayer.preparing":
       return "正在准备原位文字层……可取消；复制/保存图片不受影响。";
     case "textlayer.cancelling":

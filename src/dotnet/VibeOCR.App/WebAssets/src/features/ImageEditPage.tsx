@@ -37,9 +37,9 @@ import { feature, booleanValue } from "./FeatureValues";
 
 import { resource } from "./FeatureValues";
 
+import { useScreenshotTextLayer } from "./useScreenshotTextLayer";
 import {
   screenshotSession,
-  screenshotTextLayer,
   imageEditImport,
   importErrorLabel,
   imageRecognitionModes,
@@ -84,6 +84,7 @@ export function ImageEditPage({ viewState, actions }: FeatureProps) {
   );
   const input = resource(state.input);
   const session = screenshotSession(state.screenshotSession);
+  const textLayer = useScreenshotTextLayer(state.textLayer, session);
   const handoff = scene || pin ? undefined : viewState.projectOpenHandoff;
   const busy = booleanValue(state.isBusy) || handoff !== undefined;
   // #233 打开工程：收到 projectOpen 投影 → 全部资源 fetch/decode 与全部
@@ -435,7 +436,7 @@ export function ImageEditPage({ viewState, actions }: FeatureProps) {
           captureScene={captureScene}
           sourceByteLength={input.byteLength}
           session={session}
-          textLayer={screenshotTextLayer(state.textLayer)}
+          textLayer={textLayer}
           systemImport={imageEditImport(state.import)}
           projectInstall={pendingProjectInstall}
           installProject={installProject}
