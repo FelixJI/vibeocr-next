@@ -196,12 +196,14 @@ function followLineEdge(event: MouseEvent) {
     for (const other of neighbors) {
       const rect = other.getBoundingClientRect();
       if (e.clientY < rect.top || e.clientY >= rect.bottom) continue;
+      // 相邻 OCR 框可能略有交叠。两条竖边都沿拖动方向外移，
+      // 且已越过远边才算跨栏，排除互相包含的框。
       const crossed = left
         ? e.clientX < rect.left &&
-          rect.right <= box.left &&
+          rect.right < box.right &&
           rect.left < last.left
         : e.clientX >= rect.right &&
-          rect.left >= box.right &&
+          rect.left > box.left &&
           rect.right > last.right;
       if (!crossed) continue;
       const glyphs = other.querySelector(".image-text-glyphs")?.firstChild;

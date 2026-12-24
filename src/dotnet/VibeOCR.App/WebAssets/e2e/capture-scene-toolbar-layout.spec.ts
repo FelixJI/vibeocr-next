@@ -748,7 +748,12 @@ function textLayerState(
   };
 }
 
-async function mountTextRows(page: Page, columns: number, width = 1280) {
+async function mountTextRows(
+  page: Page,
+  columns: number,
+  width = 1280,
+  firstRight = 360,
+) {
   const rows = ["项目验收第一组", "预算 000921, A-101", "验收结束"];
   await mountScene(page, width, (width * 9) / 16, { initialTool: "select" });
   await sendState(
@@ -760,7 +765,7 @@ async function mountTextRows(page: Page, columns: number, width = 1280) {
         Array.from({ length: columns }, (_, col) => ({
           text: col ? "右侧 " + (index + 1) + " 元" : text,
           x1: 90 + 480 * col,
-          x2: 360 + 480 * col,
+          x2: col ? 840 : firstRight,
           y1: 135 + 175 * index,
           y2: 235 + 175 * index,
         })),
@@ -876,9 +881,17 @@ test("截图取字反向拖到另一行时保留换行和首尾子串", async ({
   );
 });
 
-for (const move of ["正向", "反向", "折回栏间"] as const) {
-  test(`横跨同排两栏后${move}，按越过的文字边界结束`, async ({ page }) => {
-    const point = await mountTextRows(page, 2);
+for (const [move, firstRight] of [
+  ["正向", 360],
+  ["反向", 360],
+  ["折回栏间", 360],
+  ["正向", 571],
+  ["反向", 571],
+] as const) {
+  test(`横跨同排两栏后${move}，按越过的文字边界结束（${firstRight > 570 ? "行框重叠" : "行框分离"}）`, async ({
+    page,
+  }) => {
+    const point = await mountTextRows(page, 2, 1280, firstRight);
     const other = page
       .locator(".editor-selectable-text")
       .getByText("右侧 1 元", { exact: true });
