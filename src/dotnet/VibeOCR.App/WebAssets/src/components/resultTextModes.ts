@@ -108,18 +108,62 @@ export interface ModeTextSegment {
   readonly lineIndex?: number;
 }
 
+/** 依次消耗宿主原行，核实每个片段的来源，不在行内换行处拆行。
+ * 独占完整显示行的原行可编辑，换行也可能来自相邻行粘贴的文本。
+ * 任一处与宿主顺序不符时保留整段原文，不按文本相似性猜测。 */
+function mapParagraphs(
+  text: string,
+  lines: readonly ResultTextLine[],
+  mode: "smart" | "merged",
+): readonly ModeTextSegment[] {
+  const parts: ModeTextSegment[] = [];
+  let offset = 0;
+  let plainStart = 0;
+  for (const [index, line] of lines.entries()) {
+    const value = line.text;
+    if (
+      mode === "smart" &&
+      index > 0 &&
+      text.startsWith("\n\n", offset) &&
+      !text.startsWith(value, offset)
+    )
+      offset += 2;
+    if (!value || !text.startsWith(value, offset)) return [{ text }];
+    const end = offset + value.length;
+    if (
+      (offset === 0 || text[offset - 1] === "\n") &&
+      (end === text.length ||
+        text[end] === "\n" ||
+        text.startsWith("\r\n", end))
+    ) {
+      if (plainStart < offset)
+        parts.push({ text: text.slice(plainStart, offset) });
+      parts.push({ text: value, lineIndex: index });
+      plainStart = end;
+    }
+    offset = end;
+  }
+  if (offset !== text.length) return [{ text }];
+  if (plainStart < offset) parts.push({ text: text.slice(plainStart, offset) });
+  return parts;
+}
+
 /** 把宿主预计算的模式文本映射为可悬停片段（raw/merged/smart 共用）。
  *  只做可证实的完整行映射，不做子串模糊匹配：
  *  1) 行序列与模式文本按 '\n' 拆分的整行序列完全一致（raw 的常规
  *     形态）时同序整段映射，重复行也按同序绑定；
- *  2) 否则仅“两侧都恰好出现一次的完整行文本”作唯一锚点绑定（宿主
- *     允许 raw 与 bbox 排序后的 lines 顺序不同，唯一文本与顺序无关）；
- *  3) 非同序下的重复文本无法证明对应关系，拼接/改写后的行也找不到
- *     完整行 —— 一律保留原文不高亮，不误亮。
- *  片段拼接恒等于原文，原文不做任何规范化。 */
+ *  2) raw/未指定模式：仅“两侧都恰好出现一次的完整行文本”作唯一锚点
+ *     绑定（宿主允许 raw 与 bbox 排序后的 lines 顺序不同，唯一文本与
+ *     顺序无关）；
+ *  3) smart/merged：宿主按行序严格拼接，文本唯一不能证明来源（多行
+ *     拼接可能恰与某行相同），改为按行序证明各段是连续整行的拼接，
+ *     仅对边界完整的原行绑定；对不上时保守不绑定；
+ *  4) 其余拼接/改写后的行找不到完整行 —— 保留原文不高亮，不误亮。
+ *  片段拼接恒等于原文，原文不做任何规范化。线性一次遍历。 */
 export function mapModeTextLineSegments(
   modeText: string,
   lines: readonly ResultTextLine[],
+  mode?: ResultTextMode,
 ): readonly ModeTextSegment[] {
   const segments = modeText.split("\n");
   // CRLF：匹配键忽略行尾 \r（Windows 原文行内容含 \r，宿主行不含），
@@ -137,24 +181,25 @@ export function mapModeTextLineSegments(
   const segmentToLine = new Map<number, number>();
   if (sameOrder) {
     lineKeys.forEach((_, index) => segmentToLine.set(index, index));
+  } else if (mode === "smart" || mode === "merged") {
+    return mapParagraphs(modeText, lines, mode);
   } else {
-    const lineCount = new Map<string, number>();
-    const segmentCount = new Map<string, number>();
-    for (const text of lineKeys)
-      lineCount.set(text, (lineCount.get(text) ?? 0) + 1);
-    for (const text of segmentKeys)
-      segmentCount.set(text, (segmentCount.get(text) ?? 0) + 1);
-    for (let index = 0; index < lines.length; index += 1) {
-      const text = lineKeys[index]!;
-      // 唯一锚点：两侧都恰好出现一次才无歧义；重复文本不精顺序。
-      if (
-        !text ||
-        (lineCount.get(text) ?? 0) !== 1 ||
-        (segmentCount.get(text) ?? 0) !== 1
-      )
-        continue;
-      const segmentIndex = segmentKeys.indexOf(text);
-      if (segmentIndex >= 0) segmentToLine.set(segmentIndex, index);
+    // 一次遍历建立两侧的唯一锚点（文本 → 下标；重复出现即标歧义 -1），
+    // 不再逐行 indexOf 扫描（万行逆序原文下为 O(n²)）。
+    const anchorIndexes = (keys: readonly string[]) => {
+      const anchors = new Map<string, number>();
+      keys.forEach((text, index) =>
+        anchors.set(text, anchors.has(text) ? -1 : index),
+      );
+      return anchors;
+    };
+    const lineAnchors = anchorIndexes(lineKeys);
+    for (const [text, segmentIndex] of anchorIndexes(segmentKeys)) {
+      // 空文本与任一侧重复的文本无法证明对应关系，不猜顺序。
+      if (!text || segmentIndex < 0) continue;
+      const lineIndex = lineAnchors.get(text);
+      if (lineIndex !== undefined && lineIndex >= 0)
+        segmentToLine.set(segmentIndex, lineIndex);
     }
   }
   const result: ModeTextSegment[] = [];

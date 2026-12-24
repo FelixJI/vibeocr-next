@@ -3,6 +3,7 @@ import katex from "katex";
 import {
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -643,22 +644,30 @@ function LinesBlock({
   modes,
   mode,
   onUpdateLine,
-  onEditingChange,
+  onEditingLineChange,
   highlightLineIndex,
   onHoverLine,
   activateLineRequest,
+  locateLineRequest,
+  onLocateLineHandled,
 }: {
   readonly lines: readonly ResultTextLine[];
   readonly modes: ResultTextModes;
   readonly mode: ResultTextMode;
   readonly onUpdateLine?: LineEditHandler;
-  readonly onEditingChange?: (editing: boolean) => void;
+  readonly onEditingLineChange?: (index: number | undefined) => void;
   /** 双向高亮：左侧图上行框悬停时对应行加亮（同一宿主行下标）。 */
   readonly highlightLineIndex?: number;
   readonly onHoverLine?: (index: number | undefined) => void;
   /** 左侧 bbox 双击的跳转编辑请求（宿主行下标）：每次新对象触发一次，
    * 对应行滚动到视野并直接进入编辑；行下标越界时忽略。 */
   readonly activateLineRequest?: { index: number; caret?: number };
+  /** 低置信核对的定位请求（宿主行下标）：每次新对象触发一次，对应行
+   * 滚入视野并把焦点交给行触发器（Enter 可就地编辑），不进入编辑、不提交；
+   * 越界或当前排版无法对应时忽略。正在编辑（含保存中）只滚动不夺焦。 */
+  readonly locateLineRequest?: { index: number };
+  /** 结果区消费定位请求后回调，页面据此归还请求（每次只生效一次）。 */
+  readonly onLocateLineHandled?: () => void;
 }) {
   const inline = useContext(InlineResultEditing);
   const [caret, setCaret] = useState<number>();
@@ -691,11 +700,13 @@ function LinesBlock({
     { index: number } | undefined
   >(undefined);
   const listRef = useRef<HTMLOListElement | null>(null);
-  useEffect(() => {
+  // 编辑器移除时必须在同一帧撤下待发布结果的编辑入口，避免下一次
+  // Enter 在旧资源上开启随重挂丢失的草稿。
+  useLayoutEffect(() => {
     if (editing === undefined) return;
-    onEditingChange?.(true);
-    return () => onEditingChange?.(false);
-  }, [editing, onEditingChange]);
+    onEditingLineChange?.(editing);
+    return () => onEditingLineChange?.(undefined);
+  }, [editing, onEditingLineChange]);
   const scores = useMemo(
     () => ({
       known: lines.some((line) => line.score !== null),
@@ -710,7 +721,7 @@ function LinesBlock({
     () =>
       mode === "line" || modeText === undefined
         ? []
-        : mapModeTextLineSegments(modeText, lines),
+        : mapModeTextLineSegments(modeText, lines, mode),
     [lines, mode, modeText],
   );
   // 跳转请求消费在 render 期派生调整（同页级 hover 绑定先例）：新对象
@@ -735,6 +746,31 @@ function LinesBlock({
       .item(consumedRequest.index)
       ?.scrollIntoView({ block: "nearest" });
   }, [consumedRequest]);
+  // 定位请求同样在 render 期消费；是否夺焦点在消费时按编辑状态固化。
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const [seenLocate, setSeenLocate] = useState<object | undefined>(undefined);
+  const [consumedLocate, setConsumedLocate] = useState<
+    { index: number; focus: boolean } | undefined
+  >(undefined);
+  if (locateLineRequest && locateLineRequest !== seenLocate) {
+    setSeenLocate(locateLineRequest);
+    const { index } = locateLineRequest;
+    if (index >= 0 && index < lines.length)
+      setConsumedLocate({ index, focus: editing === undefined });
+  }
+  useEffect(() => {
+    if (!consumedLocate) return;
+    const target = sectionRef.current?.querySelector<HTMLElement>(
+      `[data-line-index="${consumedLocate.index}"]`,
+    );
+    if (!target) {
+      onLocateLineHandled?.();
+      return;
+    }
+    target.scrollIntoView({ block: "nearest" });
+    if (consumedLocate.focus) target.focus({ preventScroll: true });
+    onLocateLineHandled?.();
+  }, [consumedLocate, onLocateLineHandled]);
   const renderLineEditor = (index: number, line: ResultTextLine) => (
     <LineEditor
       label={`编辑第 ${index + 1} 行`}
@@ -749,7 +785,11 @@ function LinesBlock({
     />
   );
   return (
-    <section className="structured-block" aria-label="识别行文本">
+    <section
+      ref={sectionRef}
+      className="structured-block"
+      aria-label="识别行文本"
+    >
       <p className="result-lines-summary">
         共 {lines.length} 行
         {scores.known
@@ -766,6 +806,7 @@ function LinesBlock({
             return (
               <li
                 key={index}
+                data-line-index={index}
                 className={[
                   "result-line",
                   isLowConfidence(line.score) ? "line-low-confidence" : "",
@@ -803,12 +844,16 @@ function LinesBlock({
             segment.lineIndex === undefined ? (
               segment.text
             ) : editing === segment.lineIndex && onUpdateLine ? (
-              <span key={position}>
+              <span
+                key={position}
+                onMouseLeave={() => onHoverLine?.(undefined)}
+              >
                 {renderLineEditor(segment.lineIndex, lines[segment.lineIndex]!)}
               </span>
             ) : (
               <span
                 key={position}
+                data-line-index={segment.lineIndex}
                 {...(onUpdateLine && (inline || editing === undefined)
                   ? lineTrigger(segment.lineIndex)
                   : undefined)}
@@ -866,10 +911,12 @@ export function StructuredResult({
   onUpdateTableCell,
   onUpdateTableCells,
   onTableEditingChange,
-  onEditingChange,
+  onEditingLineChange,
   highlightLineIndex,
   onHoverLine,
   activateLineRequest,
+  locateLineRequest,
+  onLocateLineHandled,
   mode = "raw",
 }: {
   readonly onCopy: StructuredCopyHandler;
@@ -878,12 +925,15 @@ export function StructuredResult({
   readonly onUpdateTableCell?: TableCellEditHandler;
   readonly onUpdateTableCells?: RangeEditHandler;
   readonly onTableEditingChange?: (editing: boolean) => void;
-  readonly onEditingChange?: (editing: boolean) => void;
+  readonly onEditingLineChange?: (index: number | undefined) => void;
   /** 双向高亮：与左侧校对图共享的悬停行下标（仅 lines 块消费）。 */
   readonly highlightLineIndex?: number;
   readonly onHoverLine?: (index: number | undefined) => void;
   /** 左侧 bbox 双击的跳转编辑请求（仅 lines 块消费，见 LinesBlock）。 */
   readonly activateLineRequest?: { index: number; caret?: number };
+  /** 低置信核对的定位请求（仅 lines 块消费，见 LinesBlock）。 */
+  readonly locateLineRequest?: { index: number };
+  readonly onLocateLineHandled?: () => void;
   /** 页级排版模式（lines 块展示形态；非 lines 块不受影响）。 */
   readonly mode?: ResultTextMode;
 } & (
@@ -954,10 +1004,12 @@ export function StructuredResult({
               modes={lineModes}
               mode={mode}
               onUpdateLine={cellEdit || pasting ? undefined : onUpdateLine}
-              onEditingChange={onEditingChange}
+              onEditingLineChange={onEditingLineChange}
               highlightLineIndex={highlightLineIndex}
               onHoverLine={onHoverLine}
               activateLineRequest={activateLineRequest}
+              locateLineRequest={locateLineRequest}
+              onLocateLineHandled={onLocateLineHandled}
             />
           ) : null;
         }

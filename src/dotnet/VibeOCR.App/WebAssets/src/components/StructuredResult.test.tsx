@@ -1139,6 +1139,119 @@ it("跳转编辑请求不抢占进行中的行编辑与未保存草稿", async (
   ).not.toBeInTheDocument();
 });
 
+it("定位请求只滚动并把焦点交给目标行触发器，不进入编辑也不提交", () => {
+  // jsdom 未实现 scrollIntoView：stub 记录调用以断言滚动定位发生。
+  const scrollIntoView = vi.fn();
+  Element.prototype.scrollIntoView = scrollIntoView;
+  const onUpdateLine = vi.fn(async () => true);
+  const source = JSON.stringify([linesBlock(fixtureLines, fixtureModes)]);
+  const props = {
+    source,
+    onCopy: vi.fn(async () => true),
+    onUpdateLine,
+  } as const;
+  const { rerender } = render(<StructuredResult {...props} mode="raw" />);
+  // 默认原文：低置信的宿主行 1 按同序映射为可定位片段。
+  const rawTarget = document.querySelector('[data-line-index="1"]');
+  expect(rawTarget?.textContent).toBe("第一段第二行");
+  rerender(
+    <StructuredResult {...props} mode="raw" locateLineRequest={{ index: 1 }} />,
+  );
+  expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+  expect(document.activeElement).toBe(rawTarget);
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(onUpdateLine).not.toHaveBeenCalled();
+
+  // 每行模式：重复文字按行下标定位到第二个重复行，缺框行同样可定位。
+  const duplicated = [
+    { text: "重复", score: 0.9, bbox: null },
+    { text: "重复", score: 0.5, bbox: null },
+  ];
+  rerender(
+    <StructuredResult
+      {...props}
+      mode="line"
+      source={JSON.stringify([linesBlock(duplicated)])}
+      locateLineRequest={{ index: 1 }}
+    />,
+  );
+  const item = document.querySelectorAll(".result-line")[1]!;
+  expect(item).toHaveAttribute("data-line-index", "1");
+  expect(document.activeElement).toBe(item);
+  expect(scrollIntoView).toHaveBeenLastCalledWith({ block: "nearest" });
+
+  // 越界下标忽略；同一目标再次请求（新对象）仍重新定位。
+  rerender(
+    <StructuredResult
+      {...props}
+      mode="line"
+      source={JSON.stringify([linesBlock(duplicated)])}
+      locateLineRequest={{ index: 99 }}
+    />,
+  );
+  expect(document.activeElement).toBe(item);
+  rerender(
+    <StructuredResult
+      {...props}
+      mode="line"
+      source={JSON.stringify([linesBlock(duplicated)])}
+      locateLineRequest={{ index: 1 }}
+    />,
+  );
+  expect(scrollIntoView).toHaveBeenCalledTimes(3);
+  expect(onUpdateLine).not.toHaveBeenCalled();
+});
+
+it("定位请求在编辑期间只滚动不夺焦点，当前排版无法对应的行不误跳", () => {
+  const scrollIntoView = vi.fn();
+  Element.prototype.scrollIntoView = scrollIntoView;
+  scrollIntoView.mockClear();
+  const onUpdateLine = vi.fn(async () => true);
+  const source = JSON.stringify([linesBlock(fixtureLines, fixtureModes)]);
+  const { rerender } = render(
+    <StructuredResult
+      source={source}
+      mode="line"
+      onCopy={vi.fn(async () => true)}
+      onUpdateLine={onUpdateLine}
+    />,
+  );
+  // 打开第 1 行编辑并输入草稿：定位第 3 行不得把焦点移出编辑框（失焦会
+  // 提交），草稿与编辑器原样保留。
+  fireEvent.dblClick(document.querySelectorAll(".result-line")[0]!);
+  const editor = screen.getByRole("textbox", { name: "编辑第 1 行" });
+  fireEvent.change(editor, { target: { value: "未保存草稿" } });
+  scrollIntoView.mockClear();
+  rerender(
+    <StructuredResult
+      source={source}
+      mode="line"
+      onCopy={vi.fn(async () => true)}
+      onUpdateLine={onUpdateLine}
+      locateLineRequest={{ index: 2 }}
+    />,
+  );
+  expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+  expect(document.activeElement).toBe(editor);
+  expect(editor).toHaveValue("未保存草稿");
+  expect(screen.queryByRole("textbox", { name: "编辑第 3 行" })).toBeNull();
+
+  // 一段模式整体拼接：宿主行 1 不再是完整行，没有可定位元素，请求忽略。
+  fireEvent.keyDown(editor, { key: "Escape" });
+  rerender(
+    <StructuredResult
+      source={source}
+      mode="merged"
+      onCopy={vi.fn(async () => true)}
+      onUpdateLine={onUpdateLine}
+      locateLineRequest={{ index: 1 }}
+    />,
+  );
+  expect(document.querySelector('[data-line-index="1"]')).toBeNull();
+  expect(scrollIntoView).toHaveBeenCalledTimes(1);
+  expect(onUpdateLine).not.toHaveBeenCalled();
+});
+
 it("copies a selected cell range with merged cells by anchor through the host handler", async () => {
   const onCopyCells = vi.fn(async () => true);
   const onCopy = vi.fn(async () => true);

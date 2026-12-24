@@ -610,6 +610,255 @@ test("image block keeps text within panel bounds; line editor keeps native Enter
   await expect(editor).toHaveValue("\n");
 });
 
+// 160 行合成长列表：低置信行为宿主下标 9、140、157（首尾相隔多屏），前两行
+// 文字重复，缺分数与恰好 80% 的行不计；所有行带 bbox 以验证原图框同步。
+const LONG_LINES = Array.from({ length: 160 }, (_, index) => ({
+  text: index < 2 ? "重复的首行" : `第 ${index + 1} 行文本`,
+  score: [9, 140, 157].includes(index) ? 0.5 : index === 3 ? 0.8 : 0.92,
+  bbox: [10, Math.round(index * 6.25), 990, Math.round(index * 6.25) + 5],
+}));
+const LONG_RAW = LONG_LINES.map((line) => line.text).join("\n");
+const longLinesPayload = (lines: typeof LONG_LINES) => [
+  {
+    type: "lines",
+    schema_version: 1,
+    lines,
+    modes: {
+      raw: lines.map((line) => line.text).join("\n"),
+      line: lines.map((line) => line.text).join("\n"),
+      merged: lines.map((line) => line.text).join(""),
+      smart: lines.map((line) => line.text).join("\n"),
+    },
+  },
+];
+
+async function mountLongLines(page: Page): Promise<() => void> {
+  await page.route(STRUCTURED_URL, (route) =>
+    route.fulfill({ json: longLinesPayload(LONG_LINES) }),
+  );
+  await page.route(RESULT_URL, (route) =>
+    route.fulfill({ contentType: "text/plain", body: LONG_RAW }),
+  );
+  await page.route(INPUT_URL, (route) =>
+    route.fulfill({ contentType: "image/png", body: PROOF_PNG }),
+  );
+  await page.route(RESULT_IMAGE_URL, (route) =>
+    route.fulfill({ contentType: "image/png", body: PROOF_PNG }),
+  );
+  await mountHost(page, {
+    ...snapshot,
+    features: {
+      recognition: {
+        isBusy: false,
+        statusCode: "recognition.completed",
+        input: {
+          url: INPUT_URL,
+          mediaType: "image/png",
+          byteLength: PROOF_PNG.byteLength,
+        },
+        result: { url: RESULT_URL, mediaType: "text/plain", byteLength: 8 },
+        structuredResult: {
+          url: STRUCTURED_URL,
+          mediaType: "application/json",
+          byteLength: 8,
+        },
+        resultImage: {
+          url: RESULT_IMAGE_URL,
+          mediaType: "image/png",
+          byteLength: PROOF_PNG.byteLength,
+        },
+      },
+    },
+  });
+}
+
+/** 目标元素完整落在滚动容器（结果面板可见区）内。 */
+async function expectInsideScroller(
+  target: ReturnType<Page["locator"]>,
+  scroller: ReturnType<Page["locator"]>,
+): Promise<void> {
+  const [box, viewport] = await Promise.all([
+    target.boundingBox(),
+    scroller.boundingBox(),
+  ]);
+  expect(box).not.toBeNull();
+  expect(viewport).not.toBeNull();
+  expect(box!.y).toBeGreaterThanOrEqual(viewport!.y - 1);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(
+    viewport!.y + viewport!.height + 1,
+  );
+}
+
+test("低置信行核对：长列表循环定位、滚入视野并可就地校正", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1100, height: 700 });
+  await mountLongLines(page);
+  const nav = page.getByRole("group", { name: "低置信行核对" });
+  const next = nav.getByRole("button", { name: "下一个低置信行" });
+  const previous = nav.getByRole("button", { name: "上一个低置信行" });
+  const panel = page.getByRole("region", { name: "识别结果", exact: true });
+  const scroller = panel.locator(".panel-content");
+  const overlayLine = (index: number) =>
+    page.locator(".overlay-line").nth(index);
+  await expect(page.getByText(/共 160 行，低置信（<80%）3 个/)).toBeVisible();
+  // 默认原文：入口常驻面板标题，直接可发现低置信数量。
+  await expect(nav).toContainText("低置信 3");
+  // 同序原文：160 行均可精确映射为可定位片段（含前两行重复文字）。
+  await expect(panel.locator(".result-raw-line")).toHaveCount(160);
+  // 先把结果滚到底：入口仍可用，无需滚回顶部。
+  await scroller.hover();
+  await page.mouse.wheel(0, 100000);
+  await expect(next).toBeInViewport();
+  await next.click();
+  const first = panel.locator('[data-line-index="9"]');
+  await expect(first).toBeFocused();
+  await expectInsideScroller(first, scroller);
+  await expect(nav).toContainText("低置信 1/3 · 第 10 行");
+  await expect(first).toHaveClass(/line-hovered/);
+  await expect(overlayLine(9)).toHaveClass(/hovered/);
+  await page.screenshot({ path: testInfo.outputPath("review-first.png") });
+  // 临时悬停其他行后移开：定位保留并重新标示。
+  await panel.locator('[data-line-index="60"]').hover();
+  await expect(first).not.toHaveClass(/line-hovered/);
+  await page.mouse.move(4, 4);
+  await expect(first).toHaveClass(/line-hovered/);
+  // 焦点已在目标行：Enter 就地校正，Escape 取消不改文字。
+  await first.focus();
+  await page.keyboard.press("Enter");
+  let editor = page.getByRole("textbox", { name: "编辑第 10 行" });
+  await expect(editor).toBeFocused();
+  await expect(next).toBeDisabled();
+  await expect(previous).toBeDisabled();
+  await editor.fill("不会保存的草稿");
+  // 直接按坐标点击禁用按钮，避免定位器的可操作性检查替用户挡住误触。
+  for (const control of [next, previous, nav.getByRole("status")]) {
+    const box = (await control.boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(editor).toBeFocused();
+    await expect(editor).toHaveValue("不会保存的草稿");
+  }
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+  await expect(first).toHaveText("第 10 行文本");
+  // 下一个 → 第 141 行：相隔多屏，滚入视野并同步原图框。
+  await next.click();
+  const second = panel.locator('[data-line-index="140"]');
+  await expect(second).toBeFocused();
+  await expectInsideScroller(second, scroller);
+  await expect(nav).toContainText("低置信 2/3 · 第 141 行");
+  await expect(overlayLine(140)).toHaveClass(/hovered/);
+  await expect(overlayLine(9)).not.toHaveClass(/hovered/);
+  // 末尾循环：第 158 行 → 下一个回到第 10 行；上一个回到第 158 行。
+  await next.click();
+  const third = panel.locator('[data-line-index="157"]');
+  await expect(third).toBeFocused();
+  await expect(nav).toContainText("低置信 3/3 · 第 158 行");
+  await next.click();
+  await expect(first).toBeFocused();
+  await expect(nav).toContainText("低置信 1/3 · 第 10 行");
+  await previous.click();
+  await expect(third).toBeFocused();
+  // 一段模式无法精确对应目标行：定位时自动切到每行模式并明示，不误跳。
+  await page.getByRole("combobox", { name: "排版模式" }).selectOption("merged");
+  await expect(panel.locator(".result-document")).toContainText("重复的首行");
+  await next.click();
+  await expect(page.getByRole("combobox", { name: "排版模式" })).toHaveValue(
+    "line",
+  );
+  await expect(nav).toContainText("已切换到每行模式");
+  await expect(nav).toContainText("低置信 1/3 · 第 10 行");
+  const row = panel.locator(
+    '.result-lines-list .result-line[data-line-index="9"]',
+  );
+  await expect(row).toBeFocused();
+  await expectInsideScroller(row, scroller);
+  await expect(row).toHaveClass(/line-low-confidence/);
+  // 校正并保存：按行下标提交到正确行；同源发布新 URL 后进度保留，重挂
+  // 的结果树不重复夺焦。
+  await page.keyboard.press("Enter");
+  editor = page.getByRole("textbox", { name: "编辑第 10 行" });
+  await expect(editor).toBeFocused();
+  await expect(next).toBeDisabled();
+  await editor.fill("校正后的第十行");
+  const corrected = LONG_LINES.map((line, index) =>
+    index === 9 ? { ...line, text: "校正后的第十行" } : line,
+  );
+  await page.route("/corrected.json", (route) =>
+    route.fulfill({ json: longLinesPayload(corrected) }),
+  );
+  await editor.press("Control+Enter");
+  await expectCommand(page, {
+    scope: "recognition",
+    action: "updateLine",
+    arguments: {
+      resourceUri: STRUCTURED_URL,
+      lineIndex: 9,
+      expectedOldText: "第 10 行文本",
+      newText: "校正后的第十行",
+    },
+  });
+  await sendState(page, "recognition", {
+    isBusy: false,
+    statusCode: "recognition.completed",
+    resultEditOrigin: STRUCTURED_URL,
+    input: {
+      url: INPUT_URL,
+      mediaType: "image/png",
+      byteLength: PROOF_PNG.byteLength,
+    },
+    result: { url: RESULT_URL, mediaType: "text/plain", byteLength: 8 },
+    structuredResult: {
+      url: "/corrected.json",
+      mediaType: "application/json",
+      byteLength: 8,
+    },
+    resultImage: {
+      url: RESULT_IMAGE_URL,
+      mediaType: "image/png",
+      byteLength: PROOF_PNG.byteLength,
+    },
+  });
+  await expect(row).toContainText("校正后的第十行");
+  await expect(nav).toContainText("低置信 1/3 · 第 10 行");
+  await expect(next).toBeEnabled();
+  await expect(row).not.toBeFocused();
+  // 新结果（重新识别，非同源）：进度清空，不沿用旧下标。
+  await page.route("/next.json", (route) =>
+    route.fulfill({ json: longLinesPayload(LONG_LINES) }),
+  );
+  await sendState(page, "recognition", {
+    isBusy: false,
+    statusCode: "recognition.completed",
+    input: {
+      url: INPUT_URL,
+      mediaType: "image/png",
+      byteLength: PROOF_PNG.byteLength,
+    },
+    result: { url: RESULT_URL, mediaType: "text/plain", byteLength: 8 },
+    structuredResult: {
+      url: "/next.json",
+      mediaType: "application/json",
+      byteLength: 8,
+    },
+    resultImage: {
+      url: RESULT_IMAGE_URL,
+      mediaType: "image/png",
+      byteLength: PROOF_PNG.byteLength,
+    },
+  });
+  await expect(nav).toContainText("低置信 3");
+  await expect(nav).not.toContainText("第");
+  await expect(overlayLine(9)).not.toHaveClass(/hovered/);
+  // 窄屏：入口仍在标题栏可见、可键盘触达。
+  await page.setViewportSize({ width: 480, height: 900 });
+  await expect(next).toBeInViewport();
+  await next.focus();
+  await page.keyboard.press("Enter");
+  await expect(nav).toContainText("低置信 1/3 · 第 10 行");
+  await page.screenshot({ path: testInfo.outputPath("review-narrow.png") });
+});
+
 test("bbox proofreading edits through the frozen result image", async ({
   page,
 }, testInfo) => {
@@ -677,8 +926,44 @@ test("bbox proofreading edits through the frozen result image", async ({
   });
   await expect(page.getByRole("textbox", { name: "编辑第 1 行" })).toBeHidden();
 
-  // 键盘路径：聚焦低置信行 + Enter 编辑，Escape 取消。
+  // 回执先于新资源到达时，图框也不能打开即将被重挂的旧编辑器。
   const lowLine = page.getByLabel("低置信行", { exact: true });
+  await lowLine.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("textbox", { name: "编辑第 2 行" })).toBeHidden();
+  await page.route("/proofread.json", (route) =>
+    route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify(structuredPayload).replaceAll(
+        "第一段行一",
+        "改后的行文本",
+      ),
+    }),
+  );
+  await sendState(page, "recognition", {
+    isBusy: false,
+    statusCode: "recognition.completed",
+    resultEditOrigin: STRUCTURED_URL,
+    input: {
+      url: INPUT_URL,
+      mediaType: "image/png",
+      byteLength: PROOF_PNG.byteLength,
+    },
+    result: { url: RESULT_URL, mediaType: "text/plain", byteLength: 8 },
+    structuredResult: {
+      url: "/proofread.json",
+      mediaType: "application/json",
+      byteLength: 8,
+    },
+    resultImage: {
+      url: RESULT_IMAGE_URL,
+      mediaType: "image/png",
+      byteLength: PROOF_PNG.byteLength,
+    },
+  });
+  const corrected = page.getByLabel("改后的行文本", { exact: true });
+  await expect(corrected).toBeVisible();
+  // 键盘路径：聚焦低置信行 + Enter 编辑，Escape 取消。
   await expect(lowLine).toHaveClass(/low-confidence/);
   await lowLine.focus();
   await page.keyboard.press("Enter");
@@ -689,13 +974,13 @@ test("bbox proofreading edits through the frozen result image", async ({
   await expect(page.getByRole("textbox", { name: "编辑第 2 行" })).toBeHidden();
 
   // 窄屏 resize：行框随舞台缩放，不溢出视口。
-  const before = await line.boundingBox();
+  const before = await corrected.boundingBox();
   await page.screenshot({ path: testInfo.outputPath("bbox-left-preview.png") });
   await page.setViewportSize({ width: 480, height: 900 });
   await expect
-    .poll(async () => (await line.boundingBox())?.width ?? Infinity)
+    .poll(async () => (await corrected.boundingBox())?.width ?? Infinity)
     .toBeLessThan(before!.width);
-  const after = await line.boundingBox();
+  const after = await corrected.boundingBox();
   expect(before).not.toBeNull();
   expect(after).not.toBeNull();
   expect(after!.width).toBeLessThan(before!.width);

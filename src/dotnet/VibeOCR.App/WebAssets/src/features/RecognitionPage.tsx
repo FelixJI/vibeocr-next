@@ -50,6 +50,7 @@ import { ImageCanvasEditor } from "../components/ImageCanvasEditor";
 import {
   StructuredResult,
   type TableCellEditHandler,
+  type LineEditHandler,
 } from "../components/StructuredResult";
 import {
   projectStructuredResult,
@@ -58,6 +59,7 @@ import {
 import type { IndexedResultLine } from "../components/ResultImageTextOverlay";
 import {
   RESULT_TEXT_MODES,
+  mapModeTextLineSegments,
   type ResultTextMode,
 } from "../components/resultTextModes";
 
@@ -87,6 +89,13 @@ import {
 
 import { RawTextDetails } from "./DocumentResult";
 import { Panel, ResultNotice, StatusLine } from "./FeaturePanels";
+
+import { LowConfidenceNavigator } from "../components/LowConfidenceNavigator";
+import {
+  canLocateLineInMode,
+  lowConfidenceIndexes,
+  nextLowConfidenceIndex,
+} from "../components/lowConfidenceReview";
 
 import { statusLabel } from "./FeatureValues";
 
@@ -126,7 +135,8 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   const [proofreadBindingKey, setProofreadBindingKey] = useState<string>();
   // 排版模式为结果单一状态：唯一的一组复制/导出按钮按它提交，避免
   // 结果区再叠一套全局输出按钮。
-  const [editingLine, setEditingLine] = useState(false);
+  const [editingLineIndex, setEditingLineIndex] = useState<number>();
+  const editingLine = editingLineIndex !== undefined;
   // 锁住打开单元格时的资源。宿主可能在命令回执之前推送新结果，
   // 保留旧表及其草稿，直至提交成功或用户取消。
   const [editingTable, setEditingTable] = useState<{
@@ -143,13 +153,16 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     { index: number; caret?: number; origin?: string } | undefined
   >(undefined);
   // 跳转只交给实际打开目标行的编辑器一次。后续校对会更换资源并重挂结果树。
-  const editingChanged = useCallback((editing: boolean) => {
-    setEditingLine(editing);
-    if (editing) setActivateLineRequest(undefined);
-  }, []);
   const nextLine = useRef<{ index: number; caret: number } | undefined>(
     undefined,
   );
+  const editingChanged = useCallback((index: number | undefined) => {
+    setEditingLineIndex(index);
+    if (index !== undefined) {
+      setHoveredLine(undefined);
+      setActivateLineRequest(undefined);
+    } else nextLine.current = undefined;
+  }, []);
   const state = feature(viewState, "recognition");
   const input = resource(state.input);
   const result = resource(state.result);
@@ -186,6 +199,31 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
       : undefined);
   const staleTable = !!editingTable && editingTable.url !== structured?.url;
   const canEditTableCells = state.canEditTableCells === true;
+  const updateLine: LineEditHandler = (lineIndex, expectedOldText, newText) => {
+    if (!displayedTableResult) return Promise.resolve(false);
+    const target = nextLine.current;
+    nextLine.current = undefined;
+    return history.submit(
+      {
+        type: "recognition.updateLine",
+        resourceUri: displayedTableResult.url,
+        lineIndex,
+        expectedOldText,
+        newText,
+      },
+      undefined,
+      target
+        ? () =>
+            setActivateLineRequest({
+              ...target,
+              origin:
+                typeof state.resultEditOrigin === "string"
+                  ? state.resultEditOrigin
+                  : structuredUrl,
+            })
+        : undefined,
+    );
+  };
   const updateTableCell: TableCellEditHandler = (
     blockIndex,
     row,
@@ -230,6 +268,108 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     linesInfo?.hasLines && linesInfo.modes[resultTextMode] === undefined
       ? "raw"
       : resultTextMode;
+  // 低置信行连续核对：目标按宿主行下标定位并绑定结果身份（同源校对换 URL
+  // 保留进度，重新识别清空，不跨结果沿用下标）；鼠标移开后仍标示。
+  const reviewOrigin =
+    typeof state.resultEditOrigin === "string" && structuredUrl
+      ? state.resultEditOrigin
+      : structuredUrl;
+  const [locatedLine, setLocatedLine] = useState<{
+    origin: string | undefined;
+    index: number;
+    switchedToLines: boolean;
+  }>();
+  if (
+    locatedLine &&
+    (locatedLine.origin !== reviewOrigin ||
+      (linesInfo !== undefined && locatedLine.index >= linesInfo.lines.length))
+  )
+    setLocatedLine(undefined);
+  const lowConfidenceLines = useMemo(
+    () => (linesInfo ? lowConfidenceIndexes(linesInfo.lines) : []),
+    [linesInfo],
+  );
+  const needsLineMapping =
+    lowConfidenceLines.length > 0 || !!activateLineRequest;
+  const locateSegments = useMemo(() => {
+    if (!linesInfo || effectiveMode === "line" || !needsLineMapping)
+      return undefined;
+    const modeText = linesInfo.modes[effectiveMode];
+    return modeText === undefined
+      ? undefined
+      : mapModeTextLineSegments(modeText, linesInfo.lines, effectiveMode);
+  }, [linesInfo, effectiveMode, needsLineMapping]);
+  // 跨行保存会换结果。上一行新增换行后，原先能点的目标在新排版中
+  // 可能已没有独立片段，必须先确定编辑器确实能挂载。
+  if (
+    activateLineRequest &&
+    linesInfo?.hasLines &&
+    (!activateLineRequest.origin ||
+      activateLineRequest.origin === reviewOrigin) &&
+    linesInfo.modes[effectiveMode] !== undefined &&
+    !canLocateLineInMode(
+      activateLineRequest.index,
+      effectiveMode,
+      locateSegments,
+    )
+  ) {
+    if (linesInfo.modes.line !== undefined) setResultTextMode("line");
+    else setActivateLineRequest(undefined);
+  }
+  // 定位行仅在当前排版可精确对应时标示；手动切到不可对应的排版时两侧都
+  // 不亮，不误导。
+  const locatedHighlight =
+    locatedLine &&
+    canLocateLineInMode(locatedLine.index, effectiveMode, locateSegments)
+      ? locatedLine.index
+      : undefined;
+  // 手动校正别的行时，原定位仅作下次导航的进度，不能盖住当前编辑行。
+  const highlightedLine = hoveredLine ?? editingLineIndex ?? locatedHighlight;
+  const [locateLineRequest, setLocateLineRequest] = useState<
+    { index: number } | undefined
+  >(undefined);
+  // 结果区消费后归还请求：每次只生效一次，重挂结果树时不重复滚动夺焦。
+  const locateLineHandled = useCallback(
+    () => setLocateLineRequest(undefined),
+    [],
+  );
+  // 手动切换排版：定位锚点保留；“已切换到每行模式”只描述最近一次定位，
+  // 随之清除。
+  const selectResultTextMode = (mode: ResultTextMode) => {
+    setResultTextMode(mode);
+    setLocatedLine((current) =>
+      current?.switchedToLines
+        ? { ...current, switchedToLines: false }
+        : current,
+    );
+  };
+  const locateLowConfidence = (direction: 1 | -1) => {
+    // 编辑（含保存中）或校对回执未发布（结果树即将重挂，此刻开始下一行会
+    // 丢稿）都不定位。
+    if (editingResult || history.pending || !linesInfo) return;
+    const current =
+      locatedLine && locatedLine.origin === reviewOrigin
+        ? locatedLine.index
+        : undefined;
+    const index = nextLowConfidenceIndex(
+      lowConfidenceLines,
+      current,
+      direction,
+    );
+    if (index === undefined) return;
+    // 明确定位时让旧悬停退让，后续移入仍可临时查看其他行。
+    setHoveredLine(undefined);
+    // 当前排版无法精确对应目标行时切到每行模式按行下标定位（与 bbox
+    // 双击跳转同一语义）并明示。
+    const switchedToLines = !canLocateLineInMode(
+      index,
+      effectiveMode,
+      locateSegments,
+    );
+    if (switchedToLines) setResultTextMode("line");
+    setLocatedLine({ origin: reviewOrigin, index, switchedToLines });
+    setLocateLineRequest({ index });
+  };
   const session = screenshotSession(state.screenshotSession);
   const textLayer = screenshotTextLayer(state.textLayer);
   const sessionCapable = viewState.capabilities.includes(
@@ -268,13 +408,13 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                   newText,
                 })
               : Promise.resolve(false),
-          highlightIndex: hoveredLine,
+          highlightIndex: highlightedLine,
           onHoverLine: setHoveredLine,
           // 双击 bbox → 结果区对应行承载编辑：先切“每行”模式（宿主合成
           // lines 区块时 line 模式必发布），再发起跳转请求；图上不再原位
           // 打开编辑器。
           onActivateLine: (index: number) => {
-            if (editingResult) return;
+            if (editingResult || history.pending) return;
             setResultTextMode("line");
             setActivateLineRequest({ index });
           },
@@ -599,7 +739,26 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
             )}
           </Panel>
         </div>
-        <Panel title="识别结果">
+        <Panel
+          title="识别结果"
+          actions={
+            lowConfidenceLines.length > 0 ? (
+              <LowConfidenceNavigator
+                total={lowConfidenceLines.length}
+                position={
+                  locatedLine && lowConfidenceLines.includes(locatedLine.index)
+                    ? lowConfidenceLines.indexOf(locatedLine.index) + 1
+                    : undefined
+                }
+                line={locatedLine ? locatedLine.index + 1 : undefined}
+                switchedToLines={locatedLine?.switchedToLines}
+                disabled={editingResult || history.pending}
+                onPrevious={() => locateLowConfidence(-1)}
+                onNext={() => locateLowConfidence(1)}
+              />
+            ) : undefined
+          }
+        >
           {result || displayedTableResult ? (
             <>
               {staleTable && (
@@ -648,7 +807,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                         disabled={editingResult}
                         value={effectiveMode}
                         onChange={(event) =>
-                          setResultTextMode(
+                          selectResultTextMode(
                             event.target.value as ResultTextMode,
                           )
                         }
@@ -739,11 +898,16 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                   <div
                     ref={resultArea}
                     className="inline-result"
+                    onBlur={() => {
+                      // 只有本次失焦触发的同步提交可以消费鼠标落点。
+                      nextLine.current = undefined;
+                    }}
                     onMouseDownCapture={(event) => {
                       // 失焦提交会轮换资源并重挂编辑器，先记下鼠标落点。
                       nextLine.current = undefined;
                       if (
                         !editingLine ||
+                        history.pending ||
                         event.button !== 0 ||
                         !(event.target instanceof Element)
                       )
@@ -782,7 +946,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                   >
                     <StructuredResult
                       key={displayedTableResult.url}
-                      onEditingChange={editingChanged}
+                      onEditingLineChange={editingChanged}
                       onTableEditingChange={(editing) =>
                         setEditingTable(
                           editing ? displayedTableResult : undefined,
@@ -790,9 +954,11 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                       }
                       model={displayedTableResult.model}
                       mode={effectiveMode}
-                      highlightLineIndex={hoveredLine}
+                      highlightLineIndex={highlightedLine}
                       onHoverLine={setHoveredLine}
                       activateLineRequest={activateLineRequest}
+                      locateLineRequest={locateLineRequest}
+                      onLocateLineHandled={locateLineHandled}
                       onCopy={(blockIndex, format) =>
                         history.runAfterSave({
                           type: "recognition.copyStructured",
@@ -834,34 +1000,9 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                           ? updateTableCell
                           : undefined
                       }
-                      onUpdateLine={async (
-                        lineIndex,
-                        expectedOldText,
-                        newText,
-                      ) => {
-                        const target = nextLine.current;
-                        nextLine.current = undefined;
-                        return history.submit(
-                          {
-                            type: "recognition.updateLine",
-                            resourceUri: displayedTableResult.url,
-                            lineIndex,
-                            expectedOldText,
-                            newText,
-                          },
-                          undefined,
-                          target
-                            ? () =>
-                                setActivateLineRequest({
-                                  ...target,
-                                  origin:
-                                    typeof state.resultEditOrigin === "string"
-                                      ? state.resultEditOrigin
-                                      : structuredUrl,
-                                })
-                            : undefined,
-                        );
-                      }}
+                      onUpdateLine={
+                        history.pending && !editingLine ? undefined : updateLine
+                      }
                     />
                   </div>
                 </InlineResultEditing.Provider>
