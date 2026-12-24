@@ -169,19 +169,46 @@ public sealed class ScreenshotReadingOrderTests
   }
 
   [Theory]
-  [InlineData(141)]
-  [InlineData(144)]
-  public void ALowerPriceDoesNotMakeTheThirdRowSubtotalPartOfTheSecond(double secondPrice)
+  [InlineData(340, 141, 158, 159)]
+  [InlineData(340, 144, 158, 159)]
+  [InlineData(229, 141, 158, 159)]
+  [InlineData(491, 144, 158, 159)]
+  [InlineData(340, 149, 166, 165)]
+  public void ALowerPriceDoesNotMakeTheThirdRowSubtotalPartOfTheSecond(
+    double middle, double secondPrice, double bottom, double thirdPrice)
   {
     JsonElement[] blocks = [
-      Block("编号甲", 80, 100), Block("金额甲", 640, 108, 36), Block("跨两行", 340, 110, 48),
-      Block("编号乙", 80, 141, 17), Block("金额乙", 640, secondPrice, 158 - secondPrice),
-      Block("编号丙", 80, 159, 17), Block("小计", 340, 157, 17), Block("金额丙", 640, 159, 17),
+      Block("编号甲", 80, 100), Block("金额甲", 640, 108, 36), Block("跨两行", middle, 110, 48),
+      Block("编号乙", 80, 141, 17), Block("金额乙", 640, secondPrice, bottom - secondPrice),
+      Block("编号丙", 80, 159, 17), Block("小计", middle, 157, 17), Block("金额丙", 640, thirdPrice, 17),
     ];
     var lines = Project(blocks);
     Assert.Equal((string[])["跨两行", "编号甲", "金额甲", "编号乙", "金额乙", "编号丙", "小计", "金额丙"],
       lines.Select(line => line.Text));
     Assert.Equal(lines, Project([.. blocks.Reverse()]));
+  }
+
+  [Theory]
+  [InlineData(true, 158)]
+  [InlineData(true, 166)]
+  [InlineData(false, 158)]
+  public void ASubtotalCanReopenTheMiddleColumnBelowTwoSlopingRows(bool includePrices, double subtotalTop)
+  {
+    var blocks = new List<JsonElement>
+    {
+      Block("编号甲", 80, 109), Block("金额甲", 640, 100), Block("跨两行", 340, 100, 58),
+      Block("编号乙", 80, 150, 16), Block("金额乙", 640, 141, 16), Block("小计", 340, subtotalTop, 16),
+    };
+    if (includePrices)
+    {
+      blocks.Add(Block("编号丙", 80, 166, 16));
+      blocks.Add(Block("金额丙", 640, 157, 16));
+    }
+    string[] expected = ["跨两行", "编号甲", "金额甲", "编号乙", "金额乙"];
+    var lines = Project([.. blocks]);
+    string[] rows = includePrices ? [.. expected, "编号丙", "小计", "金额丙"] : [.. expected, "小计"];
+    Assert.Equal(rows, lines.Select(line => line.Text));
+    Assert.Equal(lines, Project([.. blocks.AsEnumerable().Reverse()]));
   }
 
   [Fact]

@@ -3307,7 +3307,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   }
 
   // 斜拍时，小字下排两端的高度差可能超过半行。按上一排的列位各取
-  // 一格，核对行距再沿用其方向。缺格、跨排或多出一栏时保守回退。
+  // 一格，核对行距再沿用其方向。缺格、跨排或无法定位新栏时保守回退。
   private static RecognitionTextLayerLine[]? ParallelRow(RecognitionTextLayerLine[] lines, int start,
     RecognitionTextLayerLine[] above, out List<RecognitionTextLayerLine>? following)
   {
@@ -3316,12 +3316,21 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     var row = new RecognitionTextLayerLine[above.Length];
     double top = lines[start].Y1;
     double height = lines[start].Y2 - top;
+    List<RecognitionTextLayerLine>? extra = null;
     double first = double.PositiveInfinity, last = double.NegativeInfinity;
     for (int i = start; i < lines.Length && lines[i].Y1 - top < height; i++)
     {
       var field = lines[i];
       int column = Array.FindIndex(above, upper => SameColumn(upper, field));
-      if (column < 0) return null;
+      if (column < 0)
+      {
+        // 已凑齐与上排对齐的一整排，且新栏已在这排上沿半行以外。
+        // 后续小计不属于本排，也不应妨碍两端金额与编号配对。
+        if (field.Y1 - top > height / 2 && row.All(cell => cell is not null && field.Y1 > cell.Y1)) break;
+        if (field.X1 <= above[0].X1 || field.X1 >= above[^1].X1) return null;
+        (extra ??= []).Add(field);
+        continue;
+      }
       if (row[column] is { } previous)
       {
         // 紧排时，下一排左端可能早于本排右端。只留下同列上下分明的
@@ -3343,6 +3352,17 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       return null;
     for (int i = 1; i < row.Length; i++)
       if (SameColumn(row[i - 1], row[i])) return null;
+    if (extra is not null)
+    {
+      // 跨行标题结束后，中间可以重新有一格。其上沿必须位于已经确认的
+      // 两端之间，且字号、列位也与它们兼容。
+      double min = row.Min(cell => cell.Y1), max = row.Max(cell => cell.Y1);
+      if (extra.Any(cell => cell.Y1 < min || cell.Y1 > max ||
+          Math.Abs(cell.Y2 - cell.Y1 - height) > height / 2)) return null;
+      var complete = SeparateColumns([.. row, .. extra]);
+      if (complete is null) return null;
+      row = complete;
+    }
     if (row.Max(field => field.Y1) - top >= height / 2)
     {
       // 留白拖选也要遵守同一次判断。只为不能靠半行交叠判定的斜排
@@ -3364,8 +3384,12 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     // 两侧都有栏位时，以实际下排为准。只用覆盖该排中线的相邻字段
     // 支持倾斜，不用跨行框自己的上沿把下一排小计提前，也不逐格传递。
     double offset = field.Y1 - top;
-    if (offset > 0 && row.Length >= 3 && row.Any(n => n.X2 <= field.X1) && row.Any(n => n.X1 >= field.X2))
+    if (offset > 0 && row.Length >= 3 && row.Any(n => n.X1 < field.X1 && !SameColumn(n, field)) &&
+        row.Any(n => n.X1 > field.X1 && !SameColumn(n, field)))
     {
+      // 中间格如果比两侧都更靠下，倾斜不足以解释它跨过下排中心。
+      // 不让下一行的小计替它提供斜率，即使与某一侧仍有少量交叠。
+      if (row.All(n => n.Y2 <= field.Y2)) offset = 0;
       double lastCenter = nextRow.Center;
       foreach (var neighbor in lines)
       {
