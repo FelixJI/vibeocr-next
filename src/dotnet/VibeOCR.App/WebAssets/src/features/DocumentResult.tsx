@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { PdfActionIntent } from "../app/actions";
 import type { AppActions } from "../app/types";
 import { StructuredResult } from "../components/StructuredResult";
-import { ResultNotice } from "./FeaturePanels";
+import { PreviewError, ResultNotice } from "./FeaturePanels";
 import { type ResourceReference, useResourceText } from "./FeatureValues";
 
 // PDF 命令须交回当前页面绑定文档身份与修订，批量命令使用队列项的资源。
@@ -84,12 +84,24 @@ export function TextResult({
   readonly refresh?: () => Promise<boolean>;
 }) {
   const content = useResourceText(resource, recoveryAttempt);
-  if (recoveryAttempt !== undefined && content.status === "failed")
+  if (recoveryAttempt !== undefined && content.status === "failed") {
+    if (refresh)
+      return (
+        <PreviewError
+          retry={async () => {
+            if (!(await refresh())) return false;
+            content.retry();
+          }}
+        >
+          可先单独取回原始文本。
+        </PreviewError>
+      );
     return (
       <p className="form-note" role="alert">
         原文暂时无法读取，请使用“恢复校对”重试。
       </p>
     );
+  }
   return content.status === "ready" && content.text ? (
     <pre className="result-document">{content.text}</pre>
   ) : (

@@ -1488,6 +1488,117 @@ it("shows raw text and an actionable warning when the structured preview fails",
   expect(await screen.findByText("文字仍可读取")).toBeVisible();
 });
 
+it("整份校对恢复失败时，仅重读原文仍可用", async () => {
+  const { actions, viewState, run } = setup(false);
+  const state = {
+    ...viewState,
+    capabilities: [
+      ...viewState.capabilities,
+      "recognition.renewText",
+      "recognition.renewResult",
+    ],
+  };
+  run.mockImplementation(
+    async ({ type }) => type !== "recognition.renewResult",
+  );
+  vi.mocked(fetch).mockImplementation(async (url) =>
+    String(url).endsWith("fresh.txt")
+      ? new Response("金额 1250.00")
+      : new Response("", { status: 410 }),
+  );
+  const view = render(<RecognitionPage actions={actions} viewState={state} />);
+  await screen.findByText(/原文暂时无法读取/);
+  expect(screen.queryByRole("button", { name: "重新读取" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "恢复校对" }));
+  await screen.findByText(/恢复失败/);
+  const resourceUri = "https://resource.vibeocr/result.txt";
+  expect(run).toHaveBeenCalledWith({
+    type: "recognition.renewResult",
+    resourceUri,
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "重新读取" }));
+  expect(run).toHaveBeenCalledWith({
+    type: "recognition.renewText",
+    resourceUri,
+  });
+  view.rerender(
+    <RecognitionPage
+      actions={actions}
+      viewState={{
+        ...state,
+        features: {
+          recognition: {
+            ...feature(state, "recognition"),
+            result: {
+              url: "https://resource.vibeocr/fresh.txt",
+              byteLength: 15,
+              mediaType: "text/plain",
+            },
+          },
+        },
+      }}
+    />,
+  );
+  expect(await screen.findByText("金额 1250.00")).toBeVisible();
+  expect(screen.getByText(/校对内容暂时无法读取/)).toBeVisible();
+});
+
+it("续发图片只更换读取地址，换图才清空编辑上下文", async () => {
+  const { viewState, actions } = setup(true);
+  const state = {
+    ...viewState,
+    capabilities: [
+      ...viewState.capabilities,
+      "recognition.annotation",
+      "recognition.renewResult",
+    ],
+  };
+  const view = render(<RecognitionPage actions={actions} viewState={state} />);
+  await screen.findByRole("img", { name: "识别结果参考图" });
+  fireEvent.click(screen.getByRole("button", { name: "编辑图片" }));
+  const toolbar = () =>
+    within(screen.getByRole("toolbar", { name: "图片编辑工具" }));
+  fireEvent.click(toolbar().getByRole("button", { name: "旋转 90°" }));
+  const undo = () => toolbar().getByRole("button", { name: "撤销" });
+  expect(undo()).toBeEnabled();
+  const update = (same: boolean) => {
+    const ref = (name: string, mediaType: string) => ({
+      url: "https://resource.vibeocr/" + (same ? "renewed-" : "other-") + name,
+      mediaType,
+      byteLength: 4,
+      displayKey: same ? "https://resource.vibeocr/" + name : undefined,
+    });
+    view.rerender(
+      <RecognitionPage
+        actions={actions}
+        viewState={{
+          ...state,
+          features: {
+            recognition: {
+              ...feature(state, "recognition"),
+              input: ref("input.png", "image/png"),
+              resultImage: ref("result-image.png", "image/png"),
+              result: ref("result.txt", "text/plain"),
+              structuredResult: ref("structured.json", "application/json"),
+            },
+          },
+        }}
+      />,
+    );
+  };
+  update(true);
+  expect(undo()).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "图像校对" }));
+  expect(screen.getByRole("img", { name: "识别结果参考图" })).toHaveAttribute(
+    "src",
+    "https://resource.vibeocr/renewed-result-image.png",
+  );
+  update(false);
+  await screen.findByRole("img", { name: "识别结果参考图" });
+  fireEvent.click(screen.getByRole("button", { name: "编辑图片" }));
+  expect(undo()).toBeDisabled();
+});
+
 it("keeps the original text expanded when the host renews an expired lease", async () => {
   const { actions, viewState, run } = setup(false);
   const state = {

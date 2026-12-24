@@ -1260,6 +1260,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                   recoveryAttempt={recoveryAttempt}
                   resource={result}
                   refresh={
+                    (!canRestore || failedRestore === result.url) &&
                     viewState.capabilities.includes("recognition.renewText")
                       ? () =>
                           actions.run({
