@@ -47,6 +47,16 @@ export interface BatchItem extends QueueFile {
   readonly structuredResult?: ResourceReference;
 }
 
+export function hasPreview(item: BatchItem) {
+  return !!(
+    item.structuredResult ||
+    item.textResult ||
+    item.resultSummary ||
+    item.previewUnavailable ||
+    item.statusCode === "batch.item.completed"
+  );
+}
+
 export function batchItems(value: unknown): BatchItem[] {
   const items: BatchItem[] = [];
   for (const item of queueFiles(value)) {

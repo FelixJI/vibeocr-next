@@ -26,6 +26,10 @@ import {
   type ReactNode,
   type ComponentType,
 } from "react";
+import {
+  BatchSelectionContext,
+  type BatchSelection,
+} from "../features/batchSelection";
 import { AppShell } from "../layout/AppShell";
 import { vibeDarkTheme, vibeLightTheme } from "../theme/theme";
 import type { AppActions, AppViewState } from "./types";
@@ -319,6 +323,7 @@ export function App({
   readonly actions: AppActions;
   readonly viewState: AppViewState;
 }) {
+  const batchSelection = useState<BatchSelection>({});
   const [systemDark, setSystemDark] = useState(
     () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false,
   );
@@ -400,11 +405,13 @@ export function App({
             <Route
               path="batch"
               element={
-                <FeatureRoute
-                  page="BatchPage"
-                  actions={actions}
-                  viewState={viewState}
-                />
+                <BatchSelectionContext.Provider value={batchSelection}>
+                  <FeatureRoute
+                    page="BatchPage"
+                    actions={actions}
+                    viewState={viewState}
+                  />
+                </BatchSelectionContext.Provider>
               }
             />
             <Route

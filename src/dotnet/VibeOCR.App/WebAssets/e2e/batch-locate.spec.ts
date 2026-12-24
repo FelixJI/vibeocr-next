@@ -257,3 +257,100 @@ test("定位未确认项可从被拒绝的切组恢复，点击统计不提交�
     })),
   );
 });
+
+for (const timing of ["返回后完成", "离页时完成", "先到快照"]) {
+  test(`跨组定位期间切换页面（${timing}）时保护页码且不重复请求`, async ({
+    page,
+  }) => {
+    await openBatch(page);
+    await sendState(page, "batch", group(80, 119, 40));
+    const range = page.getByRole("textbox", { name: "分店.pdf 的页码范围" });
+    const unknown = page.getByRole("button", { name: /未确认/ });
+    const preview = page.getByRole("region", { name: "结果预览" });
+    await expect(range).toBeEnabled();
+    await deferCommand(page, "setWindow");
+    await unknown.click();
+    const command = {
+      scope: "batch",
+      action: "setWindow",
+      arguments: { start: 40 },
+    };
+    await expectCommand(page, command);
+    await page.getByRole("link", { name: "二维码与条码" }).click();
+    await expect(
+      page.getByRole("heading", { name: "二维码与条码" }),
+    ).toBeVisible();
+    if (timing === "离页时完成") await releaseCommand(page, true);
+    if (timing !== "返回后完成")
+      await sendState(page, "batch", group(40, 80, 0));
+    await page.getByRole("link", { name: "批量识别" }).click();
+    if (timing !== "离页时完成") {
+      await expect(unknown).toBeDisabled();
+      if (timing === "返回后完成") {
+        await expect(range).toBeDisabled();
+        await expect(range).toHaveValue("1-4");
+      } else {
+        await expect(preview).toContainText("等待确认第 41 项");
+        await expect(preview).not.toContainText("发票 42");
+      }
+      await releaseCommand(page, true);
+      if (timing === "返回后完成")
+        await sendState(page, "batch", group(40, 80, 0));
+    }
+    await checkItem(page, 41);
+    await expect(preview).not.toContainText("发票 42");
+    expect(
+      (await readCommands(page)).filter(
+        (c) => (c as { scope: string }).scope === "batch",
+      ),
+    ).toEqual([command]);
+  });
+}
+
+test("定位被拒时不恢复手动翻组前的同名文件", async ({ page }) => {
+  await openBatch(page);
+  const second = group(40, 80, 0);
+  const preview = page.getByRole("region", { name: "结果预览" });
+  await sendState(page, "batch", second);
+  await page
+    .getByRole("button", { name: "查看 扫描.png 的文本结果" })
+    .first()
+    .click();
+  await expect(preview).toContainText("发票 42");
+  await page.getByRole("button", { name: "上一组" }).click();
+  await sendState(page, "batch", group(0, 40, 0));
+  await expect(preview).toContainText("发票 1");
+  await deferCommand(page, "setWindow");
+  await page.getByRole("button", { name: /未确认/ }).click();
+  await sendState(page, "batch", second);
+  await expect(preview).toContainText("等待确认第 41 项");
+  await releaseCommand(page, false);
+  await expect(page.getByText(/未能定位到目标/)).toBeVisible();
+  await expect(preview).toContainText("请在队列中选择要查看的文件");
+  await expect(preview).not.toContainText(/发票|当前文件/);
+  await expect(page.locator('li.batch-item[aria-current="true"]')).toHaveCount(
+    0,
+  );
+});
+
+test("同起点队列替换后，定位等待期间及确认后均不展示其他文件", async ({
+  page,
+}) => {
+  await openBatch(page);
+  const preview = page.getByRole("region", { name: "结果预览" });
+  await deferCommand(page, "setWindow");
+  await page.getByRole("button", { name: /未确认/ }).click();
+  const replacement = group(0, 40, 0);
+  replacement.items = replacement.items.map((item) => ({
+    ...item,
+    id: "fresh-" + item.id,
+    resultSummary: "替换发票",
+  }));
+  replacement.nextUnconfirmed = { id: "fresh-41", index: 40 };
+  await sendState(page, "batch", replacement);
+  await expect(preview).toContainText("等待确认第 41 项");
+  await expect(preview).not.toContainText("替换发票");
+  await releaseCommand(page, true);
+  await expect(page.getByText(/队列已变化/)).toBeVisible();
+  await expect(preview).not.toContainText("替换发票");
+});

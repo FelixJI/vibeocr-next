@@ -1,15 +1,13 @@
-import { useState } from "react";
+import { useContext, useLayoutEffect, useState } from "react";
 import type { AppActions } from "../app/types";
 import { isCount, isRecord } from "../app/valueGuards";
-import type { BatchItem } from "./fileQueues";
-
-export type LocateStatus =
-  "batch.item.failed" | "batch.item.cancelled" | "batch.item.ownershipunknown";
-
-interface QueueTarget {
-  readonly index: number;
-  readonly id: string;
-}
+import { hasPreview, type BatchItem } from "./fileQueues";
+import {
+  BatchSelectionContext,
+  type BatchSelection,
+  type LocateStatus,
+  type QueueTarget,
+} from "./batchSelection";
 
 /** 宿主只公布当前组外的下一个目标；旧宿主或畸形字段视为没有目标。 */
 export function queueTarget(
@@ -25,24 +23,12 @@ export function queueTarget(
     : undefined;
 }
 
-interface Request extends QueueTarget {
-  readonly status: LocateStatus;
-  readonly from: number;
-  readonly accepted?: boolean;
-}
-
 const notices = {
   draft: "页码尚未保存，请先保存或恢复后再定位其他分组。",
   unavailable: "没有可定位的目标。",
   changed: "队列已变化，未定位到目标。",
   rejected: "未能定位到目标，请重试。",
 };
-
-interface Selection {
-  readonly current?: { id: string; reveal: boolean };
-  readonly pending?: Request;
-  readonly note?: keyof typeof notices;
-}
 
 /** 组内直接定位。跨组复用已有分组命令，回执和快照都到达后才选择目标。 */
 export function useBatchLocate(
@@ -53,26 +39,44 @@ export function useBatchLocate(
   targets: Partial<Record<LocateStatus, QueueTarget | undefined>>,
   run: AppActions["run"],
 ) {
-  const [selection, setSelection] = useState<Selection>({});
+  const local = useState<BatchSelection>({});
+  const [selection, setSelection] = useContext(BatchSelectionContext) ?? local;
   const { current, pending, note } = selection;
-
-  // 其他状态更新也会重发当前组。只要窗口和下一目标未变，就继续等待。
+  const failed = note === "changed" || note === "rejected";
+  // 其他状态也会重发旧组。只有组号或组外目标已变化，才能核对实际到达的项。
   const outside = pending && targets[pending.status];
-  if ((!active && (pending || note)) || (note === "draft" && !hasChanges)) {
-    setSelection({ current });
-  } else if (
-    pending?.accepted &&
+  const confirming =
+    !!pending &&
     (start !== pending.from ||
       outside?.id !== pending.id ||
-      outside.index !== pending.index)
-  ) {
-    const item = items[pending.index - start];
-    setSelection(
-      item?.id === pending.id && item.statusCode === pending.status
-        ? { current: { id: item.id, reveal: true } }
-        : { current, note: "changed" },
-    );
-  }
+      outside.index !== pending.index);
+  const inspected = confirming
+    ? undefined
+    : (items.find((item) => item.id === current?.id) ??
+      (failed || pending ? undefined : items.find(hasPreview)));
+
+  useLayoutEffect(() => {
+    if ((!active && (pending || note)) || (note === "draft" && !hasChanges)) {
+      setSelection({ current });
+    } else if (pending?.accepted && confirming) {
+      const item = items[pending.index - start];
+      setSelection(
+        item?.id === pending.id && item.statusCode === pending.status
+          ? { current: { id: item.id, reveal: true } }
+          : { current, note: "changed" },
+      );
+    }
+  }, [
+    active,
+    confirming,
+    current,
+    hasChanges,
+    items,
+    note,
+    pending,
+    setSelection,
+    start,
+  ]);
 
   async function locate(status: LocateStatus) {
     if (!active || pending) return;
@@ -103,7 +107,14 @@ export function useBatchLocate(
     }
 
     const request = { ...target, status, from: start };
-    setSelection({ current, pending: request });
+    // 手动翻组后，历史选择可能已不在当前组。失败时只能恢复此刻实际
+    // 看到的文件；等待期间也不能自动选取新组的首个成功项。
+    const previousItem =
+      inspected &&
+      (inspected.id === current?.id
+        ? current
+        : { id: inspected.id, reveal: false });
+    setSelection({ current: previousItem, pending: request });
     const accepted = await run({
       type: "batch.setWindow",
       start: request.index,
@@ -111,8 +122,8 @@ export function useBatchLocate(
     setSelection((previous) => {
       if (previous.pending !== request) return previous;
       return accepted
-        ? { current, pending: { ...request, accepted } }
-        : { current, note: "rejected" };
+        ? { ...previous, pending: { ...request, accepted } }
+        : { current: previous.current, note: "rejected" };
     });
   }
 
@@ -120,7 +131,9 @@ export function useBatchLocate(
     current,
     pending,
     note: note && notices[note],
-    failed: note === "changed" || note === "rejected",
+    failed,
+    confirming,
+    inspected,
     locate,
     inspect: (id: string) => setSelection({ current: { id, reveal: false } }),
   };

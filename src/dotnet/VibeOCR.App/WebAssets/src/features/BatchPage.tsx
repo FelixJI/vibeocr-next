@@ -34,16 +34,18 @@ import {
   type FeatureProps,
   stringValue,
 } from "./FeatureValues";
-import { batchItems, type BatchItem, countValue } from "./fileQueues";
+import {
+  batchItems,
+  type BatchItem,
+  countValue,
+  hasPreview,
+} from "./fileQueues";
 import { FileActions, QueuePagination } from "./QueueControls";
 import { TaskEngineSelector } from "./TaskEngineSelection";
 import { recognitionEngines } from "./TaskEngineValues";
 import { useBatchPageRanges } from "./useBatchPageRanges";
-import {
-  type LocateStatus,
-  queueTarget,
-  useBatchLocate,
-} from "./useBatchLocate";
+import type { LocateStatus } from "./batchSelection";
+import { queueTarget, useBatchLocate } from "./useBatchLocate";
 
 const statusIcon = {
   "batch.item.pending": Clock,
@@ -53,16 +55,6 @@ const statusIcon = {
   "batch.item.ownershipunknown": CircleHelp,
   "batch.item.cancelled": CircleStop,
 };
-
-function hasPreview(item: BatchItem) {
-  return !!(
-    item.structuredResult ||
-    item.textResult ||
-    item.resultSummary ||
-    item.previewUnavailable ||
-    item.statusCode === "batch.item.completed"
-  );
-}
 
 function noResultText(status: BatchItem["statusCode"]) {
   switch (status) {
@@ -237,7 +229,16 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
   const items = useMemo(() => batchItems(state.items), [state.items]);
   const start = countValue(state.windowStart);
   const queue = useRef<HTMLOListElement>(null);
-  const { current, pending, note, failed, locate, inspect } = useBatchLocate(
+  const {
+    current,
+    pending,
+    note,
+    failed,
+    locate,
+    inspect,
+    confirming,
+    inspected,
+  } = useBatchLocate(
     items,
     start,
     count > 0 && !running && !cancelling && viewState.connected,
@@ -245,12 +246,6 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
     targets,
     ranges.run,
   );
-  // 新组可能先于回执到达，不能把默认的首份成功结果当成正在定位的文件。
-  const confirming = pending && start !== pending.from;
-  const inspected = confirming
-    ? undefined
-    : (items.find((item) => item.id === current?.id) ??
-      (failed ? undefined : items.find(hasPreview)));
   const [editingUrl, setEditingUrl] = useState<string>();
   const editing =
     !!editingUrl && editingUrl === inspected?.structuredResult?.url;
@@ -588,7 +583,7 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
               文件已保存，部分图片缺失或目标格式无法保存图片。请检查导出文件。
             </p>
           )}
-          {confirming ? (
+          {pending && confirming ? (
             <p className="form-note">等待确认第 {pending.index + 1} 项…</p>
           ) : inspected ? (
             <>
