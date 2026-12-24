@@ -74,17 +74,22 @@ export function DocumentResult(props: DocumentProps) {
   );
 }
 
+type ReviewRecovery = {
+  readonly attempt: number;
+  readonly noticeShown: boolean;
+};
+
 export function TextResult({
   resource,
   refresh,
-  recoveryAttempt,
+  recovery,
 }: {
   readonly resource: ResourceReference;
-  readonly recoveryAttempt?: number;
+  readonly recovery?: ReviewRecovery;
   readonly refresh?: () => Promise<boolean>;
 }) {
-  const content = useResourceText(resource, recoveryAttempt);
-  if (recoveryAttempt !== undefined && content.status === "failed") {
+  const content = useResourceText(resource, recovery?.attempt);
+  if (recovery && content.status === "failed") {
     if (refresh)
       return (
         <PreviewError
@@ -96,6 +101,8 @@ export function TextResult({
           可先单独取回原始文本。
         </PreviewError>
       );
+    if (recovery.noticeShown)
+      return <p className="form-note">原文暂时无法读取。</p>;
     return (
       <p className="form-note" role="alert">
         原文暂时无法读取，请使用“恢复校对”重试。
@@ -113,10 +120,10 @@ export function RawTextDetails({
   resource,
   expanded,
   refresh,
-  recoveryAttempt,
+  recovery,
 }: {
   readonly resource: ResourceReference;
-  readonly recoveryAttempt?: number;
+  readonly recovery?: ReviewRecovery;
   readonly expanded: boolean;
   readonly refresh?: () => Promise<boolean>;
 }) {
@@ -130,11 +137,7 @@ export function RawTextDetails({
     >
       <summary>原始文本</summary>
       {(expanded || requested) && (
-        <TextResult
-          resource={resource}
-          refresh={refresh}
-          recoveryAttempt={recoveryAttempt}
-        />
+        <TextResult resource={resource} refresh={refresh} recovery={recovery} />
       )}
     </details>
   );

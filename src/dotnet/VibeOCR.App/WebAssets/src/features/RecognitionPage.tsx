@@ -183,8 +183,13 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   const [attempt, setAttempt] = useState(0);
   const [restoring, setRestoring] = useState(false);
   const [failedRestore, setFailedRestore] = useState<string>();
-  const recoveryAttempt = canRestore ? attempt : undefined;
-  const structuredText = useResourceText(structured, recoveryAttempt);
+  const structuredText = useResourceText(
+    structured,
+    canRestore ? attempt : undefined,
+  );
+  const restoreFailed = !!result && failedRestore === result.url;
+  const structuredUnavailable =
+    canRestore && structuredText.status === "failed";
   const structuredUrl = structured?.url;
   const structuredKey = structured?.displayKey ?? structuredUrl;
   const history = useResultHistory(
@@ -1111,13 +1116,14 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                   </Menu>
                 </div>
               </Toolbar>
-              {result && failedRestore === result.url && (
+              {restoreFailed && (
                 <p className="form-note" role="alert">
                   恢复失败。请确认当前图片仍可用，然后重试。
                 </p>
               )}
               {!displayedTableResult &&
-                (canRestore && structuredText.status === "failed" ? (
+                !restoreFailed &&
+                (structuredUnavailable ? (
                   <p className="form-note" role="alert">
                     校对内容暂时无法读取，请选择“恢复校对”。
                   </p>
@@ -1257,10 +1263,17 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
               {result && !staleTable && (
                 <RawTextDetails
                   key={structuredKey ?? result.displayKey ?? result.url}
-                  recoveryAttempt={recoveryAttempt}
+                  recovery={
+                    canRestore
+                      ? {
+                          attempt,
+                          noticeShown: restoreFailed || structuredUnavailable,
+                        }
+                      : undefined
+                  }
                   resource={result}
                   refresh={
-                    (!canRestore || failedRestore === result.url) &&
+                    (!canRestore || restoreFailed) &&
                     viewState.capabilities.includes("recognition.renewText")
                       ? () =>
                           actions.run({

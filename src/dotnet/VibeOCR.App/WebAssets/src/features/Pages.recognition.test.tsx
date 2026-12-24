@@ -1488,6 +1488,94 @@ it("shows raw text and an actionable warning when the structured preview fails",
   expect(await screen.findByText("文字仍可读取")).toBeVisible();
 });
 
+it.each(["行", "合并单元格"])(
+  "恢复后保留%s草稿并向新地址提交",
+  async (kind) => {
+    const table = kind !== "行";
+    const source = table ? "1250.00" : "第一段行二";
+    const { actions, viewState, run } = setup(
+      false,
+      table
+        ? [
+            {
+              type: "table",
+              table: {
+                schema_version: 1,
+                row_count: 1,
+                column_count: 2,
+                cells: [
+                  { row: 0, column: 0, rowspan: 1, colspan: 2, text: source },
+                ],
+              },
+            },
+          ]
+        : [structuredPayload],
+    );
+    const user = userEvent.setup();
+    const old = "https://resource.vibeocr/structured.json";
+    const fresh = "https://resource.vibeocr/structured-new.json";
+    const page = (renewed: boolean) => (
+      <RecognitionPage
+        actions={actions}
+        viewState={{
+          ...viewState,
+          capabilities: [...viewState.capabilities, "recognition.renewResult"],
+          features: {
+            recognition: {
+              ...feature(viewState, "recognition"),
+              canEditTableCells: table,
+              structuredResult: {
+                url: renewed ? fresh : old,
+                displayKey: renewed ? old : undefined,
+                mediaType: "application/json",
+                byteLength: 4,
+              },
+            },
+          },
+        }}
+      />
+    );
+    const view = render(page(false));
+    const field = await screen.findByText(source);
+    if (table) await user.dblClick(field);
+    else {
+      await user.selectOptions(
+        screen.getByRole("combobox", { name: "排版模式" }),
+        "line",
+      );
+      await user.click(screen.getByText(source));
+    }
+    const editor = screen.getByRole("textbox", {
+      name: table ? "编辑第 1 行第 1 列" : "编辑第 2 行",
+    });
+    fireEvent.change(editor, { target: { value: "1324.52" } });
+    await user.click(screen.getByRole("button", { name: "恢复校对" }));
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledWith({
+      type: "recognition.renewResult",
+      resourceUri: "https://resource.vibeocr/result.txt",
+    });
+    view.rerender(page(true));
+    expect(editor).toHaveFocus();
+    expect(editor).toHaveValue("1324.52");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(run).toHaveBeenLastCalledWith({
+      ...(table
+        ? {
+            type: "recognition.updateTableCell",
+            blockIndex: 0,
+            row: 0,
+            column: 0,
+          }
+        : { type: "recognition.updateLine", lineIndex: 1 }),
+      resourceUri: fresh,
+      expectedOldText: source,
+      newText: "1324.52",
+    });
+  },
+);
+
 it("整份校对恢复失败时，仅重读原文仍可用", async () => {
   const { actions, viewState, run } = setup(false);
   const state = {
@@ -1508,9 +1596,11 @@ it("整份校对恢复失败时，仅重读原文仍可用", async () => {
   );
   const view = render(<RecognitionPage actions={actions} viewState={state} />);
   await screen.findByText(/原文暂时无法读取/);
+  expect(screen.getAllByText(/“恢复校对”/)).toHaveLength(1);
   expect(screen.queryByRole("button", { name: "重新读取" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "恢复校对" }));
   await screen.findByText(/恢复失败/);
+  expect(screen.queryByText(/校对内容暂时无法读取/)).toBeNull();
   const resourceUri = "https://resource.vibeocr/result.txt";
   expect(run).toHaveBeenCalledWith({
     type: "recognition.renewResult",
