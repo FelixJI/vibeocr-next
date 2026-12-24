@@ -66,6 +66,14 @@ test("a partially successful PDF stays editable, exportable and retryable", asyn
   await page.getByRole("cell", { name: "第一物理页" }).dblclick();
   const editor = page.getByRole("textbox", { name: "编辑第 1 行第 1 列" });
   await editor.fill("已校对");
+  const locate = page.getByRole("button", { name: /定位下一个失败项/ });
+  await expect(locate).toBeDisabled();
+  // 点击禁用入口也不能让单元格失焦并保存。
+  const box = await locate.boundingBox();
+  if (!box) throw new Error("未显示失败项入口");
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue("已校对");
   await expect(page.getByRole("button", { name: "清空队列" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "开始识别" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "导出全部" })).toBeDisabled();

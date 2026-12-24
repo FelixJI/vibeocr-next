@@ -21,9 +21,11 @@ export async function mountHost(
     const pinReports: BridgeEnvelope[] = [];
     let rejectNext = false;
     let deferredAction: string | undefined;
+    let windowRevision: number | undefined;
     let clearPinEditorOnCommit = false;
     let deferredResponse:
-      ((ok: boolean, problemCode?: string) => void) | undefined;
+      | ((ok: boolean, problemCode?: string, beforeState?: boolean) => void)
+      | undefined;
     const commandProblem = {
       code: "desktop_command_failed",
       category: "Internal",
@@ -32,7 +34,12 @@ export async function mountHost(
     };
     const emit = (data: unknown) =>
       listeners.forEach((listener) => listener({ data }));
-    const state = (scope: string, value: unknown) => {
+    const state = (scope: string, value: unknown, coalesced = 0) => {
+      revision += coalesced;
+      // WorkbenchApplication 在同一把锁下发布切组帧并生成回执，
+      // 之后的导航只会延迟回执送达，不能改变它所指向的修订。
+      if (scope === "batch" && deferredResponse)
+        windowRevision ??= revision + 1;
       emit({
         version: 2,
         kind: "event",
@@ -68,9 +75,13 @@ export async function mountHost(
           deferredAction = action;
           clearPinEditorOnCommit = clearPinEditor;
         },
-        releaseCommand: (ok: boolean, problemCode?: string) => {
+        releaseCommand: (
+          ok: boolean,
+          problemCode?: string,
+          beforeState = false,
+        ) => {
           if (!deferredResponse) throw new Error("No deferred command");
-          deferredResponse(ok, problemCode);
+          deferredResponse(ok, problemCode, beforeState);
           deferredResponse = undefined;
         },
         rejectNext: () => {
@@ -111,12 +122,18 @@ export async function mountHost(
               commands.push(command);
               if (command.action === deferredAction) {
                 deferredAction = undefined;
-                deferredResponse = (ok, problemCode) =>
+                windowRevision = undefined;
+                deferredResponse = (ok, problemCode, beforeState) =>
                   emit({
                     ...request,
                     kind: "response",
                     payload: {
-                      revision,
+                      revision: beforeState
+                        ? revision + 1
+                        : command.scope === "batch" &&
+                            command.action === "setWindow"
+                          ? (windowRevision ?? revision)
+                          : revision,
                       ok,
                       problem: ok
                         ? null
@@ -232,8 +249,12 @@ type TestHostWindow = Window & {
     requestPinSnapshot(sourceSession: string): string;
     rejectNext(): void;
     deferCommand(action: string, clearPinEditor?: boolean): void;
-    releaseCommand(ok: boolean, problemCode?: string): void;
-    state(scope: string, value: unknown): void;
+    releaseCommand(
+      ok: boolean,
+      problemCode?: string,
+      beforeState?: boolean,
+    ): void;
+    state(scope: string, value: unknown, coalesced?: number): void;
   };
 };
 
@@ -279,6 +300,13 @@ export async function releaseCommand(
   );
 }
 
+// WorkbenchApplication 可在已发布状态仍排队时先返回它的修订号。
+export async function releaseBeforeState(page: Page): Promise<void> {
+  await page.evaluate(() =>
+    (window as TestHostWindow).__testHost.releaseCommand(true, undefined, true),
+  );
+}
+
 export async function rejectNextCommand(page: Page): Promise<void> {
   await page.evaluate(() => (window as TestHostWindow).__testHost.rejectNext());
 }
@@ -287,12 +315,13 @@ export async function sendState(
   page: Page,
   scope: string,
   state: unknown,
+  coalesced = 0,
 ): Promise<void> {
   await page.evaluate(
-    ({ scope, state }) => {
-      (window as TestHostWindow).__testHost.state(scope, state);
+    ({ scope, state, coalesced }) => {
+      (window as TestHostWindow).__testHost.state(scope, state, coalesced);
     },
-    { scope, state },
+    { scope, state, coalesced },
   );
 }
 

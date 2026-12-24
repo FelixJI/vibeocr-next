@@ -496,6 +496,22 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
     }
     if (windowItemCount != viewModel.Items.Count) SelectWindow(viewModel, batchWindowStart);
     bool running = IsRunning;
+    int cancelled = running ? 0 : viewModel.Items.Count(item => item.State == BatchItemState.Cancelled);
+    int unconfirmed = running ? 0 : viewModel.Items.Count(item => item.State == BatchItemState.OwnershipUnknown);
+
+    // 组内按已发布的文件顺序定位。跨组只给出下一项，不传递组外文件名和结果。
+    BatchQueueTarget? NextOutsideWindow(BatchItemState state)
+    {
+      int count = viewModel.Items.Count;
+      for (int offset = windowSize; offset < count; offset++)
+      {
+        int index = (batchWindowStart + offset) % count;
+        var item = viewModel.Items[index];
+        if (item.State == state) return new(index, item.Id);
+      }
+      return null;
+    }
+
     return new BatchWorkbenchState(
       running,
       viewModel.Items.Count,
@@ -509,12 +525,15 @@ internal sealed class WorkbenchBatchOwner(Func<BatchViewModel> batchFactory, Fun
       options.InputKindNotice, batchModelProgress,
       HasExportableResults: !running && (viewModel.CompletedCount > 0 || viewModel.Items.Any(item => item.Result is not null)),
       IsCancelling: batchPreparation?.IsCancellationRequested is true,
-      CancelledCount: running ? 0 : viewModel.Items.Count(item => item.State == BatchItemState.Cancelled),
-      UnconfirmedCount: running ? 0 : viewModel.Items.Count(item => item.State == BatchItemState.OwnershipUnknown),
+      CancelledCount: cancelled,
+      UnconfirmedCount: unconfirmed,
       Problem: batchProblem)
     {
       PreviousWindowStart = previousWindowStart,
       WindowSize = windowSize,
+      NextFailed = !running && viewModel.FailedCount > 0 ? NextOutsideWindow(BatchItemState.Failed) : null,
+      NextCancelled = cancelled > 0 ? NextOutsideWindow(BatchItemState.Cancelled) : null,
+      NextUnconfirmed = unconfirmed > 0 ? NextOutsideWindow(BatchItemState.OwnershipUnknown) : null,
       ExportedCount = batchExportedCount,
     };
   }

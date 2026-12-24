@@ -202,7 +202,10 @@ export class WorkbenchWebRuntime {
     if (generation !== this.startGeneration) return;
 
     this.sessionId = snapshot.sessionId;
-    this.current = projectSnapshot(snapshot);
+    this.current = {
+      ...projectSnapshot(snapshot),
+      ...(this.current && { recoveryGeneration: generation }),
+    };
     this.listener = listener;
     this.reconcileProjectOpen();
     this.projectOpenState();
@@ -220,6 +223,19 @@ export class WorkbenchWebRuntime {
         return;
       }
       this.current = projectEvent(this.current, event);
+      // 邮箱按功能合并。只有批量帧或完整快照能证明队列内容已更新。
+      if (
+        this.current.batchQueueSync &&
+        (event.scope === "batch" || event.snapshot)
+      ) {
+        this.current = {
+          ...this.current,
+          batchQueueSync: {
+            ...this.current.batchQueueSync,
+            observed: event.revision,
+          },
+        };
+      }
       this.reconcileProjectOpen();
       this.projectOpenState();
       const pdf = this.current.features.pdf;
@@ -503,6 +519,16 @@ export class WorkbenchWebRuntime {
     const command = toHostCommand(action);
     const generation = this.startGeneration;
     const reportGlobally = type !== "imageConversion.convertItem";
+    const changesQueue =
+      type === "batch.setWindow" ||
+      type === "batch.removeItem" ||
+      type === "batch.moveItem" ||
+      type === "batch.clear" ||
+      type === "batch.addFiles" ||
+      type === "batch.start";
+    const before = this.current?.revision ?? 0;
+    let published = 0;
+    if (changesQueue) this.trackBatchQueue(1);
     try {
       if (
         type === "pdf.activateDocument" &&
@@ -530,6 +556,10 @@ export class WorkbenchWebRuntime {
         );
         return "rejected";
       }
+      // 切组等命令直接返回批量帧。start 则先主动发布批量状态再启动任务，
+      // 回执可能包含后续其他页面的修订，因此等首个更新的批量投影即可。
+      if (receipt.revision > before)
+        published = type === "batch.start" ? before + 1 : receipt.revision;
       if (reportGlobally) this.clearCommandProblem();
       return "succeeded";
     } catch (error: unknown) {
@@ -540,7 +570,26 @@ export class WorkbenchWebRuntime {
       if (reportGlobally)
         this.reportCommandProblem("workbench.error.bridgeUnavailable");
       return "unconfirmed";
+    } finally {
+      if (changesQueue && generation === this.startGeneration)
+        this.trackBatchQueue(-1, published);
     }
+  }
+
+  // WorkbenchApplication 会先发布状态再返回其修订号，WebView 可先收到回执。
+  // 在跨页存活的工作台记录进度，重新 bootstrap 时随连接重置。
+  private trackBatchQueue(delta: 1 | -1, revision = 0) {
+    if (!this.current || !this.listener) return;
+    const sync = this.current.batchQueueSync;
+    this.current = {
+      ...this.current,
+      batchQueueSync: {
+        pending: (sync?.pending ?? 0) + delta,
+        revision: Math.max(sync?.revision ?? 0, revision),
+        observed: sync?.observed ?? this.current.revision,
+      },
+    };
+    this.listener(this.current);
   }
 
   private reportCommandProblem(messageKey: string): void {

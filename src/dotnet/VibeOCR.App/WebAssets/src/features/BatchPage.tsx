@@ -21,7 +21,7 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { isCount } from "../app/valueGuards";
 import { CapabilityGate } from "../components/CapabilityGate";
 import { EmptyStage, Workspace } from "../components/Workspace";
@@ -34,11 +34,18 @@ import {
   type FeatureProps,
   stringValue,
 } from "./FeatureValues";
-import { batchItems, type BatchItem, countValue } from "./fileQueues";
+import {
+  batchItems,
+  type BatchItem,
+  countValue,
+  hasPreview,
+} from "./fileQueues";
 import { FileActions, QueuePagination } from "./QueueControls";
 import { TaskEngineSelector } from "./TaskEngineSelection";
 import { recognitionEngines } from "./TaskEngineValues";
 import { useBatchPageRanges } from "./useBatchPageRanges";
+import type { LocateStatus } from "./batchSelection";
+import { queueTarget, useBatchLocate } from "./useBatchLocate";
 
 const statusIcon = {
   "batch.item.pending": Clock,
@@ -49,13 +56,51 @@ const statusIcon = {
   "batch.item.cancelled": CircleStop,
 };
 
-function hasPreview(item: BatchItem) {
-  return !!(
-    item.structuredResult ||
-    item.textResult ||
-    item.resultSummary ||
-    item.previewUnavailable ||
-    item.statusCode === "batch.item.completed"
+function noResultText(status: BatchItem["statusCode"]) {
+  switch (status) {
+    case "batch.item.failed":
+      return "识别失败，没有可预览的结果。";
+    case "batch.item.cancelled":
+      return "任务已取消，没有可预览的结果。";
+    case "batch.item.ownershipunknown":
+      return "状态未确认，没有可预览的结果。";
+    default:
+      return "该文件尚无可预览的结果。";
+  }
+}
+
+const locateLabels = {
+  "batch.item.failed": "失败",
+  "batch.item.cancelled": "已取消",
+  "batch.item.ownershipunknown": "未确认",
+} as const satisfies Record<LocateStatus, string>;
+
+function LocateCount({
+  status,
+  count,
+  disabled,
+  onLocate,
+}: {
+  status: LocateStatus;
+  count: number;
+  disabled: boolean;
+  onLocate: (status: LocateStatus) => void;
+}) {
+  const label = locateLabels[status];
+  return (
+    <>
+      {" · "}
+      <button
+        type="button"
+        className="batch-count-link"
+        aria-label={`${label} ${count}，定位下一个${label}项`}
+        title={`定位下一个${label}项`}
+        disabled={disabled}
+        onClick={() => onLocate(status)}
+      >
+        {label} {count}
+      </button>
+    </>
   );
 }
 
@@ -64,11 +109,15 @@ function BatchProgress({
   total,
   running,
   cancelling,
+  locateDisabled,
+  onLocate,
 }: {
   state: Readonly<Record<string, unknown>>;
   total: number;
   running: boolean;
   cancelling: boolean;
+  locateDisabled: boolean;
+  onLocate: (status: LocateStatus) => void;
 }) {
   const completed = countValue(state.completedCount);
   const failed = countValue(state.failedCount);
@@ -120,10 +169,39 @@ function BatchProgress({
         color={done ? "success" : failed && !running ? "warning" : "brand"}
       />
       {(failed > 0 || cancelled > 0 || unconfirmed > 0) && (
-        <p className="batch-counts">
-          成功 {completed} · 失败 {failed}
-          {cancelled > 0 && ` · 已取消 ${cancelled}`}
-          {unconfirmed > 0 && "。部分任务状态未确认，请先检查后台任务。"}
+        // 统计不接受鼠标焦点：有页码草稿或正在编辑表格时点击不会触发失焦保存。
+        <p
+          className="batch-counts"
+          onPointerDownCapture={(event) => event.preventDefault()}
+        >
+          成功 {completed}
+          {failed > 0 && (
+            <LocateCount
+              status="batch.item.failed"
+              count={failed}
+              disabled={locateDisabled}
+              onLocate={onLocate}
+            />
+          )}
+          {cancelled > 0 && (
+            <LocateCount
+              status="batch.item.cancelled"
+              count={cancelled}
+              disabled={locateDisabled}
+              onLocate={onLocate}
+            />
+          )}
+          {unconfirmed > 0 && (
+            <>
+              <LocateCount
+                status="batch.item.ownershipunknown"
+                count={unconfirmed}
+                disabled={locateDisabled}
+                onLocate={onLocate}
+              />
+              。部分任务状态未确认，请先检查后台任务。
+            </>
+          )}
         </p>
       )}
     </div>
@@ -137,28 +215,78 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
   const running = booleanValue(state.isRunning);
   const cancelling = booleanValue(state.isCancelling);
   const ranges = useBatchPageRanges(actions);
+  const sync = viewState.batchQueueSync;
+  const waitingForQueue = !!sync && sync.revision > sync.observed;
+  const updatingQueue = !!sync?.pending || waitingForQueue;
+  const canRun = viewState.capabilities.includes("batch.run");
+  const targets = canRun
+    ? {
+        "batch.item.failed": queueTarget(state.nextFailed, count),
+        "batch.item.cancelled": queueTarget(state.nextCancelled, count),
+        "batch.item.ownershipunknown": queueTarget(
+          state.nextUnconfirmed,
+          count,
+        ),
+      }
+    : {};
   const items = useMemo(() => batchItems(state.items), [state.items]);
   const start = countValue(state.windowStart);
-  const [inspectId, setInspectId] = useState<string>();
-  const inspected =
-    items.find((item) => item.id === inspectId && hasPreview(item)) ??
-    items.find(hasPreview);
+  const queue = useRef<HTMLOListElement>(null);
+  const {
+    current,
+    pending,
+    note,
+    failed,
+    locate,
+    inspect,
+    confirming,
+    inspected,
+  } = useBatchLocate({
+    items,
+    start,
+    count,
+    active: count > 0 && !running && !cancelling && viewState.connected,
+    connection: viewState.recoveryGeneration ?? 0,
+    updatingQueue,
+    hasChanges: ranges.hasChanges,
+    targets,
+    run: ranges.run,
+  });
   const [editingUrl, setEditingUrl] = useState<string>();
   const editing =
     !!editingUrl && editingUrl === inspected?.structuredResult?.url;
-  const busy = running || cancelling || ranges.submitting || editing;
-  const canRun = viewState.capabilities.includes("batch.run");
+  const queueLocked = ranges.submitting || updatingQueue || !!pending;
+  const busy = running || cancelling || queueLocked || editing;
   const canExport =
     viewState.capabilities.includes("batch.export") &&
     (state.hasExportableResults === undefined
       ? completed > 0
       : booleanValue(state.hasExportableResults));
   const hasWork = count > completed + countValue(state.unconfirmedCount);
-  const canEdit =
-    canRun && !running && !ranges.hasChanges && !ranges.submitting;
-  const refresh = canRun
-    ? () => ranges.run({ type: "batch.setWindow", start })
-    : undefined;
+  const canEdit = canRun && !running && !ranges.hasChanges && !queueLocked;
+  const refresh =
+    canRun && !queueLocked
+      ? () => ranges.run({ type: "batch.setWindow", start })
+      : undefined;
+
+  useEffect(() => {
+    if (!current?.reveal || current.id !== inspected?.id) return;
+    const row = queue.current?.querySelector<HTMLLIElement>(
+      'li[aria-current="true"]',
+    );
+    if (!row) return;
+    row.scrollIntoView?.({ block: "nearest" });
+    // 不抢走输入焦点，防止失焦提交半截页码。
+    if (
+      !document.activeElement?.closest(
+        "input, textarea, select, [contenteditable='true']",
+      )
+    ) {
+      (row.querySelector<HTMLButtonElement>("[data-batch-name]") ?? row).focus({
+        preventScroll: true,
+      });
+    }
+  }, [current, inspected?.id]);
   const exported = countValue(state.exportedCount);
   const hasPdf = items.some((item) => item.kind === "pdf");
   const problem = stringValue(state.problem);
@@ -198,7 +326,7 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
             action={{ type: running ? "batch.cancel" : "batch.clear" }}
             actions={actions}
             disabled={
-              !count || cancelling || editing || (!running && ranges.submitting)
+              !count || cancelling || editing || (!running && queueLocked)
             }
             icon={
               running ? (
@@ -228,7 +356,32 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
               total={count}
               running={running}
               cancelling={cancelling}
+              locateDisabled={busy || !viewState.connected}
+              onLocate={(status) => void locate(status)}
             />
+          )}
+          {pending || waitingForQueue ? (
+            <p role="status" className="batch-scheduling-note">
+              {pending
+                ? `正在定位第 ${pending.index + 1} 项…`
+                : "正在同步文件队列…"}
+              {/* 回执成功后旧组不可再编辑。沿用宿主重新同步，不重复请求切组。 */}
+              {(pending?.accepted || waitingForQueue) && actions.recover && (
+                <button
+                  type="button"
+                  className="batch-count-link"
+                  onClick={actions.recover}
+                >
+                  重新同步队列
+                </button>
+              )}
+            </p>
+          ) : (
+            note && (
+              <p role="status" className="batch-scheduling-note">
+                {note}
+              </p>
+            )
           )}
           {problem && (
             <p role="alert" className="batch-problem">
@@ -258,6 +411,7 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
           ) : (
             <>
               <ol
+                ref={queue}
                 className="batch-queue"
                 aria-label="批量文件队列"
                 start={start + 1}
@@ -272,6 +426,8 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
                     <li
                       className="batch-item"
                       key={item.id}
+                      tabIndex={-1}
+                      aria-current={selected ? "true" : undefined}
                       data-selected={selected}
                       data-status={item.statusCode}
                     >
@@ -282,11 +438,12 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
                         {hasPreview(item) ? (
                           <button
                             type="button"
+                            data-batch-name="true"
                             aria-pressed={selected}
                             aria-label={`查看 ${item.name} 的${item.structuredResult ? "结构化" : "文本"}结果`}
                             title={`查看结果 · ${item.name}`}
-                            disabled={editing}
-                            onClick={() => setInspectId(item.id)}
+                            disabled={editing || queueLocked}
+                            onClick={() => inspect(item.id)}
                           >
                             {item.name}
                           </button>
@@ -352,7 +509,7 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
               </ol>
               <QueuePagination
                 scope="batch"
-                disabled={editing || ranges.submitting || !canRun}
+                disabled={editing || queueLocked || !canRun}
                 run={ranges.run}
                 start={start}
                 count={count}
@@ -429,11 +586,23 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
               文件已保存，部分图片缺失或目标格式无法保存图片。请检查导出文件。
             </p>
           )}
-          {inspected ? (
+          {pending && confirming ? (
+            <p className="form-note">等待确认第 {pending.index + 1} 项…</p>
+          ) : inspected ? (
             <>
               <div className="batch-preview-title" title={inspected.name}>
                 当前文件 · {inspected.name}
               </div>
+              {current?.reveal &&
+                current.id === inspected.id &&
+                Object.hasOwn(locateLabels, inspected.statusCode) && (
+                  <p className="batch-preview-status">
+                    {inspected.status}
+                    {inspected.selectedPageCount > 0 &&
+                      ` · 已完成 ${inspected.completedPageCount} 页，共选 ${inspected.selectedPageCount} 页`}
+                    {inspected.problem && ` · ${inspected.problem}`}
+                  </p>
+                )}
               {editing && (
                 <p className="batch-scheduling-note" role="status">
                   请先保存或取消表格编辑，再切换文件或导出。
@@ -446,7 +615,11 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
                   {canExport && "仍可导出已有结果。"}
                 </PreviewError>
               )}
-              {inspected.structuredResult ? (
+              {!hasPreview(inspected) ? (
+                <p role="status" className="form-note">
+                  {noResultText(inspected.statusCode)}
+                </p>
+              ) : inspected.structuredResult ? (
                 <DocumentResult
                   scope="batch"
                   resource={inspected.structuredResult}
@@ -458,7 +631,7 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
                     const url = inspected.structuredResult?.url;
                     if (value) {
                       // 固定自动选中的文件，避免先前文件的预览晚到时切走草稿。
-                      setInspectId(inspected.id);
+                      inspect(inspected.id);
                       setEditingUrl(url);
                     } else {
                       // 新结果可能先于旧保存回执到达，只有原编辑可以解除锁定。
@@ -478,6 +651,10 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
                 </p>
               )}
             </>
+          ) : failed ? (
+            <p className="form-note">
+              未定位到目标，请在队列中选择要查看的文件。
+            </p>
           ) : (
             <EmptyStage
               title={
