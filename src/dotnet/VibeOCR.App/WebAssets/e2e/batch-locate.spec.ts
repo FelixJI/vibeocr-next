@@ -137,6 +137,51 @@ test("按状态跨组核对部分结果，取消项不冒用上一个文件的�
     })),
   );
 });
+test("切组快照先到时不把同名成功文件当成未确认项", async ({ page }) => {
+  await openBatch(page);
+  await deferCommand(page, "setWindow");
+  await page.getByRole("button", { name: /未确认/ }).click();
+  await sendState(page, "batch", group(40, 80, 0));
+  const preview = page.getByRole("region", { name: "结果预览" });
+  await expect(preview).toContainText("等待确认第 41 项");
+  await expect(preview).not.toContainText(/当前文件|发票/);
+  await expect(page.locator('li.batch-item[aria-current="true"]')).toHaveCount(
+    0,
+  );
+  await releaseCommand(page, true);
+  await checkItem(page, 41);
+  await expect(preview).not.toContainText("发票");
+});
+
+test("回执先到时保护旧组页码，重新同步后才解锁", async ({ page }) => {
+  // 宿主重新同步返回第二组。第三组为 WebView 当前的旧快照。
+  await mountHost(page, {
+    ...snapshot,
+    route: "batch",
+    capabilities: ["batch.add", "batch.run", "batch.export"],
+    features: { batch: group(40, 80, 0) },
+  });
+  const previous = group(80, 119, 40);
+  await sendState(page, "batch", previous);
+  const range = page.getByRole("textbox", { name: "分店.pdf 的页码范围" });
+  await expect(range).toBeEnabled();
+  await page.getByRole("button", { name: /未确认/ }).click();
+  await expect(
+    page.getByRole("button", { name: "重新同步队列" }),
+  ).toBeVisible();
+  await sendState(page, "batch", previous);
+  await expect(range).toBeDisabled();
+  await page.getByRole("button", { name: "重新同步队列" }).click();
+  await checkItem(page, 41);
+  await expect(range).toHaveCount(0);
+  await sendState(page, "batch", previous);
+  await expect(range).toBeEnabled();
+  await expect(range).toHaveValue("1-4");
+  expect(await readCommands(page)).toEqual([
+    { scope: "batch", action: "setWindow", arguments: { start: 40 } },
+  ]);
+});
+
 test("定位未确认项可从被拒绝的切组恢复，点击统计不提交页码草稿", async ({
   page,
 }) => {
@@ -154,7 +199,9 @@ test("定位未确认项可从被拒绝的切组恢复，点击统计不提交�
   await expect(unknown).toBeEnabled();
   await unknown.click();
   // 收到成功回执后队列仍可能先重发上一组，不能把它当作定位失败。
-  await expect(page.getByRole("button", { name: "停止定位" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "重新同步队列" }),
+  ).toBeVisible();
   await sendState(page, "batch", {
     ...group(0, 40, 0),
     inputKindNotice: "状态更新",

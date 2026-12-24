@@ -227,10 +227,11 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
   const start = countValue(state.windowStart);
   const canRun = viewState.capabilities.includes("batch.run");
   const queue = useRef<HTMLOListElement>(null);
-  const { current, pending, note, locate, inspect, stop } = useBatchLocate(
+  const { current, pending, note, locate, inspect } = useBatchLocate(
     items,
     start,
     count > 0 && !running && !cancelling && viewState.connected,
+    ranges.hasChanges,
     canRun
       ? {
           "batch.item.failed": queueTarget(state.nextFailed),
@@ -240,9 +241,11 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
       : {},
     ranges.run,
   );
-  // 定位到无预览项时也保持当前文件，以免误把其他文件的结果当成当前结果。
-  const inspected =
-    items.find((item) => item.id === current?.id) ?? items.find(hasPreview);
+  // 新组可能先于回执到达，不能把默认的首份成功结果当成正在定位的文件。
+  const confirming = pending && start !== pending.from;
+  const inspected = confirming
+    ? undefined
+    : (items.find((item) => item.id === current?.id) ?? items.find(hasPreview));
   const [editingUrl, setEditingUrl] = useState<string>();
   const editing =
     !!editingUrl && editingUrl === inspected?.structuredResult?.url;
@@ -353,19 +356,20 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
               running={running}
               cancelling={cancelling}
               locateDisabled={busy || !viewState.connected}
-              onLocate={(status) => void locate(status, !ranges.hasChanges)}
+              onLocate={(status) => void locate(status)}
             />
           )}
           {pending ? (
             <p role="status" className="batch-scheduling-note">
               正在定位第 {pending.index + 1} 项…
-              {pending.accepted && (
+              {/* 回执成功后旧组不可再编辑。沿用宿主重新同步，不重复请求切组。 */}
+              {pending.accepted && actions.recover && (
                 <button
                   type="button"
                   className="batch-count-link"
-                  onClick={stop}
+                  onClick={actions.recover}
                 >
-                  停止定位
+                  重新同步队列
                 </button>
               )}
             </p>
@@ -579,7 +583,9 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
               文件已保存，部分图片缺失或目标格式无法保存图片。请检查导出文件。
             </p>
           )}
-          {inspected ? (
+          {confirming ? (
+            <p className="form-note">等待确认第 {pending.index + 1} 项…</p>
+          ) : inspected ? (
             <>
               <div className="batch-preview-title" title={inspected.name}>
                 当前文件 · {inspected.name}

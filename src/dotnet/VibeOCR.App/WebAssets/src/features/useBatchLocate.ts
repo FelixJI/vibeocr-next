@@ -31,6 +31,7 @@ interface Selection {
   readonly current?: { id: string; reveal: boolean };
   readonly pending?: Request;
   readonly note?: string;
+  readonly blockedByDraft?: boolean;
 }
 
 /** 组内直接定位。跨组复用已有分组命令，回执和快照都到达后才选择目标。 */
@@ -38,15 +39,19 @@ export function useBatchLocate(
   items: readonly BatchItem[],
   start: number,
   active: boolean,
+  hasChanges: boolean,
   targets: Partial<Record<LocateStatus, QueueTarget | undefined>>,
   run: AppActions["run"],
 ) {
   const [selection, setSelection] = useState<Selection>({});
-  const { current, pending, note } = selection;
+  const { current, pending, note, blockedByDraft } = selection;
 
   // 其他状态更新也会重发当前组。只要窗口和下一目标未变，就继续等待。
   const outside = pending && targets[pending.status];
-  if (pending && !active) {
+  if (
+    (!active && (pending || note || blockedByDraft)) ||
+    (blockedByDraft && !hasChanges)
+  ) {
     setSelection({ current });
   } else if (
     pending?.accepted &&
@@ -62,7 +67,7 @@ export function useBatchLocate(
     );
   }
 
-  async function locate(status: LocateStatus, canLeave: boolean) {
+  async function locate(status: LocateStatus) {
     if (!active || pending) return;
     const target = targets[status];
     // 换类别从本组首个匹配项开始。同类先向后找，组外也没有才回到组首。
@@ -85,11 +90,8 @@ export function useBatchLocate(
       setSelection({ current, note: "没有可定位的目标。" });
       return;
     }
-    if (!canLeave) {
-      setSelection({
-        current,
-        note: "页码尚未保存，请先保存或恢复后再定位其他分组。",
-      });
+    if (hasChanges) {
+      setSelection({ current, blockedByDraft: true });
       return;
     }
 
@@ -110,9 +112,10 @@ export function useBatchLocate(
   return {
     current,
     pending,
-    note,
+    note: blockedByDraft
+      ? "页码尚未保存，请先保存或恢复后再定位其他分组。"
+      : note,
     locate,
     inspect: (id: string) => setSelection({ current: { id, reveal: false } }),
-    stop: () => setSelection({ current }),
   };
 }

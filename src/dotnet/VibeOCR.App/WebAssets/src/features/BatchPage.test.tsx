@@ -21,6 +21,7 @@ function queue(
   batch: Record<string, unknown>,
   run: AppActions["run"] = vi.fn(async () => true),
   capabilities = ["batch.add", "batch.run", "batch.export"],
+  recover = vi.fn(),
 ) {
   const viewState: AppViewState = {
     connected: true,
@@ -34,7 +35,7 @@ function queue(
   return (
     <BatchPage
       viewState={viewState}
-      actions={{ run, navigate: vi.fn(), setTheme: vi.fn() }}
+      actions={{ run, navigate: vi.fn(), setTheme: vi.fn(), recover }}
     />
   );
 }
@@ -666,12 +667,14 @@ it("drops a rejected or obsolete receipt even when a target snapshot arrives fir
 it("does not jump to a replacement file or wait indefinitely for a missing snapshot", async () => {
   const user = userEvent.setup();
   const run = vi.fn<AppActions["run"]>(async () => true);
-  const { rerender } = render(queue(finalGroup, run));
+  const recover = vi.fn();
+  const { rerender } = render(queue(finalGroup, run, undefined, recover));
   await user.click(failedLink());
   await user.click(failedLink());
-  await user.click(screen.getByRole("button", { name: "停止定位" }));
-  expect(failedLink()).toBeEnabled();
-  await user.click(failedLink());
+  await user.click(screen.getByRole("button", { name: "重新同步队列" }));
+  expect(recover).toHaveBeenCalledTimes(1);
+  expect(failedLink()).toBeDisabled();
+  expect(run).toHaveBeenCalledTimes(1);
   rerender(queue({ ...firstGroup, items: [failedFile("replacement")] }, run));
   expect(selectedRow()).toBeNull();
   expect(screen.getByText("队列已变化，未定位到目标。")).toBeVisible();
@@ -705,6 +708,9 @@ it("keeps draft focus within a group and refuses a cross-group move while editin
   ).toBeVisible();
   expect(range()).toHaveValue("1-32");
   expect(range()).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(range()).toHaveValue("1-3");
+  expect(screen.queryByText(/页码尚未保存/)).toBeNull();
   expect(run).not.toHaveBeenCalled();
 });
 
