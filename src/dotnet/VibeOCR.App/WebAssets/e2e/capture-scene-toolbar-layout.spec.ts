@@ -1091,6 +1091,40 @@ test("从金额反向快速拖至编号时跨过中间的跨行文字", async ({
   });
 });
 
+test("紧排小字拖出斜排金额框仍复制整条记录", async ({ page }) => {
+  await mountScene(page, 1280, 720, { initialTool: "select" });
+  await expect(page.getByLabel("图片检查画布")).toHaveAttribute(
+    "data-frame-ready",
+    "true",
+  );
+  const rows = [
+    { text: "编号甲", x1: 160, x2: 310, y1: 100, y2: 140 },
+    { text: "金额甲", x1: 575, x2: 725, y1: 109, y2: 149 },
+    { text: "编号乙", x1: 160, x2: 310, y1: 141, y2: 157, parallelRow: 2 },
+    { text: "金额乙", x1: 575, x2: 725, y1: 150, y2: 166, parallelRow: 2 },
+    { text: "编号丙", x1: 160, x2: 310, y1: 156, y2: 172, parallelRow: 4 },
+    { text: "金额丙", x1: 575, x2: 725, y1: 165, y2: 181, parallelRow: 4 },
+  ];
+  await sendState(page, "recognition", textLayerState(0, rows));
+  const layer = page.locator(".editor-selectable-text");
+  const id = layer.getByText("编号乙", { exact: true });
+  const amount = layer.getByText("金额乙", { exact: true });
+  await expect(id).toBeVisible();
+  const start = (await id.boundingBox())!;
+  const end = (await amount.boundingBox())!;
+  const box = await amount.evaluate((el) => {
+    const rect = el.parentElement!.getBoundingClientRect();
+    return { right: rect.right, top: rect.top };
+  });
+  await dragText(
+    page,
+    "编号乙\n金额乙",
+    { x: Math.floor(start.x + 1), y: start.y + start.height / 2 },
+    { x: Math.ceil(end.x + end.width - 1), y: end.y + end.height / 2 },
+    { x: box.right + 4, y: Math.ceil(box.top) },
+  );
+});
+
 test("截图取字反向拖到另一行时保留换行和首尾子串", async ({ page }) => {
   const point = await mountTextRows(page, 1);
   await dragText(

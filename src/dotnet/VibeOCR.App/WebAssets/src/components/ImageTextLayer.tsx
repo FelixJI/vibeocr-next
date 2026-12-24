@@ -106,6 +106,7 @@ export function ImageTextLayer({
                 text={line.text}
                 box={box}
                 score={line.score}
+                parallelRow={line.parallelRow}
               />
             ) : null;
           })
@@ -146,6 +147,7 @@ function columnOffset(target: Text, box: DOMRect, x: number) {
 // 字段寻找留白终点，跨行高框即使覆盖本行也不能让选区绕回上一排。
 function adjacentColumns(line: Element, box: DOMRect) {
   const columns: Element[] = [];
+  const row = line.getAttribute("data-parallel-row");
   for (const step of [
     "previousElementSibling",
     "nextElementSibling",
@@ -160,7 +162,8 @@ function adjacentColumns(line: Element, box: DOMRect) {
           ? rect.right - previous.left
           : previous.right - rect.left;
       if (
-        overlapY < Math.min(rect.height, box.height) / 2 ||
+        (overlapY < Math.min(rect.height, box.height) / 2 &&
+          (row === null || row !== item.getAttribute("data-parallel-row"))) ||
         overlapX >= Math.min(rect.width, previous.width) / 2
       )
         break;
@@ -306,11 +309,13 @@ function FittedLine({
   text,
   box,
   score,
+  parallelRow,
 }: {
   readonly inactive: boolean;
   readonly text: string;
   readonly box: { left: number; top: number; width: number; height: number };
   readonly score?: number;
+  readonly parallelRow?: number;
 }) {
   const glyphs = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
@@ -328,6 +333,7 @@ function FittedLine({
         lowConfidence ? "image-text-line low-confidence" : "image-text-line"
       }
       title={score === undefined ? undefined : confidenceLabel(score)}
+      data-parallel-row={parallelRow}
       style={{
         left: `${box.left}px`,
         top: `${box.top}px`,

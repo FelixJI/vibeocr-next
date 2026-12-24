@@ -141,6 +141,31 @@ public sealed class ScreenshotReadingOrderTests
     Assert.Equal(lines, Project([.. blocks.Reverse()]));
   }
 
+  [Theory]
+  [InlineData(100, 109, 141, 150, 15, false)]
+  [InlineData(109, 100, 150, 141, 15, false)]
+  [InlineData(100, 109, 141, 150, 17, true)]
+  [InlineData(109, 100, 150, 141, 17, true)]
+  [InlineData(100, 109, 141, 150, 15, true)]
+  public void CloseParallelRowsStayTogetherEvenWithASpanningMiddleField(
+    double idTop, double amountTop, double nextId, double nextAmount, double step, bool includeSpan)
+  {
+    var blocks = new List<JsonElement>
+    {
+      Block("编号甲", 80, idTop), Block("金额甲", 640, amountTop),
+      Block("编号乙", 80, nextId, 16), Block("金额乙", 640, nextAmount, 16),
+      Block("编号丙", 80, nextId + step, 16), Block("金额丙", 640, nextAmount + step, 16),
+    };
+    if (includeSpan) blocks.Add(Block("跨两行", 340, 101, 65));
+    var lines = Project([.. blocks]);
+    string[] expected = ["编号甲", "金额甲", "编号乙", "金额乙", "编号丙", "金额丙"];
+    Assert.Equal(includeSpan ? ["跨两行", .. expected] : expected, lines.Select(line => line.Text));
+    Assert.NotNull(lines[^4].ParallelRow);
+    Assert.Equal(lines[^4].ParallelRow, lines[^3].ParallelRow);
+    Assert.NotEqual(lines[^3].ParallelRow, lines[^2].ParallelRow);
+    Assert.Equal(lines, Project([.. blocks.AsEnumerable().Reverse()]));
+  }
+
   [Fact]
   public void StaggeredNeighborsCannotChainIntoTheNextRow()
   {

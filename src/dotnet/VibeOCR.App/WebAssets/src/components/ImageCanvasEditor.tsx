@@ -226,6 +226,7 @@ export interface ScreenshotTextLayerState {
         readonly x2: number;
         readonly y2: number;
         readonly order?: number | null;
+        readonly parallelRow?: number;
         readonly score?: number | null;
       }[]
     | null;
@@ -6375,6 +6376,7 @@ export function ImageCanvasEditor({
             text: line.text,
             bbox: [line.x1, line.y1, line.x2, line.y2] as const,
             order: line.order ?? undefined,
+            parallelRow: line.parallelRow,
             score: line.score ?? undefined,
           })),
         "projected",

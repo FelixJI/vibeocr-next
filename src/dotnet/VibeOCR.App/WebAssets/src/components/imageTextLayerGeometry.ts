@@ -17,6 +17,8 @@ export interface ImageTextLine {
   readonly score?: number;
   /** 引擎给出的阅读顺序（≥0 有效）；仅当全部行都有有效 order 才按 order 排。 */
   readonly order?: number;
+  /** 宿主确认的连续斜排位置。仅在同一批的留白拖选时使用。 */
+  readonly parallelRow?: number;
 }
 
 /** 识别结果绑定的会话与内容修订（识别提交时所依据的画面状态）。 */
@@ -58,6 +60,7 @@ export function toImageTextLines(
       bbox?: unknown;
       score?: unknown;
       order?: unknown;
+      parallelRow?: unknown;
     };
     if (typeof candidate.text !== "string" || candidate.text.length === 0) {
       continue;
@@ -92,6 +95,12 @@ export function toImageTextLines(
       bbox: [x1, y1, x2, y2],
       ...(order !== undefined ? { order } : {}),
       ...(score !== undefined ? { score } : {}),
+      ...(source === "projected" &&
+      isFiniteNumber(candidate.parallelRow) &&
+      Number.isInteger(candidate.parallelRow) &&
+      candidate.parallelRow >= 0
+        ? { parallelRow: candidate.parallelRow }
+        : {}),
     });
   }
   if (source === "projected") return lines;

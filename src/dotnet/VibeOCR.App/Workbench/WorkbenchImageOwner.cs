@@ -3260,7 +3260,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       var boundary = NextRowBoundary(result, end, row);
       bool Spanning(RecognitionTextLayerLine line) =>
         line.Y2 >= boundary.Center && line.Y2 - line.Y1 > Math.Min(shortest, boundary.Height) &&
-        !HasSeparateCellBelow(result, end, line, boundary.Center);
+        !HasSeparateCellBelow(result, end, line, boundary.Center + (line.Y1 - top));
 
       if (row.Any(Spanning))
       {
@@ -3292,34 +3292,55 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     return fields;
   }
 
-  // 斜拍时，小字下排两端的高度差可能超过半行。整排列位相同且各列的
-  // 上下行距一致，才沿用上一排的方向。缺格、跨排和缩进仍按独立行判断。
+  // 斜拍时，小字下排两端的高度差可能超过半行。按上一排的列位各取
+  // 一格，核对行距再沿用其方向。缺格、跨排或多出一栏时保守回退。
   private static RecognitionTextLayerLine[]? ParallelRow(RecognitionTextLayerLine[] lines, int start,
     RecognitionTextLayerLine[] above)
   {
-    int end = start + above.Length;
-    if (end > lines.Length) return null;
-    var row = SeparateColumns(lines[start..end]);
-    if (row is null) return null;
-    double height = row.Min(field => field.Y2 - field.Y1);
-    // 同排不能从中间截断。下一格若已过本排最早一格的下沿，
-    // 即使紧贴斜排另一端，也属于后面的内容。
-    if (lines[end - 1].Y1 - lines[start].Y1 >= height ||
-        end < lines.Length && lines[end].Y1 < lines[start].Y1 + height) return null;
+    if (start + above.Length > lines.Length) return null;
+    var row = new RecognitionTextLayerLine[above.Length];
+    List<RecognitionTextLayerLine> following = [];
+    double top = lines[start].Y1;
+    double height = lines[start].Y2 - top;
     double first = double.PositiveInfinity, last = double.NegativeInfinity;
-    for (int i = 0; i < row.Length; i++)
+    for (int i = start; i < lines.Length && lines[i].Y1 - top < height; i++)
     {
-      var upper = above[i];
-      var lower = row[i];
-      if (!SameColumn(upper, lower) ||
-          upper.Y2 - lower.Y1 >= Math.Min(upper.Y2 - upper.Y1, height) / 2) return null;
-      double spacing = lower.Y1 - upper.Y1;
+      var field = lines[i];
+      int column = Array.FindIndex(above, upper => SameColumn(upper, field));
+      if (column < 0) return null;
+      if (row[column] is { } previous)
+      {
+        // 紧排时，下一排左端可能早于本排右端。只留下同列上下分明的
+        // 后续格，保持它们之间的原始顺序，不能吞掉第三栏。
+        if (!SameColumn(previous, field) || !SeparateRows(previous, field)) return null;
+        following.Add(field);
+        continue;
+      }
+      var upper = above[column];
+      if (!SeparateRows(upper, field)) return null;
+      row[column] = field;
+      height = Math.Min(height, field.Y2 - field.Y1);
+      if (field.Y1 - top >= height) return null;
+      double spacing = field.Y1 - upper.Y1;
       first = Math.Min(first, spacing);
       last = Math.Max(last, spacing);
     }
-    return last - first <= height / 2 &&
-      row.Max(field => field.Y2 - field.Y1) - height <= height / 2 ? row : null;
+    if (last - first > height / 2 || row.Any(field => field is null || field.Y2 - field.Y1 - height > height / 2))
+      return null;
+    for (int i = 1; i < row.Length; i++)
+      if (SameColumn(row[i - 1], row[i])) return null;
+    if (row.Max(field => field.Y1) - top >= height / 2)
+    {
+      // 留白拖选也要遵守同一次判断。只为不能靠半行交叠判定的斜排
+      // 附加当批位置，保留引擎 Order 与历史原值。
+      for (int i = 0; i < row.Length; i++) row[i] = row[i] with { ParallelRow = start };
+    }
+    following.CopyTo(lines, start + row.Length);
+    return row;
   }
+
+  private static bool SeparateRows(RecognitionTextLayerLine upper, RecognitionTextLayerLine lower) =>
+    upper.Y2 - lower.Y1 < Math.Min(upper.Y2 - upper.Y1, lower.Y2 - lower.Y1) / 2;
 
   // 照片中两列可能一起倾斜。金额抵达下一排编号的中线，但若同列的
   // 下一格与它上下分明，则不能把它当成跨排标题移到本排编号之前。
@@ -3329,8 +3350,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     for (int index = end; index < lines.Length && lines[index].Y1 <= nextCenter; index++)
     {
       var next = lines[index];
-      if (next.Y2 < nextCenter ||
-          field.Y2 - next.Y1 >= Math.Min(field.Y2 - field.Y1, next.Y2 - next.Y1) / 2) continue;
+      if (next.Y2 < nextCenter || !SeparateRows(field, next)) continue;
       if (SameColumn(next, field)) return true;
     }
     return false;
@@ -3351,7 +3371,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       if (center > bottom || center >= boundary) continue;
       foreach (var field in row)
       {
-        if (field.Y2 - next.Y1 >= Math.Min(field.Y2 - field.Y1, next.Y2 - next.Y1) / 2) continue;
+        if (!SeparateRows(field, next)) continue;
         boundary = center;
         height = next.Y2 - next.Y1;
         break;
