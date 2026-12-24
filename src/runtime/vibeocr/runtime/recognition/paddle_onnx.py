@@ -960,6 +960,48 @@ def create_layout_predictor(model_dir: Path, snapshot: dict):
     return predictor
 
 
+def _long_image_detection_limit(image: object) -> int | None:
+    """只给极长窄图增加文字检测像素，避免普通照片和扫描件扩大工作集。"""
+    shape = getattr(image, "shape", ())
+    if len(shape) < 2:
+        return None
+    short, long = sorted(shape[:2])
+    if short < 32 or long < 12_000 or long < 16 * short:
+        return None
+    # 默认长边 4000 会把 2.4 万像素截图的 16px 字压至约 3px。
+    # 9600 可为同一张图保留约 6px。更长的图仅在更窄时再加大上限。
+    # 按 32 对齐后两档检测图至多 9600×608 或 12288×384。
+    if long > 24_000 and long >= 32 * short:
+        return 12_288
+    return 9_600
+
+
+def _predict_ocr_images(pipeline, images, options):
+    batch = images if isinstance(images, list) else [images]
+    limits = [_long_image_detection_limit(image) for image in batch]
+    if not any(limits):
+        yield from pipeline.predict(input=images, **options)
+        return
+
+    # PaddleOCR 3.8 的 predict 不转发 max_side_limit。沿用它持有的同一
+    # PaddleX 管线和整图预处理，只对本张图传参，不修改常驻模型的默认值。
+    for image, limit in zip(batch, limits, strict=True):
+        if cancelled():
+            raise PaddleOnnxCancelled("Paddle ONNX task cancelled")
+        if limit is None:
+            output = pipeline.predict(input=image, **options)
+        else:
+            output = pipeline.paddlex_pipeline.predict(
+                input=image, text_det_max_side_limit=limit, **options
+            )
+        results = list(output)
+        if len(results) != 1 or (
+            isinstance(results[0], dict) and "error" in results[0]
+        ):
+            raise PaddleOnnxError("Expected one OCR result per input image")
+        yield results[0]
+
+
 class PaddleOnnxPipeline:
     def __init__(
         self, pipeline, snapshot: dict, expected_models: list[str] | None = None
@@ -1020,6 +1062,15 @@ class PaddleOnnxPipeline:
                     kwargs.update(dict.fromkeys(_RETIRED, False))
                     kwargs.setdefault("use_e2e_wireless_table_rec_model", False)
                     kwargs.setdefault("use_wireless_table_cells_trans_to_html", False)
+                if (
+                    self.snapshot.get("pipeline_id") == "OCR"
+                    and not self.snapshot.get("selections", {}).get("use_doc_unwarping")
+                    and not args
+                    and "input" in kwargs
+                ):
+                    images = kwargs.pop("input")
+                    yield from _predict_ocr_images(self.pipeline, images, kwargs)
+                    return
                 yield from self.pipeline.predict(*args, **kwargs)
             except Exception as exc:
                 if (

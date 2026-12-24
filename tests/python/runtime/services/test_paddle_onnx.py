@@ -321,6 +321,100 @@ def test_entirely_cpu_session_cannot_masquerade_as_gpu():
     assert all(runner.session is None for runner in runners)
 
 
+@pytest.fixture
+def text_pipeline(monkeypatch):
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "onnxruntime",
+        SimpleNamespace(
+            get_available_providers=lambda: ["DmlExecutionProvider"],
+            ExecutionMode=SimpleNamespace(ORT_SEQUENTIAL="sequential"),
+        ),
+    )
+    native, _ = make_pipeline(count=2)
+    calls = []
+
+    def predict(*, input, **options):
+        batch = input if isinstance(input, list) else [input]
+        calls.append(([image.name for image in batch], options))
+        return [image.name for image in batch]
+
+    native.predict = predict
+    native.paddlex_pipeline.predict = predict
+    wrapper = onnx.PaddleOnnxPipeline(
+        native,
+        {
+            "pipeline_id": "OCR",
+            "models": {"det": {}, "rec": {}},
+            "provider": "DmlExecutionProvider",
+            "selections": {"use_doc_unwarping": False},
+        },
+    )
+    return wrapper, calls
+
+
+def test_long_screenshot_detection_preserves_batch_positions_and_normal_defaults(
+    text_pipeline,
+):
+    pipeline, calls = text_pipeline
+    sample = SimpleNamespace(name="short", shape=(1080, 720, 3))
+    tall = SimpleNamespace(name="receipt", shape=(23544, 336, 3))
+    long = SimpleNamespace(name="rotated", shape=(248, 30824, 3))
+    wide_page = SimpleNamespace(name="photo", shape=(14584, 2500, 3))
+    options = {"use_doc_orientation_classify": True, "use_textline_orientation": False}
+    images = [sample, tall, wide_page, long, sample]
+    assert list(pipeline.predict(input=images, **options)) == [
+        "short",
+        "receipt",
+        "photo",
+        "rotated",
+        "short",
+    ]
+    assert [opts.get("text_det_max_side_limit") for _, opts in calls] == [
+        None,
+        9600,
+        None,
+        12288,
+        None,
+    ]
+    assert all(options.items() <= opts.items() for _, opts in calls)
+    calls.clear()
+    assert list(pipeline.predict(input=[wide_page, sample])) == ["photo", "short"]
+    assert calls == [(["photo", "short"], {})]
+    calls.clear()
+    assert list(pipeline.predict(input=tall)) == ["receipt"]
+    assert calls == [(["receipt"], {"text_det_max_side_limit": 9600})]
+
+
+def test_long_image_only_affects_plain_ocr_without_unwarping(text_pipeline):
+    pipeline, calls = text_pipeline
+    receipt = SimpleNamespace(name="receipt", shape=(23544, 720, 3))
+    pipeline.snapshot["selections"]["use_doc_unwarping"] = True
+    list(pipeline.predict(input=receipt, use_doc_unwarping=True))
+    assert calls[-1][1] == {"use_doc_unwarping": True}
+    pipeline.snapshot.update(pipeline_id="TABLE_RECOGNITION", selections={})
+    list(pipeline.predict(input=receipt))
+    assert calls[-1][1] == {}
+
+
+def test_long_image_batch_never_shifts_a_later_result_on_missing_output(text_pipeline):
+    pipeline, _ = text_pipeline
+    receipt = SimpleNamespace(name="receipt", shape=(23544, 720, 3))
+    page = SimpleNamespace(name="page", shape=(1000, 720, 3))
+    pipeline.pipeline.paddlex_pipeline.predict = lambda **kwargs: iter(())
+    with pytest.raises(onnx.PaddleOnnxError, match="result"):
+        list(pipeline.predict(input=[receipt, page]))
+
+
+def test_long_image_batch_observes_cancellation_between_inputs(text_pipeline):
+    pipeline, calls = text_pipeline
+    receipt = SimpleNamespace(name="receipt", shape=(23544, 720, 3))
+    with onnx.request_snapshot(pipeline.snapshot, cancelled=lambda: bool(calls)):
+        with pytest.raises(onnx.PaddleOnnxCancelled):
+            list(pipeline.predict(input=[receipt, receipt]))
+    assert len(calls) == 1
+
+
 def test_dml_run_is_serialized_until_generator_is_consumed(monkeypatch):
     monkeypatch.setitem(
         __import__("sys").modules,
