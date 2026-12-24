@@ -243,12 +243,12 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
       newText,
     });
   };
-  // 结果身份变化即清空悬停行（render 期派生调整，与下方校对绑定键同型）：
-  // 新结果不得残留旧结果的高亮下标。
-  const [hoverBinding, setHoverBinding] = useState<string | undefined>(
-    undefined,
-  );
-  const hoverBindingKey = structured?.url;
+  // 识别时真实冻结的参考图（随结果原子替换/失效）：校对视图唯一图源；
+  // 缺失时不渲染 bbox，不用会话基准图冒充。
+  const resultImage = resource(state.resultImage);
+  // 图层重挂时旧框不一定触发 mouseleave。图或文字资源换掉都需清空悬停。
+  const hoverBindingKey = `${resultImage?.url ?? ""}:${structured?.url ?? ""}`;
+  const [hoverBinding, setHoverBinding] = useState(hoverBindingKey);
   if (hoverBinding !== hoverBindingKey) {
     setHoverBinding(hoverBindingKey);
     if (hoveredLine !== undefined) setHoveredLine(undefined);
@@ -259,9 +259,6 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     )
       setActivateLineRequest(undefined);
   }
-  // 识别时真实冻结的参考图（随结果原子替换/失效）：校对视图唯一图源；
-  // 缺失时不渲染 bbox，不用会话基准图冒充。
-  const resultImage = resource(state.resultImage);
   const linesInfo = resultModel?.linesInfo;
   // 宿主未发布某模式（undefined；解析已排除空串）时禁用该项。
   const effectiveMode =
@@ -392,7 +389,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
       ? {
           imageUrl: resultImage.url,
           // 绑定键：识别参考图+结构化资源任一变化即重挂校对层。
-          bindingKey: `${resultImage.url}:${structured?.url ?? ""}`,
+          bindingKey: hoverBindingKey,
           lines: proofreadLines,
           onUpdateLine: (
             lineIndex: number,

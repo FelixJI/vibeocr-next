@@ -331,9 +331,11 @@ export function ResultImageTextOverlay({
       </div>
       {onUpdateLine && (
         <figcaption className="form-note">
-          {onActivateLine
-            ? "双击或聚焦后按 Enter 跳转到右侧识别结果对应行修改；低置信（<80%）行以红色标记。"
-            : "双击或聚焦后按 Enter 在图上校对并修改文本；低置信（<80%）行以红色标记。"}
+          {longImage && overview
+            ? "选择“查看局部”可放大原图，低置信行（<80%）会用红框标出。"
+            : onActivateLine
+              ? "双击或聚焦后按 Enter 跳转到右侧识别结果对应行修改；低置信（<80%）行以红色标记。"
+              : "双击或聚焦后按 Enter 在图上校对并修改文本；低置信（<80%）行以红色标记。"}
         </figcaption>
       )}
     </figure>

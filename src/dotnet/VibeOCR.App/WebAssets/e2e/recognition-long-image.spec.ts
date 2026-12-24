@@ -1,5 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
-import { expectCommand, mountHost, snapshot } from "./workbench-host";
+import {
+  expectCommand,
+  mountHost,
+  sendState,
+  snapshot,
+} from "./workbench-host";
 
 async function mountLongResult(page: Page, width = 336, height = 23544) {
   const pitch = (height - 24) / 840;
@@ -34,7 +39,7 @@ async function mountLongResult(page: Page, width = 336, height = 23544) {
       body: '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="90"/>',
     }),
   );
-  await page.route("/frozen.svg", (route) =>
+  await page.route(/\/(frozen|replacement)\.svg$/, (route) =>
     route.fulfill({
       contentType: "image/svg+xml",
       body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="white"/>${result.join("")}</svg>`,
@@ -50,35 +55,32 @@ async function mountLongResult(page: Page, width = 336, height = 23544) {
   await page.route("/raw.txt", (route) =>
     route.fulfill({ contentType: "text/plain", body: raw }),
   );
-  await mountHost(page, {
-    ...snapshot,
-    features: {
-      recognition: {
-        isBusy: false,
-        statusCode: "recognition.completed",
-        input: { url: "/input.svg", mediaType: "image/png", byteLength: 128 },
-        resultImage: {
-          url: "/frozen.svg",
-          mediaType: "image/png",
-          byteLength: 200,
-        },
-        result: {
-          url: "/raw.txt",
-          mediaType: "text/plain",
-          byteLength: raw.length,
-        },
-        structuredResult: {
-          url: "/lines.json",
-          mediaType: "application/json",
-          byteLength: 200,
-        },
-      },
+  const recognition = {
+    isBusy: false,
+    statusCode: "recognition.completed",
+    input: { url: "/input.svg", mediaType: "image/png", byteLength: 128 },
+    resultImage: {
+      url: "/frozen.svg",
+      mediaType: "image/png",
+      byteLength: 200,
     },
-  });
+    result: {
+      url: "/raw.txt",
+      mediaType: "text/plain",
+      byteLength: raw.length,
+    },
+    structuredResult: {
+      url: "/lines.json",
+      mediaType: "application/json",
+      byteLength: 200,
+    },
+  };
+  await mountHost(page, { ...snapshot, features: { recognition } });
   await expect(
     page.getByRole("img", { name: "识别结果参考图" }),
   ).toHaveAttribute("src", "/frozen.svg");
   return {
+    recognition,
     rawLine: (line: number) => page.locator(".result-raw-line").nth(line - 1),
     box: (line: number) =>
       page.locator(".overlay-line").nth(line > 1 ? line - 2 : 0),
@@ -139,12 +141,34 @@ for (const width of [1100, 1440]) {
     await expect(
       page.getByRole("img", { name: "识别结果参考图" }),
     ).toBeInViewport({ ratio: 1 });
+    await expect(
+      page.locator("figcaption").filter({ hasText: /查看局部.+低置信/ }),
+    ).toBeVisible();
     await page.getByRole("button", { name: "查看局部" }).click();
     await expect(box(840)).toBeInViewport({ ratio: 1 });
     await rawLine(2).hover();
     await expect(page.locator(".overlay-line.hovered")).toHaveCount(0);
   });
 }
+
+test("仅更换长图时清除旧悬停，保留相同的文字资源", async ({ page }) => {
+  const { rawLine, box, recognition } = await mountLongResult(page);
+  await rawLine(832).hover();
+  await expectVisibleLine(page, 832);
+  await sendState(page, "recognition", {
+    ...recognition,
+    resultImage: { ...recognition.resultImage, url: "/replacement.svg" },
+  });
+  await expect(
+    page.getByRole("img", { name: "识别结果参考图" }),
+  ).toHaveAttribute("src", "/replacement.svg");
+  await expect(
+    page.getByRole("region", { name: "长图局部校对" }),
+  ).toBeVisible();
+  await expect(box(1)).toBeInViewport({ ratio: 1 });
+  await expect(rawLine(832)).not.toHaveClass(/line-hovered/);
+  await expect(page.locator(".overlay-line.hovered")).toHaveCount(0);
+});
 
 test("图上滚动、双击与键盘激活按宿主行号，不提交右侧草稿", async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 740 });
