@@ -616,6 +616,28 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     }
   }
 
+  // 替换服务或更换实际生效的计算设备时，清除已失效的文字和原生选区。
+  // 旧版轻量模式仍沿用不绑定设备偏好的有效期。
+  internal void InvalidateChangedTextEnvironment()
+  {
+    string instance = supervisorInstanceId() ?? string.Empty;
+    foreach (ImageSessionChannel channel in new[] { recognitionChannel, imageEditChannel, pinEditChannel })
+    {
+      if (channel.TextLayer is not { Status: "textlayer.ready" or "textlayer.preparing" or "textlayer.cancelling" } layer ||
+        ((layer.ServiceInstance ?? channel.TextSelection?.ServiceInstance) == instance &&
+          TextLayerSelectionMatches(channel.TextSelection)))
+        continue;
+      InvalidateScreenshotTextLayer(channel, channel.Revision);
+      PublishTextLayerState(channel, "textlayer.unavailable", "textlayer.selectionChanged");
+    }
+  }
+
+  private void ReleaseTextLayerResources(RecognitionTextLayerState? layer)
+  {
+    if (layer?.Image is { } image) resources.ReleaseResource(image);
+    if (layer?.LinesResource is { } lines) resources.ReleaseResource(lines);
+  }
+
   /// <summary>取消在途文字层准备并丢弃旧层；编辑/换图/维护/关闭后调用。</summary>
   private void InvalidateScreenshotTextLayer(
     ImageSessionChannel channel, long? editedRevision = null)
@@ -623,7 +645,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     Interlocked.Increment(ref channel.TextGeneration);
     channel.TextPreparation?.Cancel();
     channel.TextLayerViewModel?.Cancel();
-    if (channel.TextLayer?.Image is { } image) resources.ReleaseResource(image);
+    ReleaseTextLayerResources(channel.TextLayer);
     channel.TextLayer = null;
     channel.TextSelection = null;
     if (editedRevision is { } revision && channel.SessionId is { } id)
@@ -2445,10 +2467,19 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         channel.TextLayer.Status is "textlayer.preparing" or "textlayer.ready")
       return SessionState(channel, false, SessionStatusCode(channel));
     if (inferenceAttached?.Invoke() != false)
+    {
+      long beforeLoad = Volatile.Read(ref channel.TextGeneration);
       await selectionPolicy.EnsureSelectionLoadedAsync(cancellationToken);
+      // 目录首次加载时可能已经换图、修订，或有同一修订的请求先完成登记。
+      // 在修改通道代次或发布状态前，重新验证这条命令仍属于当前内容。
+      ValidateScreenshotSession(channel, command.SessionId, command.Revision);
+      if (beforeLoad != Volatile.Read(ref channel.TextGeneration))
+        return SessionState(channel, false, SessionStatusCode(channel));
+    }
     if (inferenceAttached?.Invoke() == false || FindReadyLocalTextMode(out _) is null)
     {
       _ = FindReadyLocalTextMode(out string? reason);
+      InvalidateScreenshotTextLayer(channel);
       channel.TextLayer = new RecognitionTextLayerState("textlayer.unavailable",
         inferenceAttached?.Invoke() == false ? "textlayer.serviceUnavailable" : reason,
         new RecognitionScreenshotSessionState(command.SessionId.ToString("N"), command.Revision),
@@ -2695,27 +2726,53 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         return;
       }
       // 展示资源就是识别输入的同一最终 PNG 字节。
+      // 仅在大列表会挤占状态帧时单独发布。原生贴图和历史仍消费全量行。
+      cancellationToken.ThrowIfCancellationRequested();
       WorkbenchResourceReference image = await resources.PublishBytesAsync(
         input.Data,
         input.MediaType,
         WorkbenchResourcesOwner.ExtensionForMediaType(input.MediaType),
-        cancellationToken.IsCancellationRequested ? operations.Token : cancellationToken);
-      if (generation != Volatile.Read(ref channel.TextGeneration) ||
-        channel.SessionId != sessionId ||
-        channel.Revision != revision ||
-        (supervisorInstanceId() ?? string.Empty) != serviceInstance || !TextLayerSelectionMatches(frozen))
+        cancellationToken);
+      WorkbenchResourceReference? linesResource = null;
+      try
+      {
+        if (WorkbenchBridgeCodec.ExternalTextLayerLines(lines) is { } json)
+          linesResource = await resources.PublishBytesAsync(json, "application/json", ".json", cancellationToken);
+      }
+      catch
       {
         resources.ReleaseResource(image);
-        return;
+        throw;
       }
-      channel.TextLayer = new RecognitionTextLayerState(
+      var ready = new RecognitionTextLayerState(
         "textlayer.ready",
         null,
         new RecognitionScreenshotSessionState(sessionId.ToString("N"), revision),
         modeId,
         serviceInstance,
         image,
-        lines);
+        lines,
+        LinesResource: linesResource);
+      if (generation != Volatile.Read(ref channel.TextGeneration) ||
+        channel.SessionId != sessionId || channel.Revision != revision)
+      {
+        ReleaseTextLayerResources(ready);
+        return;
+      }
+      if ((supervisorInstanceId() ?? string.Empty) != serviceInstance || !TextLayerSelectionMatches(frozen))
+      {
+        ReleaseTextLayerResources(ready);
+        PublishTextLayerState(channel, "textlayer.unavailable", "textlayer.selectionChanged");
+        return;
+      }
+      // 取消也可能发生在文件已写好、最后一次租约登记返回前。
+      if (cancellationToken.IsCancellationRequested)
+      {
+        ReleaseTextLayerResources(ready);
+        PublishTextLayerState(channel, "textlayer.cancelled", null);
+        return;
+      }
+      channel.TextLayer = ready;
       EnrichHistoryText(channel, string.Join("\n", lines.Select(line => line.Text)));
       ScreenshotTextLayerChanged?.Invoke(channel.TextLayer);
       operations.PublishTerminal(SessionState(channel, false, SessionStatusCode(channel)));
@@ -2740,7 +2797,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   private void PublishTextLayerState(
     ImageSessionChannel channel, string status, string? reason, string? message = null)
   {
-    if (channel.TextLayer?.Image is { } image) resources.ReleaseResource(image);
+    ReleaseTextLayerResources(channel.TextLayer);
     RecognitionScreenshotSessionState? binding = channel.SessionId is { } id
       ? new RecognitionScreenshotSessionState(id.ToString("N"), channel.Revision)
       : null;
@@ -2760,10 +2817,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     ImageSessionChannel channel, IScreenshotSessionTarget command)
   {
     _ = channel.ViewModel ??= recognitionFactory();
-    if (channel.SessionId != command.SessionId)
-    {
-      throw new ScreenshotSessionStaleException();
-    }
+    ValidateScreenshotSession(channel, command.SessionId, command.Revision);
     if (channel.TextLayer is { Status: "textlayer.preparing" } textLayer)
     {
       channel.TextLayer = textLayer with { Status = "textlayer.cancelling" };
@@ -2773,6 +2827,10 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       else channel.TextLayerViewModel?.Cancel();
       return null;
     }
+    // 首次读目录时尚无 preparing 状态，只让尚未登记的旧请求失效。
+    // 已在取消中的任务仍须按原代次接收终态。
+    if (channel.TextLayer is not { Status: "textlayer.cancelling" })
+      Interlocked.Increment(ref channel.TextGeneration);
     return SessionState(channel, false, SessionStatusCode(channel));
   }
 

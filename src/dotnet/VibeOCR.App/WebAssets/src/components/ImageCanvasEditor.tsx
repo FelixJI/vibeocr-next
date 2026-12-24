@@ -205,6 +205,7 @@ import { DUPLICATE_MAX_IMAGE_PIXELS } from "./duplicate/duplicateMatch";
 /** 宿主回发的原位文字层状态（recognition.textLayer 投影）。 */
 export interface ScreenshotTextLayerState {
   readonly status: string;
+  readonly retryRead?: () => void;
   readonly reason?: string | null;
   readonly statusMessage?: string | null;
   readonly binding?: {
@@ -255,6 +256,17 @@ type StyleChange =
   | { readonly kind: "arrowDouble"; readonly value: boolean };
 
 const EMPTY: EditorState = { rotation: 0, marks: [] };
+
+// 复用成功解码的图片，避免再次请求会话资源或为长图分配第二张画布。
+function DecodedTextImage({ image }: { readonly image: HTMLImageElement }) {
+  const root = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = root.current;
+    element?.replaceChildren(image);
+    return () => element?.replaceChildren();
+  }, [image]);
+  return <div ref={root} />;
+}
 // 默认标注色红色：与选择态橙色 (#f38b35) 区分，选择高亮不再与默认标注同色。
 const DEFAULT_COLOR = "#e02020";
 
@@ -1403,6 +1415,20 @@ export function ImageCanvasEditor({
     if (captureGeometry?.scrolling) updateOverview();
   }, [captureGeometry, zoom, sceneViewport, toolsHeight, displayCanvas]);
   const [spaceHeld, setSpaceHeld] = useState(false);
+  // 平移途中焦点可离开编辑器，不能只等画布内部收到松键。
+  useLayoutEffect(() => {
+    if (!spaceHeld) return;
+    const release = () => setSpaceHeld(false);
+    const up = (event: KeyboardEvent) => {
+      if (event.code === "Space") release();
+    };
+    window.addEventListener("keyup", up, true);
+    window.addEventListener("blur", release);
+    return () => {
+      window.removeEventListener("keyup", up, true);
+      window.removeEventListener("blur", release);
+    };
+  }, [spaceHeld]);
   const panStart = useRef<
     | {
         x: number;
@@ -1471,6 +1497,8 @@ export function ImageCanvasEditor({
   const [history, setHistory] = useState<readonly EditorState[]>([EMPTY]);
   const [historyIndex, setHistoryIndex] = useState(0);
   const [imageRevision, setImageRevision] = useState(0);
+  const [failedSource, setFailedSource] = useState<string>();
+  const [sourceAttempt, setSourceAttempt] = useState(0);
   // 源图尺寸按 source 键控：换图后旧尺寸立即失效，不在 effect 内同步重置。
   const [decodedSourceSize, setDecodedSourceSize] = useState<{
     source: string;
@@ -1695,9 +1723,8 @@ export function ImageCanvasEditor({
   // 显示的图像就是识别输入的同一最终 PNG，不拿旧层映射。
   const layerImageRef = textLayer?.image;
   const layerImageUrl = layerImageRef?.url;
-  const layerReady =
+  const layerMatches =
     (tool === "select" || tool === "textSelect") &&
-    !spaceHeld &&
     textLayer?.status === "textlayer.ready" &&
     !!textLayer.binding &&
     textLayer.binding.sessionId === session?.sessionId &&
@@ -1712,6 +1739,8 @@ export function ImageCanvasEditor({
   const [appliedResetKey, setAppliedResetKey] = useState(resetKey);
   if (appliedResetKey !== resetKey) {
     setAppliedResetKey(resetKey);
+    if (failedSource !== source) setFailedSource(undefined);
+    if (decodedSourceSize?.source !== source) setDecodedSourceSize(undefined);
     setHistory([EMPTY]);
     setHistoryIndex(0);
     setTextEdit(undefined);
@@ -1891,6 +1920,7 @@ export function ImageCanvasEditor({
         return;
       }
       imageRef.current = image;
+      setFailedSource(undefined);
       setDecodedSourceSize({
         image,
         source,
@@ -1899,7 +1929,12 @@ export function ImageCanvasEditor({
       setImageRevision((current) => current + 1);
     };
     image.onerror = () => {
-      if (active) presentation.current?.fail("sourceDecode");
+      if (!active) return;
+      if (captureScene) presentation.current?.fail("sourceDecode");
+      else {
+        setDecodedSourceSize(undefined);
+        setFailedSource(source);
+      }
     };
     image.src = source;
     return () => {
@@ -1908,7 +1943,7 @@ export function ImageCanvasEditor({
       image.onerror = null;
       if (imageRef.current === image) imageRef.current = undefined;
     };
-  }, [source, captureScene, projectInstall?.sourceUrl]);
+  }, [source, captureScene, projectInstall?.sourceUrl, sourceAttempt]);
 
   // 去水印绘制层：应用补丁从存储解析；预览仅在对比为“修补后”时叠加；
   // 选区高亮按映射后的有效范围回投显示，用户看到的就是实际修改范围。
@@ -2691,6 +2726,7 @@ export function ImageCanvasEditor({
       }
       advanceProjectIdCounters(restored);
       imageRef.current = image;
+      setFailedSource(undefined);
       setDecodedSourceSize({
         image,
         source: install.sourceUrl,
@@ -6176,24 +6212,94 @@ export function ImageCanvasEditor({
   const panning = tool === "hand" || spaceHeld;
 
   const [decodedLayer, setDecodedLayer] = useState<
-    { url: string; image: HTMLImageElement } | undefined
+    { url: string; image: HTMLImageElement | null } | undefined
   >();
-  const layerImage =
-    decodedLayer && decodedLayer.url === layerImageUrl
-      ? decodedLayer.image
+  const decoded =
+    decodedLayer?.url === layerImageUrl ? decodedLayer : undefined;
+  const layerImage = decoded?.image ?? undefined;
+  const layerKey =
+    layerMatches && layerImageUrl
+      ? `${layerImageUrl}:${sessionKeyForLayer}:${localRevision}`
+      : "";
+  // 普通页将原图适配到逻辑编辑画布，长截图上的每行可能只剩零点几像素。
+  // 取字时可直接显示已解码、已屏蔽的识别输入，不改变标注和导出坐标。
+  const tallImage =
+    layerMatches &&
+    !!imageForLayer &&
+    !proofreading &&
+    !captureStyle &&
+    commandScope !== "pinEdit" &&
+    !compositionOpen &&
+    !textEdit &&
+    layerImage &&
+    layerImage.naturalHeight >= 3 * layerImage.naturalWidth
+      ? layerImage
       : undefined;
+  const [readingChoice, setReadingChoice] = useState<{
+    key: string;
+    active: boolean;
+  }>();
+  const readTall =
+    !!tallImage &&
+    (readingChoice?.key === layerKey
+      ? readingChoice.active
+      : state === EMPTY && !projectFrame);
+  // 长图以实际尺寸平移，按住空格时保留滚动容器中的内容和偏移量。
+  const layerImageFailed = layerMatches && decoded?.image === null;
+  // 文字框按原图映射到编辑画布。仅有预览图片还不能拖选。
+  const sourceFailed =
+    layerMatches && !imageForLayer && failedSource === source;
+  const imagesReady = layerMatches && !!layerImage && !!imageForLayer;
+  const layerReady = imagesReady && (!spaceHeld || readTall);
   useEffect(() => {
-    if (!layerReady || !layerImageUrl) return undefined;
+    if (!layerMatches || !layerImageUrl || decoded) return;
     const image = new Image();
     image.decoding = "async";
+    image.alt = "取字预览";
+    image.draggable = false;
     image.onload = () => setDecodedLayer({ url: layerImageUrl, image });
+    image.onerror = () => setDecodedLayer({ url: layerImageUrl, image: null });
     image.src = layerImageUrl;
     return () => {
       image.onload = null;
+      image.onerror = null;
     };
-  }, [layerReady, layerImageUrl]);
+  }, [layerMatches, layerImageUrl, decoded]);
 
   const stageRef = useRef<HTMLDivElement>(null);
+  const zoomAnchor = useRef<{ key: string; x: number; y: number } | undefined>(
+    undefined,
+  );
+  function changeDisplayZoom(next: number) {
+    const view = viewportRef.current;
+    const frame = stageRef.current;
+    if (readTall && view && frame && next !== zoom) {
+      const area = view.getBoundingClientRect();
+      const picture = frame.getBoundingClientRect();
+      const sel = document.getSelection();
+      const line = sel?.focusNode?.parentElement?.closest(".image-text-line");
+      const row =
+        line && !sel?.isCollapsed && frame.contains(line)
+          ? line.getBoundingClientRect()
+          : undefined;
+      const focus =
+        row && row.bottom > area.top && row.top < area.bottom ? row : area;
+      zoomAnchor.current = {
+        key: layerKey,
+        x: (focus.left + focus.width / 2 - picture.left) / zoom,
+        y: (focus.top + focus.height / 2 - picture.top) / zoom,
+      };
+    }
+    setZoom(next);
+  }
+  useLayoutEffect(() => {
+    const view = viewportRef.current;
+    const anchor = zoomAnchor.current;
+    zoomAnchor.current = undefined;
+    if (!readTall || !view || anchor?.key !== layerKey) return;
+    view.scrollLeft = anchor.x * zoom - view.clientWidth / 2;
+    view.scrollTop = anchor.y * zoom - view.clientHeight / 2;
+  }, [readTall, layerKey, zoom]);
   const [measuredSize, setMeasuredSize] = useState<
     { image: HTMLImageElement; size: CanvasSize } | undefined
   >();
@@ -6274,10 +6380,11 @@ export function ImageCanvasEditor({
       ),
     [layerLines, layerExclusionRects],
   );
-  const bindingForSelection =
-    layerReady && layerImageUrl
-      ? `${layerImageUrl}:${sessionKeyForLayer}:${localRevision}`
-      : "";
+  const bindingForSelection = !layerReady
+    ? ""
+    : readTall
+      ? `${layerKey}:read`
+      : layerKey;
   const {
     hasSelection,
     column,
@@ -6289,16 +6396,28 @@ export function ImageCanvasEditor({
     y: number;
     key: typeof layerSelectionKey;
   }>();
+  const [copyTooLong, setCopyTooLong] = useState(false);
   useEffect(() => {
-    if (!copyMenu) return;
-    const dismiss = () => setCopyMenu(undefined);
+    if (!copyMenu && !copyTooLong) return;
+    const dismiss = () => {
+      setCopyMenu(undefined);
+      setCopyTooLong(false);
+    };
     document.addEventListener("selectionchange", dismiss);
     return () => document.removeEventListener("selectionchange", dismiss);
-  }, [copyMenu]);
+  }, [copyMenu, copyTooLong]);
   async function copySelectedText() {
     const text = readLayerSelection();
     if (!imageCommands || !session || !text || !layerSelectionKey.key) return;
     setCopyMenu(undefined);
+    // 与 WorkbenchBridgeCodec.ParseSelectionText 使用相同的 UTF-16 长度。
+    // 保留原生选区，长文本仍可通过浏览器的复制操作交付。
+    const tooLong = text.length > 16_384;
+    setCopyTooLong(tooLong);
+    if (tooLong) {
+      setOperationMessage("");
+      return;
+    }
     // 浮层按钮即将卸载：把焦点还给始终可见且可聚焦的图片视口容器
     // （layerReady 时画布 display:none 不可聚焦），避免焦点落到 body 后
     // Tab 从头开始。
@@ -6320,7 +6439,26 @@ export function ImageCanvasEditor({
     }
   }
 
-  const textLayerHint = textLayerStatusLabel(textLayer);
+  const textLayerStatus =
+    sourceFailed || layerImageFailed
+      ? "textlayer.readFailed"
+      : layerMatches && !imagesReady
+        ? "textlayer.reading"
+        : textLayer?.status;
+  const textLayerHint = sourceFailed
+    ? "原图读取失败。"
+    : layerImageFailed
+      ? "文字层图片读取失败。"
+      : textLayerStatusLabel(textLayer, textLayerStatus);
+  const retryLabel = sourceFailed ? "重新读取原图" : "重新读取文字层";
+  const retryRead = sourceFailed
+    ? () => {
+        setFailedSource(undefined);
+        setSourceAttempt((value) => value + 1);
+      }
+    : layerImageFailed
+      ? () => setDecodedLayer(undefined)
+      : textLayer?.retryRead;
 
   function closeSession(): Promise<boolean> {
     if (pinSnapshotApply && !window.confirm("放弃当前更改并恢复上次钉图？"))
@@ -7189,16 +7327,35 @@ export function ImageCanvasEditor({
   // 取字上下文操作（按钮，非属性）：主排按工具显示。
   // 取字上下文动作出现条件（textLayerControls 是恒真 fragment，需要独立
   // 布尔驱动第二排收起判定）。
-  const textLayerStatus = textLayer?.status;
   const textLayerActionsActive =
     (tool === "select" || tool === "textSelect") &&
-    (textLayerStatus === "textlayer.preparing" ||
+    (textLayerStatus === "textlayer.reading" ||
+      textLayerStatus === "textlayer.readFailed" ||
+      textLayerStatus === "textlayer.preparing" ||
       textLayerStatus === "textlayer.unavailable" ||
       textLayerStatus === "textlayer.failed" ||
       textLayerStatus === "textlayer.cancelled" ||
+      readTall ||
       hasSelection);
   const textLayerControls = (
     <>
+      {(tool === "select" || tool === "textSelect") &&
+        (textLayerStatus === "textlayer.reading" ||
+          textLayerStatus === "textlayer.readFailed") && (
+          <>
+            <span role="status">{textLayerHint}</span>
+            {retryRead && (
+              <ToolbarButton
+                aria-label={retryLabel}
+                icon={captureStyle ? undefined : <ToolbarIcon name="refresh" />}
+                title={retryLabel}
+                onClick={retryRead}
+              >
+                {retryLabel}
+              </ToolbarButton>
+            )}
+          </>
+        )}
       {(tool === "select" || tool === "textSelect") &&
         textLayer?.status === "textlayer.preparing" &&
         imageCommands &&
@@ -7238,6 +7395,8 @@ export function ImageCanvasEditor({
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
             setCopyMenu(undefined);
+            // 按列过滤不改变原生 Range，不一定会触发 selectionchange。
+            setCopyTooLong(false);
             column.toggle();
           }}
         >
@@ -7247,9 +7406,10 @@ export function ImageCanvasEditor({
         </Button>
       )}
       {(tool === "select" || tool === "textSelect") &&
-        hasSelection &&
+        (readTall || hasSelection) &&
         session && (
           <Button
+            disabled={!hasSelection}
             appearance="primary"
             icon={captureStyle ? undefined : <ToolbarIcon name="copy" />}
             size="small"
@@ -7259,6 +7419,11 @@ export function ImageCanvasEditor({
             复制所选
           </Button>
         )}
+      {copyTooLong && hasSelection && (
+        <span role="status">
+          所选文字过长，请按 Ctrl+C 直接复制，或缩短选区后重试。
+        </span>
+      )}
     </>
   );
 
@@ -8269,9 +8434,6 @@ export function ImageCanvasEditor({
           setSpaceHeld(true);
         }
       }}
-      onKeyUp={(event) => {
-        if (event.code === "Space") setSpaceHeld(false);
-      }}
     >
       {captureStyle &&
         createPortal(
@@ -8639,6 +8801,16 @@ export function ImageCanvasEditor({
         {(tool === "select" || tool === "textSelect") && textLayerHint && (
           <p className="editor-guidance">{textLayerHint}</p>
         )}
+        {tallImage && (
+          <Button
+            size="small"
+            onClick={() =>
+              setReadingChoice({ key: layerKey, active: !readTall })
+            }
+          >
+            {readTall ? "返回编辑画布" : "长图取字"}
+          </Button>
+        )}
         {/* 截图现场不提供显示缩放：画布宽度 = 选区宽 × zoom，缩放会破坏
             原位几何；该控件仅保留在识别页与普通编辑页。 */}
         {!captureStyle && (
@@ -8648,7 +8820,7 @@ export function ImageCanvasEditor({
               aria-label="显示缩放"
               size="small"
               value={String(zoom)}
-              onChange={(_, data) => setZoom(Number(data.value))}
+              onChange={(_, data) => changeDisplayZoom(Number(data.value))}
             >
               {[0.5, 0.75, 1, 1.25, 1.5, 2].map((value) => (
                 <option key={value} value={String(value)}>
@@ -8774,6 +8946,34 @@ export function ImageCanvasEditor({
             onHoverLine={proofread?.onHoverLine}
             fit
           />
+        ) : readTall && tallImage && textLayer?.binding && session ? (
+          <div
+            ref={stageRef}
+            className="editor-selectable-text editor-long-reading"
+            key={layerKey}
+            style={{
+              width: tallImage.naturalWidth * zoom,
+              height: tallImage.naturalHeight * zoom,
+            }}
+          >
+            <DecodedTextImage image={tallImage} />
+            <ImageTextLayer
+              inactive={inactive}
+              activeSession={{
+                sessionId: session.sessionId,
+                revision: localRevision,
+              }}
+              binding={textLayer.binding}
+              lines={visibleLayerLines}
+              viewport={{
+                image: tallImage,
+                size: {
+                  width: tallImage.naturalWidth * zoom,
+                  height: tallImage.naturalHeight * zoom,
+                },
+              }}
+            />
+          </div>
         ) : layerReady ? (
           <div
             className="image-text-frame editor-selectable-text"
@@ -8784,6 +8984,7 @@ export function ImageCanvasEditor({
           >
             {layerImage && stageSize && textLayer?.binding && session ? (
               <ImageTextLayer
+                inactive={inactive}
                 activeSession={{
                   sessionId: session.sessionId,
                   revision: localRevision,
@@ -8831,7 +9032,7 @@ export function ImageCanvasEditor({
             aspectRatio: captureStyle
               ? `${captureGeometry?.width} / ${captureGeometry?.height}`
               : `${projectFrame?.width ?? 900} / ${projectFrame?.height ?? 600}`,
-            display: proofreading ? "none" : "block",
+            display: proofreading || readTall ? "none" : "block",
             cursor: panning
               ? "grab"
               : tool === "select"
@@ -9018,11 +9219,16 @@ function formatLabel(exported: {
 
 function textLayerStatusLabel(
   layer: ScreenshotTextLayerState | undefined,
+  status: string | undefined,
 ): string | undefined {
   if (!layer) {
     return "自动选字：进入或新截图后自动用本地轻量文字引擎准备可选文字层。";
   }
-  switch (layer.status) {
+  switch (status) {
+    case "textlayer.reading":
+      return "正在读取文字层…";
+    case "textlayer.readFailed":
+      return "文字层读取失败。";
     case "textlayer.preparing":
       return "正在准备原位文字层……可取消；复制/保存图片不受影响。";
     case "textlayer.cancelling":

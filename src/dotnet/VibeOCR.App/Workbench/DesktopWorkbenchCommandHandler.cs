@@ -149,6 +149,7 @@ public sealed class DesktopWorkbenchCommandHandler :
     Image = new WorkbenchImageOwner(annotatedImagePlatform, annotationStore, ensureRuntimeReady, inferenceAttached, optionsLayout, pinScreenshot, recognitionFactory, resourceBroker, shellActions, structuredClipboard, supervisorInstanceId, textLayerRecognitionFactory, resultActionPlatform, Settings, Resources, Selection, operations, SynchronizeBatchMode, systemImportReader, projectStore, projectSavePicker, projectOpenPicker, pinSnapshotWriter, pinHistory);
     // 工程打开事务终止（取消/超时/替换）经既有状态邮箱发布终态，不触碰 UI 线程。
     Image.ProjectOpenTerminated += Image.OnProjectOpenTerminated;
+    Settings.PinnedTextEnvironmentChanged += Image.InvalidateChangedTextEnvironment;
     ImageConversion = new WorkbenchImageConversionOwner(windowHandle, Settings);
     pickExportFolder ??= async () =>
     {
@@ -534,6 +535,7 @@ public sealed class DesktopWorkbenchCommandHandler :
     if (!operations.BeginDispose()) return;
     // 与可能已进入 StartCatalogRefresh 的调用同步，保证先入账再排空。
     lock (catalogRefreshGate) catalogRefresh = null;
+    Settings.PinnedTextEnvironmentChanged -= Image.InvalidateChangedTextEnvironment;
     Image.Stop(); Batch.Stop(); Pdf.Stop(); QrCode.Stop(); System.Stop();
     await Task.WhenAll(ImageConversion.StopAsync(), operations.DrainAsync()).ConfigureAwait(false);
     Settings.Stop();

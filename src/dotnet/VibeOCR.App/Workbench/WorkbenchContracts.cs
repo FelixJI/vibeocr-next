@@ -956,7 +956,8 @@ public sealed record RecognitionTextLayerState(
   string? ServiceInstance,
   WorkbenchResourceReference? Image,
   IReadOnlyList<RecognitionTextLayerLine>? Lines = null,
-  string? StatusMessage = null);
+  string? StatusMessage = null,
+  WorkbenchResourceReference? LinesResource = null);
 
 /// <summary>One OCR text line: [0,1000] normalized line box, no char boxes.</summary>
 public sealed record RecognitionTextLayerLine(
