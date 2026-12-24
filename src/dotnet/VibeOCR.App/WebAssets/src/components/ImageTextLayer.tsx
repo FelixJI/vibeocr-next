@@ -152,18 +152,34 @@ function adjacentColumns(line: Element, box: DOMRect, engineOrdered: boolean) {
   // 引擎可能交替排列不同列。此时只用起始框判断终点，不按界面左右
   // 顺序截断中间文字，原生 Selection 始终按 DOM 中的引擎读序取字。
   if (engineOrdered) {
-    return Array.from(line.parentElement?.children ?? []).filter((item) => {
-      if (item === line) return false;
+    // 同列上下两排的中心限制留白可吸附的范围。跨排标签仍可直接选中，
+    // 但从短行拖到其右侧的空隙时，不能以它为终点选进相邻行。
+    let above = -Infinity;
+    let below = Infinity;
+    const candidates: { item: Element; rect: DOMRect }[] = [];
+    for (const item of Array.from(line.parentElement?.children ?? [])) {
+      if (item === line) continue;
       const rect = item.getBoundingClientRect();
       const overlapY =
         Math.min(rect.bottom, box.bottom) - Math.max(rect.top, box.top);
       const overlapX =
         Math.min(rect.right, box.right) - Math.max(rect.left, box.left);
-      return (
-        overlapY >= Math.min(rect.height, box.height) / 2 &&
-        overlapX < Math.min(rect.width, box.width) / 2
-      );
-    });
+      const sameRow = overlapY >= Math.min(rect.height, box.height) / 2;
+      if (overlapX < Math.min(rect.width, box.width) / 2) {
+        if (overlapY > 0) candidates.push({ item, rect });
+      } else if (!sameRow) {
+        const center = rect.top + rect.height / 2;
+        if (center < box.top) above = Math.max(above, center);
+        else if (center > box.bottom) below = Math.min(below, center);
+      }
+    }
+    return candidates
+      .filter(
+        ({ rect }) =>
+          rect.height <= box.height ||
+          (rect.top > above && rect.bottom < below),
+      )
+      .map(({ item }) => item);
   }
   const columns: Element[] = [];
   const row = line.getAttribute("data-parallel-row");
@@ -215,6 +231,22 @@ function followLineEdge(event: MouseEvent, engineOrdered: boolean) {
     event.clientY,
   );
   if (position?.offsetNode !== node) return;
+  // 在已有选区内按下会启动原生拖放。不能在 dragstart 前把原选区
+  // 改成当前鼠标经过的半行，否则交给目标应用的文字也会被截断。
+  const selected = document.getSelection();
+  if (
+    selected &&
+    !selected.isCollapsed &&
+    selected.containsNode(node, true) &&
+    Array.from(selected.getRangeAt(0).getClientRects()).some(
+      (rect) =>
+        event.clientX >= rect.left &&
+        event.clientX < rect.right &&
+        event.clientY >= rect.top &&
+        event.clientY < rect.bottom,
+    )
+  )
+    return;
 
   const anchor = position.offset;
   const text = node.data;
@@ -250,15 +282,25 @@ function followLineEdge(event: MouseEvent, engineOrdered: boolean) {
       e.target instanceof Element && e.target.closest(".image-text-line");
     const box = line.getBoundingClientRect();
     const inStart = e.clientY >= box.top && e.clientY < box.bottom;
+    const previousColumn = reached;
+    // 完整读序下，两端的细字可能错开半行以上。此时只保留鼠标确实
+    // 拖到过的那一栏，不能凭很窄的重叠从留白吸到陌生的下一行。
+    const canReach = (item: Element, rect: DOMRect) =>
+      !engineOrdered ||
+      item === previousColumn ||
+      Math.min(rect.bottom, box.bottom) - Math.max(rect.top, box.top) >=
+        Math.min(rect.height, box.height) / 2;
     if (hit) {
       // 跨排框的字尾留白仍会命中外层 div。只有命中文字、起始框、
       // 同排相邻栏，或已经拖离起始行时才交还原生选择。
       if (
-        engineOrdered ||
         hit === line ||
         e.target !== hit ||
         !inStart ||
-        (neighbors ??= adjacentColumns(line, box, engineOrdered)).includes(hit)
+        ((neighbors ??= adjacentColumns(line, box, engineOrdered)).includes(
+          hit,
+        ) &&
+          canReach(hit, hit.getBoundingClientRect()))
       ) {
         reached = hit;
         return;
@@ -281,6 +323,7 @@ function followLineEdge(event: MouseEvent, engineOrdered: boolean) {
     let last = box;
     for (const other of neighbors) {
       const rect = other.getBoundingClientRect();
+      if (!canReach(other, rect)) continue;
       if (left ? e.clientX >= rect.right : e.clientX < rect.left) continue;
       if (left ? rect.left >= last.left : rect.right <= last.right) continue;
       if (e.clientY < rect.top || e.clientY >= rect.bottom) {

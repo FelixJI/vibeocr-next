@@ -1042,22 +1042,30 @@ test("截图取字缩放后保留行内空格、前导零与标点", async ({ pa
 });
 
 test("从金额反向快速拖至编号时跨过中间的跨行文字", async ({ page }) => {
+  await checkSpanningLabel(page, false);
+});
+
+test("引擎给出完整读序时，跨排文字旁的留白不会选中另一排", async ({ page }) => {
+  await checkSpanningLabel(page, true);
+});
+
+async function checkSpanningLabel(page: Page, ordered: boolean) {
   await mountScene(page, 1280, 720, { initialTool: "select" });
   await expect(page.getByLabel("图片检查画布")).toHaveAttribute(
     "data-frame-ready",
     "true",
   );
-  await sendState(
-    page,
-    "recognition",
-    textLayerState(0, [
-      { text: "跨两行", x1: 340, x2: 490, y1: 101, y2: 158 },
-      { text: "编号甲", x1: 80, x2: 230, y1: 100, y2: 140 },
-      { text: "金额甲", x1: 640, x2: 790, y1: 100, y2: 140 },
-      { text: "编号乙", x1: 80, x2: 230, y1: 141, y2: 158 },
-      { text: "金额乙", x1: 640, x2: 790, y1: 141, y2: 158 },
-    ]),
-  );
+  const rows = [
+    { text: "跨两行", x1: 340, x2: 490, y1: 101, y2: 158 },
+    { text: "编号甲", x1: 80, x2: 230, y1: 100, y2: 140 },
+    { text: "金额甲", x1: 640, x2: 790, y1: 100, y2: 140 },
+    { text: "编号乙", x1: 80, x2: 230, y1: 141, y2: 158 },
+    { text: "金额乙", x1: 640, x2: 790, y1: 141, y2: 158 },
+  ];
+  const lines = ordered
+    ? rows.map((line, order) => ({ ...line, order }))
+    : rows;
+  await sendState(page, "recognition", textLayerState(0, lines));
   const point = async (text: string, end: boolean) => {
     const glyphs = page
       .locator(".editor-selectable-text")
@@ -1089,7 +1097,34 @@ test("从金额反向快速拖至编号时跨过中间的跨行文字", async ({
     x: right + 4,
     y: start.y,
   });
-});
+  await dragText(page, "跨两行", await point("跨两行", false), span);
+  if (ordered) {
+    // 切到另一份按列阅读的样本前先收起刚才的选区。
+    await page.mouse.click(right + 4, start.y);
+    // 引擎按列给出读序。选区跨到右上角必须保留 DOM 中间的左下角。
+    const columns = [rows[1]!, rows[3]!, rows[2]!, rows[4]!];
+    await sendState(
+      page,
+      "recognition",
+      textLayerState(
+        0,
+        columns.map((line, order) => ({ ...line, order })),
+      ),
+    );
+    await expect(page.getByText("跨两行", { exact: true })).toHaveCount(0);
+    const end = await point("金额甲", true);
+    await dragText(
+      page,
+      "编号甲\n编号乙\n金额甲",
+      await point("编号甲", false),
+      end,
+      {
+        x: end.x + 100,
+        y: end.y,
+      },
+    );
+  }
+}
 
 test("紧排小字拖出斜排金额框仍复制整条记录", async ({ page }) => {
   await mountScene(page, 1280, 720, { initialTool: "select" });
@@ -1256,6 +1291,55 @@ for (const reverse of [false, true]) {
     });
   });
 }
+
+test("完整读序的细字栏上下错开时，拖过金额再到外侧仍保留实选的两栏", async ({
+  page,
+}) => {
+  await mountScene(page, 2560, 1440, { initialTool: "select" });
+  const fields = [
+    { text: "编号甲", x1: 80, x2: 230, y1: 100, y2: 140 },
+    { text: "金额甲", x1: 640, x2: 790, y1: 109, y2: 149 },
+    { text: "编号乙", x1: 80, x2: 230, y1: 141, y2: 157 },
+    { text: "金额乙", x1: 640, x2: 790, y1: 150, y2: 166 },
+  ].map((line, order) => ({ ...line, order }));
+  await sendState(page, "recognition", textLayerState(0, fields));
+  const glyphs = page.locator(".editor-selectable-text .image-text-glyphs");
+  await expect(glyphs).toHaveCount(4);
+  const { left, right, out, back } = await glyphs.evaluateAll((items) => {
+    const a = items[2]!.getBoundingClientRect();
+    const b = items[3]!.getBoundingClientRect();
+    const y = Math.ceil(b.top);
+    return {
+      left: { x: a.left + 1, y: a.top + a.height / 2 },
+      right: { x: b.right - 1, y: b.top + b.height / 2 },
+      out: { x: items[3]!.parentElement!.getBoundingClientRect().right + 4, y },
+      back: { x: a.left - 4, y },
+    };
+  });
+  const expected = "编号乙\n金额乙";
+  await dragText(page, expected, left, right, out);
+  // 从仍高亮的文字拖起会触发浏览器原生拖放。校准留白不能改写载荷。
+  await page.evaluate(() =>
+    document.addEventListener(
+      "dragstart",
+      (event) => {
+        document.body.dataset.draggedText = event.dataTransfer
+          ?.getData("text/plain")
+          .replaceAll("\r\n", "\n");
+        event.preventDefault();
+      },
+      { once: true },
+    ),
+  );
+  await selectText(page, right, left, back);
+  await expect(page.locator("body")).toHaveAttribute(
+    "data-dragged-text",
+    expected,
+  );
+  // 点一下收起旧选区，再从金额反向框选。
+  await page.mouse.click(out.x, out.y);
+  await dragText(page, expected, right, left, back);
+});
 
 for (const scenario of [
   {
