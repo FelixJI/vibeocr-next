@@ -70,6 +70,18 @@ export function LineFindBar({
       className="line-find-bar"
       role="search"
       aria-label="查找行"
+      onKeyDown={(event) => {
+        if (
+          event.key !== "Escape" ||
+          event.defaultPrevented ||
+          disabled ||
+          isImeCompositionEvent(event.nativeEvent)
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }}
       onPointerDownCapture={(event) => {
         // 禁用控件只挡 click，按下仍可能让行内草稿失焦并自动提交。
         if (disabled) event.preventDefault();
@@ -88,12 +100,10 @@ export function LineFindBar({
           onChange={(_, data) => onChange({ ...value, query: data.value })}
           onKeyDown={(event) => {
             if (isImeCompositionEvent(event.nativeEvent)) return;
-            if (event.key !== "Enter" && event.key !== "Escape") return;
+            if (event.key !== "Enter") return;
             event.preventDefault();
-            // 定位与关闭都不再交给外层（结果区 Enter/Esc 层级与文档命令）。
             event.stopPropagation();
-            if (event.key === "Escape") onClose();
-            else locate(event.shiftKey ? -1 : 1, true);
+            locate(event.shiftKey ? -1 : 1, true);
           }}
         />
         <Checkbox

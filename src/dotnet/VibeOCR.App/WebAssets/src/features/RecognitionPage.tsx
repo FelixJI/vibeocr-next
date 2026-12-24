@@ -421,6 +421,10 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     review.locate(index, switchedToLines, keepInputFocus);
   };
   const { changeFind } = review;
+  const closeFind = () => {
+    restoreFindFocus.current = true;
+    changeFind();
+  };
   const openFind = useCallback(() => {
     if (!canFind || reviewDisabled) return;
     if (findInput.current) {
@@ -829,7 +833,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
         <Panel
           title="识别结果"
           actions={
-            review.query ? (
+            review.query && (canFind || structuredText.status === "loading") ? (
               <LineFindBar
                 inputRef={findInput}
                 value={review.query}
@@ -840,10 +844,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                 disabled={reviewDisabled}
                 onChange={review.changeFind}
                 onLocate={locate}
-                onClose={() => {
-                  restoreFindFocus.current = true;
-                  review.changeFind();
-                }}
+                onClose={closeFind}
               />
             ) : (
               <>
@@ -1055,11 +1056,21 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                       if (
                         editingResult ||
                         event.altKey ||
-                        !(event.ctrlKey || event.metaKey) ||
                         !shouldRunDocumentCommand(event.nativeEvent) ||
                         isEditableTarget(event.target)
                       )
                         return;
+                      if (
+                        event.key === "Escape" &&
+                        review.query &&
+                        !reviewDisabled
+                      ) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        closeFind();
+                        return;
+                      }
+                      if (!(event.ctrlKey || event.metaKey)) return;
                       const key = event.key.toLowerCase();
                       if (key !== "z" && key !== "y") return;
                       event.preventDefault();

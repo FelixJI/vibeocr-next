@@ -214,3 +214,104 @@ test("窄窗查找和低置信进度互不干扰，Esc 只关闭查找栏", asyn
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(640);
 });
+
+for (const side of ["原图", "原文"]) {
+  test("指针停在" + side + "键盘查找", async ({ page }) => {
+    await page.setViewportSize({ width: 1100, height: 740 });
+    const { find, input, row, search } = await open(page);
+    await find.click();
+    await input.fill("订单");
+    const move =
+      side === "原图" ? page.locator(".overlay-line").nth(4) : row(4);
+    await move.hover();
+    await input.press("Shift+Enter");
+    await expect(input).toBeFocused();
+    await expect(search).toContainText("第 140 行");
+    await expect(row(139)).toBeInViewport({ ratio: 1 });
+    await page.evaluate(
+      () =>
+        new Promise<void>((r) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => r())),
+        ),
+    );
+    await expect(row(139)).toHaveClass(/line-hovered/);
+    // 第 71 行没有框，原图中第 139 个框才对应第 140 行。
+    const box = page.locator(".overlay-line").nth(138);
+    await expect(box).toHaveClass(/hovered/);
+    await expect(box).toBeInViewport({ ratio: 1 });
+    await input.press("Enter");
+    await expect(row(5)).toHaveClass(/line-hovered/);
+  });
+}
+test("Ctrl+F 不干扰草稿与输入法", async ({ page }) => {
+  const { find, input, row } = await open(page);
+  await row(5).focus();
+  await row(5).dispatchEvent("keydown", {
+    key: "f",
+    ctrlKey: true,
+    isComposing: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  await expect(input).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  const draft = page.getByRole("textbox", { name: "编辑第 6 行" });
+  await draft.fill("示例草稿");
+  await draft.press("Control+f");
+  await expect(draft).toBeFocused();
+  await expect(draft).toHaveValue("示例草稿");
+  const r = await find.boundingBox();
+  if (!r) throw new Error("缺少查找按钮");
+  await page.mouse.click(r.x + r.width / 2, r.y + r.height / 2);
+  await expect(draft).toBeFocused();
+  await expect(input).toHaveCount(0);
+  await draft.press("Escape");
+  await page.keyboard.press("Control+f");
+  await expect(input).toBeFocused();
+  await input.fill("订单");
+  await input.dispatchEvent("keydown", {
+    key: "Enter",
+    isComposing: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  await expect(page.locator(".line-hovered")).toHaveCount(0);
+});
+
+test("条件和命中行都能用 Esc 返回，草稿单独取消", async ({ page }) => {
+  const { find, search, row, next } = await open(page);
+  const digits = page.getByRole("checkbox", { name: "含数字行" });
+  await find.click();
+  await digits.focus();
+  await page.keyboard.press("Escape");
+  await expect(find).toBeFocused();
+  await find.click();
+  await digits.check();
+  await next.click();
+  await expect(row(5)).toBeFocused();
+  await page.keyboard.press("Enter");
+  const editor = page.getByRole("textbox", { name: "编辑第 6 行" });
+  await editor.fill("未保存");
+  await editor.press("Escape");
+  await expect(editor).toHaveCount(0);
+  await expect(search).toContainText("1/4");
+  await next.click();
+  await expect(row(8)).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(find).toBeFocused();
+  await expect(search).toHaveCount(0);
+});
+
+test("同源结果读取失败时不留下禁用的查找栏", async ({ page }) => {
+  const { recognition, find, input, search } = await open(page);
+  await find.click();
+  await input.fill("发票");
+  await page.route("/missing.json", (r) => r.fulfill({ status: 404 }));
+  await sendState(page, "recognition", {
+    ...recognition,
+    resultEditOrigin: recognition.structuredResult.url,
+    structuredResult: { ...recognition.structuredResult, url: "/missing.json" },
+  });
+  await expect(page.getByText(/无法读取识别结果/)).toBeVisible();
+  await expect(search).toHaveCount(0);
+});
