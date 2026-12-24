@@ -6332,9 +6332,14 @@ export function ImageCanvasEditor({
     }
   }
 
+  const textLayerStatus = layerImageFailed
+    ? "textlayer.readFailed"
+    : wantsLayer && !layerImage
+      ? "textlayer.reading"
+      : textLayer?.status;
   const textLayerHint = layerImageFailed
     ? "文字层图片读取失败。"
-    : textLayerStatusLabel(textLayer);
+    : textLayerStatusLabel(textLayer, textLayerStatus);
   const retryRead = layerImageFailed
     ? () => setDecodedLayer(undefined)
     : textLayer?.retryRead;
@@ -7206,9 +7211,6 @@ export function ImageCanvasEditor({
   // 取字上下文操作（按钮，非属性）：主排按工具显示。
   // 取字上下文动作出现条件（textLayerControls 是恒真 fragment，需要独立
   // 布尔驱动第二排收起判定）。
-  const textLayerStatus = layerImageFailed
-    ? "textlayer.readFailed"
-    : textLayer?.status;
   const textLayerActionsActive =
     (tool === "select" || tool === "textSelect") &&
     (textLayerStatus === "textlayer.reading" ||
@@ -9056,11 +9058,12 @@ function formatLabel(exported: {
 
 function textLayerStatusLabel(
   layer: ScreenshotTextLayerState | undefined,
+  status: string | undefined,
 ): string | undefined {
   if (!layer) {
     return "自动选字：进入或新截图后自动用本地轻量文字引擎准备可选文字层。";
   }
-  switch (layer.status) {
+  switch (status) {
     case "textlayer.reading":
       return "正在读取文字层…";
     case "textlayer.readFailed":

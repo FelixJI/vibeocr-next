@@ -85,10 +85,27 @@ describe("截图文字层本机资源", () => {
     expect(result.current?.status).toBe("textlayer.readFailed");
     expect(result.current?.lines).toBeNull();
   });
-  it.each(["utf8", "bytes", "count"])(
+  it("显式空读序和分数保留原文", async () => {
+    const content = JSON.stringify([{ ...line, order: null, score: null }]);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(content)));
+    const { result } = renderHook(useLayer, {
+      initialProps: layer(first, new TextEncoder().encode(content).byteLength),
+    });
+    await act(async () => {});
+    expect(result.current?.lines).toEqual([
+      { ...line, order: null, score: null },
+    ]);
+  });
+  it.each(["utf8", "bytes", "count", "order", "score"])(
     "数据损坏或不完整时停用整层 %s",
     async (part) => {
-      const bytes = new TextEncoder().encode(json);
+      const data =
+        part === "order"
+          ? json.replace('"order"', '"ordes"')
+          : part === "score"
+            ? json.replace('"score"', '"sc0re"')
+            : json;
+      const bytes = new TextEncoder().encode(data);
       if (part === "utf8") bytes[bytes.indexOf(0x30)] = 0xff;
       vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(bytes)));
       const { result } = renderHook(useLayer, {

@@ -170,14 +170,31 @@ test("文字行已读取但配套图片失败时只重读图片", async ({ page,
     reads++;
     return route.fulfill({ contentType: "application/json", body: json });
   });
-  await page.route("**/text-layer-preview.svg", (route) => {
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/text-layer-preview.svg", async (route) => {
     loads++;
-    if (loads === 1) return route.fulfill({ status: 404 });
+    if (loads === 1) {
+      await wait;
+      return route.fulfill({ status: 404 });
+    }
     return route.fulfill({ contentType: "image/svg+xml", body: preview });
   });
   await open(page, "imageEdit", url, true);
   const retry = page.getByRole("button", { name: "重新读取文字层" });
   const glyphs = page.locator(".image-text-glyphs");
+  await expect.poll(() => loads).toBe(1);
+  try {
+    await expect(
+      page.getByText("正在读取文字层…", { exact: true }).first(),
+    ).toBeVisible();
+    await expect(page.getByText(/在图片上拖动选择文字/)).toHaveCount(0);
+    await expect(glyphs).toHaveCount(0);
+  } finally {
+    release();
+  }
   await expect(retry).toBeVisible();
   await expect(glyphs).toHaveCount(0);
   await sendState(page, "imageEdit", stateFor(url));

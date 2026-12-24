@@ -56,8 +56,13 @@ async function readLines(
       y2 > 1000 ||
       x1 >= x2 ||
       y1 >= y2 ||
-      (order != null && !isCount(order)) ||
-      (score != null && (!Number.isFinite(score) || score < 0 || score > 1))
+      // 本机行资源对未知读序和分数写入 null，丢失字段不能当作未知。
+      (order !== null && !isCount(order)) ||
+      (score !== null &&
+        (score === undefined ||
+          !Number.isFinite(score) ||
+          score < 0 ||
+          score > 1))
     )
       throw new Error("Invalid text layer line");
   }
