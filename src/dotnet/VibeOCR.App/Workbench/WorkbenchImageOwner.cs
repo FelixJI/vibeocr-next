@@ -3138,7 +3138,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   private const int MaximumTextLayerCharacters = 100_000;
 
   /// <summary>把 OCR text_blocks 投影为行级几何；越界/退化框整行丢弃。</summary>
-  private static IReadOnlyList<RecognitionTextLayerLine>? ProjectTextLayerLines(
+  internal static IReadOnlyList<RecognitionTextLayerLine>? ProjectTextLayerLines(
     JsonElement[]? blocks, out string? error)
   {
     error = null;
@@ -3214,10 +3214,45 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       characterCount += text.Length;
     }
     if (lines.Count == 0) return null;
-    bool ordered = lines.All(line => line.Order is not null);
-    return ordered
-      ? (RecognitionTextLayerLine[])[.. lines.OrderBy(line => line.Order).ThenBy(line => line.Y1).ThenBy(line => line.X1)]
-      : (RecognitionTextLayerLine[])[.. lines.OrderBy(line => line.Y1).ThenBy(line => line.X1)];
+    if (lines.All(line => line.Order is not null))
+      return (RecognitionTextLayerLine[])[.. lines.OrderBy(line => line.Order).ThenBy(line => line.Y1).ThenBy(line => line.X1)];
+
+    // 引擎未提供完整读序时，同排金额可能比编号高出几个像素。
+    // 先按上沿排，再逐排决定能否按横坐标读。禁止在比较器里做模糊相等。
+    RecognitionTextLayerLine[] result = [.. lines.OrderBy(line => line.Y1).ThenBy(line => line.X1)];
+    for (int start = 0, end; start < result.Length; start = end)
+    {
+      double top = result[start].Y1;
+      double shortest = result[start].Y2 - top;
+      double tallest = shortest;
+      for (end = start + 1; end < result.Length; end++)
+      {
+        var candidate = result[end];
+        double height = candidate.Y2 - candidate.Y1;
+        shortest = Math.Min(shortest, height);
+        tallest = Math.Max(tallest, height);
+        // 比较整组与首个上沿，避免一串局部重叠的框连到下一排。
+        // 可能跨两排的高框保留原序。
+        if (candidate.Y1 - top > shortest / 2 || tallest >= shortest * 2) break;
+      }
+      if (end - start < 2) continue;
+      var row = result[start..end];
+      Array.Sort(row, (a, b) => a.X1.CompareTo(b.X1));
+      // 横向重合过半时可能是同一列的上下文字，整组保留原有顺序。
+      bool separate = true;
+      for (int index = 1; index < row.Length; index++)
+      {
+        var left = row[index - 1];
+        var right = row[index];
+        if (left.X2 - right.X1 >= Math.Min(left.X2 - left.X1, right.X2 - right.X1) / 2)
+        {
+          separate = false;
+          break;
+        }
+      }
+      if (separate) row.CopyTo(result, start);
+    }
+    return result;
   }
 
   private void ClearScreenshotSession(ImageSessionChannel channel, bool notifyDetached = true)

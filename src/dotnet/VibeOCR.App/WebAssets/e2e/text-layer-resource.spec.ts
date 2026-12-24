@@ -538,3 +538,52 @@ test("读取长截图途中换图只保留新会话的短文字", async ({ page,
   release();
   await expect(glyphs).toHaveText(["新图"]);
 });
+
+test("遮挡唯一无读序的行后，复制保留桌面投影中的同行字段顺序", async ({
+  page,
+}) => {
+  await page.route("**/tall-layer.svg", (route) =>
+    route.fulfill({ contentType: "image/svg+xml", body: preview }),
+  );
+  // 原始批次缺少完整 order。桌面按几何排成编号、金额、备注。
+  // 遮挡备注后其余两行恰好都有 order，不能再据此交换两列。
+  const input = {
+    isBusy: false,
+    recognitionModes: readyImageRecognitionModes,
+    input: image,
+    screenshotSession: {
+      ...binding,
+      excludeBoxes: [{ x: 10, y: 480, width: 880, height: 160 }],
+    },
+    textLayer: {
+      status: "textlayer.ready",
+      binding,
+      image,
+      lines: [
+        { text: "007", x1: 40, y1: 112.5, x2: 240, y2: 152.5, order: 3 },
+        { text: "168.50", x1: 640, y1: 110, x2: 890, y2: 150, order: 1 },
+        { text: "备注", x1: 40, y1: 500, x2: 250, y2: 580, order: null },
+      ],
+    },
+  };
+  await mountHost(page, {
+    ...snapshot,
+    route: "imageEdit",
+    capabilities: ["recognition.annotation", "recognition.screenshotSession"],
+    features: { imageEdit: input },
+  });
+  const glyphs = page.locator(".image-text-glyphs");
+  await expect(glyphs).toHaveText(["007", "168.50"]);
+  await glyphs.evaluateAll((nodes) => {
+    const end = nodes[1]!.firstChild!;
+    document
+      .getSelection()!
+      .setBaseAndExtent(nodes[0]!.firstChild!, 0, end, end.textContent!.length);
+  });
+  await page.getByRole("button", { name: "复制所选", exact: true }).click();
+  await expectCommand(page, {
+    scope: "imageEdit",
+    action: "copyScreenshotSelection",
+    arguments: { ...binding, text: "007\n168.50" },
+  });
+});

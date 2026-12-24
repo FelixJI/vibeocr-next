@@ -6377,6 +6377,7 @@ export function ImageCanvasEditor({
             order: line.order ?? undefined,
             score: line.score ?? undefined,
           })),
+        "projected",
       ),
     [layerLines, layerExclusionRects],
   );

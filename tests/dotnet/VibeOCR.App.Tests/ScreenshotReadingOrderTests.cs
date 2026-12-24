@@ -1,0 +1,69 @@
+using System.Text.Json;
+using VibeOCR.App.Workbench;
+using Xunit;
+
+namespace VibeOCR.App.Tests;
+
+public sealed class ScreenshotReadingOrderTests
+{
+  private static JsonElement Block(string text, double left, double top,
+    double height = 40, int? order = null) =>
+    JsonSerializer.SerializeToElement(new
+    {
+      text, bbox = new[] { left, top, left + 150, top + height }, order, score = 0.87,
+    });
+
+  private static IReadOnlyList<RecognitionTextLayerLine> Project(params JsonElement[] blocks)
+  {
+    var lines = WorkbenchImageOwner.ProjectTextLayerLines(blocks, out string? error);
+    Assert.Null(error);
+    Assert.NotNull(lines);
+    return lines;
+  }
+
+  [Fact]
+  public void SameRowCopiesFieldsLeftToRightWithoutChangingOriginalMetadata()
+  {
+    JsonElement[] items =
+    [
+      Block("168.50", 640, 110, order: -1),
+      Block("007", 40, 112.5, order: 3),
+      Block("件", 330, 111),
+      Block("件", 330, 160),
+      Block("008", 40, 165),
+      Block("06.00", 640, 162),
+    ];
+    var lines = Project(items);
+    Assert.Equal((string[])["007", "件", "168.50", "008", "件", "06.00"], lines.Select(line => line.Text));
+    Assert.Equal(new RecognitionTextLayerLine("007", 40, 112.5, 190, 152.5, 3, 0.87), lines[0]);
+    Assert.Null(lines[2].Order);
+    Assert.Equal(lines, Project([.. items.Reverse()]));
+  }
+
+  [Fact]
+  public void CompleteEngineOrderStillTakesPriorityOverRowsAndColumns()
+  {
+    var lines = Project(Block("甲", 40, 100, order: 2), Block("乙", 520, 102, order: 1),
+      Block("丙", 40, 160, order: 0));
+    Assert.Equal((string[])["丙", "乙", "甲"], lines.Select(line => line.Text));
+  }
+
+  [Fact]
+  public void AdjacentRowsAreNotJoinedThroughAnIndentOrASpanningBox()
+  {
+    var lines = Project(
+      Block("上", 500, 100), Block("缩进", 80, 136),
+      Block("跨两行", 500, 220, height: 110), Block("第一行", 80, 222), Block("第二行", 80, 280),
+      Block("带边注", 500, 350), Block("边注", 470, 355));
+    Assert.Equal((string[])["上", "缩进", "跨两行", "第一行", "第二行", "带边注", "边注"],
+      lines.Select(line => line.Text));
+  }
+
+  [Fact]
+  public void StaggeredNeighborsCannotChainIntoTheNextRow()
+  {
+    // 前两格纵向重叠 70%。末格虽与中间格接近，与首格仅重叠 40%。
+    var lines = Project(Block("右", 670, 50), Block("左", 110, 62), Block("下", 360, 74));
+    Assert.Equal((string[])["左", "右", "下"], lines.Select(line => line.Text));
+  }
+}
