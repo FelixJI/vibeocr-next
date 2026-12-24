@@ -246,6 +246,7 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
     start,
     count,
     active: count > 0 && !running && !cancelling && viewState.connected,
+    connection: viewState.recoveryGeneration ?? 0,
     updatingQueue,
     hasChanges: ranges.hasChanges,
     targets,
@@ -269,7 +270,7 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
       : undefined;
 
   useEffect(() => {
-    if (!current?.reveal) return;
+    if (!current?.reveal || current.id !== inspected?.id) return;
     const row = queue.current?.querySelector<HTMLLIElement>(
       'li[aria-current="true"]',
     );
@@ -285,7 +286,7 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
         preventScroll: true,
       });
     }
-  }, [current]);
+  }, [current, inspected?.id]);
   const exported = countValue(state.exportedCount);
   const hasPdf = items.some((item) => item.kind === "pdf");
   const problem = stringValue(state.problem);

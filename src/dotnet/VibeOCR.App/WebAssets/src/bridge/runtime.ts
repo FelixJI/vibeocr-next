@@ -202,7 +202,10 @@ export class WorkbenchWebRuntime {
     if (generation !== this.startGeneration) return;
 
     this.sessionId = snapshot.sessionId;
-    this.current = projectSnapshot(snapshot);
+    this.current = {
+      ...projectSnapshot(snapshot),
+      ...(this.current && { recoveryGeneration: generation }),
+    };
     this.listener = listener;
     this.reconcileProjectOpen();
     this.projectOpenState();

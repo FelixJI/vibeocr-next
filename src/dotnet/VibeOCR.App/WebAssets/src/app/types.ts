@@ -32,6 +32,8 @@ export interface AppViewState {
   readonly features: Readonly<Record<string, unknown>>;
   readonly runtimeLabel: string;
   readonly commandProblem?: string;
+  /** 成功重新同步后更新。跨页面的待处理请求可据此识别完整恢复。 */
+  readonly recoveryGeneration?: number;
   /** 批量命令可能先回执、后到状态。仅保存当前连接内的计数和修订号。 */
   readonly batchQueueSync?: {
     readonly pending: number;

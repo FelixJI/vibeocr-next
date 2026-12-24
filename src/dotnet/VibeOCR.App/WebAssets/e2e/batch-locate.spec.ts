@@ -334,6 +334,65 @@ test("定位被拒时不恢复手动翻组前的同名文件", async ({ page }) 
   );
 });
 
+test("异起点新队列在重新同步后解除失效定位，不再误选", async ({ page }) => {
+  const replacement = group(0, 40, 0);
+  replacement.items = replacement.items.map((item) => ({
+    ...item,
+    id: "next-" + item.id,
+    resultSummary: "替换发票",
+  }));
+  replacement.nextUnconfirmed = { id: "next-file-41", index: 40 };
+  await mountHost(page, {
+    ...snapshot,
+    route: "batch",
+    capabilities: ["batch.add", "batch.run", "batch.export"],
+    features: { batch: replacement },
+  });
+  await sendState(page, "batch", group(80, 119, 40));
+  await deferCommand(page, "setWindow");
+  const unknown = page.getByRole("button", { name: /未确认/ });
+  await unknown.click();
+  await releaseBeforeState(page);
+  await sendState(page, "batch", replacement);
+  const resync = page.getByRole("button", { name: "重新同步队列" });
+  await expect(unknown).toBeDisabled();
+  await resync.click();
+  await expect(page.getByText("队列已变化，未定位到目标。")).toBeVisible();
+  await expect(unknown).toBeEnabled();
+  await expect(page.getByRole("button", { name: "下一组" })).toBeEnabled();
+  await expect(
+    page.getByRole("region", { name: "结果预览" }),
+  ).not.toContainText("替换发票");
+  expect(await readCommands(page)).toEqual([
+    { scope: "batch", action: "setWindow", arguments: { start: 40 } },
+  ]);
+});
+
+test("手动翻组再返回批量页时不将历史定位的焦点移到默认预览", async ({
+  page,
+}) => {
+  await openBatch(page);
+  await sendState(page, "batch", group(80, 119, 40));
+  await page.getByRole("button", { name: /已取消/ }).click();
+  await checkItem(page, 113);
+  await page.getByRole("button", { name: "上一组" }).click();
+  await sendState(page, "batch", group(40, 80, 0));
+  await page.getByRole("link", { name: "二维码与条码" }).click();
+  await expect(
+    page.getByRole("heading", { name: "二维码与条码" }),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "批量识别" }).click();
+  await expect(page.getByRole("region", { name: "结果预览" })).toContainText(
+    "发票 42",
+  );
+  expect(
+    await page.evaluate(
+      () =>
+        document.activeElement?.closest("li.batch-item")?.textContent ?? null,
+    ),
+  ).toBeNull();
+});
+
 test("同起点队列替换后，定位等待期间及确认后均不展示其他文件", async ({
   page,
 }) => {

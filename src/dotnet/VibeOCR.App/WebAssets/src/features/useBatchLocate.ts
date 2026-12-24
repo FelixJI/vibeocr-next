@@ -38,6 +38,7 @@ export function useBatchLocate({
   count,
   active,
   updatingQueue,
+  connection,
   hasChanges,
   targets,
   run,
@@ -47,6 +48,7 @@ export function useBatchLocate({
   count: number;
   active: boolean;
   updatingQueue: boolean;
+  connection: number;
   hasChanges: boolean;
   targets: Partial<Record<LocateStatus, QueueTarget | undefined>>;
   run: AppActions["run"];
@@ -67,7 +69,9 @@ export function useBatchLocate({
     pending &&
     ((pending.index >= start && pending.index < start + items.length) ||
       (start === pending.from && confirming) ||
-      pending.index >= count);
+      pending.index >= count ||
+      // 完整恢复后旧连接不会再补发目标组。以新快照中的实际 ID 作最终判定。
+      pending.connection !== connection);
   const inspected = confirming
     ? undefined
     : (items.find((item) => item.id === current?.id) ??
@@ -135,7 +139,7 @@ export function useBatchLocate({
       return;
     }
 
-    const request = { ...target, status, from: start };
+    const request = { ...target, status, from: start, connection };
     // 手动翻组后，历史选择可能已不在当前组。失败时只能恢复此刻实际
     // 看到的文件；等待期间也不能自动选取新组的首个成功项。
     const previousItem =

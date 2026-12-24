@@ -11,6 +11,7 @@ export interface QueueTarget {
 interface Request extends QueueTarget {
   readonly status: LocateStatus;
   readonly from: number;
+  readonly connection: number;
   readonly accepted?: boolean;
 }
 
