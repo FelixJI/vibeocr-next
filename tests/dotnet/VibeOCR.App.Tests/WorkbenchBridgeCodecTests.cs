@@ -116,6 +116,56 @@ public sealed class WorkbenchBridgeCodecTests
   }
 
   [Fact]
+  public void DensePinRestoreAndHistorySearchKeepEveryEntryAndResource()
+  {
+    static string Id() => Guid.NewGuid().ToString("N");
+    static WorkbenchResourceReference Resource(string media = "image/png") =>
+      new($"https://app.vibeocr/__resource/{Id()}", media, 1650);
+    var created = new DateTimeOffset(2026, 11, 30, 20, 21, 10, TimeSpan.FromHours(8)).AddTicks(1234567);
+    var rows = Enumerable.Range(0, 200).Select(i =>
+      new PinHistoryEntryState(Id(), created.AddSeconds(-i), 1920, 1080, 125766, new string('中', 12))).ToArray();
+    var selected = new PinHistoryTextPreview(rows[75].EntryId, Resource("text/plain; charset=utf-8"), "中");
+    var history = new PinHistoryState(true, 200, rows.Sum(x => x.Bytes), 200, 256L << 20, rows, null, true, selected);
+    var patches = Enumerable.Range(1, 126).Select(i => new WorkbenchProjectOpenPatch(i, Resource())).ToArray();
+    var source = Resource();
+    var project = new WorkbenchProjectOpenState(Id(), Id(), 0, 8, Resource("application/json; charset=utf-8"),
+      source, Array.Empty<WorkbenchProjectOpenAsset>(), patches);
+    var boxes = Enumerable.Range(0, 64).Select(i => new WorkbenchExclusionBox(
+      (i % 8 + 1) * 100 + 0.135791357913579, (i / 8 + 1) * 100 + 0.135791357913579,
+      40.135791357913579, 40.135791357913579)).ToArray();
+    WorkbenchExclusionBox.ValidateCollection(boxes);
+    var state = new PinEditWorkbenchState(false, "pinEdit.session", source,
+      new(project.SessionId, 0, ExcludeBoxes: boxes), History: history, ProjectRestore: project);
+    var envelope = new WorkbenchStateEnvelope(2, "pinEdit", WorkbenchStateChange.Replace, state);
+    var shell = new WorkbenchStateEnvelope(1, "shell", WorkbenchStateChange.Replace, new ShellWorkbenchState(WorkbenchRoute.ImageEdit));
+    var bootstrap = new WorkbenchBootstrap(2, Guid.NewGuid(), 2, WorkbenchRoute.ImageEdit,
+      new[] { shell, envelope }, new HashSet<string> { "recognition.file" });
+
+    string json = WorkbenchBridgeCodec.SerializeState(bootstrap.SessionId, envelope);
+    Assert.True(Encoding.UTF8.GetByteCount(json) <= WorkbenchBridgeCodec.MaxMessageBytes);
+    using var frame = JsonDocument.Parse(json);
+    var payload = frame.RootElement.GetProperty("payload").GetProperty("state");
+    var pinHistory = payload.GetProperty("history");
+    Assert.True(pinHistory.GetProperty("compactEntries").GetBoolean());
+    var delivered = pinHistory.GetProperty("entries");
+    Assert.Equal(rows.Length, delivered.GetArrayLength());
+    for (int i = 0; i < rows.Length; i++)
+    {
+      JsonElement row = delivered[i];
+      Assert.Equal(6, row.GetArrayLength());
+      Assert.Equal(rows[i], new PinHistoryEntryState(row[0].GetString()!, row[1].GetDateTimeOffset(),
+        row[2].GetInt32(), row[3].GetInt32(), row[4].GetInt64(), row[5].GetString()));
+    }
+    Assert.Equal(selected.Resource.Url, pinHistory.GetProperty("textPreview").GetProperty("resource").GetProperty("url").GetString());
+    Assert.Equal(64, payload.GetProperty("screenshotSession").GetProperty("excludeBoxes").GetArrayLength());
+    var resources = payload.GetProperty("projectRestore").GetProperty("patches");
+    Assert.Equal(patches.Select(p => p.Resource.Url),
+      resources.EnumerateArray().Select(p => p.GetProperty("resource").GetProperty("url").GetString()));
+    var response = WorkbenchBridgeCodec.SerializeBootstrapResponse(Guid.NewGuid(), bootstrap);
+    Assert.True(Encoding.UTF8.GetByteCount(response.Json) <= WorkbenchBridgeCodec.MaxMessageBytes);
+  }
+
+  [Fact]
   public void HistoryPreviewUsesAnEntryIdAndCopyAcceptsOnlyAResourceReference()
   {
     Guid session = Guid.NewGuid();

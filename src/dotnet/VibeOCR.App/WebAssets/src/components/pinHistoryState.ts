@@ -46,8 +46,28 @@ export function parsePinHistory(value: unknown): PinHistory | undefined {
     !Array.isArray(entries)
   )
     return undefined;
+  if (
+    value.compactEntries !== undefined &&
+    typeof value.compactEntries !== "boolean"
+  )
+    return undefined;
   const parsed: PinHistoryEntry[] = [];
-  for (const entry of entries) {
+  for (const item of entries) {
+    let entry: unknown = item;
+    // 历史和大工程同时恢复时，宿主可省略每一行重复的字段名。
+    // 两种格式必须经过同样的类型和身份校验。
+    if (value.compactEntries) {
+      if (!Array.isArray(item) || item.length !== 6) return undefined;
+      const [
+        entryId,
+        createdAt,
+        width,
+        height,
+        bytes,
+        recognizedText,
+      ]: unknown[] = item;
+      entry = { entryId, createdAt, width, height, bytes, recognizedText };
+    }
     if (!isRecord(entry)) return undefined;
     const { entryId, createdAt, width, height, bytes, recognizedText } = entry;
     if (
