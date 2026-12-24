@@ -923,6 +923,52 @@ for (const [move, firstRight] of [
   });
 }
 
+for (const reverse of [false, true]) {
+  test(`上下行轻微重叠时在首行外侧${reverse ? "反" : "正"}向微调仍只选中首行`, async ({
+    page,
+  }) => {
+    await mountScene(page, 1280, 720, { initialTool: "select" });
+    await expect(page.getByLabel("图片检查画布")).toHaveAttribute(
+      "data-frame-ready",
+      "true",
+    );
+    const shift = reverse ? -5 : 5;
+    await sendState(
+      page,
+      "recognition",
+      textLayerState(0, [
+        { text: "项目验收第一组", x1: 90, x2: 360, y1: 135, y2: 235 },
+        { text: "右侧 1 元", x1: 570, x2: 840, y1: 135, y2: 235 },
+        {
+          text: "预算组 A-101",
+          x1: 90 + shift,
+          x2: 360 + shift,
+          y1: 225,
+          y2: 325,
+        },
+      ]),
+    );
+    const first = page
+      .locator(".editor-selectable-text")
+      .getByText("项目验收第一组", { exact: true });
+    await expect(first).toBeVisible();
+    const { start, edge, bottom } = await first.evaluate((el, reverse) => {
+      const box = el.parentElement!.getBoundingClientRect();
+      const glyphs = el.getBoundingClientRect();
+      const y = box.top + box.height / 2;
+      return {
+        start: { x: reverse ? glyphs.right - 2 : glyphs.left + 2, y },
+        edge: { x: reverse ? box.left - 4 : box.right + 4, y },
+        bottom: box.bottom - 1,
+      };
+    }, reverse);
+    await dragText(page, "项目验收第一组", start, edge, {
+      x: edge.x,
+      y: bottom,
+    });
+  });
+}
+
 test("截图取字在空隙中取消拖动后不会重新建立已清除的选区", async ({ page }) => {
   const point = await mountTextRows(page, 2);
   const a = await point(0, 0);

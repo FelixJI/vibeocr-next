@@ -188,7 +188,16 @@ function followLineEdge(event: MouseEvent) {
       (item) => {
         if (item === line) return false;
         const rect = item.getBoundingClientRect();
-        return rect.bottom > box.top && rect.top < box.bottom;
+        // 相邻行和相邻栏的 OCR 框都可能交叠。按较小框的中线区分：
+        // 同排的纵向交集覆盖至少半高，横向交集则不到半宽。
+        const overlapY =
+          Math.min(rect.bottom, box.bottom) - Math.max(rect.top, box.top);
+        const overlapX =
+          Math.min(rect.right, box.right) - Math.max(rect.left, box.left);
+        return (
+          overlapY >= Math.min(rect.height, box.height) / 2 &&
+          overlapX < Math.min(rect.width, box.width) / 2
+        );
       },
     );
     let target = node;
@@ -196,15 +205,9 @@ function followLineEdge(event: MouseEvent) {
     for (const other of neighbors) {
       const rect = other.getBoundingClientRect();
       if (e.clientY < rect.top || e.clientY >= rect.bottom) continue;
-      // 相邻 OCR 框可能略有交叠。两条竖边都沿拖动方向外移，
-      // 且已越过远边才算跨栏，排除互相包含的框。
       const crossed = left
-        ? e.clientX < rect.left &&
-          rect.right < box.right &&
-          rect.left < last.left
-        : e.clientX >= rect.right &&
-          rect.left > box.left &&
-          rect.right > last.right;
+        ? e.clientX < rect.left && rect.left < last.left
+        : e.clientX >= rect.right && rect.right > last.right;
       if (!crossed) continue;
       const glyphs = other.querySelector(".image-text-glyphs")?.firstChild;
       if (glyphs instanceof Text) {
