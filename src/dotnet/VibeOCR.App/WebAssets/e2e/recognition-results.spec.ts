@@ -458,6 +458,32 @@ async function exerciseCellSelection(page: Page, testInfo: TestInfo) {
   });
 }
 
+test("从其他表拖入不会扩大已有选区", async ({ page }) => {
+  await page.setViewportSize({ width: 680, height: 1320 });
+  await mountRecognitionResults(page);
+  const other = page.getByRole("region", { name: "表格 2" });
+  const merged = other.locator("th").filter({ hasText: "合并块" });
+  await merged.click();
+  const start = page.locator("th").filter({ hasText: "甲" });
+  const end = other.getByRole("cell", { name: "右下" });
+  await start.dragTo(end);
+  await expect(merged).toHaveClass(/cell-selected/);
+  await expect(end).not.toHaveClass(/cell-selected/);
+  await other.getByRole("button", { name: "复制所选单元格" }).click();
+  await expectCommand(page, {
+    scope: "recognition",
+    action: "copyStructuredCells",
+    arguments: {
+      resourceUri: STRUCTURED_URL,
+      blockIndex: 4,
+      rowStart: 0,
+      rowEnd: 1,
+      columnStart: 0,
+      columnEnd: 1,
+    },
+  });
+});
+
 test("edits a merged anchor with multiline text and preserves a rejected draft", async ({
   page,
 }) => {
