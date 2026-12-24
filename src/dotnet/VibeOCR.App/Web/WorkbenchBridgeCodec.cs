@@ -1937,6 +1937,7 @@ public static class WorkbenchBridgeCodec
       recognition.CanEditTableCells,
       recognition.CanEditTableRanges,
       recognition.CanExportNumericTables,
+      recognition.ExportWarning,
       recognition.ResultEditOrigin,
       recognitionModes = recognition.RecognitionModes ?? [],
       recognition.Input,

@@ -1000,7 +1000,7 @@ public sealed class StructuredResultWorkbenchTests
       written.SetResult(new ExportResult(client.ExportRequest.OutputPath, 1, Incomplete: true));
       var receipt = Assert.IsType<RecognitionWorkbenchState>(Assert.Single((await export).States));
       Assert.True(receipt.IsBusy);
-      Assert.Contains("图片缺失", receipt.StatusMessage);
+      Assert.Contains("图片缺失", receipt.ExportWarning);
       Assert.Equal(updated.StructuredResult, receipt.StructuredResult);
       Assert.NotEqual(uri, receipt.StructuredResult!.Url);
     }
@@ -1011,11 +1011,27 @@ public sealed class StructuredResultWorkbenchTests
     }
   }
 
-  [Fact]
-  public async Task ImportAfterAbandoningAPickerShowsProgressUntilTheObjectIsDelivered()
+  [Theory]
+  [InlineData("delivered")]
+  [InlineData("cancel")]
+  [InlineData("renew")]
+  public async Task ImportAfterAbandoningAPickerKeepsTheResultAndShowsProgress(string action)
   {
     var ct = TestContext.Current.CancellationToken;
     await using var fixture = await ResultHandlerFixture.CreateAsync(new PlainLinesInferenceClient());
+    var updated = await fixture.Handler.ExecuteAsync(new UpdateRecognitionLineCommand(
+      fixture.Completed.StructuredResult!.Url, 0, "第一段行一", "金额 1120.30"), ct);
+    var edited = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(updated.States));
+    if (action == "renew")
+    {
+      await using (await fixture.OpenAsync(edited.Result!.Url, ct)) { }
+      File.Delete(Assert.Single(fixture.TextFiles));
+      // 网页读取原文失败后，才会发出恢复命令。
+      await Assert.ThrowsAsync<WorkbenchResourceAccessException>(async () =>
+      {
+        await using var missing = await fixture.OpenAsync(edited.Result.Url, ct);
+      });
+    }
     var done = new TaskCompletionSource<RecognitionWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
     fixture.Inputs.Read = () => Task.FromResult<RecognitionInput?>(null);
     fixture.Handler.StateChanged += state =>
@@ -1037,6 +1053,12 @@ public sealed class StructuredResultWorkbenchTests
     var session = fixture.Completed.ScreenshotSession!;
     var layer = await fixture.Handler.ExecuteAsync(
       new CancelScreenshotTextLayerCommand(Guid.Parse(session.SessionId), session.Revision), ct);
+    var reply = action switch
+    {
+      "cancel" => await fixture.Handler.ExecuteAsync(new CancelRecognitionCommand(), ct),
+      "renew" => await fixture.Handler.ExecuteAsync(new RenewRecognitionTextCommand(edited.Result!.Url), ct),
+      _ => null,
+    };
     input.SetResult(new ImportedSystemContent(
       (SystemImportImageItem[])[new SystemImportImageItem(RecognitionPng, "image/png", 1, 1)], null, ImportedSystemContent.BitmapSource));
     Assert.Null((await drop).Error);
@@ -1044,8 +1066,59 @@ public sealed class StructuredResultWorkbenchTests
     Assert.True(progress.IsBusy);
     Assert.True(Assert.IsType<RecognitionWorkbenchState>(Assert.Single(layer.States)).IsBusy);
     Assert.False(states[^1].IsBusy);
-    Assert.NotNull(states[^1].Import);
-    Assert.Equal(fixture.Completed.StructuredResult, states[^1].StructuredResult);
+    if (action == "cancel")
+    {
+      Assert.Null(states[^1].Import);
+      Assert.Equal("cancelled", states[^1].ImportError);
+    }
+    else Assert.NotNull(states[^1].Import);
+    if (action == "renew")
+    {
+      var renewed = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(reply!.States));
+      Assert.True(renewed.IsBusy);
+      Assert.NotEqual(edited.Result, renewed.Result);
+      Assert.Equal(renewed.Result, states[^1].Result);
+      await using var contents = await fixture.OpenAsync(renewed.Result!.Url, ct);
+      using var reader = new StreamReader(contents.Content);
+      Assert.Equal("金额 1120.30\n第二段行二", await reader.ReadToEndAsync(ct));
+    }
+    Assert.Equal(edited.StructuredResult, states[^1].StructuredResult);
+    Assert.Null((await fixture.Handler.ExecuteAsync(
+      new CopyRecognitionLinesCommand(edited.StructuredResult!.Url, "raw"), ct)).Error);
+    Assert.Equal("金额 1120.30\n第二段行二", fixture.Clipboard.Text);
+  }
+
+  [Fact]
+  public async Task IncompleteExportWarnsDuringAndAfterARejectedObjectDrop()
+  {
+    var ct = TestContext.Current.CancellationToken;
+    var client = EditablePriceClient();
+    var written = new TaskCompletionSource<ExportResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+    client.ExportReceipt = written.Task;
+    await using var fixture = await ResultHandlerFixture.CreateAsync(client);
+    var handler = fixture.Handler;
+    var exported = handler.ExecuteAsync(new ExportRecognitionResultCommand("xlsx_numeric",
+      ResourceUri: fixture.Completed.StructuredResult!.Url), ct);
+    Assert.NotNull(client.ExportRequest);
+    var read = new TaskCompletionSource<ImportedSystemContent?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    fixture.Inputs.ObjectDrop = read.Task;
+    RecognitionWorkbenchState? settled = null;
+    handler.StateChanged += state =>
+    {
+      if (state is RecognitionWorkbenchState { ImportError: not null } current) settled = current;
+    };
+    var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+    var drop = handler.ExecuteAsync(new ImportDroppedScreenshotContentCommand(package.GetView()), ct);
+    written.SetResult(new ExportResult(client.ExportRequest.OutputPath, 1, Incomplete: true));
+    var reply = await exported;
+    read.SetResult(null);
+    await drop;
+    var saved = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(reply.States));
+    Assert.True(saved.IsBusy);
+    Assert.Contains("图片缺失", saved.ExportWarning);
+    Assert.NotNull(settled);
+    Assert.False(settled.IsBusy);
+    Assert.Contains("图片缺失", settled.ExportWarning);
   }
 
   [Fact]
@@ -1112,12 +1185,12 @@ public sealed class StructuredResultWorkbenchTests
     Assert.Null(reply.Error);
     var printed = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(reply.States));
     Assert.Equal(!readFirst, printed.IsBusy);
-    Assert.Contains("图片缺失", printed.StatusMessage);
+    Assert.Contains("图片缺失", printed.ExportWarning);
     var final = readFirst ? printed : await done.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
     Assert.False(final.IsBusy);
     Assert.Equal("recognition.failed", final.StatusCode);
     Assert.Contains("仍显示原图", final.StatusMessage);
-    Assert.Contains("图片缺失", final.StatusMessage);
+    Assert.Contains("图片缺失", final.ExportWarning);
     Assert.Equal(fixture.Completed.StructuredResult, final.StructuredResult);
   }
 

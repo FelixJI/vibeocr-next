@@ -245,6 +245,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   /// <summary>#238 pinEdit 通道：钉图内编辑单槽会话；与另两通道完全隔离。</summary>
   private readonly ImageSessionChannel pinEditChannel = new();
   private ResultActions? resultActions;
+  // 已写入的文件可能缺图。导入、选图与校正进度不能覆盖这一独立提示。
+  private string? exportWarning;
   /// <summary>当前结果最近发布的结构化资源 URL；与新发布/失效同步维护。</summary>
   private WorkbenchResourceReference? latestStructuredResult;
   private RecognizeResponse? latestStructuredResponse;
@@ -275,13 +277,6 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   {
     internal long Generation { get; } = generation;
     internal (string Code, string? Message)? Outcome { get; set; }
-    internal bool ExportIncomplete { get; set; }
-
-    internal RecognitionWorkbenchState WithExportNotice(RecognitionWorkbenchState state) =>
-      ExportIncomplete ? state with
-      {
-        StatusMessage = state.StatusMessage + " 文件已保存，但部分图片缺失或格式不支持图片，请检查导出文件。",
-      } : state;
   }
 
   private ReplacementRead? readingReplacement;
@@ -351,6 +346,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   private void ClearResultActions()
   {
     resultActions = null;
+    exportWarning = null;
     // structured/参考图由 setter 立即释放；非会话 input/plain-text 缓存
     // 保留到替换收编（AdoptX）时释放——丢引用不等于清理，文件删除只在
     // ReleaseResource 中发生。
@@ -512,7 +508,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       else latestPlainText = renewed;
       resources.ReleaseResource(original);
     }
-    return ScreenshotCaptureState(false, "recognition.completed");
+    return ActiveRecognitionState() ?? ScreenshotCaptureState(false, "recognition.completed");
   }
 
   private RecognitionWorkbenchState CurrentRecognitionState()
@@ -632,7 +628,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       CanEditTableCells: CanEditTableCells,
       CanEditTableRanges: CanEditTableRanges,
       CanExportNumericTables: CanExportNumericTables,
-      ResultEditOrigin: resultEditOrigin);
+      ResultEditOrigin: resultEditOrigin,
+      ExportWarning: exportWarning);
 
   /// <summary>通道会话状态：按通道目标 scope 发布（recognition/imageEdit/pinEdit）。</summary>
   private WorkbenchState SessionState(
@@ -3060,19 +3057,23 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     recognitionImport.ActiveRequestId is not null &&
     recognitionImport.SessionGeneration == Volatile.Read(ref recognitionChannel.Generation);
 
+  private RecognitionWorkbenchState ImportProgress() =>
+    recognitionImport.ActiveCancellation?.IsCancellationRequested == true
+      ? SessionRecognitionState(true, "recognition.cancelling") with { StatusMessage = "正在取消导入…" }
+      : SessionRecognitionState(true, "recognition.running") with { StatusMessage = "正在导入图片或文字…" };
+
   private RecognitionWorkbenchState? ActiveRecognitionState(bool includeImport = true)
   {
     var read = CurrentRead;
     // 对象导入也在读取图片。文字层可以先返回，但不能让尚未导入的画布可识别。
-    if (includeImport && ReadingObjects && PendingRead is null)
-      return SessionRecognitionState(true, "recognition.running");
+    if (includeImport && ReadingObjects && PendingRead is null) return ImportProgress();
     if (read?.Outcome is { } finished)
-      return read.WithExportNotice(PreservedInputState(finished.Code, finished.Message));
+      return PreservedInputState(finished.Code, finished.Message);
     if (recognitionChannel.RecognitionDemand is not { } demand) return null;
     if (read is null && recognitionChannel.ViewModel?.IsBusy is not true) return null;
     if (demand.IsCancellationRequested) return CancellingRecognitionState();
     var running = ScreenshotCaptureState(true, "recognition.running");
-    return read?.WithExportNotice(running with { StatusMessage = "正在读取新图片…" }) ?? running;
+    return read is null ? running : running with { StatusMessage = "正在读取新图片…" };
   }
 
   private RecognitionWorkbenchState? StartRecognition(
@@ -3120,7 +3121,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       CanEditTableCells: CanEditTableCells,
       CanEditTableRanges: CanEditTableRanges,
       CanExportNumericTables: CanExportNumericTables,
-      ResultEditOrigin: resultEditOrigin);
+      ResultEditOrigin: resultEditOrigin,
+      ExportWarning: exportWarning);
   }
 
   private async Task CompleteRecognitionAsync(
@@ -3138,8 +3140,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         if (cancellationToken.IsCancellationRequested)
           state = new RecognitionWorkbenchState(false, "recognition.cancelled");
         read.Outcome = (state.StatusCode, state.StatusMessage);
-        state = ReadingObjects ? SessionRecognitionState(true, "recognition.running")
-          : read.WithExportNotice(PreservedInputState(state.StatusCode, state.StatusMessage));
+        state = ReadingObjects ? ImportProgress() : PreservedInputState(state.StatusCode, state.StatusMessage);
       }
       if (ReferenceEquals(recognitionChannel.RecognitionDemand, demand))
         recognitionChannel.RecognitionDemand = null;
@@ -3422,7 +3423,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   private RecognitionWorkbenchState CancellingRecognitionState()
   {
     var cancelling = ScreenshotCaptureState(true, "recognition.cancelling");
-    return PendingRead?.WithExportNotice(cancelling with { StatusMessage = "正在取消读取…" }) ?? cancelling;
+    return PendingRead is null ? cancelling : cancelling with { StatusMessage = "正在取消读取…" };
   }
 
   private RecognitionWorkbenchState? CancelRecognition()
@@ -3431,6 +3432,21 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     CancellationTokenSource? demand = recognitionChannel.RecognitionDemand ?? recognitionChannel.CaptureDemand;
     if (demand is null && !viewModel.IsBusy)
     {
+      lock (recognitionImport)
+      {
+        if (ReadingObjects && recognitionImport.ActiveCancellation is { } import)
+        {
+          if (!import.IsCancellationRequested)
+          {
+            operations.Publish(SessionRecognitionState(true, "recognition.cancelling") with
+            {
+              StatusMessage = "正在取消导入…",
+            });
+            import.Cancel();
+          }
+          return null;
+        }
+      }
       if (viewModel.JobOwnershipIssue is not null) return CurrentRecognitionState();
       AdvanceImageGeneration(recognitionChannel);
       viewModel.InvalidateResult();
@@ -3776,7 +3792,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     bool warnForSameResult = export is { Incomplete: true } && exportOrigin is not null &&
       resultEditOrigin == exportOrigin && resultActions is not null;
     if (!ReferenceEquals(resultActions, actions) && !warnForSameResult) return null;
-    if (export is { Incomplete: true } && CurrentRead is { } read) read.ExportIncomplete = true;
+    if (export is not null)
+      exportWarning = export.Incomplete ? "上次导出的文件有图片缺失或格式不支持图片，请检查文件。" : null;
     return await CurrentRecognitionStateAsync(
       export is null ? "recognition.exportCancelled" : export.Incomplete ? "recognition.exportedIncomplete" : "recognition.exported",
       cancellationToken);

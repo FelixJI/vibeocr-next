@@ -681,6 +681,10 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
               ? "等待宿主输入。"
               : "等待宿主输入。演示状态不会读取剪贴板、文件或屏幕。",
           )}
+        {state.statusCode !== "recognition.exportedIncomplete" &&
+          stringValue(state.exportWarning) && (
+            <span role="alert"> {stringValue(state.exportWarning)}</span>
+          )}
       </StatusLine>
       <TaskEngineSelector
         scope="recognition"
