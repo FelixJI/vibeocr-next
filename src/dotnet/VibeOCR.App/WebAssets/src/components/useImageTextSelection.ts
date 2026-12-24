@@ -54,7 +54,16 @@ function columnFor(range: Range) {
     if (row === last) break;
   }
   const excluded = columnExclusions(
-    rows.map((row) => row.getBoundingClientRect()),
+    rows.map((row) => {
+      const { top, bottom, left, right } = row.getBoundingClientRect();
+      return {
+        top,
+        bottom,
+        left,
+        right,
+        parallelRow: row.getAttribute("data-parallel-row"),
+      };
+    }),
     outsideBoxes(first, last),
   );
   if (!excluded) return;

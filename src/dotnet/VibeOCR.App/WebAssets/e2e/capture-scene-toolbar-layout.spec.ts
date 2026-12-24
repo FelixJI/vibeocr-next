@@ -1125,6 +1125,39 @@ test("紧排小字拖出斜排金额框仍复制整条记录", async ({ page }) 
   );
 });
 
+test("只选本列沿用小字斜排的编号与金额配对", async ({ page }) => {
+  await mountScene(page, 2560, 1440, { initialTool: "select" });
+  await expect(page.getByLabel("图片检查画布")).toHaveAttribute(
+    "data-frame-ready",
+    "true",
+  );
+  const rows = [
+    { text: "编号甲", x1: 160, x2: 310, y1: 110, y2: 150 },
+    { text: "金额甲", x1: 575, x2: 725, y1: 100, y2: 140 },
+    { text: "编号乙", x1: 160, x2: 310, y1: 151, y2: 167, parallelRow: 2 },
+    { text: "金额乙", x1: 575, x2: 725, y1: 141, y2: 157, parallelRow: 2 },
+    { text: "编号丙", x1: 160, x2: 310, y1: 168, y2: 184, parallelRow: 4 },
+    { text: "金额丙", x1: 575, x2: 725, y1: 158, y2: 174, parallelRow: 4 },
+  ];
+  await sendState(page, "recognition", textLayerState(0, rows));
+  const layer = page.locator(".editor-selectable-text");
+  const start = (await layer
+    .getByText("编号乙", { exact: true })
+    .boundingBox())!;
+  const end = (await layer.getByText("编号丙", { exact: true }).boundingBox())!;
+  await selectText(
+    page,
+    { x: Math.floor(start.x + 1), y: start.y + start.height / 2 },
+    { x: Math.ceil(end.x + end.width - 1), y: end.y + end.height / 2 },
+  );
+  await page.getByRole("button", { name: "只选本列（2 行）" }).click();
+  await expectTextCopy(page, "编号乙\n编号丙");
+  await page.getByRole("button", { name: "还原选区（3 行）" }).click();
+  expect(await page.evaluate(() => document.getSelection()?.toString())).toBe(
+    "编号乙\n金额乙\n编号丙",
+  );
+});
+
 test("截图取字反向拖到另一行时保留换行和首尾子串", async ({ page }) => {
   const point = await mountTextRows(page, 1);
   await dragText(

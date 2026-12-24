@@ -115,6 +115,20 @@ public sealed class ScreenshotReadingOrderTests
     Assert.Equal(lines, Project([.. blocks.Reverse()]));
   }
 
+  [Fact]
+  public void PreviousThreeColumnRowDoesNotTurnASpanningLabelIntoAnAmountField()
+  {
+    JsonElement[] blocks = [
+      Block("编号零", 80, 50), Block("件零", 340, 50), Block("金额零", 640, 50),
+      Block("编号甲", 80, 100), Block("跨两行", 340, 101, 57), Block("金额甲", 640, 100),
+      Block("编号乙", 80, 141, 17), Block("金额乙", 640, 141, 17),
+    ];
+    var lines = Project(blocks);
+    Assert.Equal((string[])["编号零", "件零", "金额零", "跨两行", "编号甲", "金额甲", "编号乙", "金额乙"],
+      lines.Select(line => line.Text));
+    Assert.Equal(lines, Project([.. blocks.Reverse()]));
+  }
+
   [Theory]
   [InlineData(109)]
   [InlineData(110)]
