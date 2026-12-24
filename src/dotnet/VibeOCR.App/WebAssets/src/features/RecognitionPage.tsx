@@ -285,15 +285,33 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     () => (linesInfo ? lowConfidenceIndexes(linesInfo.lines) : []),
     [linesInfo],
   );
-  // 仅有低置信目标时才为导航做当前排版的整篇映射（按结果与模式缓存）。
+  const needsLineMapping =
+    lowConfidenceLines.length > 0 || !!activateLineRequest;
   const locateSegments = useMemo(() => {
-    if (!linesInfo || effectiveMode === "line" || !lowConfidenceLines.length)
+    if (!linesInfo || effectiveMode === "line" || !needsLineMapping)
       return undefined;
     const modeText = linesInfo.modes[effectiveMode];
     return modeText === undefined
       ? undefined
       : mapModeTextLineSegments(modeText, linesInfo.lines, effectiveMode);
-  }, [linesInfo, effectiveMode, lowConfidenceLines]);
+  }, [linesInfo, effectiveMode, needsLineMapping]);
+  // 跨行保存会换结果。上一行新增换行后，原先能点的目标在新排版中
+  // 可能已没有独立片段，必须先确定编辑器确实能挂载。
+  if (
+    activateLineRequest &&
+    linesInfo?.hasLines &&
+    (!activateLineRequest.origin ||
+      activateLineRequest.origin === reviewOrigin) &&
+    linesInfo.modes[effectiveMode] !== undefined &&
+    !canLocateLineInMode(
+      activateLineRequest.index,
+      effectiveMode,
+      locateSegments,
+    )
+  ) {
+    if (linesInfo.modes.line !== undefined) setResultTextMode("line");
+    else setActivateLineRequest(undefined);
+  }
   // 定位行仅在当前排版可精确对应时标示；手动切到不可对应的排版时两侧都
   // 不亮，不误导。
   const locatedHighlight =

@@ -1073,6 +1073,89 @@ it("低置信行连续核对：循环定位、Enter 就地校正，同源保存�
   expect(next()).toBeEnabled();
 });
 
+it.each([true, false])(
+  "智能分段改成多行后仍可跨行继续校对（回执先到 %s）",
+  async (receiptFirst) => {
+    Element.prototype.scrollIntoView = vi.fn();
+    const block = (first: string) => {
+      const text = [first, "b", "c"];
+      return {
+        ...structuredPayload,
+        lines: text.map((value, i) => ({
+          text: value,
+          score: 0.4,
+          bbox: [0, i * 80, 90, i * 80 + 10],
+        })),
+        modes: {
+          raw: text.join("\n"),
+          line: text.join("\n"),
+          smart: text.join("\n\n"),
+        },
+      };
+    };
+    const blocks = [block("a")];
+    const { viewState, actions, run } = setup(false, blocks);
+    let confirm!: (ok: boolean) => void;
+    run.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        confirm = resolve;
+      }),
+    );
+    const view = render(
+      <RecognitionPage viewState={viewState} actions={actions} />,
+    );
+    await screen.findByText(/共 3 行/);
+    const mode = screen.getByRole("combobox", { name: "排版模式" });
+    fireEvent.change(mode, { target: { value: "smart" } });
+    fireEvent.click(screen.getByRole("button", { name: "下一个低置信行" }));
+    fireEvent.keyDown(screen.getByText("a"), { key: "Enter" });
+    const first = screen.getByRole("textbox", { name: "编辑第 1 行" });
+    fireEvent.change(first, { target: { value: "A\nX" } });
+    fireEvent.mouseDown(screen.getByText("b"), { button: 0 });
+    fireEvent.blur(first);
+    if (receiptFirst) {
+      confirm(true);
+      await waitFor(() => expect(first).not.toBeInTheDocument());
+    }
+    blocks[0] = block("A\nX");
+    view.rerender(
+      <RecognitionPage
+        actions={actions}
+        viewState={{
+          ...viewState,
+          features: {
+            recognition: {
+              ...feature(viewState, "recognition"),
+              resultEditOrigin: "https://resource.vibeocr/structured.json",
+              structuredResult: {
+                url: "https://resource.vibeocr/structured-new.json",
+                mediaType: "application/json",
+                byteLength: 80,
+              },
+            },
+          },
+        }}
+      />,
+    );
+    if (!receiptFirst) {
+      await screen.findByText(/共 3 行/);
+      confirm(true);
+    }
+    const second = await screen.findByRole("textbox", { name: "编辑第 2 行" });
+    expect(second).toHaveValue("b");
+    expect(second).toHaveFocus();
+    fireEvent.keyDown(second, { key: "Escape" });
+    expect(second).not.toBeInTheDocument();
+    const refreshed = screen.getByRole("combobox", { name: "排版模式" });
+    expect(refreshed).toHaveValue("line");
+    expect(refreshed).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "下一个低置信行" }),
+    ).toBeEnabled();
+    expect(run).toHaveBeenCalledTimes(1);
+  },
+);
+
 it("无低置信行时不提供可误用的核对跳转", async () => {
   const { viewState, actions } = setup(true, [
     {
