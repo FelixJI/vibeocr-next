@@ -83,6 +83,12 @@ function installCanvasStubs(naturalWidth = 1600, naturalHeight = 900) {
       ),
   });
   // 画布 1:1 映射：client 坐标即 900×600 内部坐标，便于精确几何断言。
+  vi.spyOn(HTMLCanvasElement.prototype, "clientWidth", "get").mockReturnValue(
+    900,
+  );
+  vi.spyOn(HTMLCanvasElement.prototype, "clientHeight", "get").mockReturnValue(
+    600,
+  );
   Object.defineProperty(HTMLCanvasElement.prototype, "getBoundingClientRect", {
     configurable: true,
     value: () => ({

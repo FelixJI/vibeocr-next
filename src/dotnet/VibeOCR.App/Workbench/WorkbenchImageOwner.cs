@@ -3321,11 +3321,12 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     if (start + above.Length > lines.Length) return null;
     var row = new RecognitionTextLayerLine[above.Length];
     double top = lines[start].Y1;
-    double height = lines[start].Y2 - top;
+    double bottom = lines[start].Y2;
+    double height = bottom - top;
     List<RecognitionTextLayerLine>? extra = null;
     double first = double.PositiveInfinity, last = double.NegativeInfinity;
     double near = double.PositiveInfinity, far = double.NegativeInfinity;
-    for (int i = start; i < lines.Length && lines[i].Y1 - top < height; i++)
+    for (int i = start; i < lines.Length && lines[i].Y1 < bottom; i++)
     {
       var field = lines[i];
       int column = Array.FindIndex(above, upper => SameColumn(upper, field));
@@ -3350,7 +3351,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       if (!SeparateRows(upper, field)) return null;
       row[column] = field;
       height = Math.Min(height, field.Y2 - field.Y1);
-      if (field.Y1 - top >= height) return null;
+      bottom = Math.Min(bottom, field.Y2);
       // 不同字号的相邻格上沿未必等距，但实际行间空隙可以一致。
       double spacing = field.Y1 - upper.Y1;
       first = Math.Min(first, spacing);
@@ -3359,15 +3360,19 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       near = Math.Min(near, gap);
       far = Math.Max(far, gap);
     }
-    if (Math.Min(last - first, far - near) > height / 2 || row.Any(field => field is null || field.Y2 - field.Y1 - height > height / 2))
-      return null;
+    if (row.Any(field => field is null)) return null;
+    double spread = Math.Min(last - first, far - near);
+    double shared = bottom - row.Max(cell => cell.Y1);
+    if (spread > height / 2 ||
+        (spread >= shared && row.Any(field => field.Y2 - field.Y1 - height > height / 2))) return null;
     for (int i = 1; i < row.Length; i++)
       if (SameColumn(row[i - 1], row[i])) return null;
     if (verifyGaps)
     {
       // 行间距的变化量必须小于下排实际共用的高度，否则更靠下的一格
       // 可能是合并栏之后的小计，不能把它算进原本空缺的这一排。
-      if (extra is not null || far - near >= row.Min(cell => cell.Y2) - row.Max(cell => cell.Y1)) return null;
+      if (extra is not null || far - near >= shared) return null;
+      if (shared < height / 2 && FollowsNextRow(lines, start, row, top, height)) return null;
       return row;
     }
     if (extra is not null)
@@ -3388,6 +3393,43 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       for (int i = 0; i < row.Length; i++) row[i] = row[i] with { ParallelRow = start };
     }
     return row;
+  }
+
+  // 高框下的第一格可能是再下一排的小计，也可能只是同排另一端的细字。
+  // 仅在两列轻微交叠时，沿各自的列向下核对。若它和下一排行框对齐且
+  // 直到最后都少了一格，不能用小计补齐上排。完整斜排仍按原列位配对。
+  private static bool FollowsNextRow(RecognitionTextLayerLine[] lines, int start,
+    RecognitionTextLayerLine[] row, double top, double height)
+  {
+    RecognitionTextLayerLine? Next(RecognitionTextLayerLine cell, ref int index)
+    {
+      while (index < lines.Length && lines[index].Y1 < cell.Y2 + height)
+      {
+        var field = lines[index++];
+        if (SameColumn(cell, field) && SeparateRows(cell, field)) return field;
+      }
+      return null;
+    }
+
+    foreach (var late in row)
+    {
+      if (late.Y1 - top <= height / 2) continue;
+      foreach (var early in row)
+      {
+        if (!SeparateRows(early, late)) continue;
+        int left = start, right = start;
+        var cell = late;
+        var other = early;
+        while (Next(other, ref left) is { } next &&
+            !SeparateRows(next, cell) && !SeparateRows(cell, next))
+        {
+          if (Next(cell, ref right) is not { } below) return true;
+          other = next;
+          cell = below;
+        }
+      }
+    }
+    return false;
   }
 
   private static bool SeparateRows(RecognitionTextLayerLine upper, RecognitionTextLayerLine lower) =>

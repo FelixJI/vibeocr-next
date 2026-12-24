@@ -154,30 +154,68 @@ function adjacentColumns(line: Element, box: DOMRect, engineOrdered: boolean) {
   if (engineOrdered) {
     // 同列上下两排的中心限制留白可吸附的范围。跨排标签仍可直接选中，
     // 但从短行拖到其右侧的空隙时，不能以它为终点选进相邻行。
-    let above = -Infinity;
-    let below = Infinity;
-    const candidates: { item: Element; rect: DOMRect }[] = [];
-    for (const item of Array.from(line.parentElement?.children ?? [])) {
-      if (item === line) continue;
-      const rect = item.getBoundingClientRect();
-      const overlapY =
-        Math.min(rect.bottom, box.bottom) - Math.max(rect.top, box.top);
-      const overlapX =
-        Math.min(rect.right, box.right) - Math.max(rect.left, box.left);
-      const sameRow = overlapY >= Math.min(rect.height, box.height) / 2;
-      if (overlapX < Math.min(rect.width, box.width) / 2) {
-        if (overlapY > 0) candidates.push({ item, rect });
-      } else if (!sameRow) {
-        const center = rect.top + rect.height / 2;
-        if (center < box.top) above = Math.max(above, center);
-        else if (center > box.bottom) below = Math.min(below, center);
+    let above: DOMRect | undefined;
+    let below: DOMRect | undefined;
+    const others = Array.from(line.parentElement?.children ?? [])
+      .filter((item) => item !== line)
+      .map((item) => ({ item, rect: item.getBoundingClientRect() }));
+    const center = (r: DOMRect) => r.top + r.height / 2;
+    const overlap = (a: DOMRect, b: DOMRect) =>
+      Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+    const sameColumn = (a: DOMRect, b: DOMRect) =>
+      Math.min(a.right, b.right) - Math.max(a.left, b.left) >=
+      Math.min(a.width, b.width) / 2;
+    const separate = (a: DOMRect, b: DOMRect) =>
+      overlap(a, b) < Math.min(a.height, b.height) / 2;
+    const candidates = others.filter(({ rect }) => {
+      if (!sameColumn(box, rect)) return overlap(box, rect) > 0;
+      if (separate(box, rect)) {
+        const y = center(rect);
+        if (y < box.top && (!above || y > center(above))) above = rect;
+        if (y > box.bottom && (!below || y < center(below))) below = rect;
       }
+      return false;
+    });
+
+    // 斜拍时正常金额也可能稍高，越过另一栏的下排中线。若这栏有
+    // 上下分明的一格与邻排对应，就不应把当前金额当成跨排标题。
+    function hasPeer(cell: DOMRect, neighbor: DOMRect) {
+      const down = center(neighbor) > center(box);
+      const direction = down ? 1 : -1;
+      const following = (column: DOMRect) =>
+        others
+          .map(({ rect }) => rect)
+          .filter(
+            (rect) =>
+              direction * (center(rect) - center(column)) > 0 &&
+              sameColumn(column, rect) &&
+              separate(column, rect),
+          )
+          .sort((a, b) => direction * (center(a) - center(b)));
+      const peers = following(cell);
+      const first = peers[0];
+      if (!first || overlap(neighbor, first) <= 0) return false;
+      if (!separate(neighbor, first)) return true;
+      const gap = down ? neighbor.top - box.bottom : box.top - neighbor.bottom;
+      const actual = down ? first.top - cell.bottom : cell.top - first.bottom;
+      if (Math.abs(gap - actual) >= overlap(neighbor, first)) return false;
+
+      // 只擦过邻排边缘时，合并栏后的小计也可能刚好等距。若小计
+      // 与再下一排对齐且本列始终少一格，保留原来的跨排限制。
+      const rest = following(neighbor);
+      for (const [index, other] of rest.entries()) {
+        const peer = peers[index];
+        if (!peer || separate(other, peer)) break;
+        if (!peers[index + 1]) return false;
+      }
+      return true;
     }
     return candidates
       .filter(
         ({ rect }) =>
           rect.height <= box.height ||
-          (rect.top > above && rect.bottom < below),
+          ((!above || rect.top > center(above) || hasPeer(rect, above)) &&
+            (!below || rect.bottom < center(below) || hasPeer(rect, below))),
       )
       .map(({ item }) => item);
   }

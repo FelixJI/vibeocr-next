@@ -150,10 +150,13 @@ public sealed class ScreenshotReadingOrderTests
   [InlineData(true, 159)]
   [InlineData(true, 157)]
   [InlineData(false, 157)]
-  public void SubtotalBelowAMergedColumnDoesNotBreakEarlierRows(bool includeOtherColumns, double subtotalTop)
+  [InlineData(true, 157, 46)]
+  [InlineData(true, 157, 46, true)]
+  public void SubtotalBelowAMergedColumnDoesNotBreakEarlierRows(
+    bool includeOtherColumns, double subtotalTop, double mergedHeight = 48, bool withNextRow = false)
   {
     List<JsonElement> blocks = [
-      Block("编号甲", 80, 100), Block("跨两行", 340, 110, 48), Block("金额甲", 640, 100),
+      Block("编号甲", 80, 100), Block("跨两行", 340, 110, mergedHeight), Block("金额甲", 640, 100),
       Block("编号乙", 80, 141, 17), Block("金额乙", 640, 141, 17),
       Block("小计", 340, subtotalTop, 17),
     ];
@@ -162,9 +165,18 @@ public sealed class ScreenshotReadingOrderTests
       blocks.Add(Block("编号丙", 80, 159, 17));
       blocks.Add(Block("金额丙", 640, 159, 17));
     }
+    if (withNextRow)
+    {
+      blocks.Add(Block("编号丁", 80, 177, 17));
+      blocks.Add(Block("件数丁", 340, 177, 17));
+      blocks.Add(Block("金额丁", 640, 177, 17));
+    }
     var lines = Project([.. blocks]);
     Assert.Equal((string[])["跨两行", "编号甲", "金额甲", "编号乙", "金额乙"],
       lines.Take(5).Select(line => line.Text));
+    if (withNextRow)
+      Assert.Equal((string[])["编号丙", "小计", "金额丙", "编号丁", "件数丁", "金额丁"],
+        lines.Skip(5).Select(line => line.Text));
     Assert.Equal(lines, Project([.. blocks.AsEnumerable().Reverse()]));
   }
 
@@ -216,11 +228,13 @@ public sealed class ScreenshotReadingOrderTests
   [InlineData(149, 40)]
   [InlineData(141, 31)]
   [InlineData(141, 32)]
-  public void AdjacentLowerColumnsSupportOneAnotherWhenTheNextRowUsesSmallPrint(double secondAmount, double amountHeight)
+  [InlineData(141, 31, 10)]
+  public void AdjacentLowerColumnsSupportOneAnotherWhenTheNextRowUsesSmallPrint(
+    double secondAmount, double amountHeight, double quantityHeight = 16)
   {
     JsonElement[] blocks = [
       Block("编号甲", 80, 100), Block("件数甲", 340, 109), Block("金额甲", 640, 109, amountHeight),
-      Block("编号乙", 80, 141, 16), Block("件数乙", 340, 150, 16), Block("金额乙", 640, secondAmount, 16),
+      Block("编号乙", 80, 141, 16), Block("件数乙", 340, 150, quantityHeight), Block("金额乙", 640, secondAmount, 16),
     ];
     var lines = Project(blocks);
     Assert.Equal((string[])["编号甲", "件数甲", "金额甲", "编号乙", "件数乙", "金额乙"], lines.Select(line => line.Text));
