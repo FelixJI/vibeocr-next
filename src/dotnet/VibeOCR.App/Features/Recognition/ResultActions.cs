@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Windows.ApplicationModel.DataTransfer;
 using Microsoft.Windows.Storage.Pickers;
+using VibeOCR.Platform.Bootstrap;
 using VibeOCR.Platform.Inference;
 
 namespace VibeOCR.App.Features.Recognition;
@@ -25,10 +26,14 @@ public sealed class ResultActions(IInferenceClient inference, IResultActionPlatf
     private RecognitionResultContent? _result;
     private string? _exportPipelineType;
     public bool HasResult => _result is not null;
+    // 版面文字的保留规则随识别结果传递，不能从当前选择的模式推断。
+    internal static string? LayoutPipeline(RecognizeResponse result) =>
+        result.Pipeline is "PP-StructureV3" or RecognitionModeCatalog.VlDocumentPipeline ? result.Pipeline : null;
+
     public void SetResult(RecognizeResponse response, string? exportPipelineType = null)
     {
         _result = new(response.RawText ?? response.Text, response.MarkdownText ?? response.Text, response.HtmlText ?? response.Text, response.RawBlocks ?? [], response.ContentBlocks ?? []);
-        _exportPipelineType = exportPipelineType;
+        _exportPipelineType = exportPipelineType ?? LayoutPipeline(response);
     }
 
     public async Task CopyAsync(ResultCopyFormat format, CancellationToken cancellationToken)

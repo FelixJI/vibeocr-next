@@ -661,7 +661,7 @@ public sealed class BatchViewModel(
         inference.ExportAsync(new ExportRequest(
             result.RawText ?? result.Text, result.MarkdownText ?? result.Text, result.HtmlText ?? result.Text,
             outputPath, format, overwrite, result.ContentBlocks,
-            result.Pipeline == RecognitionModeCatalog.VlDocumentPipeline ? result.Pipeline : null), ct);
+            ResultActions.LayoutPipeline(result)), ct);
 
     internal async IAsyncEnumerable<ExportResult> ExportAllAsync(
         string directory, string format, [EnumeratorCancellation] CancellationToken ct)

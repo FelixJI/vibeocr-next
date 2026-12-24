@@ -166,6 +166,8 @@ public sealed class BatchCompletionWorkbenchTests
     await model.StartAsync(ct);
     Assert.Equal(new[] { 0, 1, 2, 0, 1, 2 }, client.RenderedPages);
     Assert.Equal("PP-StructureV3", Assert.Single(model.Items).Result!.Pipeline);
+    await model.ExportAsync(model.Items[0].Id, "merged.docx", "docx", false, ct);
+    Assert.Equal("PP-StructureV3", client.ExportRequest!.PipelineType);
     Assert.All(model.Items[0].Result!.ContentBlocks!.Where(block => block.GetProperty("type").GetString() == "image"),
       block => Assert.Equal("partial-pdf-2", block.GetProperty("image").GetProperty("job_id").GetString()));
   }

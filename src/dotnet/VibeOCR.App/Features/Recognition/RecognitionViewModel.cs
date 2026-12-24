@@ -123,7 +123,7 @@ public sealed class RecognitionViewModel : INotifyPropertyChanged
     {
         var actions = new ResultActions(_inference, platform);
         if (_result is { } result)
-            actions.SetResult(result, result.Pipeline == RecognitionModeCatalog.VlDocumentPipeline ? result.Pipeline : null);
+            actions.SetResult(result);
         return actions;
     }
 
