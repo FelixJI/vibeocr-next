@@ -356,6 +356,37 @@ for (const side of ["原图", "文字结果"]) {
   });
 }
 
+test("保存中段行后静止鼠标不让原图跳到另一行，主动悬停仍可查看", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 740 });
+  const { rawLine, box, save } = await mountLongResult(page);
+  const view = page.getByRole("region", { name: "长图局部校对" });
+  const top = () => view.evaluate((el) => el.scrollTop);
+  const target = rawLine(400);
+  await target.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await target.click();
+  const draft = page.getByRole("textbox", { name: "编辑第 400 行" });
+  await draft.fill("金额 127.35");
+  await expectVisibleLine(page, 400);
+  const before = await top();
+  await save(400, "金额 127.35");
+  await expect(target).toBeFocused();
+  await expect(target).toBeInViewport({ ratio: 1 });
+  await expect(box(400)).toHaveAttribute("aria-label", "金额 127.35");
+  // 等待滚动后浏览器为指针下方的新行发出 mouseenter。
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  await expect(box(400)).toBeInViewport({ ratio: 1 });
+  expect(await top()).toBe(before);
+  await rawLine(393).hover();
+  await expectVisibleLine(page, 393);
+});
+
 for (const overview of [false, true]) {
   test(`同源校正回执保留长图${overview ? "全览" : "局部"}和手动滚动位置`, async ({
     page,

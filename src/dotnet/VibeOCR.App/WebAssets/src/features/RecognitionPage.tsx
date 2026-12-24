@@ -24,6 +24,7 @@ import {
 
 import {
   InlineResultEditing,
+  canRestoreLineFocus,
   useResultHistory,
 } from "../components/resultHistory";
 import {
@@ -51,6 +52,7 @@ import {
   StructuredResult,
   type TableCellEditHandler,
   type LineEditHandler,
+  type LocateLineRequest,
 } from "../components/StructuredResult";
 import {
   projectStructuredResult,
@@ -208,10 +210,22 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
       : undefined);
   const staleTable = !!editingTable && editingTable.url !== structured?.url;
   const canEditTableCells = state.canEditTableCells === true;
-  const updateLine: LineEditHandler = (lineIndex, expectedOldText, newText) => {
+  const updateLine: LineEditHandler = (
+    lineIndex,
+    expectedOldText,
+    newText,
+    trigger,
+  ) => {
     if (!displayedTableResult) return Promise.resolve(false);
     const target = nextLine.current;
     nextLine.current = undefined;
+    setResumeLine({
+      origin: reviewOrigin,
+      lineCount: displayedTableResult.model.linesInfo?.lines.length ?? 0,
+      index: target?.index ?? lineIndex,
+      caret: target?.caret,
+      focus: !target && trigger === "save" ? "restore" : "preserve",
+    });
     return history.submit(
       {
         type: "recognition.updateLine",
@@ -221,16 +235,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
         newText,
       },
       undefined,
-      target
-        ? () =>
-            setActivateLineRequest({
-              ...target,
-              origin:
-                typeof state.resultEditOrigin === "string"
-                  ? state.resultEditOrigin
-                  : structuredUrl,
-            })
-        : undefined,
+      (url) => setResumeLine((current) => current && { ...current, url }),
     );
   };
   const updateTableCell: TableCellEditHandler = (
@@ -255,20 +260,6 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   // 识别时真实冻结的参考图（随结果原子替换/失效）：校对视图唯一图源；
   // 缺失时不渲染 bbox，不用会话基准图冒充。
   const resultImage = resource(state.resultImage);
-  // 图层重挂时旧框不一定触发 mouseleave。图或文字资源换掉都需清空悬停。
-  const hoverBindingKey = `${resultImage?.url ?? ""}:${structured?.url ?? ""}`;
-  const [hoverBinding, setHoverBinding] = useState(hoverBindingKey);
-  if (hoverBinding !== hoverBindingKey) {
-    setHoverBinding(hoverBindingKey);
-    if (pointerLine !== undefined) setHoveredLine(undefined);
-    if (holdLocation) setHoldLocation(false);
-    if (
-      activateLineRequest &&
-      (!activateLineRequest.origin ||
-        activateLineRequest.origin !== state.resultEditOrigin)
-    )
-      setActivateLineRequest(undefined);
-  }
   const linesInfo = resultModel?.linesInfo;
   // 宿主未发布某模式（undefined；解析已排除空串）时禁用该项。
   const effectiveMode =
@@ -281,9 +272,68 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     typeof state.resultEditOrigin === "string" && structuredUrl
       ? state.resultEditOrigin
       : structuredUrl;
-  const [locateLineRequest, setLocateLineRequest] = useState<
-    { index: number } | undefined
-  >(undefined);
+  // 先登记意图。新资源读取失败时即使回执未到也能取消，重读时不重放。
+  const [resumeLine, setResumeLine] = useState<
+    LocateLineRequest & {
+      origin?: string;
+      url?: string;
+      caret?: number;
+      lineCount: number;
+    }
+  >();
+  if (
+    resumeLine &&
+    (resumeLine.origin !== reviewOrigin ||
+      // 校正只改变行内文字。缺行时即使下标仍在范围内，也可能已指向另一行。
+      (structuredText.status === "ready" &&
+        linesInfo?.lines.length !== resumeLine.lineCount) ||
+      (resumeLine.url ? resumeLine.url !== structuredUrl : !history.pending) ||
+      structuredText.status === "failed")
+  )
+    setResumeLine(undefined);
+  const publishedLine = resumeLine?.url ? resumeLine : undefined;
+
+  // 图层重挂时旧框不一定触发 mouseleave。图或文字资源换掉都需清空悬停。
+  const hoverBindingKey = `${resultImage?.url ?? ""}:${structured?.url ?? ""}`;
+  const [hoverBinding, setHoverBinding] = useState(hoverBindingKey);
+  if (hoverBinding !== hoverBindingKey) {
+    setHoverBinding(hoverBindingKey);
+    if (pointerLine !== undefined) setHoveredLine(undefined);
+    // 同源校正会重排文字。刚恢复的行应保持可见，直到用户主动移动指针。
+    setHoldLocation(!!resumeLine && resumeLine.origin === reviewOrigin);
+    if (
+      activateLineRequest &&
+      (!activateLineRequest.origin ||
+        activateLineRequest.origin !== state.resultEditOrigin)
+    )
+      setActivateLineRequest(undefined);
+  }
+
+  // 排版等控件可能因读取新结果而暂时卸载，届时 BODY 焦点并不代表
+  // 用户还在等自动编辑。记住期间的主动移焦，只保留滚动定位。
+  useEffect(() => {
+    if (
+      !resumeLine ||
+      (resumeLine.focus === "preserve" && resumeLine.caret === undefined)
+    )
+      return;
+    const moved = (event: FocusEvent) => {
+      if (
+        event.target === document.body ||
+        (event.target instanceof HTMLElement &&
+          event.target.dataset.lineIndex === String(resumeLine.index))
+      )
+        return;
+      setResumeLine(
+        (current) =>
+          current && { ...current, caret: undefined, focus: "preserve" },
+      );
+    };
+    document.addEventListener("focusin", moved);
+    return () => document.removeEventListener("focusin", moved);
+  }, [resumeLine]);
+  const [locateLineRequest, setLocateLineRequest] =
+    useState<LocateLineRequest>();
   const [locatedLine, setLocatedLine] = useState<{
     origin: string | undefined;
     imageUrl: string | undefined;
@@ -340,11 +390,22 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   // 手动校正别的行时，原定位仅作下次导航的进度，不能盖住当前编辑行。
   const reviewAnchor = editingLineIndex ?? locatedHighlight;
   const highlightedLine = hoveredLine?.index ?? reviewAnchor;
-  // 结果区消费后归还请求：每次只生效一次，重挂结果树时不重复滚动夺焦。
-  const locateLineHandled = useCallback(
-    () => setLocateLineRequest(undefined),
-    [],
-  );
+  const locateLineHandled = useCallback(() => {
+    // 跨行点击也要等新文字真正挂载。其间改选其他控件时，只滚到
+    // 用户选过的下一行，不再替用户打开编辑器。
+    if (
+      !locateLineRequest &&
+      publishedLine?.caret !== undefined &&
+      canRestoreLineFocus()
+    )
+      setActivateLineRequest({
+        index: publishedLine.index,
+        caret: publishedLine.caret,
+        origin: reviewOrigin,
+      });
+    setLocateLineRequest(undefined);
+    setResumeLine(undefined);
+  }, [locateLineRequest, publishedLine, reviewOrigin]);
   // 手动切换排版：定位锚点保留；“已切换到每行模式”只描述最近一次定位，
   // 随之清除。
   const selectResultTextMode = (mode: ResultTextMode) => {
@@ -998,7 +1059,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                         )
                       }
                       activateLineRequest={activateLineRequest}
-                      locateLineRequest={locateLineRequest}
+                      locateLineRequest={locateLineRequest ?? publishedLine}
                       onLocateLineHandled={locateLineHandled}
                       onCopy={(blockIndex, format) =>
                         history.runAfterSave({
