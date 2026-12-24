@@ -1,7 +1,23 @@
 type Box = Pick<DOMRect, "left" | "right" | "top" | "bottom">;
 
-// 返回值仅指已经选中的可见行，顺序沿用引擎/宿主。只有所有本列行共用
-// 一条竖线，且与旁栏之间存在贯通的空隙时，才提供缩小选区的操作。
+// 仅擦边的两个字框可能属于相邻栏。按宽度降序检查，每个较窄框的
+// 中点都须落在之前所有宽框内，即任意两行至少重叠较窄框的一半。
+// 不用最窄行代替逐对判断，否则一个短数字就能掩盖其他行的错位。
+function alignedColumn(boxes: readonly Box[]) {
+  let left = -Infinity;
+  let right = Infinity;
+  const width = (box: Box) => box.right - box.left;
+  for (const box of [...boxes].sort((a, b) => width(b) - width(a))) {
+    const center = (box.left + box.right) / 2;
+    if (center < left || center > right) return false;
+    left = Math.max(left, box.left);
+    right = Math.min(right, box.right);
+  }
+  return true;
+}
+
+// 返回值仅指已经选中的可见行，顺序沿用引擎/宿主。只有本列对齐，
+// 且与旁栏之间存在贯通的空隙时，才提供缩小选区的操作。
 export function columnExclusions(
   boxes: readonly Box[],
   outside: Iterable<Box> = [],
@@ -31,7 +47,7 @@ export function columnExclusions(
     minX = Math.min(minX, box.left);
     maxX = Math.max(maxX, box.right);
   }
-  if (!skipped.length) return;
+  if (!skipped.length || !alignedColumn(kept)) return;
   // 合并行会占用旁栏的水平空间。遇到不与任何本列行并排的零散
   // 段落也放弃，不把缩进或浮动的文字当成应当丢弃的另一列。
   let row = 0;
