@@ -1771,14 +1771,16 @@ public sealed class StructuredResultWorkbenchTests
   }
 
   [Theory]
-  [InlineData(false)]
-  [InlineData(true)]
-  public async Task RevisionOrCloseDuringRenewalDiscardsAllCandidates(bool close)
+  [InlineData(false, true)]
+  [InlineData(true, true)]
+  [InlineData(false, false)]
+  [InlineData(true, false)]
+  public async Task RevisionOrCloseDuringRenewalDiscardsAllCandidates(bool close, bool fullReview)
   {
     var ct = TestContext.Current.CancellationToken;
     await using var fixture = await ResultHandlerFixture.CreateAsync(new PlainLinesInferenceClient());
     var original = fixture.Completed;
-    var renew = RenewResult(original.Result!.Url);
+    var renew = fullReview ? RenewResult(original.Result!.Url) : new RenewRecognitionTextCommand(original.Result!.Url);
     fixture.Clock.Elapsed = TimeSpan.FromHours(2);
     WorkbenchCommand interrupt = close ? new CloseScreenshotSessionCommand()
       : new NotifyScreenshotSessionRevisionCommand(Guid.Parse(original.ScreenshotSession!.SessionId), 1);
@@ -1788,6 +1790,44 @@ public sealed class StructuredResultWorkbenchTests
     Assert.NotNull(reply.Error);
     Assert.Empty(reply.States);
     Assert.Equal(close ? 0 : 1, fixture.ResourceCount);
+    Assert.NotNull((await fixture.Handler.ExecuteAsync(renew, ct)).Error);
+    Assert.Empty(fixture.TextFiles);
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task RevisionDuringRenewalReplyDoesNotExposeTheOldFrame(bool fullReview)
+  {
+    var ct = TestContext.Current.CancellationToken;
+    await using var fixture = await ResultHandlerFixture.CreateAsync(EditablePriceClient());
+    var original = fixture.Completed;
+    var renew = fullReview ? RenewResult(original.Result!.Url) : new RenewRecognitionTextCommand(original.Result!.Url);
+    // 同一批有效租约可反复恢复。在最后一次核验能力时修订，避免绑定具体查询次数。
+    int reads = 0;
+    void CountReads()
+    {
+      reads++;
+      fixture.Clock.Callback = CountReads;
+    }
+    fixture.Clock.Callback = CountReads;
+    var first = await fixture.Handler.ExecuteAsync(renew, ct);
+    fixture.Clock.Callback = null;
+    Assert.Null(first.Error);
+    Assert.True(Assert.IsType<RecognitionWorkbenchState>(Assert.Single(first.States)).CanExportNumericTables);
+    Assert.True(reads > 0);
+    var revise = new NotifyScreenshotSessionRevisionCommand(Guid.Parse(original.ScreenshotSession!.SessionId), 1);
+    void Interrupt()
+    {
+      if (--reads > 0) fixture.Clock.Callback = Interrupt;
+      else fixture.Handler.ExecuteAsync(revise, ct).GetAwaiter().GetResult();
+    }
+    fixture.Clock.Callback = Interrupt;
+    var reply = await fixture.Handler.ExecuteAsync(renew, ct);
+    Assert.Equal(0, reads);
+    Assert.NotNull(reply.Error);
+    Assert.Empty(reply.States);
+    Assert.Equal(1, fixture.ResourceCount);
     Assert.NotNull((await fixture.Handler.ExecuteAsync(renew, ct)).Error);
     Assert.Empty(fixture.TextFiles);
   }
