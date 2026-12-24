@@ -1,6 +1,6 @@
 import { Button, Checkbox, Input, Tooltip } from "@fluentui/react-components";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { type RefObject, useEffect, useRef } from "react";
 import { isImeCompositionEvent } from "../app/keyboard";
 import { hasLineFindCondition, type LineFindValue } from "./lineFind";
 import "./LineFindBar.css";
@@ -24,6 +24,7 @@ function describeMatch(
  * 时按下不夺焦点，避免触发行内编辑的失焦提交。
  */
 export function LineFindBar({
+  inputRef: suppliedInputRef,
   value,
   total,
   position,
@@ -34,6 +35,7 @@ export function LineFindBar({
   onLocate,
   onClose,
 }: {
+  readonly inputRef?: RefObject<HTMLInputElement | null>;
   readonly value: LineFindValue;
   /** 当前条件下的命中行数。 */
   readonly total: number;
@@ -49,12 +51,13 @@ export function LineFindBar({
   readonly onLocate: (direction: 1 | -1, keepInputFocus: boolean) => void;
   readonly onClose: () => void;
 }) {
-  const inputRef = useRef<HTMLInputElement>(null);
+  const localInput = useRef<HTMLInputElement>(null);
+  const inputRef = suppliedInputRef ?? localInput;
   useEffect(() => {
     // 挂载即聚焦并全选已有条件，可直接替换输入或连续 Enter。
     inputRef.current?.focus();
     inputRef.current?.select();
-  }, []);
+  }, [inputRef]);
   const locate = (direction: 1 | -1, keepInputFocus: boolean) => {
     if (disabled || total === 0) return;
     onLocate(direction, keepInputFocus);
@@ -72,70 +75,74 @@ export function LineFindBar({
         if (disabled) event.preventDefault();
       }}
     >
-      <Input
-        ref={inputRef}
-        className="line-find-input"
-        size="small"
-        role="searchbox"
-        aria-label="查找文字"
-        placeholder="查找文字"
-        disabled={disabled}
-        value={value.query}
-        onChange={(_, data) => onChange({ ...value, query: data.value })}
-        onKeyDown={(event) => {
-          if (isImeCompositionEvent(event.nativeEvent)) return;
-          if (event.key !== "Enter" && event.key !== "Escape") return;
-          event.preventDefault();
-          // 定位与关闭都不再交给外层（结果区 Enter/Esc 层级与文档命令）。
-          event.stopPropagation();
-          if (event.key === "Escape") onClose();
-          else locate(event.shiftKey ? -1 : 1, true);
-        }}
-      />
-      <Checkbox
-        label="含数字行"
-        checked={value.digitsOnly}
-        disabled={disabled}
-        onChange={(_, data) =>
-          onChange({ ...value, digitsOnly: data.checked === true })
-        }
-      />
-      <span className="line-find-bar-status" role="status">
-        {summary}
-        {switchedToLines && (
-          <span className="line-find-bar-notice">已切换到每行模式</span>
-        )}
-      </span>
-      <Tooltip content="上一个匹配（Shift+Enter）" relationship="label">
-        <Button
-          appearance="subtle"
+      <div className="line-find-conditions">
+        <Input
+          ref={inputRef}
+          className="line-find-input"
           size="small"
-          aria-label="上一个匹配"
-          disabled={disabled || total === 0}
-          icon={<ChevronUp aria-hidden="true" size={16} />}
-          onClick={() => locate(-1, false)}
-        />
-      </Tooltip>
-      <Tooltip content="下一个匹配（Enter）" relationship="label">
-        <Button
-          appearance="subtle"
-          size="small"
-          aria-label="下一个匹配"
-          disabled={disabled || total === 0}
-          icon={<ChevronDown aria-hidden="true" size={16} />}
-          onClick={() => locate(1, false)}
-        />
-      </Tooltip>
-      <Tooltip content="关闭查找（Esc）" relationship="label">
-        <Button
-          appearance="subtle"
-          size="small"
-          aria-label="关闭查找"
+          role="searchbox"
+          aria-label="查找文字"
+          placeholder="查找文字"
           disabled={disabled}
-          icon={<X aria-hidden="true" size={16} />}
-          onClick={onClose}
+          value={value.query}
+          onChange={(_, data) => onChange({ ...value, query: data.value })}
+          onKeyDown={(event) => {
+            if (isImeCompositionEvent(event.nativeEvent)) return;
+            if (event.key !== "Enter" && event.key !== "Escape") return;
+            event.preventDefault();
+            // 定位与关闭都不再交给外层（结果区 Enter/Esc 层级与文档命令）。
+            event.stopPropagation();
+            if (event.key === "Escape") onClose();
+            else locate(event.shiftKey ? -1 : 1, true);
+          }}
         />
-      </Tooltip>
+        <Checkbox
+          label="含数字行"
+          checked={value.digitsOnly}
+          disabled={disabled}
+          onChange={(_, data) =>
+            onChange({ ...value, digitsOnly: data.checked === true })
+          }
+        />
+      </div>
+      <div className="line-find-nav">
+        <span className="line-find-bar-status" role="status">
+          {summary}
+          {switchedToLines && (
+            <span className="line-find-bar-notice">已切换到每行模式</span>
+          )}
+        </span>
+        <Tooltip content="上一个匹配（Shift+Enter）" relationship="label">
+          <Button
+            appearance="subtle"
+            size="small"
+            aria-label="上一个匹配"
+            disabled={disabled || total === 0}
+            icon={<ChevronUp aria-hidden="true" size={16} />}
+            onClick={() => locate(-1, false)}
+          />
+        </Tooltip>
+        <Tooltip content="下一个匹配（Enter）" relationship="label">
+          <Button
+            appearance="subtle"
+            size="small"
+            aria-label="下一个匹配"
+            disabled={disabled || total === 0}
+            icon={<ChevronDown aria-hidden="true" size={16} />}
+            onClick={() => locate(1, false)}
+          />
+        </Tooltip>
+        <Tooltip content="关闭查找（Esc）" relationship="label">
+          <Button
+            appearance="subtle"
+            size="small"
+            aria-label="关闭查找"
+            disabled={disabled}
+            icon={<X aria-hidden="true" size={16} />}
+            onClick={onClose}
+          />
+        </Tooltip>
+      </div>
     </div>
   );
 }

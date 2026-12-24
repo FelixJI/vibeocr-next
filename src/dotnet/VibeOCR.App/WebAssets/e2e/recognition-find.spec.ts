@@ -24,6 +24,7 @@ async function open(page: Page, low = false) {
   const recognition = {
     isBusy: false,
     statusCode: "recognition.completed",
+    input: { url: "/invoice.svg", mediaType: "image/png", byteLength: 300 },
     structuredResult: {
       url: "/invoice.json",
       mediaType: "application/json",

@@ -1,43 +1,58 @@
-/* 查找栏：挂在结果面板标题右侧动作区；窄面板下按空白折行，不裁切也不把按钮挤出面板。 */
-.line-find-bar {
+/* 两组控件整体换行，查询和导航不因命中数变化而拆散。 */
+.panel-heading:has(.line-find-bar) .panel-actions {
+  flex: 1;
+}
+
+.line-find-bar,
+.line-find-conditions,
+.line-find-nav {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px 6px;
   min-width: 0;
-  max-width: 100%;
-  font-size: 12px;
+  align-items: center;
+  gap: 4px;
+}
+.line-find-bar {
+  flex: 1;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   color: var(--colorNeutralForeground2);
+  font-size: 12px;
 }
-
-/* 输入框可伸缩：宽时不超过 14em，窄时缩到 6em，再窄整体换行。 */
+.line-find-conditions {
+  flex: 1 1 158px;
+}
 .line-find-bar .line-find-input {
-  flex: 1 1 9em;
-  min-width: 6em;
-  max-width: 14em;
+  flex: 1;
+  min-width: 0;
 }
-
-/* 与小号输入框等高（Fluent Label 默认 14px）。 */
 .line-find-bar .fui-Checkbox__label {
   padding: 4px;
+  white-space: nowrap;
   font-size: 12px;
 }
-
-/* 序号/数量允许在空白处折行，长行号不断开面板。 */
+.line-find-nav {
+  max-width: 100%;
+}
 .line-find-bar-status {
-  flex: 0 1 auto;
   min-width: 0;
-  white-space: normal;
   overflow-wrap: anywhere;
 }
-
 .line-find-bar-notice {
   margin-left: 6px;
   color: var(--colorBrandForegroundLink);
 }
-
-.line-find-bar > .fui-Checkbox,
-.line-find-bar > .fui-Button {
+.line-find-conditions > .fui-Checkbox,
+.line-find-nav > .fui-Button {
   flex-shrink: 0;
+}
+
+/* 小窗中查找临时占用标题栏，面板和标题仍保留读屏名称。 */
+@media (max-width: 800px) {
+  .panel-heading:has(.line-find-bar) > h2 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
 }

@@ -14,6 +14,7 @@ import {
   Copy,
   Download,
   ImagePlus,
+  Search,
   Square,
   PanelLeftClose,
   PanelLeftOpen,
@@ -93,11 +94,9 @@ import { RawTextDetails } from "./DocumentResult";
 import { Panel, ResultNotice, StatusLine } from "./FeaturePanels";
 
 import { LowConfidenceNavigator } from "../components/LowConfidenceNavigator";
-import {
-  canLocateLineInMode,
-  lowConfidenceIndexes,
-  nextLowConfidenceIndex,
-} from "../components/lowConfidenceReview";
+import { LineFindBar } from "../components/LineFindBar";
+import { canLocateLineInMode } from "../components/lowConfidenceReview";
+import { useLineReview } from "./useLineReview";
 
 import { statusLabel } from "./FeatureValues";
 
@@ -332,29 +331,25 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     document.addEventListener("focusin", moved);
     return () => document.removeEventListener("focusin", moved);
   }, [resumeLine]);
-  const [locateLineRequest, setLocateLineRequest] =
-    useState<LocateLineRequest>();
-  const [locatedLine, setLocatedLine] = useState<{
-    origin: string | undefined;
-    imageUrl: string | undefined;
-    index: number;
-    switchedToLines: boolean;
-  }>();
-  if (
-    locatedLine &&
-    (locatedLine.origin !== reviewOrigin ||
-      locatedLine.imageUrl !== resultImage?.url ||
-      (linesInfo !== undefined && locatedLine.index >= linesInfo.lines.length))
-  ) {
-    setLocatedLine(undefined);
-    setLocateLineRequest(undefined);
-  }
-  const lowConfidenceLines = useMemo(
-    () => (linesInfo ? lowConfidenceIndexes(linesInfo.lines) : []),
-    [linesInfo],
+  const review = useLineReview(
+    reviewOrigin,
+    resultImage?.url,
+    linesInfo?.lines,
   );
-  const needsLineMapping =
-    lowConfidenceLines.length > 0 || !!activateLineRequest;
+  const { request: locateLineRequest, handled } = review;
+  const canFind = !!linesInfo?.hasLines && resultModel?.entries.length === 1;
+  const reviewDisabled =
+    editingResult || history.pending || !linesInfo?.hasLines;
+  const findInput = useRef<HTMLInputElement>(null);
+  const findButton = useRef<HTMLButtonElement>(null);
+  const restoreFindFocus = useRef(false);
+  useEffect(() => {
+    if (!review.query && restoreFindFocus.current) {
+      restoreFindFocus.current = false;
+      findButton.current?.focus();
+    }
+  }, [review.query]);
+  const needsLineMapping = review.total > 0 || !!activateLineRequest;
   const locateSegments = useMemo(() => {
     if (!linesInfo || effectiveMode === "line" || !needsLineMapping)
       return undefined;
@@ -383,13 +378,13 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   // 定位行仅在当前排版可精确对应时标示；手动切到不可对应的排版时两侧都
   // 不亮，不误导。
   const locatedHighlight =
-    locatedLine &&
-    canLocateLineInMode(locatedLine.index, effectiveMode, locateSegments)
-      ? locatedLine.index
+    review.index !== undefined &&
+    canLocateLineInMode(review.index, effectiveMode, locateSegments)
+      ? review.index
       : undefined;
   // 手动校正别的行时，原定位仅作下次导航的进度，不能盖住当前编辑行。
-  const reviewAnchor = editingLineIndex ?? locatedHighlight;
-  const highlightedLine = hoveredLine?.index ?? reviewAnchor;
+  const highlightedLine =
+    hoveredLine?.index ?? editingLineIndex ?? locatedHighlight;
   const locateLineHandled = useCallback(() => {
     // 跨行点击也要等新文字真正挂载。其间改选其他控件时，只滚到
     // 用户选过的下一行，不再替用户打开编辑器。
@@ -403,52 +398,36 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
         caret: publishedLine.caret,
         origin: reviewOrigin,
       });
-    setLocateLineRequest(undefined);
+    handled();
     setResumeLine(undefined);
-  }, [locateLineRequest, publishedLine, reviewOrigin]);
-  // 手动切换排版：定位锚点保留；“已切换到每行模式”只描述最近一次定位，
-  // 随之清除。
+  }, [handled, locateLineRequest, publishedLine, reviewOrigin]);
   const selectResultTextMode = (mode: ResultTextMode) => {
     setResultTextMode(mode);
-    setLocatedLine((current) =>
-      current?.switchedToLines
-        ? { ...current, switchedToLines: false }
-        : current,
-    );
+    review.clearNotice();
   };
-  const locateLowConfidence = (direction: 1 | -1) => {
-    // 编辑（含保存中）或校对回执未发布（结果树即将重挂，此刻开始下一行会
-    // 丢稿）都不定位。
-    if (editingResult || history.pending || !linesInfo) return;
-    const current =
-      locatedLine && locatedLine.origin === reviewOrigin
-        ? locatedLine.index
-        : undefined;
-    const index = nextLowConfidenceIndex(
-      lowConfidenceLines,
-      current,
-      direction,
-    );
+  const locate = (direction: 1 | -1, keepInputFocus = false) => {
+    if (reviewDisabled) return;
+    const index = review.next(direction);
     if (index === undefined) return;
-    // 明确定位时让旧悬停退让，后续移入仍可临时查看其他行。
+    // 明确定位时清除旧悬停。只在当前排版无法对应目标行时切到每行模式。
     setHoveredLine(undefined);
     setHoldLocation(true);
-    // 当前排版无法精确对应目标行时切到每行模式按行下标定位（与 bbox
-    // 双击跳转同一语义）并明示。
     const switchedToLines = !canLocateLineInMode(
       index,
       effectiveMode,
       locateSegments,
     );
     if (switchedToLines) setResultTextMode("line");
-    setLocatedLine({
-      origin: reviewOrigin,
-      imageUrl: resultImage?.url,
-      index,
-      switchedToLines,
-    });
-    setLocateLineRequest({ index });
+    review.locate(index, switchedToLines, keepInputFocus);
   };
+  const { changeFind } = review;
+  const openFind = useCallback(() => {
+    if (!canFind || reviewDisabled) return;
+    if (findInput.current) {
+      findInput.current.focus();
+      findInput.current.select();
+    } else changeFind({ query: "", digitsOnly: false });
+  }, [canFind, reviewDisabled, changeFind]);
   const session = screenshotSession(state.screenshotSession);
   const textLayer = screenshotTextLayer(state.textLayer);
   const sessionCapable = viewState.capabilities.includes(
@@ -565,6 +544,15 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
         event.preventDefault();
         void actions.run({ type: "recognition.selectImage" });
       } else if (
+        key === "f" &&
+        !event.shiftKey &&
+        !isEditableTarget(event.target) &&
+        !reviewDisabled &&
+        canFind
+      ) {
+        event.preventDefault();
+        openFind();
+      } else if (
         key === "c" &&
         !staleTable &&
         !event.shiftKey &&
@@ -594,6 +582,9 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     structured,
     staleTable,
     history,
+    canFind,
+    reviewDisabled,
+    openFind,
     linesInfo,
     effectiveMode,
   ]);
@@ -838,21 +829,58 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
         <Panel
           title="识别结果"
           actions={
-            lowConfidenceLines.length > 0 ? (
-              <LowConfidenceNavigator
-                total={lowConfidenceLines.length}
-                position={
-                  locatedLine && lowConfidenceLines.includes(locatedLine.index)
-                    ? lowConfidenceLines.indexOf(locatedLine.index) + 1
-                    : undefined
-                }
-                line={locatedLine ? locatedLine.index + 1 : undefined}
-                switchedToLines={locatedLine?.switchedToLines}
-                disabled={editingResult || history.pending}
-                onPrevious={() => locateLowConfidence(-1)}
-                onNext={() => locateLowConfidence(1)}
+            review.query ? (
+              <LineFindBar
+                inputRef={findInput}
+                value={review.query}
+                total={review.total}
+                position={review.position}
+                line={review.index === undefined ? undefined : review.index + 1}
+                switchedToLines={review.switchedToLines}
+                disabled={reviewDisabled}
+                onChange={review.changeFind}
+                onLocate={locate}
+                onClose={() => {
+                  restoreFindFocus.current = true;
+                  review.changeFind();
+                }}
               />
-            ) : undefined
+            ) : (
+              <>
+                {review.total > 0 && (
+                  <LowConfidenceNavigator
+                    total={review.total}
+                    position={review.position}
+                    line={
+                      review.index === undefined ? undefined : review.index + 1
+                    }
+                    switchedToLines={review.switchedToLines}
+                    disabled={reviewDisabled}
+                    onPrevious={() => locate(-1)}
+                    onNext={() => locate(1)}
+                  />
+                )}
+                {canFind && (
+                  <span
+                    onPointerDownCapture={(event) => {
+                      if (reviewDisabled) event.preventDefault();
+                    }}
+                  >
+                    <Button
+                      ref={findButton}
+                      size="small"
+                      appearance="subtle"
+                      icon={<Search size={16} aria-hidden="true" />}
+                      disabled={reviewDisabled}
+                      title="查找文字或含数字行（Ctrl+F）"
+                      onClick={openFind}
+                    >
+                      查找
+                    </Button>
+                  </span>
+                )}
+              </>
+            )
           }
         >
           {result || displayedTableResult ? (

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   canLocateLineInMode,
   lowConfidenceIndexes,
-  nextLowConfidenceIndex,
+  nextReviewIndex,
 } from "./lowConfidenceReview";
 import {
   mapModeTextLineSegments,
@@ -29,24 +29,24 @@ describe("lowConfidenceIndexes", () => {
   });
 });
 
-describe("nextLowConfidenceIndex", () => {
+describe("nextReviewIndex", () => {
   it("以定位行为锚按宿主顺序前进/后退，首尾循环；未定位时从头/尾开始", () => {
     const indexes = [9, 140, 157];
-    expect(nextLowConfidenceIndex(indexes, undefined, 1)).toBe(9);
-    expect(nextLowConfidenceIndex(indexes, 9, 1)).toBe(140);
-    expect(nextLowConfidenceIndex(indexes, 157, 1)).toBe(9);
-    expect(nextLowConfidenceIndex(indexes, undefined, -1)).toBe(157);
-    expect(nextLowConfidenceIndex(indexes, 9, -1)).toBe(157);
-    expect(nextLowConfidenceIndex(indexes, 140, -1)).toBe(9);
+    expect(nextReviewIndex(indexes, undefined, 1)).toBe(9);
+    expect(nextReviewIndex(indexes, 9, 1)).toBe(140);
+    expect(nextReviewIndex(indexes, 157, 1)).toBe(9);
+    expect(nextReviewIndex(indexes, undefined, -1)).toBe(157);
+    expect(nextReviewIndex(indexes, 9, -1)).toBe(157);
+    expect(nextReviewIndex(indexes, 140, -1)).toBe(9);
   });
 
   it("锚点行不再低置信时仍以其为界取相邻目标；无目标或单目标不误跳", () => {
-    expect(nextLowConfidenceIndex([140, 157], 10, 1)).toBe(140);
-    expect(nextLowConfidenceIndex([9, 140], 150, 1)).toBe(9);
-    expect(nextLowConfidenceIndex([140, 157], 10, -1)).toBe(157);
-    expect(nextLowConfidenceIndex([9, 140], 150, -1)).toBe(140);
-    expect(nextLowConfidenceIndex([], undefined, 1)).toBeUndefined();
-    expect(nextLowConfidenceIndex([5], 5, -1)).toBe(5);
+    expect(nextReviewIndex([140, 157], 10, 1)).toBe(140);
+    expect(nextReviewIndex([9, 140], 150, 1)).toBe(9);
+    expect(nextReviewIndex([140, 157], 10, -1)).toBe(157);
+    expect(nextReviewIndex([9, 140], 150, -1)).toBe(140);
+    expect(nextReviewIndex([], undefined, 1)).toBeUndefined();
+    expect(nextReviewIndex([5], 5, -1)).toBe(5);
   });
 });
 

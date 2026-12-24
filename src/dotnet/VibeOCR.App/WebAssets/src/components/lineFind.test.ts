@@ -4,7 +4,7 @@ import {
   matchingLineIndexes,
   type LineFindValue,
 } from "./lineFind";
-import { nextLowConfidenceIndex } from "./lowConfidenceReview";
+import { nextReviewIndex } from "./lowConfidenceReview";
 import type { ResultTextLine } from "./resultTextModes";
 
 const line = (text: string, score: number | null = null): ResultTextLine => ({
@@ -76,10 +76,10 @@ describe("matchingLineIndexes", () => {
       [line("甲"), line("乙"), line("甲"), line("丙"), line("甲")],
       find("甲"),
     );
-    expect(nextLowConfidenceIndex(indexes, undefined, 1)).toBe(0);
-    expect(nextLowConfidenceIndex(indexes, 0, 1)).toBe(2);
-    expect(nextLowConfidenceIndex(indexes, 4, 1)).toBe(0);
-    expect(nextLowConfidenceIndex(indexes, 4, -1)).toBe(2);
-    expect(nextLowConfidenceIndex(indexes, 3, 1)).toBe(4);
+    expect(nextReviewIndex(indexes, undefined, 1)).toBe(0);
+    expect(nextReviewIndex(indexes, 0, 1)).toBe(2);
+    expect(nextReviewIndex(indexes, 4, 1)).toBe(0);
+    expect(nextReviewIndex(indexes, 4, -1)).toBe(2);
+    expect(nextReviewIndex(indexes, 3, 1)).toBe(4);
   });
 });

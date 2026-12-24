@@ -16,11 +16,11 @@ export function lowConfidenceIndexes(
 
 /**
  * 连续核对的下一个目标：以当前定位行为锚点，按宿主顺序取上一个/下一个
- * 低置信行，首尾循环。尚未定位时“下一个”从首个开始、“上一个”从末个
- * 开始；锚点行已不再是低置信（如校正后分数变化）时仍以它为界，不漏掉
+ * 匹配行，首尾循环。尚未定位时“下一个”从首个开始、“上一个”从末个
+ * 开始；校正后分数或文字发生变化，锚点行不再命中时仍以它为界，不漏掉
  * 其后的目标，也不按失效的位置序号推算。
  */
-export function nextLowConfidenceIndex(
+export function nextReviewIndex(
   indexes: readonly number[],
   current: number | undefined,
   direction: 1 | -1,
