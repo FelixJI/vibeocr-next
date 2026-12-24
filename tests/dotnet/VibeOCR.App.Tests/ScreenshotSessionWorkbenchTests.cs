@@ -4746,6 +4746,89 @@ public sealed class ScreenshotSessionWorkbenchTests
   [Theory]
   [InlineData(false)]
   [InlineData(true)]
+  public async Task DirectResultRetiresThePendingDropWithItsWebDocument(bool reload)
+  {
+    var ct = TestContext.Current.CancellationToken;
+    string root = TemporaryRoot();
+    try
+    {
+      var reader = new BaselineReader();
+      var client = new CompletedImageSelectionClient();
+      var inputs = new SelectionActionCaptureInput(ScreenshotSelectionAction.Recognize, "windows_text");
+      var settings = new SettingsViewModel(client);
+      await settings.LoadSelectionAsync(ct);
+      using var broker = new WorkbenchResourceBroker(root);
+      using var annotations = new WorkbenchAnnotationStore(root);
+      await using var handler = CreateHandler(new RecognitionViewModel(client, inputs), root, broker,
+        annotations, settings, inferenceAttached: () => true, systemImportReader: reader);
+
+      await using var app = new WorkbenchApplication([], WorkbenchRoute.Recognition, handler);
+      await using var host = new WebWorkbenchHost(app, broker, annotations, applicationOwner: false);
+      object document = new();
+      host.RegisterBridge(document, _ => { }, action => { action(); return true; });
+      string bootstrap = JsonSerializer.Serialize(new
+      {
+        version = 2, kind = "request", id = Guid.NewGuid(), type = "app.bootstrap", payload = new { },
+      });
+      await host.ReceiveWebMessageAsync(bootstrap, document);
+      using var captured = new RecognitionStateAwaiter(handler, state => !state.IsBusy && state.Result is not null);
+      await handler.ExecuteAsync(new CaptureScreenshotSessionCommand(), ct);
+      var initial = await captured.Task;
+      var edit = await handler.ExecuteAsync(new UpdateRecognitionLineCommand(
+        initial.StructuredResult!.Url, 0, "selection text", "金额 1120.30"), ct);
+      var edited = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(edit.States));
+      using var cancelled = new RecognitionStateAwaiter(handler, state => !state.IsBusy);
+      await handler.ExecuteAsync(new SelectRecognitionImageCommand(), ct);
+      Assert.Equal("recognition.cancelled", (await cancelled.Task).StatusCode);
+
+      async Task<RecognitionWorkbenchState> Snapshot() =>
+        Assert.IsType<RecognitionWorkbenchState>((await app.BootstrapAsync(ct)).States
+          .Single(state => state.Scope == "recognition").State);
+      var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+      var first = host.ImportDroppedContentAsync(package.GetView(), WorkbenchRoute.Recognition).AsTask();
+      try
+      {
+        Assert.True((await Snapshot()).IsBusy);
+        if (reload)
+        {
+          host.ResetWebDocument();
+          await host.ReceiveWebMessageAsync(bootstrap, document);
+          Assert.False((await Snapshot()).IsBusy);
+        }
+        else
+        {
+          var later = await host.ImportDroppedContentAsync(package.GetView(), WorkbenchRoute.Recognition);
+          Assert.False(later.Ok);
+          var pending = await Snapshot();
+          Assert.True(pending.IsBusy);
+          Assert.Equal("inProgress", pending.ImportError);
+          await handler.ExecuteAsync(new CancelRecognitionCommand(), ct);
+        }
+      }
+      finally
+      {
+        reader.Next.SetResult(new ImportedSystemContent(
+          (SystemImportImageItem[])[new SystemImportImageItem(CaptureBytes, "image/bmp", 1, 1)],
+          null, ImportedSystemContent.BitmapSource));
+        await first;
+      }
+      var current = await Snapshot();
+      Assert.False(current.IsBusy);
+      Assert.Null(current.ScreenshotSession);
+      Assert.Equal(edited.StructuredResult, current.StructuredResult);
+      Assert.Null((await handler.ExecuteAsync(new UpdateRecognitionLineCommand(
+        edited.StructuredResult!.Url, 0, "金额 1120.30", "已复核"), ct)).Error);
+      Assert.Single(client.Requests);
+    }
+    finally
+    {
+      Directory.Delete(root, recursive: true);
+    }
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
   public async Task DirectResultFollowsTheLastDropAfterAFilePickerWasAbandoned(bool accept)
   {
     var ct = TestContext.Current.CancellationToken;

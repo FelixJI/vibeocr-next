@@ -701,6 +701,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
           var previous = recognitionImport.ActiveCancellation;
           recognitionImport.ActiveCancellation = null;
           previous?.Cancel();
+          PruneDocumentRegistrations(recognitionImport);
         }
       }
     }
@@ -862,7 +863,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         ImportError = error,
       };
     // 原生拖放的结束只结算对象导入，不能打断同时进行的选图或粘贴。
-    var current = ActiveRecognitionState(includeImport: false) ?? (recognitionChannel.SessionId is null && resultActions is not null
+    var current = ActiveRecognitionState(includeImport: isBusy) ?? (recognitionChannel.SessionId is null && resultActions is not null
       ? ScreenshotCaptureState(isBusy, "recognition.completed")
       : SessionRecognitionState(isBusy, recognitionChannel.SessionId is null
         ? "recognition.ready" : SessionStatusCode(recognitionChannel)));
@@ -959,6 +960,25 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       }
     }
   }
+  // 调用者持有导入锁。无编辑会话的直接识别结果也会展示导入进度；
+  // 文档退出时必须同步撤回这笔进度，重载不再得到无法取消的旧快照。
+  private bool AttachImportDocument(
+    ImageSessionChannel channel, ImportChannelState import, CancellationToken document)
+  {
+    import.ActiveDocument = document;
+    import.ProjectionDocument = document;
+    if (document.CanBeCanceled && !import.Documents.ContainsKey(document))
+      import.Documents[document] = document.Register(() => RetireDocumentImports(channel, import, document));
+    ImportDocumentRegistered?.Invoke(document);
+    if (document.IsCancellationRequested)
+    {
+      RetireDocumentImports(channel, import, document);
+      return false;
+    }
+    if (channel == recognitionChannel) BeginResultAction();
+    return true;
+  }
+
   private async Task<WorkbenchState?> OpenImportedBaselineAsync(
     ImageSessionChannel channel,
     ImportChannelState import,
@@ -974,12 +994,16 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       if (import.ActiveRequestId is not null || import.Unacknowledged.Count > 0) throw new ImageImportInProgressException();
       import.ActiveRequestId = requestId;
       import.ActiveCancellation = cancellation;
-      import.ActiveDocument = cancellationToken;
       import.SessionGeneration = generation;
+      if (channel == recognitionChannel && resultActions is not null)
+      {
+        if (!AttachImportDocument(channel, import, cancellationToken)) return null;
+        if (ImportOwnsProgress) operations.Publish(ImportProgress());
+      }
+      else import.ActiveDocument = cancellationToken;
     }
     try
     {
-      if (channel == recognitionChannel && ImportOwnsProgress) operations.Publish(ImportProgress());
       ImportedSystemContent? content = await read(token);
       token.ThrowIfCancellationRequested();
       if (generation != Volatile.Read(ref channel.Generation) || channel.SessionId is not null)
@@ -1033,6 +1057,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
           import.ActiveRequestId = null;
           import.ActiveCancellation = null;
         }
+        PruneDocumentRegistrations(import);
       }
     }
   }
@@ -1055,19 +1080,12 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operations.Token);
       import.ActiveRequestId = requestId;
       import.ActiveCancellation = cancellation;
-      import.ActiveDocument = cancellationToken;
-      import.ProjectionDocument = cancellationToken;
-      if (cancellationToken.CanBeCanceled && !import.Documents.ContainsKey(cancellationToken))
-        import.Documents[cancellationToken] = cancellationToken.Register(() => RetireDocumentImports(channel, import, cancellationToken));
-      ImportDocumentRegistered?.Invoke(cancellationToken);
-      if (cancellationToken.IsCancellationRequested)
+      import.SessionGeneration = generation;
+      if (!AttachImportDocument(channel, import, cancellationToken))
       {
-        RetireDocumentImports(channel, import, cancellationToken);
         cancellation.Dispose();
         return Task.CompletedTask;
       }
-      if (channel == recognitionChannel) BeginResultAction();
-      import.SessionGeneration = generation;
       Task completion = Task.CompletedTask;
       operations.Start(
         SessionState(channel, true, "recognition.running"),
