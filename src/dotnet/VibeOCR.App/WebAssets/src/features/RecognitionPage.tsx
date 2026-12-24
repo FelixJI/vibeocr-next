@@ -271,6 +271,37 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     typeof state.resultEditOrigin === "string" && structuredUrl
       ? state.resultEditOrigin
       : structuredUrl;
+  // 同源校正的新 URL 先于正文到达。只记已确认的排版，不保留旧正文或
+  // 旧复制命令。两个复制入口和导出始终针对宿主当前的结果。
+  const [publishedMode, setPublishedMode] = useState<{
+    origin: string;
+    mode: ResultTextMode;
+  }>();
+  const deliveryMode = linesInfo?.hasLines
+    ? effectiveMode
+    : structuredText.status === "loading" &&
+        state.resultEditOrigin === reviewOrigin &&
+        publishedMode?.origin === reviewOrigin
+      ? publishedMode?.mode
+      : undefined;
+  if (reviewOrigin && deliveryMode) {
+    if (
+      publishedMode?.origin !== reviewOrigin ||
+      publishedMode.mode !== deliveryMode
+    )
+      setPublishedMode({ origin: reviewOrigin, mode: deliveryMode });
+  } else if (publishedMode) setPublishedMode(undefined);
+  const copyResult = useMemo<AppAction>(
+    () =>
+      deliveryMode && structuredUrl
+        ? {
+            type: "recognition.copyLines",
+            resourceUri: structuredUrl,
+            mode: deliveryMode,
+          }
+        : { type: "recognition.copy", format: "plain" },
+    [deliveryMode, structuredUrl],
+  );
   // 先登记意图。新资源读取失败时即使回执未到也能取消，重读时不重放。
   const [resumeLine, setResumeLine] = useState<
     LocateLineRequest & {
@@ -566,15 +597,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
         viewState.capabilities.includes("recognition.results")
       ) {
         event.preventDefault();
-        void history.runAfterSave(
-          linesInfo?.hasLines && structured
-            ? {
-                type: "recognition.copyLines",
-                resourceUri: structured.url,
-                mode: effectiveMode,
-              }
-            : { type: "recognition.copy", format: "plain" },
-        );
+        void history.runAfterSave(copyResult);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -589,8 +612,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     canFind,
     reviewDisabled,
     openFind,
-    linesInfo,
-    effectiveMode,
+    copyResult,
   ]);
   return (
     <Workspace
@@ -837,7 +859,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
               <LineFindBar
                 inputRef={findInput}
                 value={review.query}
-                total={review.total}
+                total={canFind ? review.total : undefined}
                 position={review.position}
                 line={review.index === undefined ? undefined : review.index + 1}
                 switchedToLines={review.switchedToLines}
@@ -954,15 +976,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                   <CapabilityGate
                     capability="recognition.results"
                     capabilities={viewState.capabilities}
-                    action={
-                      linesInfo?.hasLines && structured
-                        ? {
-                            type: "recognition.copyLines",
-                            resourceUri: structured.url,
-                            mode: effectiveMode,
-                          }
-                        : { type: "recognition.copy", format: "plain" }
-                    }
+                    action={copyResult}
                     actions={{ run: history.runAfterSave }}
                     icon={<Copy aria-hidden="true" size={16} />}
                   >
@@ -1001,8 +1015,8 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                                 format,
                               } satisfies AppAction;
                               void history.runAfterSave(
-                                linesInfo?.hasLines && effectiveMode !== "raw"
-                                  ? { ...command, textMode: effectiveMode }
+                                deliveryMode && deliveryMode !== "raw"
+                                  ? { ...command, textMode: deliveryMode }
                                   : command,
                               );
                             }}

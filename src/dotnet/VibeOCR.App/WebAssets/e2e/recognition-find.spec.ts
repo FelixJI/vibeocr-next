@@ -1,7 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 import {
+  deferCommand,
   expectCommand,
   mountHost,
+  releaseCommand,
   sendState,
   snapshot,
 } from "./workbench-host";
@@ -17,7 +19,7 @@ const rows = Array.from({ length: 145 }, (_, index) => ({
   bbox: index === 70 ? null : [50, index * 6, 880, index * 6 + 5],
 }));
 
-async function open(page: Page, low = false) {
+async function open(page: Page, low = false, loading?: Promise<void>) {
   const initial = rows.map((row, index) =>
     low && [1, 144].includes(index) ? { ...row, score: 0.61 } : row,
   );
@@ -51,7 +53,8 @@ async function open(page: Page, low = false) {
       body: initial.map((r) => r.text).join("\n"),
     }),
   );
-  await page.route(/\/(invoice|saved)\.json$/, (r) => {
+  await page.route(/\/(invoice|saved)\.json$/, async (r) => {
+    if (loading && r.request().url().endsWith("saved.json")) await loading;
     const lines = r.request().url().endsWith("saved.json")
       ? initial.map((row, i) => (i === 70 ? { ...row, text: "已校正" } : row))
       : initial;
@@ -63,7 +66,8 @@ async function open(page: Page, low = false) {
           schema_version: 1,
           lines,
           modes: {
-            raw: texts.join("\n"),
+            // 延迟发布的样本原文和每行顺序不同，排版丢失会改变交付顺序。
+            raw: (loading ? [...texts].reverse() : texts).join("\n"),
             line: texts.join("\n"),
             merged: texts.join(""),
           },
@@ -135,60 +139,118 @@ test("无低分也可循环查找，缺框行不沿用邻行框，保留查找�
   await expect(search.getByRole("checkbox")).not.toBeChecked();
 });
 
-test("校正命中使用宿主原行号，命中消失后继续核对与复制导出完整排版", async ({
-  page,
-}) => {
-  const { find, input, search, next, row, recognition } = await open(page);
-  await page.getByRole("combobox", { name: "排版模式" }).selectOption("line");
-  await find.click();
-  await input.fill("订单");
-  await input.press("Enter");
-  await next.click();
-  await expect(row(70)).toBeFocused();
-  await page.keyboard.press("Enter");
-  const draft = page.getByRole("textbox", { name: "编辑第 71 行" });
-  await draft.fill("已校正");
-  await expect(next).toBeDisabled();
-  const rect = await next.boundingBox();
-  if (!rect) throw Error("找不到导航按钮");
-  await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
-  await expect(draft).toBeFocused();
-  await expect(draft).toHaveValue("已校正");
-  await draft.press("Control+Enter");
-  await expectCommand(page, {
-    scope: "recognition",
-    action: "updateLine",
-    arguments: {
-      resourceUri: "/invoice.json",
-      lineIndex: 70,
-      expectedOldText: ID,
-      newText: "已校正",
-    },
+for (const order of ["即时", "回执先到", "状态先到"]) {
+  test(`校正命中后继续核对与复制导出完整排版（${order}）`, async ({ page }) => {
+    let finish!: () => void;
+    const loading =
+      order === "即时"
+        ? undefined
+        : new Promise<void>((resolve) => {
+            finish = resolve;
+          });
+    const { find, input, search, row, next, recognition } = await open(
+      page,
+      false,
+      loading,
+    );
+    await page.getByRole("combobox", { name: "排版模式" }).selectOption("line");
+    await find.click();
+    await input.fill("订单");
+    await input.press("Enter");
+    await next.click();
+    await expect(row(70)).toBeFocused();
+    await page.keyboard.press("Enter");
+    const draft = page.getByRole("textbox", { name: "编辑第 71 行" });
+    await draft.fill("已校正");
+    await expect(next).toBeDisabled();
+    const rect = await next.boundingBox();
+    if (!rect) throw Error("找不到导航按钮");
+    await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    await expect(draft).toBeFocused();
+    await expect(draft).toHaveValue("已校正");
+    if (loading) await deferCommand(page, "updateLine");
+    await draft.press("Control+Enter");
+    await expectCommand(page, {
+      scope: "recognition",
+      action: "updateLine",
+      arguments: {
+        resourceUri: "/invoice.json",
+        lineIndex: 70,
+        expectedOldText: ID,
+        newText: "已校正",
+      },
+    });
+    if (order === "回执先到") {
+      await releaseCommand(page, true);
+      await expect(draft).toHaveCount(0);
+    }
+    const reading = page.waitForRequest((r) => r.url().endsWith("/saved.json"));
+    await sendState(page, "recognition", {
+      ...recognition,
+      resultEditOrigin: recognition.structuredResult.url,
+      structuredResult: { ...recognition.structuredResult, url: "/saved.json" },
+    });
+    await reading;
+    if (loading) {
+      await expect(row(70)).toHaveCount(0);
+      await expect(next).toBeDisabled();
+      await expect
+        .soft(search.getByRole("status"))
+        .toHaveText("正在更新", { timeout: 1500 });
+      const delivered = () =>
+        page.evaluate(() =>
+          (
+            window as Window & {
+              __testHost: { commands: { action: string }[] };
+            }
+          ).__testHost.commands.filter((c) => c.action !== "updateLine"),
+        );
+      const copy = {
+        scope: "recognition",
+        action: "copyLines",
+        arguments: { resourceUri: "/saved.json", mode: "line" },
+      };
+      await page.keyboard.press("Control+c");
+      if (order === "状态先到") {
+        expect(await delivered()).toEqual([]);
+        await releaseCommand(page, true);
+      }
+      await expect.poll(delivered).toEqual([copy]);
+      await page.getByRole("button", { name: "复制文本", exact: true }).click();
+      await page.getByRole("button", { name: "导出", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Markdown" }).click();
+      await expect.poll(delivered).toEqual([
+        copy,
+        copy,
+        {
+          scope: "recognition",
+          action: "export",
+          arguments: { format: "markdown", textMode: "line" },
+        },
+      ]);
+      finish();
+      await expect(row(70)).toContainText("已校正");
+    }
+    await expect(search).toContainText("匹配 2 行");
+    await expect(row(70)).not.toHaveClass(/line-hovered/);
+    await next.click();
+    await expect(row(139)).toBeFocused();
+    await expect(search).toContainText("2/2 · 第 140 行");
+    await page.getByRole("button", { name: "复制文本", exact: true }).click();
+    await expectCommand(page, {
+      scope: "recognition",
+      action: "copyLines",
+      arguments: { resourceUri: "/saved.json", mode: "line" },
+    });
+    await page.getByRole("button", { name: "导出", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Markdown" }).click();
+    await expectCommand(page, {
+      scope: "recognition",
+      action: "export",
+      arguments: { format: "markdown", textMode: "line" },
+    });
   });
-  await sendState(page, "recognition", {
-    ...recognition,
-    resultEditOrigin: recognition.structuredResult.url,
-    structuredResult: { ...recognition.structuredResult, url: "/saved.json" },
-  });
-  await expect(search).toContainText("匹配 2 行");
-  await expect(row(70)).not.toHaveClass(/line-hovered/);
-  await next.click();
-  await expect(row(139)).toBeFocused();
-  await expect(search).toContainText("2/2 · 第 140 行");
-  await page.getByRole("button", { name: "复制文本", exact: true }).click();
-  await expectCommand(page, {
-    scope: "recognition",
-    action: "copyLines",
-    arguments: { resourceUri: "/saved.json", mode: "line" },
-  });
-  await page.getByRole("button", { name: "导出", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Markdown" }).click();
-  await expectCommand(page, {
-    scope: "recognition",
-    action: "export",
-    arguments: { format: "markdown", textMode: "line" },
-  });
-});
+}
 
 test("窄窗查找和低置信进度互不干扰，Esc 只关闭查找栏", async ({ page }) => {
   await page.setViewportSize({ width: 640, height: 820 });
