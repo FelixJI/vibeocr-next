@@ -4683,6 +4683,52 @@ public sealed class ScreenshotSessionWorkbenchTests
   }
 
   [Fact]
+  public async Task PickingNothingAfterAScreenshotResultKeepsItsCorrectionsWithoutCreatingAnEditor()
+  {
+    var ct = TestContext.Current.CancellationToken;
+    string root = TemporaryRoot();
+    try
+    {
+      var client = new CompletedImageSelectionClient();
+      var inputs = new SelectionActionCaptureInput(ScreenshotSelectionAction.Recognize, "windows_text");
+      var settings = new SettingsViewModel(client);
+      await settings.LoadSelectionAsync(ct);
+      using var broker = new WorkbenchResourceBroker(root);
+      using var annotations = new WorkbenchAnnotationStore(root);
+      await using var handler = CreateHandler(new RecognitionViewModel(client, inputs), root, broker,
+        annotations, settings, inferenceAttached: () => true);
+
+      using var captured = new RecognitionStateAwaiter(handler, state => !state.IsBusy && state.Result is not null);
+      await handler.ExecuteAsync(new CaptureScreenshotSessionCommand(), ct);
+      var initial = await captured.Task;
+      Assert.Null(initial.ScreenshotSession);
+      var edit = await handler.ExecuteAsync(new UpdateRecognitionLineCommand(
+        initial.StructuredResult!.Url, 0, "selection text", "金额 1120.30"), ct);
+      var edited = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(edit.States));
+      using var cancelled = new RecognitionStateAwaiter(handler, state => !state.IsBusy);
+      await handler.ExecuteAsync(new SelectRecognitionImageCommand(), ct);
+      var state = await cancelled.Task;
+      Assert.Equal("recognition.cancelled", state.StatusCode);
+      Assert.Null(state.ScreenshotSession);
+      Assert.Equal(edited.Input, state.Input);
+      Assert.Equal(edited.Result, state.Result);
+      Assert.Equal(edited.ResultImage, state.ResultImage);
+      Assert.Equal(edited.StructuredResult, state.StructuredResult);
+      Assert.Equal(edited.ResultEditOrigin, state.ResultEditOrigin);
+      await using var resource = await broker.OpenAsync(new Uri(state.Result!.Url), ct);
+      using var reader = new StreamReader(resource.Content);
+      Assert.Contains("金额 1120.30", await reader.ReadToEndAsync(ct));
+      Assert.Null((await handler.ExecuteAsync(new UpdateRecognitionLineCommand(
+        state.StructuredResult!.Url, 0, "金额 1120.30", "已复核"), ct)).Error);
+      Assert.Single(client.Requests);
+    }
+    finally
+    {
+      Directory.Delete(root, recursive: true);
+    }
+  }
+
+  [Fact]
   public async Task OrdinaryRecognizeIntentRefusesUnreadyModeWithoutSubmitOrFallback()
   {
     string root = TemporaryRoot();

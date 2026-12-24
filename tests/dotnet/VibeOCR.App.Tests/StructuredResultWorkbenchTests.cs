@@ -957,6 +957,54 @@ public sealed class StructuredResultWorkbenchTests
     Assert.NotNull((await fixture.Handler.ExecuteAsync(new CopyRecognitionLinesCommand(old, "raw"), ct)).Error);
   }
 
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task EditingWhileReadingAnotherImageDoesNotEndThePendingOperation(bool cancelling)
+  {
+    var ct = TestContext.Current.CancellationToken;
+    await using var fixture = await ResultHandlerFixture.CreateAsync(new PlainLinesInferenceClient());
+    var read = new TaskCompletionSource<RecognitionInput?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var done = new TaskCompletionSource<RecognitionWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+    fixture.Inputs.Read = () => read.Task;
+    fixture.Handler.StateChanged += state =>
+    {
+      if (state is RecognitionWorkbenchState { IsBusy: false } settled) done.TrySetResult(settled);
+    };
+    await fixture.Handler.ExecuteAsync(new ReadRecognitionClipboardCommand(), ct);
+    if (cancelling) await fixture.Handler.ExecuteAsync(new CancelRecognitionCommand(), ct);
+    var change = await fixture.Handler.ExecuteAsync(new UpdateRecognitionLineCommand(
+      fixture.Completed.StructuredResult!.Url, 0, "第一段行一", "已核对"), ct);
+    read.SetResult(null);
+    var final = await done.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    var updated = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(change.States));
+    Assert.True(updated.IsBusy);
+    Assert.Equal(cancelling ? "recognition.cancelling" : "recognition.running", updated.StatusCode);
+    Assert.Equal("recognition.cancelled", final.StatusCode);
+    Assert.Equal(updated.StructuredResult, final.StructuredResult);
+    Assert.Null((await fixture.Handler.ExecuteAsync(
+      new CopyRecognitionLinesCommand(final.StructuredResult!.Url, "raw"), ct)).Error);
+    Assert.Equal("已核对\n第二段行二", fixture.Clipboard.Text);
+  }
+
+  [Fact]
+  public async Task RevisionWhilePickingReleasesTheOriginalText()
+  {
+    var ct = TestContext.Current.CancellationToken;
+    await using var fixture = await ResultHandlerFixture.CreateAsync(new PlainLinesInferenceClient());
+    var read = new TaskCompletionSource<RecognitionInput?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    fixture.Inputs.Read = () => read.Task;
+    var initial = fixture.Completed;
+    await fixture.Handler.ExecuteAsync(new SelectRecognitionImageCommand(), ct);
+    var revision = await fixture.Handler.ExecuteAsync(
+      new NotifyScreenshotSessionRevisionCommand(Guid.Parse(initial.ScreenshotSession!.SessionId), 1), ct);
+    read.SetResult(new RecognitionInput(RecognitionPng, "image/png", "late.png", "file"));
+    Assert.Null(revision.Error);
+    Assert.Null((await fixture.Handler.ExecuteAsync(new CloseScreenshotSessionCommand(), ct)).Error);
+    await Assert.ThrowsAsync<WorkbenchResourceAccessException>(
+      () => fixture.OpenAsync(initial.Result!.Url, ct).AsTask());
+  }
+
   [Fact]
   public async Task CancelledPickerCannotMakeAnExpiredEditReferenceCurrentAgain()
   {
