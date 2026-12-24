@@ -7,10 +7,15 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppActions, AppViewState } from "../app/types";
 import { feature } from "./FeatureValues";
 import { RecognitionPage } from "./RecognitionPage";
+
+// jsdom 未实现滚动：同源保存后的续读定位会调用它，默认记录不报错。
+beforeEach(() => {
+  Element.prototype.scrollIntoView = vi.fn();
+});
 
 afterEach(() => {
   cleanup();
@@ -1074,7 +1079,12 @@ it("低置信行连续核对：循环定位、Enter 就地校正，同源保存�
   await screen.findByText(/共 12 行/);
   decodeImage();
   expect(nav()).toHaveTextContent("低置信 1/3 · 第 2 行");
-  expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(1);
+  // 导航定位一次，再由失焦保存把校正行滚回一次，焦点不回到行上。
+  expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(2);
+  expect(
+    vi.mocked(Element.prototype.scrollIntoView).mock.instances.at(-1),
+  ).toBe(located(1));
+  expect(located(1)).not.toHaveFocus();
   expect(next()).toBeEnabled();
 
   // 下一个 → 第 6 行：按宿主下标定位，缺框/重复文字不影响。

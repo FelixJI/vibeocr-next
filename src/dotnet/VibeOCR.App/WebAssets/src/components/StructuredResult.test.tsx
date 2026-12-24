@@ -974,7 +974,7 @@ it("edits a line in place via double-click or Enter through the host handler", a
   const editor = screen.getByRole("textbox", { name: "编辑第 1 行" });
   await fireEvent.change(editor, { target: { value: "新行文本" } });
   await fireEvent.click(screen.getByRole("button", { name: "保存" }));
-  expect(onUpdateLine).toHaveBeenCalledWith(0, "旧行文本", "新行文本");
+  expect(onUpdateLine).toHaveBeenCalledWith(0, "旧行文本", "新行文本", "save");
   await waitFor(() =>
     expect(
       screen.queryByRole("textbox", { name: "编辑第 1 行" }),
@@ -1015,7 +1015,7 @@ it("在默认原文中双击映射行并保存到对应宿主行", async () => {
   fireEvent.change(editor, { target: { value: "更正" } });
   fireEvent.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() =>
-    expect(onUpdateLine).toHaveBeenCalledWith(1, "第二行", "更正"),
+    expect(onUpdateLine).toHaveBeenCalledWith(1, "第二行", "更正", "save"),
   );
 });
 

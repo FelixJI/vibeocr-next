@@ -51,6 +51,7 @@ import {
   StructuredResult,
   type TableCellEditHandler,
   type LineEditHandler,
+  type LocateLineRequest,
 } from "../components/StructuredResult";
 import {
   projectStructuredResult,
@@ -208,7 +209,12 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
       : undefined);
   const staleTable = !!editingTable && editingTable.url !== structured?.url;
   const canEditTableCells = state.canEditTableCells === true;
-  const updateLine: LineEditHandler = (lineIndex, expectedOldText, newText) => {
+  const updateLine: LineEditHandler = (
+    lineIndex,
+    expectedOldText,
+    newText,
+    trigger,
+  ) => {
     if (!displayedTableResult) return Promise.resolve(false);
     const target = nextLine.current;
     nextLine.current = undefined;
@@ -222,15 +228,13 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
       },
       undefined,
       target
-        ? () =>
-            setActivateLineRequest({
-              ...target,
-              origin:
-                typeof state.resultEditOrigin === "string"
-                  ? state.resultEditOrigin
-                  : structuredUrl,
-            })
-        : undefined,
+        ? () => setActivateLineRequest({ ...target, origin: reviewOrigin })
+        : (url) =>
+            setResumeLine({
+              url,
+              index: lineIndex,
+              focus: trigger === "save" ? "restore" : "preserve",
+            }),
     );
   };
   const updateTableCell: TableCellEditHandler = (
@@ -281,9 +285,17 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     typeof state.resultEditOrigin === "string" && structuredUrl
       ? state.resultEditOrigin
       : structuredUrl;
-  const [locateLineRequest, setLocateLineRequest] = useState<
-    { index: number } | undefined
-  >(undefined);
+  // 仅恢复本次校正成功发布的文字资源，不重放导航或切换排版。
+  const [resumeLine, setResumeLine] = useState<
+    LocateLineRequest & { url: string }
+  >();
+  if (
+    resumeLine &&
+    (resumeLine.url !== structuredUrl || structuredText.status === "failed")
+  )
+    setResumeLine(undefined);
+  const [locateLineRequest, setLocateLineRequest] =
+    useState<LocateLineRequest>();
   const [locatedLine, setLocatedLine] = useState<{
     origin: string | undefined;
     imageUrl: string | undefined;
@@ -341,10 +353,10 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   const reviewAnchor = editingLineIndex ?? locatedHighlight;
   const highlightedLine = hoveredLine?.index ?? reviewAnchor;
   // 结果区消费后归还请求：每次只生效一次，重挂结果树时不重复滚动夺焦。
-  const locateLineHandled = useCallback(
-    () => setLocateLineRequest(undefined),
-    [],
-  );
+  const locateLineHandled = useCallback(() => {
+    setLocateLineRequest(undefined);
+    setResumeLine(undefined);
+  }, []);
   // 手动切换排版：定位锚点保留；“已切换到每行模式”只描述最近一次定位，
   // 随之清除。
   const selectResultTextMode = (mode: ResultTextMode) => {
@@ -998,7 +1010,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                         )
                       }
                       activateLineRequest={activateLineRequest}
-                      locateLineRequest={locateLineRequest}
+                      locateLineRequest={locateLineRequest ?? resumeLine}
                       onLocateLineHandled={locateLineHandled}
                       onCopy={(blockIndex, format) =>
                         history.runAfterSave({

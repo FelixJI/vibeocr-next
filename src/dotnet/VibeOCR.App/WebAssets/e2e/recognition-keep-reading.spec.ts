@@ -1,0 +1,243 @@
+import { expect, test, type Page } from "@playwright/test";
+import {
+  deferCommand,
+  expectCommand,
+  mountHost,
+  releaseCommand,
+  sendState,
+  snapshot,
+} from "./workbench-host";
+
+const original = "/structured.json";
+const published = "/corrected.json";
+const result = { url: "/result.txt", mediaType: "text/plain", byteLength: 8 };
+const resource = (url: string) => ({
+  url,
+  mediaType: "application/json",
+  byteLength: 8,
+});
+const state = {
+  isBusy: false,
+  statusCode: "recognition.completed",
+  result,
+  structuredResult: resource(original),
+};
+const lines = Array.from({ length: 1000 }, (_, index) => ({
+  text: index === 499 || index === 500 ? "重复的行" : `第 ${index + 1} 行文本`,
+  score: index === 839 ? 0.5 : 0.92,
+  bbox: index === 500 ? null : [10, index * 20, 400, index * 20 + 15],
+}));
+
+function payload(values: typeof lines) {
+  const raw = values.map((line) => line.text).join("\n");
+  return [
+    {
+      type: "lines",
+      schema_version: 1,
+      lines: values,
+      modes: { raw, line: raw },
+    },
+  ];
+}
+
+async function edit(
+  page: Page,
+  index: number,
+  text: string,
+  mode: "raw" | "line" = "raw",
+  input = lines,
+) {
+  await page.route(original, (r) => r.fulfill({ json: payload(input) }));
+  await page.route(result.url, (r) =>
+    r.fulfill({
+      contentType: "text/plain",
+      body: input.map((l) => l.text).join("\n"),
+    }),
+  );
+  await mountHost(page, { ...snapshot, features: { recognition: state } });
+  const panel = page.getByRole("region", { name: "识别结果", exact: true });
+  const layout = page.getByRole("combobox", { name: "排版模式" });
+  if (mode === "line") await layout.selectOption("line");
+  const target = panel.locator(`[data-line-index="${index}"]`);
+  await target.click();
+  const editor = page.getByRole("textbox", { name: `编辑第 ${index + 1} 行` });
+  await expect(editor).toHaveValue(input[index]!.text);
+  await editor.fill(text);
+  const copy = page.getByRole("button", { name: "复制文本", exact: true });
+  async function submit(blur = false) {
+    if (blur) await copy.focus();
+    else await editor.press("Control+Enter");
+    await expectCommand(page, {
+      scope: "recognition",
+      action: "updateLine",
+      arguments: {
+        resourceUri: original,
+        lineIndex: index,
+        expectedOldText: input[index]!.text,
+        newText: text,
+      },
+    });
+  }
+  async function publish({
+    sameOrigin = true,
+    delay,
+  }: { sameOrigin?: boolean; delay?: Promise<void> } = {}) {
+    const corrected = input.map((l, i) => (i === index ? { ...l, text } : l));
+    await page.route(published, async (r) => {
+      await delay;
+      await r.fulfill({ json: payload(corrected) });
+    });
+    await sendState(page, "recognition", {
+      ...state,
+      structuredResult: resource(published),
+      ...(sameOrigin ? { resultEditOrigin: original } : {}),
+    });
+  }
+  return {
+    submit,
+    publish,
+    target,
+    editor,
+    layout,
+    copy,
+    panel,
+    scroller: panel.locator(".panel-content"),
+  };
+}
+
+test.describe("同源校正后保持阅读连续性", () => {
+  test.use({ viewport: { width: 1100, height: 740 } });
+  for (const stateFirst of [false, true]) {
+    test(`每行模式第 840 行变高，${stateFirst ? "新资源" : "回执"}先到，键盘直接继续核对`, async ({
+      page,
+    }) => {
+      const text = "校正第八百四十行\n加高一行";
+      const { submit, publish, target, editor, scroller } = await edit(
+        page,
+        839,
+        text,
+        "line",
+      );
+      await deferCommand(page, "updateLine");
+      await submit();
+      if (stateFirst) {
+        await publish();
+        await expect(target).toContainText(text);
+        await expect(target).not.toBeFocused();
+        await releaseCommand(page, true);
+      } else {
+        await releaseCommand(page, true);
+        await expect(editor).toHaveCount(0);
+        await publish();
+      }
+      await expect(target).toBeFocused();
+      await expect(target).toBeInViewport({ ratio: 1 });
+      expect(await scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      await page.keyboard.press("Enter");
+      await expect(editor).toHaveValue(text);
+      await page.keyboard.press("Escape");
+      const commands = await page.evaluate(
+        () => (window as TestWindow).__testHost.commands,
+      );
+      expect(commands.filter((c) => c.action === "updateLine")).toHaveLength(1);
+    });
+  }
+
+  for (const mode of ["raw", "line"] as const) {
+    test(`${mode} 排版按下标找回无框的重复行`, async ({ page }) => {
+      const { submit, publish, target, editor, layout, panel } = await edit(
+        page,
+        500,
+        "第五百零一行已校正",
+        mode,
+      );
+      await submit();
+      await publish();
+      await expect(target).toBeFocused();
+      await expect(target).toBeInViewport({ ratio: 1 });
+      await expect(panel.locator('[data-line-index="499"]')).toContainText(
+        "重复的行",
+      );
+      await expect(layout).toHaveValue(mode);
+      await page.keyboard.press("Enter");
+      await expect(editor).toHaveValue("第五百零一行已校正");
+    });
+  }
+
+  for (const blur of [true, false]) {
+    test(`${blur ? "失焦保存" : "新资源读取期间移焦"}不打断用户复制`, async ({
+      page,
+    }) => {
+      const { submit, publish, target, copy } = await edit(page, 839, "校正后");
+      await submit(blur);
+      let resolve!: () => void;
+      const promise = new Promise<void>((done) => {
+        resolve = done;
+      });
+      const reading = page.waitForRequest((r) => r.url().endsWith(published));
+      await publish({ delay: promise });
+      await reading;
+      await expect(target).toHaveCount(0);
+      if (!blur) await copy.focus();
+      await expect(copy).toBeFocused();
+      resolve();
+      await expect(target).toHaveText("校正后");
+      await expect(target).toBeInViewport({ ratio: 1 });
+      await expect(copy).toBeFocused();
+    });
+  }
+
+  test("同图重新识别不沿用旧行号", async ({ page }) => {
+    const { submit, publish, scroller, target } = await edit(
+      page,
+      839,
+      "新结果",
+    );
+    await submit();
+    await publish({ sameOrigin: false });
+    await expect(target).toHaveText("新结果");
+    expect(await scroller.evaluate((el) => el.scrollTop)).toBe(0);
+    await expect(target).not.toBeFocused();
+    expect(await page.evaluate(() => document.activeElement?.tagName)).toBe(
+      "BODY",
+    );
+  });
+
+  test("原文中改成多行后无法映射时不猜行、不改排版", async ({ page }) => {
+    const { submit, publish, scroller, target, panel, layout } = await edit(
+      page,
+      839,
+      "A\nB",
+    );
+    await submit();
+    await publish();
+    await expect(panel.locator(".result-document")).toContainText("A\nB");
+    await expect(target).toHaveCount(0);
+    await expect(layout).toHaveValue("raw");
+    expect(await scroller.evaluate((el) => el.scrollTop)).toBe(0);
+    expect(await page.evaluate(() => document.activeElement?.tagName)).toBe(
+      "BODY",
+    );
+  });
+
+  test("窄屏短结果最后一行可继续校对", async ({ page }) => {
+    await page.setViewportSize({ width: 480, height: 900 });
+    const { submit, publish, editor, target } = await edit(
+      page,
+      4,
+      "短结果校正",
+      "line",
+      lines.slice(0, 5),
+    );
+    await submit();
+    await publish();
+    await expect(target).toBeFocused();
+    await expect(target).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Enter");
+    await expect(editor).toHaveValue("短结果校正");
+  });
+});
+
+type TestWindow = Window & {
+  __testHost: { commands: { action: string }[] };
+};

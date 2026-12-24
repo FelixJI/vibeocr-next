@@ -55,7 +55,7 @@ export function useResultHistory(
     | {
         origin: string;
         previousUrl: string;
-        onPublished?: () => void;
+        onPublished?: (url: string) => void;
         copy?: AppAction;
         exportCommand?: Extract<AppAction, { type: "recognition.export" }>;
       }
@@ -66,7 +66,7 @@ export function useResultHistory(
   async function submit(
     edit: Edit,
     direction?: "undo" | "redo",
-    onPublished?: () => void,
+    onPublished?: (url: string) => void,
   ) {
     if (!url || !origin || pending || saving.current) return false;
     const request = { origin, previousUrl: url, onPublished };
@@ -111,7 +111,7 @@ export function useResultHistory(
     if (request.previousUrl === url) return;
     saving.current = undefined;
     setPhase("idle");
-    request.onPublished?.();
+    request.onPublished?.(url);
     const copy = request.copy;
     if (copy)
       void actions.run(

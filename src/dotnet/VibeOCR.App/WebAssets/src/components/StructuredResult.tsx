@@ -57,12 +57,20 @@ export type CellsCopyHandler = (
 /**
  * 行内联编辑提交：宿主校验资源仍为当前结果且旧行文本一致后改写权威
  * 行数据并重建 raw/markdown。返回 false 表示结果过期或文本漂移。
+ * trigger 区分显式保存与失焦保存：后者不得在发布后夺回焦点。
  */
 export type LineEditHandler = (
   lineIndex: number,
   expectedOldText: string,
   newText: string,
+  trigger?: "save" | "blur",
 ) => Promise<boolean>;
+
+export interface LocateLineRequest {
+  readonly index: number;
+  /** 导航默认聚焦。保存后仅在焦点空闲时恢复，失焦保存则只滚动。 */
+  readonly focus?: "restore" | "preserve";
+}
 
 type RangeEditHandler = (
   blockIndex: number,
@@ -662,10 +670,9 @@ function LinesBlock({
   /** 左侧 bbox 双击的跳转编辑请求（宿主行下标）：每次新对象触发一次，
    * 对应行滚动到视野并直接进入编辑；行下标越界时忽略。 */
   readonly activateLineRequest?: { index: number; caret?: number };
-  /** 低置信核对的定位请求（宿主行下标）：每次新对象触发一次，对应行
-   * 滚入视野并把焦点交给行触发器（Enter 可就地编辑），不进入编辑、不提交；
-   * 越界或当前排版无法对应时忽略。正在编辑（含保存中）只滚动不夺焦。 */
-  readonly locateLineRequest?: { index: number };
+  /** 按宿主行下标滚入视野，Enter 可就地编辑。当前排版无法映射时
+   * 忽略，不猜行、不改排版。 */
+  readonly locateLineRequest?: LocateLineRequest;
   /** 结果区消费定位请求后回调，页面据此归还请求（每次只生效一次）。 */
   readonly onLocateLineHandled?: () => void;
 }) {
@@ -746,38 +753,37 @@ function LinesBlock({
       .item(consumedRequest.index)
       ?.scrollIntoView({ block: "nearest" });
   }, [consumedRequest]);
-  // 定位请求同样在 render 期消费；是否夺焦点在消费时按编辑状态固化。
+  // 新 URL 发布和实际呈现可能相隔一次异步读取。到目标挂载时再判断
+  // 能否恢复键盘焦点，避免打断用户在这段时间转去的其他控件。
   const sectionRef = useRef<HTMLElement | null>(null);
-  const [seenLocate, setSeenLocate] = useState<object | undefined>(undefined);
-  const [consumedLocate, setConsumedLocate] = useState<
-    { index: number; focus: boolean } | undefined
-  >(undefined);
-  if (locateLineRequest && locateLineRequest !== seenLocate) {
-    setSeenLocate(locateLineRequest);
-    const { index } = locateLineRequest;
-    if (index >= 0 && index < lines.length)
-      setConsumedLocate({ index, focus: editing === undefined });
-  }
-  useEffect(() => {
-    if (!consumedLocate) return;
+  const seenLocate = useRef<LocateLineRequest | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!locateLineRequest || locateLineRequest === seenLocate.current) return;
+    seenLocate.current = locateLineRequest;
+    const { index, focus } = locateLineRequest;
     const target = sectionRef.current?.querySelector<HTMLElement>(
-      `[data-line-index="${consumedLocate.index}"]`,
+      `[data-line-index="${index}"]`,
     );
-    if (!target) {
-      onLocateLineHandled?.();
-      return;
+    if (target) {
+      target.scrollIntoView({ block: "nearest" });
+      if (
+        editing === undefined &&
+        (focus === undefined ||
+          (focus === "restore" &&
+            !document.hidden &&
+            document.activeElement === document.body))
+      )
+        target.focus({ preventScroll: true });
     }
-    target.scrollIntoView({ block: "nearest" });
-    if (consumedLocate.focus) target.focus({ preventScroll: true });
     onLocateLineHandled?.();
-  }, [consumedLocate, onLocateLineHandled]);
+  }, [locateLineRequest, editing, onLocateLineHandled]);
   const renderLineEditor = (index: number, line: ResultTextLine) => (
     <LineEditor
       label={`编辑第 ${index + 1} 行`}
       initialText={line.text}
       caret={caret}
-      onSubmit={async (newText) => {
-        const applied = await onUpdateLine!(index, line.text, newText);
+      onSubmit={async (newText, trigger) => {
+        const applied = await onUpdateLine!(index, line.text, newText, trigger);
         if (applied) setEditing(undefined);
         return applied;
       }}
@@ -931,8 +937,8 @@ export function StructuredResult({
   readonly onHoverLine?: (index: number | undefined) => void;
   /** 左侧 bbox 双击的跳转编辑请求（仅 lines 块消费，见 LinesBlock）。 */
   readonly activateLineRequest?: { index: number; caret?: number };
-  /** 低置信核对的定位请求（仅 lines 块消费，见 LinesBlock）。 */
-  readonly locateLineRequest?: { index: number };
+  /** 低置信核对与保存后续读的定位请求（仅 lines 块消费，见 LinesBlock）。 */
+  readonly locateLineRequest?: LocateLineRequest;
   readonly onLocateLineHandled?: () => void;
   /** 页级排版模式（lines 块展示形态；非 lines 块不受影响）。 */
   readonly mode?: ResultTextMode;

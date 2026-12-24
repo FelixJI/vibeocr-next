@@ -775,7 +775,7 @@ test("低置信行核对：长列表循环定位、滚入视野并可就地校�
   await expectInsideScroller(row, scroller);
   await expect(row).toHaveClass(/line-low-confidence/);
   // 校正并保存：按行下标提交到正确行；同源发布新 URL 后进度保留，重挂
-  // 的结果树不重复夺焦。
+  // 的结果树不重复夺焦。等待发布期间用户已经转到复制按钮。
   await page.keyboard.press("Enter");
   editor = page.getByRole("textbox", { name: "编辑第 10 行" });
   await expect(editor).toBeFocused();
@@ -798,6 +798,8 @@ test("低置信行核对：长列表循环定位、滚入视野并可就地校�
       newText: "校正后的第十行",
     },
   });
+  const copy = page.getByRole("button", { name: "复制文本", exact: true });
+  await copy.focus();
   await sendState(page, "recognition", {
     isBusy: false,
     statusCode: "recognition.completed",
@@ -823,6 +825,8 @@ test("低置信行核对：长列表循环定位、滚入视野并可就地校�
   await expect(nav).toContainText("低置信 1/3 · 第 10 行");
   await expect(next).toBeEnabled();
   await expect(row).not.toBeFocused();
+  await expect(copy).toBeFocused();
+  await expectInsideScroller(row, scroller);
   // 新结果（重新识别，非同源）：进度清空，不沿用旧下标。
   await page.route("/next.json", (route) =>
     route.fulfill({ json: longLinesPayload(LONG_LINES) }),

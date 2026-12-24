@@ -20,7 +20,10 @@ export function LineEditor({
   readonly submitButtonText?: string;
   readonly lengthLimit?: number;
   readonly errorMessage?: string;
-  readonly onSubmit: (newText: string) => Promise<boolean>;
+  readonly onSubmit: (
+    newText: string,
+    trigger: "save" | "blur",
+  ) => Promise<boolean>;
   readonly onCancel: () => void;
 }) {
   const inline = useContext(InlineResultEditing);
@@ -41,7 +44,7 @@ export function LineEditor({
   useEffect(() => {
     if (failed && !pending) textareaRef.current?.focus();
   }, [failed, pending]);
-  const save = async () => {
+  const save = async (trigger: "save" | "blur") => {
     if (
       cancelled.current ||
       saving.current ||
@@ -59,7 +62,7 @@ export function LineEditor({
     setFailed(false);
     try {
       // 提交期间不可取消/重复提交；拒绝或 false 都保留草稿可重试。
-      const applied = await onSubmit(draft);
+      const applied = await onSubmit(draft, trigger);
       if (!applied) setFailed(true);
     } catch {
       setFailed(true);
@@ -80,7 +83,7 @@ export function LineEditor({
           onCancel();
         } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
           event.preventDefault();
-          void save();
+          void save("save");
         }
       }}
     >
@@ -96,7 +99,7 @@ export function LineEditor({
         onCompositionEnd={() => {
           composing.current = false;
         }}
-        onBlur={inline ? () => void save() : undefined}
+        onBlur={inline ? () => void save("blur") : undefined}
         onChange={(event) => setDraft(event.target.value)}
         rows={1}
       />
@@ -105,7 +108,7 @@ export function LineEditor({
           <Button
             size="small"
             disabled={pending || tooLong}
-            onClick={() => void save()}
+            onClick={() => void save("save")}
           >
             {submitButtonText}
           </Button>

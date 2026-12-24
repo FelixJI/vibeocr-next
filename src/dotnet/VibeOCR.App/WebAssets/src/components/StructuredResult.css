@@ -82,6 +82,7 @@
 .result-line[tabindex],
 .result-raw-line[tabindex] {
   cursor: text;
+  scroll-margin-block: 3px;
 }
 
 .result-line-actions {
