@@ -8958,6 +8958,7 @@ export function ImageCanvasEditor({
           >
             <DecodedTextImage image={tallImage} />
             <ImageTextLayer
+              inactive={inactive}
               activeSession={{
                 sessionId: session.sessionId,
                 revision: localRevision,
@@ -8983,6 +8984,7 @@ export function ImageCanvasEditor({
           >
             {layerImage && stageSize && textLayer?.binding && session ? (
               <ImageTextLayer
+                inactive={inactive}
                 activeSession={{
                   sessionId: session.sessionId,
                   revision: localRevision,

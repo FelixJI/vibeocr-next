@@ -1,6 +1,8 @@
 /* 长图取字时为原图保留可读宽度，窄窗口仍保留右侧识别结果。 */
 .recognition-workspace
-  .inspection-grid:has(#recognition-preview .editor-long-reading) {
+  .inspection-grid:has(
+    #recognition-preview:not([hidden]) .editor-long-reading
+  ) {
   grid-template-columns:
     minmax(min(480px, 66%), var(--preview-weight, 1.2fr))
     minmax(0, 1fr);

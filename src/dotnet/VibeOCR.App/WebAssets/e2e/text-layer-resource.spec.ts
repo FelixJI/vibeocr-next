@@ -236,7 +236,7 @@ for (const scope of ["recognition", "imageEdit"] as const)
       const data = Array.from({ length: 840 }, (_, i) => ({
         text: "仓库清点 数量 " + (i + 1) + " 件",
         x1: 60,
-        x2: 705,
+        x2: i === 0 ? 410 : 705,
         y1: ((i + 0.2) * 1000) / 840,
         y2: ((i + 0.85) * 1000) / 840,
         order: null,
@@ -247,8 +247,13 @@ for (const scope of ["recognition", "imageEdit"] as const)
         '<svg xmlns="http://www.w3.org/2000/svg" width="336" height="23544"><rect width="336" height="23544" fill="white"/></svg>';
       let reads = 0,
         pictures = 0;
-      await page.route(url, (route) => {
+      let release!: () => void;
+      const wait = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await page.route(url, async (route) => {
         reads++;
+        if (scope === "recognition") await wait;
         return route.fulfill({ contentType: "application/json", body });
       });
       await page.route(/\/(tall-layer|text-layer-preview)\.svg$/, (route) => {
@@ -268,11 +273,28 @@ for (const scope of ["recognition", "imageEdit"] as const)
         ],
         features: { [scope]: state },
       });
-      if (scope === "recognition")
+      const glyphs = page.locator(".editor-selectable-text .image-text-glyphs");
+      if (scope === "recognition") {
         await page
           .getByRole("button", { name: "编辑图片", exact: true })
           .click();
-      const glyphs = page.locator(".editor-selectable-text .image-text-glyphs");
+        await page.getByRole("button", { name: "收起图片预览" }).click();
+        release();
+        await expect(glyphs).toHaveCount(840);
+        const results = page.getByRole("region", {
+          name: "识别结果",
+          exact: true,
+        });
+        const grid = page.locator(".inspection-grid");
+        await expect.soft
+          .poll(
+            async () =>
+              (await results.boundingBox())!.width /
+              (await grid.boundingBox())!.width,
+          )
+          .toBeGreaterThan(0.95);
+        await page.getByRole("button", { name: "展开图片预览" }).click();
+      }
       await expect(glyphs).toHaveCount(840);
       const viewport = page.getByLabel("图片视口", { exact: true });
       const copy = page.getByRole("button", { name: "复制所选", exact: true });
@@ -284,7 +306,12 @@ for (const scope of ["recognition", "imageEdit"] as const)
         const y = box.y + box.height / 2;
         await page.mouse.move(box.x + 1, y);
         await page.mouse.down();
-        await page.mouse.move(box.x + box.width - 1, y, { steps: 9 });
+        const lineWidth = await target.evaluate(
+          (element) => element.parentElement!.getBoundingClientRect().width,
+        );
+        await page.mouse.move(box.x + Math.min(box.width, lineWidth) - 1, y, {
+          steps: 9,
+        });
         await page.mouse.up();
         expect(await page.evaluate(() => getSelection()?.toString())).toBe(
           data[index].text,

@@ -28,6 +28,8 @@ export interface ImageTextLayerViewport {
 }
 
 export interface ImageTextLayerProps {
+  /** 预览折叠时保持文字节点，等再次可见再量字宽。 */
+  readonly inactive?: boolean;
   /** OCR 结果绑定的会话+修订；与 activeSession 不一致即整体失效。 */
   readonly binding?: ImageTextLineBinding;
   /** 编辑器本地立即推进的当前会话+修订（root 直传本地值，不等宿主回显）。 */
@@ -52,6 +54,7 @@ export interface ImageTextLayerProps {
  * （如输入控件）时不被触碰。
  */
 export function ImageTextLayer({
+  inactive = false,
   activeSession,
   binding,
   lines,
@@ -99,6 +102,7 @@ export function ImageTextLayer({
             return box ? (
               <FittedLine
                 key={index}
+                inactive={inactive}
                 text={line.text}
                 box={box}
                 score={line.score}
@@ -106,7 +110,7 @@ export function ImageTextLayer({
             ) : null;
           })
         : null,
-    [active, lines, image, size, layoutBox],
+    [active, inactive, lines, image, size, layoutBox],
   );
   if (!active) return null;
   return (
@@ -273,20 +277,23 @@ function followLineEdge(event: MouseEvent) {
 }
 
 function FittedLine({
+  inactive,
   text,
   box,
   score,
 }: {
+  readonly inactive: boolean;
   readonly text: string;
   readonly box: { left: number; top: number; width: number; height: number };
   readonly score?: number;
 }) {
   const glyphs = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
+    if (inactive) return;
     const measured = glyphs.current?.scrollWidth ?? 0;
     if (glyphs.current)
       glyphs.current.style.transform = `scaleX(${measured > box.width ? box.width / measured : 1})`;
-  }, [text, box.width, box.height]);
+  }, [inactive, text, box.width, box.height]);
   // 低置信提示：score 已知且 <80% 时加标记与悬停说明（Classic 阈值）；
   // unknown（score 缺失）不标记。仅提示，不提供编辑。
   const lowConfidence = isLowConfidence(score ?? null);
