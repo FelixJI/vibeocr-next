@@ -71,13 +71,16 @@ public sealed class ScreenshotReadingOrderTests
   }
 
   [Theory]
-  [InlineData(500, 80, 160)]
-  [InlineData(500, 80, 270)]
-  [InlineData(80, 500, 420)]
-  public void IndentedLinesStayTogetherBesideASpanningField(double spanning, double first, double second)
+  [InlineData(500, 80, 160, 58)]
+  [InlineData(500, 80, 270, 58)]
+  [InlineData(500, 80, 270, 57)]
+  [InlineData(500, 80, 270, 50)]
+  [InlineData(80, 500, 420, 58)]
+  public void IndentedLinesStayTogetherBesideASpanningField(double spanning, double first, double second,
+    double height)
   {
     JsonElement[] blocks = [
-      Block("跨两行", spanning, 100, 58),
+      Block("跨两行", spanning, 100, height),
       Block("第一行", first, 101),
       Block("缩进小字", second, 141, 17),
     ];

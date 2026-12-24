@@ -3261,7 +3261,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
           break;
         }
       }
-      if (separate && !SpansNextRow(row, original, end))
+      if (separate && !SpansNextRow(original, start, end, row.Max(line => line.Y2)))
       {
         result ??= [.. original];
         row.CopyTo(result, start);
@@ -3270,20 +3270,23 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     return result ?? original;
   }
 
-  // 小字号的下一行可能被另一列的高框覆盖，单看本行的高度差无法识别。
-  // 若下一行完全落在本排高度内，即使缩进到与上行水平错开，也不能把高框
-  // 插到这两行之间。只覆盖一部分时，仍要有同列的证据，避免串接斜排。
-  private static bool SpansNextRow(RecognitionTextLayerLine[] row, RecognitionTextLayerLine[] original, int end)
+  // 只防止原来排在前面的高框被移到两行之间。若它已覆盖后行中心，
+  // 而本排另一个框和后行上下分明，即使后行缩进也保留原序。
+  // 按原上沿顺序扫描，避免把向下倾斜的同排字段误作跨行高框。
+  private static bool SpansNextRow(RecognitionTextLayerLine[] original, int start, int end, double bottom)
   {
-    double bottom = row.Max(line => line.Y2);
     for (int index = end; index < original.Length && original[index].Y1 < bottom; index++)
     {
       var next = original[index];
-      if ((next.Y1 + next.Y2) / 2 > bottom) continue;
-      foreach (var cell in row)
+      double center = (next.Y1 + next.Y2) / 2;
+      if (center > bottom) continue;
+      double earlierBottom = original[start].Y2;
+      for (int i = start + 1; i < end; i++)
       {
-        if (cell.Y2 - next.Y1 >= Math.Min(cell.Y2 - cell.Y1, next.Y2 - next.Y1) / 2) continue;
-        if (next.Y2 <= bottom || (next.X1 < cell.X2 && next.X2 > cell.X1)) return true;
+        var cell = original[i];
+        if (earlierBottom >= center &&
+            cell.Y2 - next.Y1 < Math.Min(cell.Y2 - cell.Y1, next.Y2 - next.Y1) / 2) return true;
+        earlierBottom = Math.Max(earlierBottom, cell.Y2);
       }
     }
     return false;
