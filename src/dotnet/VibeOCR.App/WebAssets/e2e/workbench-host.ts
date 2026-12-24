@@ -23,7 +23,8 @@ export async function mountHost(
     let deferredAction: string | undefined;
     let clearPinEditorOnCommit = false;
     let deferredResponse:
-      ((ok: boolean, problemCode?: string) => void) | undefined;
+      | ((ok: boolean, problemCode?: string, beforeState?: boolean) => void)
+      | undefined;
     const commandProblem = {
       code: "desktop_command_failed",
       category: "Internal",
@@ -68,9 +69,13 @@ export async function mountHost(
           deferredAction = action;
           clearPinEditorOnCommit = clearPinEditor;
         },
-        releaseCommand: (ok: boolean, problemCode?: string) => {
+        releaseCommand: (
+          ok: boolean,
+          problemCode?: string,
+          beforeState = false,
+        ) => {
           if (!deferredResponse) throw new Error("No deferred command");
-          deferredResponse(ok, problemCode);
+          deferredResponse(ok, problemCode, beforeState);
           deferredResponse = undefined;
         },
         rejectNext: () => {
@@ -111,12 +116,12 @@ export async function mountHost(
               commands.push(command);
               if (command.action === deferredAction) {
                 deferredAction = undefined;
-                deferredResponse = (ok, problemCode) =>
+                deferredResponse = (ok, problemCode, beforeState) =>
                   emit({
                     ...request,
                     kind: "response",
                     payload: {
-                      revision,
+                      revision: beforeState ? revision + 1 : revision,
                       ok,
                       problem: ok
                         ? null
@@ -232,7 +237,11 @@ type TestHostWindow = Window & {
     requestPinSnapshot(sourceSession: string): string;
     rejectNext(): void;
     deferCommand(action: string, clearPinEditor?: boolean): void;
-    releaseCommand(ok: boolean, problemCode?: string): void;
+    releaseCommand(
+      ok: boolean,
+      problemCode?: string,
+      beforeState?: boolean,
+    ): void;
     state(scope: string, value: unknown): void;
   };
 };
@@ -276,6 +285,13 @@ export async function releaseCommand(
     ([result, code]) =>
       (window as TestHostWindow).__testHost.releaseCommand(result, code),
     [ok, problemCode] as const,
+  );
+}
+
+// WorkbenchApplication 可在已发布状态仍排队时先返回它的修订号。
+export async function releaseBeforeState(page: Page): Promise<void> {
+  await page.evaluate(() =>
+    (window as TestHostWindow).__testHost.releaseCommand(true, undefined, true),
   );
 }
 

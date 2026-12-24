@@ -32,6 +32,11 @@ export interface AppViewState {
   readonly features: Readonly<Record<string, unknown>>;
   readonly runtimeLabel: string;
   readonly commandProblem?: string;
+  /** 批量命令可能先回执、后到状态。仅保存当前连接内的计数和修订号。 */
+  readonly batchQueueSync?: {
+    readonly pending: number;
+    readonly revision: number;
+  };
   /** 仅当前 Web runtime 内存交接，不进入宿主 wire 或持久化。 */
   readonly projectOpenHandoff?: ProjectOpenHandoffState;
 }

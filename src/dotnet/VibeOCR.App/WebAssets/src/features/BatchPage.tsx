@@ -215,6 +215,9 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
   const running = booleanValue(state.isRunning);
   const cancelling = booleanValue(state.isCancelling);
   const ranges = useBatchPageRanges(actions);
+  const sync = viewState.batchQueueSync;
+  const waitingForQueue = !!sync && sync.revision > viewState.revision;
+  const updatingQueue = !!sync?.pending || waitingForQueue;
   const canRun = viewState.capabilities.includes("batch.run");
   const targets = canRun
     ? {
@@ -238,30 +241,30 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
     inspect,
     confirming,
     inspected,
-  } = useBatchLocate(
+  } = useBatchLocate({
     items,
     start,
     count,
-    count > 0 && !running && !cancelling && viewState.connected,
-    ranges.hasChanges,
+    active: count > 0 && !running && !cancelling && viewState.connected,
+    updatingQueue,
+    hasChanges: ranges.hasChanges,
     targets,
-    ranges.run,
-  );
+    run: ranges.run,
+  });
   const [editingUrl, setEditingUrl] = useState<string>();
   const editing =
     !!editingUrl && editingUrl === inspected?.structuredResult?.url;
-  const busy =
-    running || cancelling || ranges.submitting || editing || !!pending;
+  const queueLocked = ranges.submitting || updatingQueue || !!pending;
+  const busy = running || cancelling || queueLocked || editing;
   const canExport =
     viewState.capabilities.includes("batch.export") &&
     (state.hasExportableResults === undefined
       ? completed > 0
       : booleanValue(state.hasExportableResults));
   const hasWork = count > completed + countValue(state.unconfirmedCount);
-  const canEdit =
-    canRun && !running && !ranges.hasChanges && !ranges.submitting && !pending;
+  const canEdit = canRun && !running && !ranges.hasChanges && !queueLocked;
   const refresh =
-    canRun && !pending
+    canRun && !queueLocked
       ? () => ranges.run({ type: "batch.setWindow", start })
       : undefined;
 
@@ -322,11 +325,7 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
             action={{ type: running ? "batch.cancel" : "batch.clear" }}
             actions={actions}
             disabled={
-              !count ||
-              cancelling ||
-              editing ||
-              !!pending ||
-              (!running && ranges.submitting)
+              !count || cancelling || editing || (!running && queueLocked)
             }
             icon={
               running ? (
@@ -360,11 +359,13 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
               onLocate={(status) => void locate(status)}
             />
           )}
-          {pending ? (
+          {pending || waitingForQueue ? (
             <p role="status" className="batch-scheduling-note">
-              正在定位第 {pending.index + 1} 项…
+              {pending
+                ? `正在定位第 ${pending.index + 1} 项…`
+                : "正在同步文件队列…"}
               {/* 回执成功后旧组不可再编辑。沿用宿主重新同步，不重复请求切组。 */}
-              {pending.accepted && actions.recover && (
+              {(pending?.accepted || waitingForQueue) && actions.recover && (
                 <button
                   type="button"
                   className="batch-count-link"
@@ -440,7 +441,7 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
                             aria-pressed={selected}
                             aria-label={`查看 ${item.name} 的${item.structuredResult ? "结构化" : "文本"}结果`}
                             title={`查看结果 · ${item.name}`}
-                            disabled={editing || !!pending}
+                            disabled={editing || queueLocked}
                             onClick={() => inspect(item.id)}
                           >
                             {item.name}
@@ -507,7 +508,7 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
               </ol>
               <QueuePagination
                 scope="batch"
-                disabled={editing || ranges.submitting || !!pending || !canRun}
+                disabled={editing || queueLocked || !canRun}
                 run={ranges.run}
                 start={start}
                 count={count}

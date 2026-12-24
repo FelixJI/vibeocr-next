@@ -4,6 +4,7 @@ import {
   expectCommand,
   mountHost,
   releaseCommand,
+  releaseBeforeState,
   sendState,
   snapshot,
 } from "./workbench-host";
@@ -435,4 +436,100 @@ test("定位过程中识别启动不认领同名成功邻项，仍可取消识�
   await expect(preview).not.toContainText("发票 42");
   await unknown.click();
   await checkItem(page, 41);
+});
+
+function firstDocuments(removed: boolean) {
+  const before = group(0, 39, 0);
+  const first = {
+    ...before.items[0],
+    inputKind: "pdf",
+    name: "第一页.pdf",
+    pageRange: "1-4",
+    selectedPageCount: 4,
+    completedPageCount: 4,
+  };
+  const shift = removed ? 1 : 0;
+  return {
+    ...before,
+    itemCount: 120 - shift,
+    completedCount: 116 - shift,
+    nextFailed: { ...target(96), index: 96 - shift },
+    nextUnconfirmed: { ...target(40), index: 40 - shift },
+    nextCancelled: { ...target(112), index: 112 - shift },
+    items: [first, ...queue.slice(1 + shift, 39 + shift)],
+  };
+}
+
+test("移除回执先到时等待新下标，不让旧页码草稿与定位交错", async ({ page }) => {
+  await openBatch(page);
+  await sendState(page, "batch", firstDocuments(false));
+  const pdf = page.getByRole("textbox", { name: "第一页.pdf 的页码范围" });
+  const cancelled = page.getByRole("button", { name: /已取消/ });
+  await deferCommand(page, "removeItem");
+  await page.getByRole("button", { name: "移除 扫描.png" }).first().click();
+  await expectCommand(page, {
+    scope: "batch",
+    action: "removeItem",
+    arguments: { itemId: "file-2" },
+  });
+  await releaseBeforeState(page);
+  await expect(
+    page.getByRole("button", { name: "重新同步队列" }),
+  ).toBeVisible();
+  await expect(cancelled).toBeDisabled();
+  await expect(pdf).toBeDisabled();
+  await sendState(page, "batch", firstDocuments(true));
+  await expect(pdf).toHaveValue("1-4");
+  await expect(pdf).toBeEnabled();
+  await cancelled.click();
+  await expectCommand(page, {
+    scope: "batch",
+    action: "setWindow",
+    arguments: { start: 111 },
+  });
+  await expect(pdf).toBeDisabled();
+  await sendState(page, "batch", {
+    ...group(80, 119, 39),
+    windowStart: 79,
+    itemCount: 119,
+    completedCount: 115,
+    nextUnconfirmed: { ...target(40), index: 39 },
+    nextFailed: { ...target(119), index: 118 },
+  });
+  await checkItem(page, 112);
+  await expect(page.getByRole("region", { name: "结果预览" })).toContainText(
+    "任务已取消",
+  );
+  expect(await readCommands(page)).toHaveLength(2);
+});
+
+test("手动切组回执先到时不在旧组定位同名文件", async ({ page }) => {
+  await openBatch(page);
+  await sendState(page, "batch", group(80, 119, 40));
+  const cancelled = page.getByRole("button", { name: /已取消/ });
+  await deferCommand(page, "setWindow");
+  await page.getByRole("button", { name: "上一组" }).click();
+  await expectCommand(page, {
+    scope: "batch",
+    action: "setWindow",
+    arguments: { start: 40 },
+  });
+  await releaseBeforeState(page);
+  await expect(
+    page.getByRole("button", { name: "重新同步队列" }),
+  ).toBeVisible();
+  await expect(cancelled).toBeDisabled();
+  await sendState(page, "batch", group(40, 80, 0));
+  await cancelled.click();
+  await expectCommand(page, {
+    scope: "batch",
+    action: "setWindow",
+    arguments: { start: 112 },
+  });
+  await sendState(page, "batch", group(80, 119, 40));
+  await checkItem(page, 113);
+  const preview = page.getByRole("region", { name: "结果预览" });
+  await expect(preview).toContainText("任务已取消");
+  await expect(preview).not.toContainText("发票 42");
+  expect(await readCommands(page)).toHaveLength(2);
 });

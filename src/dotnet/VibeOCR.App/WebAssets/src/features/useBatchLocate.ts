@@ -32,15 +32,25 @@ const notices = {
 };
 
 /** 组内直接定位。跨组复用已有分组命令，回执和快照都到达后才选择目标。 */
-export function useBatchLocate(
-  items: readonly BatchItem[],
-  start: number,
-  count: number,
-  active: boolean,
-  hasChanges: boolean,
-  targets: Partial<Record<LocateStatus, QueueTarget | undefined>>,
-  run: AppActions["run"],
-) {
+export function useBatchLocate({
+  items,
+  start,
+  count,
+  active,
+  updatingQueue,
+  hasChanges,
+  targets,
+  run,
+}: {
+  items: readonly BatchItem[];
+  start: number;
+  count: number;
+  active: boolean;
+  updatingQueue: boolean;
+  hasChanges: boolean;
+  targets: Partial<Record<LocateStatus, QueueTarget | undefined>>;
+  run: AppActions["run"];
+}) {
   const local = useState<BatchSelection>({});
   const [selection, setSelection] = useContext(BatchSelectionContext) ?? local;
   const { current, pending, note } = selection;
@@ -74,7 +84,7 @@ export function useBatchLocate(
       (note === "draft" && !hasChanges)
     ) {
       setSelection({ current });
-    } else if (pending?.accepted && resolved) {
+    } else if (pending?.accepted && !updatingQueue && resolved) {
       const item = items[pending.index - start];
       setSelection(
         item?.id === pending.id && item.statusCode === pending.status
@@ -94,10 +104,11 @@ export function useBatchLocate(
     pending,
     setSelection,
     start,
+    updatingQueue,
   ]);
 
   async function locate(status: LocateStatus) {
-    if (!active || pending) return;
+    if (!active || updatingQueue || pending) return;
     const target = targets[status];
     // 换类别从本组首个匹配项开始。同类先向后找，组外也没有才回到组首。
     const cursor = items.findIndex(

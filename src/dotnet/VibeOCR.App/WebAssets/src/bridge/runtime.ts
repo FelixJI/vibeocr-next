@@ -503,6 +503,15 @@ export class WorkbenchWebRuntime {
     const command = toHostCommand(action);
     const generation = this.startGeneration;
     const reportGlobally = type !== "imageConversion.convertItem";
+    const changesQueue =
+      type === "batch.setWindow" ||
+      type === "batch.removeItem" ||
+      type === "batch.moveItem" ||
+      type === "batch.clear" ||
+      type === "batch.addFiles" ||
+      type === "batch.start";
+    let published = 0;
+    if (changesQueue) this.trackBatchQueue(1);
     try {
       if (
         type === "pdf.activateDocument" &&
@@ -530,6 +539,7 @@ export class WorkbenchWebRuntime {
         );
         return "rejected";
       }
+      published = receipt.revision;
       if (reportGlobally) this.clearCommandProblem();
       return "succeeded";
     } catch (error: unknown) {
@@ -540,7 +550,25 @@ export class WorkbenchWebRuntime {
       if (reportGlobally)
         this.reportCommandProblem("workbench.error.bridgeUnavailable");
       return "unconfirmed";
+    } finally {
+      if (changesQueue && generation === this.startGeneration)
+        this.trackBatchQueue(-1, published);
     }
+  }
+
+  // WorkbenchApplication 会先发布状态再返回其修订号，WebView 可先收到回执。
+  // 在跨页存活的工作台记录进度，重新 bootstrap 时随连接重置。
+  private trackBatchQueue(delta: 1 | -1, revision = 0) {
+    if (!this.current || !this.listener) return;
+    const sync = this.current.batchQueueSync;
+    this.current = {
+      ...this.current,
+      batchQueueSync: {
+        pending: (sync?.pending ?? 0) + delta,
+        revision: Math.max(sync?.revision ?? 0, revision),
+      },
+    };
+    this.listener(this.current);
   }
 
   private reportCommandProblem(messageKey: string): void {
