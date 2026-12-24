@@ -79,9 +79,49 @@ async function mountLongResult(page: Page, width = 336, height = 23544) {
   await expect(
     page.getByRole("img", { name: "识别结果参考图" }),
   ).toHaveAttribute("src", "/frozen.svg");
+  async function save(number: number, newText: string) {
+    const draft = page.getByRole("textbox", { name: `编辑第 ${number} 行` });
+    const changed = lines.map((line, i) =>
+      i === number - 1 ? { ...line, text: newText } : line,
+    );
+    const raw = changed.map((l) => l.text).join("\n");
+    await page.route("/corrected.json", (r) =>
+      r.fulfill({
+        json: [
+          {
+            type: "lines",
+            schema_version: 1,
+            lines: changed,
+            modes: { raw, line: raw },
+          },
+        ],
+      }),
+    );
+    await draft.press("Control+Enter");
+    await expectCommand(page, {
+      scope: "recognition",
+      action: "updateLine",
+      arguments: {
+        resourceUri: "/lines.json",
+        lineIndex: number - 1,
+        expectedOldText: `第 ${number} 行`,
+        newText,
+      },
+    });
+    const update = {
+      ...recognition,
+      resultEditOrigin: recognition.structuredResult.url,
+      structuredResult: {
+        ...recognition.structuredResult,
+        url: "/corrected.json",
+      },
+    };
+    await sendState(page, "recognition", update);
+    return update;
+  }
   return {
     recognition,
-    lines,
+    save,
     rawLine: (line: number) => page.locator(".result-raw-line").nth(line - 1),
     box: (line: number) =>
       page.locator(".overlay-line").nth(line > 1 ? line - 2 : 0),
@@ -321,7 +361,7 @@ for (const overview of [false, true]) {
     page,
   }) => {
     await page.setViewportSize({ width: 1100, height: 740 });
-    const { recognition, lines, box } = await mountLongResult(page);
+    const { recognition, save, box } = await mountLongResult(page);
     const view = page.getByRole("region", { name: "长图局部校对" });
     const top = () => view.evaluate((el) => el.scrollTop);
     await box(840).dblclick();
@@ -330,43 +370,8 @@ for (const overview of [false, true]) {
     await draft.fill("更新后的末行");
     await page.mouse.move(4, 4);
     if (overview) await page.getByRole("button", { name: "查看全图" }).click();
-    const changed = lines.map((line, i) =>
-      i === 839 ? { ...line, text: "更新后的末行" } : line,
-    );
-    const raw = changed.map((l) => l.text).join("\n");
-    await page.route("/corrected.json", (r) =>
-      r.fulfill({
-        json: [
-          {
-            type: "lines",
-            schema_version: 1,
-            lines: changed,
-            modes: { raw, line: raw },
-          },
-        ],
-      }),
-    );
     if (!overview) expect(await top()).toBeGreaterThan(20000);
-    await draft.press("Control+Enter");
-    await expectCommand(page, {
-      scope: "recognition",
-      action: "updateLine",
-      arguments: {
-        resourceUri: "/lines.json",
-        lineIndex: 839,
-        expectedOldText: "第 840 行",
-        newText: "更新后的末行",
-      },
-    });
-    const update = {
-      ...recognition,
-      resultEditOrigin: recognition.structuredResult.url,
-      structuredResult: {
-        ...recognition.structuredResult,
-        url: "/corrected.json",
-      },
-    };
-    await sendState(page, "recognition", update);
+    const update = await save(840, "更新后的末行");
     await expect(box(840)).toHaveAttribute("aria-label", "更新后的末行");
     if (overview) await page.getByRole("button", { name: "查看局部" }).click();
     await expect(box(840)).toBeInViewport({ ratio: 1 });
@@ -380,6 +385,53 @@ for (const overview of [false, true]) {
     await expect(box(1)).toBeInViewport({ ratio: 1 });
   });
 }
+for (const action of ["取消", "保存"]) {
+  test(`低置信定位后${action}另一行不拉回旧位置`, async ({ page }) => {
+    await page.setViewportSize({ width: 1100, height: 740 });
+    const { box, save } = await mountLongResult(page);
+    const view = page.getByRole("region", { name: "长图局部校对" });
+    const top = () => view.evaluate((el) => el.scrollTop);
+    const next = page.getByRole("button", { name: "下一个低置信行" });
+    await next.click();
+    await expectVisibleLine(page, 832);
+    const before = await top();
+    await view.hover({ position: { x: 285, y: 76 } });
+    await page.mouse.wheel(0, -1200);
+    await expect.poll(top).toBe(before - 1200);
+    await expect(box(790)).toBeInViewport({ ratio: 1 });
+    await box(790).dblclick();
+    const draft = page.getByRole("textbox", { name: "编辑第 790 行" });
+    await expect(draft).toBeFocused();
+    await draft.fill("校正第 790 行");
+    await page.mouse.move(4, 4);
+    if (action === "保存") {
+      await save(790, "校正第 790 行");
+      await expect(box(790)).toHaveAttribute("aria-label", "校正第 790 行");
+    } else await draft.press("Escape");
+    await expect(draft).toHaveCount(0);
+    await expect(box(790)).toBeInViewport({ ratio: 1 });
+    expect(await top()).toBe(before - 1200);
+    await next.click();
+    await expectVisibleLine(page, 832);
+  });
+}
+
+test("低置信定位后从文字移向原图可继续核对另一行", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 740 });
+  const { rawLine, box } = await mountLongResult(page);
+  const next = page.getByRole("button", { name: "下一个低置信行" });
+  await next.click();
+  await expectVisibleLine(page, 832);
+  await rawLine(790).hover();
+  await expectVisibleLine(page, 790);
+  await page.getByRole("region", { name: "长图局部校对" }).hover({
+    position: { x: 285, y: 76 },
+  });
+  await expect(box(790)).toBeInViewport({ ratio: 1 });
+  await next.click();
+  await expectVisibleLine(page, 832);
+});
+
 test("指针停在原图空白时直接用键盘编辑末行", async ({ page }) => {
   const { rawLine, box } = await mountLongResult(page);
   const view = page.getByRole("region", { name: "长图局部校对" });

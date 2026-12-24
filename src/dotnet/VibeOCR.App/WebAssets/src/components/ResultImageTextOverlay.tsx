@@ -95,7 +95,9 @@ export function ResultImageTextOverlay({
   const viewport = useRef<HTMLDivElement>(null);
   const position = useRef<ReadingPosition>({ center: 0, height: 0, top: 0 });
   const overImage = useRef(false);
-  const lastTarget = useRef<{ center?: number; editingIndex?: number }>({});
+  const lastTarget = useRef<
+    { center?: number; editingIndex?: number } | undefined
+  >(undefined);
 
   const applyStage = (image: HTMLImageElement) => {
     // clientWidth 的整数舍入误差会被长图纵横比放大，使末端行框跨行。
@@ -153,10 +155,16 @@ export function ResultImageTextOverlay({
   useLayoutEffect(() => {
     if (loadingLines || (highlightOnly && overImage.current)) return;
     const previous = lastTarget.current;
-    lastTarget.current = { center: target, editingIndex };
+    lastTarget.current = longImage
+      ? { center: target, editingIndex }
+      : undefined;
     const enteringEditor =
-      editingIndex !== undefined && editingIndex !== previous.editingIndex;
-    if (!request && !enteringEditor && target === previous.center) return;
+      editingIndex !== undefined && editingIndex !== previous?.editingIndex;
+    // 初次解码时补上先到的定位。之后恢复旧高亮只表示核对进度，
+    // 移出右侧文字或结束另一行的编辑都不应拉走正在查看的原图。
+    if (previous && !request && !enteringEditor) {
+      if (!highlightOnly || target === previous.center) return;
+    }
     if (target === undefined || !targetBox) return;
     const view = viewport.current;
     if (
@@ -171,7 +179,15 @@ export function ResultImageTextOverlay({
     position.current.center = target;
     // 视图切换交给下方重测，保留手动位置。
     if (view) restorePosition(view, position.current);
-  }, [editingIndex, highlightOnly, loadingLines, request, target, targetBox]);
+  }, [
+    editingIndex,
+    highlightOnly,
+    loadingLines,
+    longImage,
+    request,
+    target,
+    targetBox,
+  ]);
 
   // 高度改变可能只影响视口。切换全图时也可能只有舞台在下一次布局变高。
   useLayoutEffect(() => {
