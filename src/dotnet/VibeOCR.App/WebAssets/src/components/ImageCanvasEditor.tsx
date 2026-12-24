@@ -1472,6 +1472,8 @@ export function ImageCanvasEditor({
   const [history, setHistory] = useState<readonly EditorState[]>([EMPTY]);
   const [historyIndex, setHistoryIndex] = useState(0);
   const [imageRevision, setImageRevision] = useState(0);
+  const [failedSource, setFailedSource] = useState<string>();
+  const [sourceAttempt, setSourceAttempt] = useState(0);
   // 源图尺寸按 source 键控：换图后旧尺寸立即失效，不在 effect 内同步重置。
   const [decodedSourceSize, setDecodedSourceSize] = useState<{
     source: string;
@@ -1713,6 +1715,8 @@ export function ImageCanvasEditor({
   const [appliedResetKey, setAppliedResetKey] = useState(resetKey);
   if (appliedResetKey !== resetKey) {
     setAppliedResetKey(resetKey);
+    if (failedSource !== source) setFailedSource(undefined);
+    if (decodedSourceSize?.source !== source) setDecodedSourceSize(undefined);
     setHistory([EMPTY]);
     setHistoryIndex(0);
     setTextEdit(undefined);
@@ -1892,6 +1896,7 @@ export function ImageCanvasEditor({
         return;
       }
       imageRef.current = image;
+      setFailedSource(undefined);
       setDecodedSourceSize({
         image,
         source,
@@ -1900,7 +1905,12 @@ export function ImageCanvasEditor({
       setImageRevision((current) => current + 1);
     };
     image.onerror = () => {
-      if (active) presentation.current?.fail("sourceDecode");
+      if (!active) return;
+      if (captureScene) presentation.current?.fail("sourceDecode");
+      else {
+        setDecodedSourceSize(undefined);
+        setFailedSource(source);
+      }
     };
     image.src = source;
     return () => {
@@ -1909,7 +1919,7 @@ export function ImageCanvasEditor({
       image.onerror = null;
       if (imageRef.current === image) imageRef.current = undefined;
     };
-  }, [source, captureScene, projectInstall?.sourceUrl]);
+  }, [source, captureScene, projectInstall?.sourceUrl, sourceAttempt]);
 
   // 去水印绘制层：应用补丁从存储解析；预览仅在对比为“修补后”时叠加；
   // 选区高亮按映射后的有效范围回投显示，用户看到的就是实际修改范围。
@@ -2692,6 +2702,7 @@ export function ImageCanvasEditor({
       }
       advanceProjectIdCounters(restored);
       imageRef.current = image;
+      setFailedSource(undefined);
       setDecodedSourceSize({
         image,
         source: install.sourceUrl,
@@ -6183,7 +6194,9 @@ export function ImageCanvasEditor({
     decodedLayer?.url === layerImageUrl ? decodedLayer : undefined;
   const layerImage = decoded?.image ?? undefined;
   const layerImageFailed = wantsLayer && decoded?.image === null;
-  const layerReady = wantsLayer && !!layerImage;
+  // 文字框按原图映射到编辑画布。仅有预览图片还不能拖选。
+  const sourceFailed = wantsLayer && !imageForLayer && failedSource === source;
+  const layerReady = wantsLayer && !!layerImage && !!imageForLayer;
   useEffect(() => {
     if (!wantsLayer || !layerImageUrl || decoded) return;
     const image = new Image();
@@ -6332,17 +6345,26 @@ export function ImageCanvasEditor({
     }
   }
 
-  const textLayerStatus = layerImageFailed
-    ? "textlayer.readFailed"
-    : wantsLayer && !layerImage
-      ? "textlayer.reading"
-      : textLayer?.status;
-  const textLayerHint = layerImageFailed
-    ? "文字层图片读取失败。"
-    : textLayerStatusLabel(textLayer, textLayerStatus);
-  const retryRead = layerImageFailed
-    ? () => setDecodedLayer(undefined)
-    : textLayer?.retryRead;
+  const textLayerStatus =
+    sourceFailed || layerImageFailed
+      ? "textlayer.readFailed"
+      : wantsLayer && !layerReady
+        ? "textlayer.reading"
+        : textLayer?.status;
+  const textLayerHint = sourceFailed
+    ? "原图读取失败。"
+    : layerImageFailed
+      ? "文字层图片读取失败。"
+      : textLayerStatusLabel(textLayer, textLayerStatus);
+  const retryLabel = sourceFailed ? "重新读取原图" : "重新读取文字层";
+  const retryRead = sourceFailed
+    ? () => {
+        setFailedSource(undefined);
+        setSourceAttempt((value) => value + 1);
+      }
+    : layerImageFailed
+      ? () => setDecodedLayer(undefined)
+      : textLayer?.retryRead;
 
   function closeSession(): Promise<boolean> {
     if (pinSnapshotApply && !window.confirm("放弃当前更改并恢复上次钉图？"))
@@ -7229,12 +7251,12 @@ export function ImageCanvasEditor({
             <span role="status">{textLayerHint}</span>
             {retryRead && (
               <ToolbarButton
-                aria-label="重新读取文字层"
+                aria-label={retryLabel}
                 icon={captureStyle ? undefined : <ToolbarIcon name="refresh" />}
-                title="重新读取文字层"
+                title={retryLabel}
                 onClick={retryRead}
               >
-                重新读取文字层
+                {retryLabel}
               </ToolbarButton>
             )}
           </>

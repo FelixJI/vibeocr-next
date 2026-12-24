@@ -162,6 +162,69 @@ test("超过桌面复制上限时保留高亮，提示用 Ctrl+C 且不发送超
   await expect(page.locator("body")).toHaveAttribute("data-copied", expected);
 });
 
+test("恢复取字时等候原图，读取失败后可以单独重读原图", async ({
+  page,
+  baseURL,
+}) => {
+  const url = new URL(resourcePath, baseURL).href;
+  let reads = 0,
+    previews = 0,
+    originals = 0;
+  await page.route(url, (route) => {
+    reads++;
+    return route.fulfill({ contentType: "application/json", body: json });
+  });
+  await page.route("**/text-layer-preview.svg", (route) => {
+    previews++;
+    return route.fulfill({ contentType: "image/svg+xml", body: preview });
+  });
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/tall-layer.svg", async (route) => {
+    originals++;
+    if (originals === 1) {
+      await wait;
+      return route.fulfill({ status: 404 });
+    }
+    return route.fulfill({ contentType: "image/svg+xml", body: preview });
+  });
+  const ready = page.waitForResponse("**/text-layer-preview.svg");
+  await mountHost(page, {
+    ...snapshot,
+    route: "imageEdit",
+    capabilities: ["recognition.annotation", "recognition.screenshotSession"],
+    features: { imageEdit: stateFor(url) },
+  });
+  const glyphs = page.locator(".image-text-glyphs");
+  try {
+    await ready;
+    await expect.poll(() => originals).toBe(1);
+    await expect(
+      page.getByText("正在读取文字层…", { exact: true }).first(),
+    ).toBeVisible();
+    await expect(page.getByText(/在图片上拖动选择文字/)).toHaveCount(0);
+    await expect(glyphs).toHaveCount(0);
+  } finally {
+    release();
+  }
+  const retry = page.getByRole("button", { name: "重新读取原图" });
+  await expect(retry).toBeVisible();
+  await expect(
+    page.getByText("原图读取失败。", { exact: true }).first(),
+  ).toBeVisible();
+  await expect(glyphs).toHaveCount(0);
+  await sendState(page, "imageEdit", stateFor(url));
+  await retry.click();
+  await expect(glyphs).toHaveCount(2000);
+  expect(await glyphs.allTextContents()).toEqual(
+    lines.map((line) => line.text),
+  );
+  expect([originals, previews, reads]).toEqual([2, 1, 1]);
+  await expect(retry).toHaveCount(0);
+});
+
 test("文字行已读取但配套图片失败时只重读图片", async ({ page, baseURL }) => {
   const url = new URL(resourcePath, baseURL).href;
   let reads = 0,
