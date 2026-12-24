@@ -969,6 +969,62 @@ for (const reverse of [false, true]) {
   });
 }
 
+for (const reverse of [false, true]) {
+  test(`同排字框高度不同时，${reverse ? "反" : "正"}向越过矮框再微调不丢掉该栏`, async ({
+    page,
+  }) => {
+    await mountScene(page, 1280, 720, { initialTool: "select" });
+    await sendState(
+      page,
+      "recognition",
+      textLayerState(0, [
+        {
+          text: "项目验收第一组",
+          x1: 90,
+          x2: 360,
+          y1: 135,
+          y2: reverse ? 225 : 235,
+        },
+        {
+          text: "右侧 1 元",
+          x1: 570,
+          x2: 840,
+          y1: 135,
+          y2: reverse ? 235 : 225,
+        },
+        { text: "预算组 A-101", x1: 90, x2: 360, y1: 310, y2: 410 },
+      ]),
+    );
+    const layer = page.locator(".editor-selectable-text");
+    const endpoint = async (right: boolean) => {
+      const line = layer.getByText(right ? "右侧 1 元" : "项目验收第一组", {
+        exact: true,
+      });
+      await expect(line).toBeVisible();
+      return line.evaluate((el, right) => {
+        const box = el.parentElement!.getBoundingClientRect();
+        const glyphs = el.getBoundingClientRect();
+        const y = box.top + box.height / 2;
+        return {
+          inside: { x: right ? glyphs.right - 2 : glyphs.left + 2, y },
+          outside: { x: right ? box.right + 4 : box.left - 4, y },
+          bottom: box.bottom,
+        };
+      }, right);
+    };
+    const start = await endpoint(reverse);
+    const end = await endpoint(!reverse);
+    await dragText(
+      page,
+      "项目验收第一组\n右侧 1 元",
+      start.inside,
+      end.inside,
+      end.outside,
+      { x: end.outside.x, y: start.bottom - 1 },
+    );
+  });
+}
+
 test("截图取字在空隙中取消拖动后不会重新建立已清除的选区", async ({ page }) => {
   const point = await mountTextRows(page, 2);
   const a = await point(0, 0);

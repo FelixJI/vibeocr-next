@@ -179,7 +179,7 @@ function followLineEdge(event: MouseEvent) {
     if (e.target instanceof Element && e.target.closest(".image-text-line"))
       return;
     const box = line.getBoundingClientRect();
-    if (e.clientY < box.top || e.clientY >= box.bottom) return;
+    const inStart = e.clientY >= box.top && e.clientY < box.bottom;
     const left = e.clientX < box.left;
     if (!left && e.clientX < box.right) return;
     // 空隙前已完整越过另一栏时，终点应在该栏。按实际位置计算，
@@ -204,7 +204,10 @@ function followLineEdge(event: MouseEvent) {
     let last = box;
     for (const other of neighbors) {
       const rect = other.getBoundingClientRect();
-      if (e.clientY < rect.top || e.clientY >= rect.bottom) continue;
+      // 同排字框的上下沿未必对齐。已越过整栏后，在两框的联合
+      // 高度内微调仍保留该栏，横向折回栏间才缩回起点。
+      if (!inStart && (e.clientY < rect.top || e.clientY >= rect.bottom))
+        continue;
       const crossed = left
         ? e.clientX < rect.left && rect.left < last.left
         : e.clientX >= rect.right && rect.right > last.right;
@@ -215,6 +218,7 @@ function followLineEdge(event: MouseEvent) {
         last = rect;
       }
     }
+    if (!inStart && target === node) return;
     edge = { target, offset: left ? 0 : target.length };
     align();
   };
