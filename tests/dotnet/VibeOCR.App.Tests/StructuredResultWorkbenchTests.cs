@@ -979,14 +979,23 @@ public sealed class StructuredResultWorkbenchTests
     };
   }
 
-  [Fact]
-  public async Task IncompleteFileStillWarnsIfTheSameImageIsCorrectedDuringExport()
+  [Theory]
+  [InlineData(true)]
+  [InlineData(false)]
+  public async Task WarningTracksTheFileWrittenWhileTheSameImageIsCorrected(bool incomplete)
   {
     var ct = TestContext.Current.CancellationToken;
     var client = EditablePriceClient();
+    await using var fixture = await ResultHandlerFixture.CreateAsync(client);
+    if (!incomplete)
+    {
+      client.IncompleteExport = true;
+      var previous = await fixture.Handler.ExecuteAsync(new ExportRecognitionResultCommand(
+        "xlsx_numeric", ResourceUri: fixture.Completed.StructuredResult!.Url), ct);
+      Assert.Contains("图片缺失", Assert.IsType<RecognitionWorkbenchState>(Assert.Single(previous.States)).ExportWarning);
+    }
     var written = new TaskCompletionSource<ExportResult>(TaskCreationOptions.RunContinuationsAsynchronously);
     client.ExportReceipt = written.Task;
-    await using var fixture = await ResultHandlerFixture.CreateAsync(client);
     var read = new TaskCompletionSource<RecognitionInput?>(TaskCreationOptions.RunContinuationsAsynchronously);
     fixture.Inputs.Read = () => read.Task;
     await fixture.Handler.ExecuteAsync(new SelectRecognitionImageCommand(), ct);
@@ -998,10 +1007,11 @@ public sealed class StructuredResultWorkbenchTests
       Assert.False(export.IsCompleted);
       var edit = await fixture.Handler.ExecuteAsync(new UpdateRecognitionTableCellCommand(uri, 0, 0, 0, "125O", "1250"), ct);
       var updated = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(edit.States));
-      written.SetResult(new ExportResult(client.ExportRequest.OutputPath, 1, Incomplete: true));
+      written.SetResult(new ExportResult(client.ExportRequest.OutputPath, 1, Incomplete: incomplete));
       var receipt = Assert.IsType<RecognitionWorkbenchState>(Assert.Single((await export).States));
       Assert.True(receipt.IsBusy);
-      Assert.Contains("图片缺失", receipt.ExportWarning);
+      if (incomplete) Assert.Contains("图片缺失", receipt.ExportWarning);
+      else Assert.Null(receipt.ExportWarning);
       Assert.Equal(updated.StructuredResult, receipt.StructuredResult);
       Assert.NotEqual(uri, receipt.StructuredResult!.Url);
     }

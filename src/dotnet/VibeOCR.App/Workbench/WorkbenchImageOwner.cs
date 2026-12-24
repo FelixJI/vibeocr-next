@@ -528,9 +528,9 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         false,
         recognitionChannel.SessionResult is null ? "recognition.session" : "recognition.completed");
     }
-    return RecognitionState(
-      false,
-      recognitionChannel.ViewModel is null ? "recognition.ready" : RecognitionStatusCode(RecognitionVm));
+    return recognitionChannel.ViewModel is { } model
+      ? ScreenshotCaptureState(false, RecognitionStatusCode(model))
+      : RecognitionState(false, "recognition.ready");
   }
 
   /// <summary>imageEdit 通道当前投影（命令出口回显）：有会话回会话状态，无会话回就绪。</summary>
@@ -3965,11 +3965,13 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       () => ReferenceEquals(resultActions, actions) &&
         (format != ResultExportFormat.XlsxNumeric ||
           (CanExportNumericTables && latestStructuredUri == command.ResourceUri)));
-    bool warnForSameResult = export is { Incomplete: true } && exportOrigin is not null &&
-      resultEditOrigin == exportOrigin && resultActions is not null;
-    if (!ReferenceEquals(resultActions, actions) && !warnForSameResult) return null;
+    bool revised = !ReferenceEquals(resultActions, actions);
+    if (revised && (export is null || resultActions is null || exportOrigin is null || resultEditOrigin != exportOrigin))
+      return null;
     if (export is not null)
       exportWarning = export.Incomplete ? "上次导出的文件有图片缺失或格式不支持图片，请检查文件。" : null;
+    // 同图校正后仍需更新上次文件的缺图提示，但不能声称更新后的内容已导出。
+    if (revised) return CurrentRecognitionState();
     return await CurrentRecognitionStateAsync(
       export is null ? "recognition.exportCancelled" : export.Incomplete ? "recognition.exportedIncomplete" : "recognition.exported",
       cancellationToken);
@@ -4072,7 +4074,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     if (ActiveRecognitionState() is { } pending) return pending;
     return recognitionChannel.SessionId is not null
       ? SessionRecognitionState(RecognitionVm.IsBusy, SessionStatusCode(recognitionChannel))
-      : RecognitionState(false, RecognitionStatusCode(RecognitionVm));
+      : ScreenshotCaptureState(false, RecognitionStatusCode(RecognitionVm));
   }
 
   private void SynchronizeRecognitionMode(bool requireUsable = false)

@@ -4808,8 +4808,21 @@ public sealed class ScreenshotSessionWorkbenchTests
       await using var resource = await broker.OpenAsync(new Uri(state.Result!.Url), ct);
       using var reader = new StreamReader(resource.Content);
       Assert.Contains("金额 1120.30", await reader.ReadToEndAsync(ct));
-      Assert.Null((await handler.ExecuteAsync(new UpdateRecognitionLineCommand(
-        state.StructuredResult!.Url, 0, "金额 1120.30", "已复核"), ct)).Error);
+      var revision = await handler.ExecuteAsync(new UpdateRecognitionLineCommand(
+        state.StructuredResult!.Url, 0, "金额 1120.30", "已复核"), ct);
+      Assert.Null(revision.Error);
+      var revised = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(revision.States));
+      foreach (var command in new WorkbenchCommand[] { new SetTaskEngineCommand(null), new SetTaskModelPresetCommand("small") })
+      {
+        var changed = await handler.ExecuteAsync(command, ct);
+        var projected = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(changed.States));
+        Assert.Null(projected.ScreenshotSession);
+        Assert.Equal(revised.Input, projected.Input);
+        Assert.Equal(revised.Result, projected.Result);
+        Assert.Equal(revised.ResultImage, projected.ResultImage);
+        Assert.Equal(revised.StructuredResult, projected.StructuredResult);
+        Assert.Equal(revised.ResultEditOrigin, projected.ResultEditOrigin);
+      }
       Assert.Single(client.Requests);
     }
     finally
