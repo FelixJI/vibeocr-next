@@ -162,6 +162,113 @@ test("超过桌面复制上限时保留高亮，提示用 Ctrl+C 且不发送超
   await expect(page.locator("body")).toHaveAttribute("data-copied", expected);
 });
 
+for (const scope of ["recognition", "imageEdit"] as const)
+  test(
+    scope + " 长图取字支持连续鼠标选行、平移和返回画布",
+    async ({ page, baseURL }) => {
+      const url = new URL(resourcePath, baseURL).href;
+      const data = Array.from({ length: 840 }, (_, i) => ({
+        text: "仓库清点 数量 " + (i + 1) + " 件",
+        x1: 60,
+        x2: 705,
+        y1: ((i + 0.2) * 1000) / 840,
+        y2: ((i + 0.85) * 1000) / 840,
+        order: null,
+        score: 0.98,
+      }));
+      const body = JSON.stringify(data);
+      const imageBody =
+        '<svg xmlns="http://www.w3.org/2000/svg" width="336" height="23544"><rect width="336" height="23544" fill="white"/></svg>';
+      let reads = 0,
+        pictures = 0;
+      await page.route(url, (route) => {
+        reads++;
+        return route.fulfill({ contentType: "application/json", body });
+      });
+      await page.route(/\/(tall-layer|text-layer-preview)\.svg$/, (route) => {
+        pictures++;
+        return route.fulfill({ contentType: "image/svg+xml", body: imageBody });
+      });
+      const state = stateFor(url);
+      state.textLayer.lineCount = data.length;
+      state.textLayer.linesResource.byteLength = Buffer.byteLength(body);
+      await page.setViewportSize({ width: 800, height: 720 });
+      await mountHost(page, {
+        ...snapshot,
+        route: scope,
+        capabilities: [
+          "recognition.annotation",
+          "recognition.screenshotSession",
+        ],
+        features: { [scope]: state },
+      });
+      if (scope === "recognition")
+        await page
+          .getByRole("button", { name: "编辑图片", exact: true })
+          .click();
+      const glyphs = page.locator(".editor-selectable-text .image-text-glyphs");
+      await expect(glyphs).toHaveCount(840);
+      const viewport = page.getByLabel("图片视口", { exact: true });
+      const copy = page.getByRole("button", { name: "复制所选", exact: true });
+      for (const index of [0, 831]) {
+        const target = glyphs.nth(index);
+        await target.scrollIntoViewIfNeeded();
+        const box = (await target.boundingBox())!;
+        expect(box.height).toBeGreaterThanOrEqual(12);
+        const y = box.y + box.height / 2;
+        await page.mouse.move(box.x + 1, y);
+        await page.mouse.down();
+        await page.mouse.move(box.x + box.width - 1, y, { steps: 9 });
+        await page.mouse.up();
+        expect(await page.evaluate(() => getSelection()?.toString())).toBe(
+          data[index].text,
+        );
+        await copy.click();
+        await expectCommand(page, {
+          scope,
+          action: "copyScreenshotSelection",
+          arguments: { ...binding, text: data[index].text },
+        });
+      }
+      const g = glyphs.nth(831);
+      await g.scrollIntoViewIfNeeded();
+      const z = page.getByLabel("显示缩放", { exact: true });
+      const initialHeight = (await g.boundingBox())!.height;
+      await z.selectOption("2");
+      await expect
+        .poll(async () => (await g.boundingBox())!.height)
+        .toBeGreaterThan(initialHeight * 1.8);
+      await expect(g).toBeInViewport({ ratio: 0.5 });
+      await z.selectOption("1");
+      await expect
+        .poll(async () => (await g.boundingBox())!.height)
+        .toBeCloseTo(initialHeight, 1);
+      await expect(g).toBeInViewport({ ratio: 0.5 });
+      const previous = await viewport.evaluate((el) => el.scrollTop);
+      expect(previous).toBeGreaterThan(10000);
+      await viewport.focus();
+      await page.keyboard.down("Space");
+      const bounds = (await viewport.boundingBox())!;
+      await page.mouse.move(bounds.x + 60, bounds.y + 50);
+      await page.mouse.down();
+      await page.mouse.move(bounds.x + 60, bounds.y + 90, { steps: 4 });
+      await page.mouse.up();
+      await page.keyboard.up("Space");
+      await expect
+        .poll(() => viewport.evaluate((el) => el.scrollTop))
+        .toBe(previous - 40);
+      await page
+        .getByRole("button", { name: "返回编辑画布", exact: true })
+        .click();
+      await expect(page.getByLabel("图片检查画布")).toBeVisible();
+      await expect(copy).toHaveCount(0);
+      await page.getByRole("button", { name: "长图取字", exact: true }).click();
+      await expect(glyphs).toHaveCount(840);
+      await expect(copy).toBeDisabled();
+      expect([reads, pictures]).toEqual([1, 2]);
+    },
+  );
+
 test("恢复取字时等候原图，读取失败后可以单独重读原图", async ({
   page,
   baseURL,

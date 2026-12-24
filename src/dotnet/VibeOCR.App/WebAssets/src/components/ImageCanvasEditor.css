@@ -1,5 +1,31 @@
-/* ImageCanvasEditor 的组件级样式：只覆盖截图现场与单次识别「编辑图片」态，
-   普通编辑页沿用 global.css 的网格布局不变。 */
+/* 长图取字时为原图保留可读宽度，窄窗口仍保留右侧识别结果。 */
+.recognition-workspace
+  .inspection-grid:has(#recognition-preview .editor-long-reading) {
+  grid-template-columns: minmax(
+      min(480px, 66%),
+      var(--preview-weight, 1.2fr)
+    ) minmax(0, 1fr);
+}
+
+/* 在已有滚动视口中按识别输入的实际比例取字，超宽时从左侧开始滚动。 */
+.canvas-stage > .editor-selectable-text.editor-long-reading {
+  position: relative;
+  left: 0;
+  transform: none;
+  margin: 0 auto;
+}
+/* 文字行高度变化与字形测量必须同步，缩放过程中不能用旧字号计算字宽。 */
+.editor-long-reading,
+.editor-long-reading .image-text-line {
+  transition-property: none;
+}
+.editor-long-reading > div:first-child,
+.editor-long-reading img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+}
 
 /* —— 截图现场（框选后原位编辑） —— */
 
