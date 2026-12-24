@@ -50,6 +50,7 @@ import { ImageCanvasEditor } from "../components/ImageCanvasEditor";
 import {
   StructuredResult,
   type TableCellEditHandler,
+  type LineEditHandler,
 } from "../components/StructuredResult";
 import {
   projectStructuredResult,
@@ -194,6 +195,31 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
       : undefined);
   const staleTable = !!editingTable && editingTable.url !== structured?.url;
   const canEditTableCells = state.canEditTableCells === true;
+  const updateLine: LineEditHandler = (lineIndex, expectedOldText, newText) => {
+    if (!displayedTableResult) return Promise.resolve(false);
+    const target = nextLine.current;
+    nextLine.current = undefined;
+    return history.submit(
+      {
+        type: "recognition.updateLine",
+        resourceUri: displayedTableResult.url,
+        lineIndex,
+        expectedOldText,
+        newText,
+      },
+      undefined,
+      target
+        ? () =>
+            setActivateLineRequest({
+              ...target,
+              origin:
+                typeof state.resultEditOrigin === "string"
+                  ? state.resultEditOrigin
+                  : structuredUrl,
+            })
+        : undefined,
+    );
+  };
   const updateTableCell: TableCellEditHandler = (
     blockIndex,
     row,
@@ -266,7 +292,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     const modeText = linesInfo.modes[effectiveMode];
     return modeText === undefined
       ? undefined
-      : mapModeTextLineSegments(modeText, linesInfo.lines);
+      : mapModeTextLineSegments(modeText, linesInfo.lines, effectiveMode);
   }, [linesInfo, effectiveMode, lowConfidenceLines]);
   // 定位行仅在当前排版可精确对应时标示；手动切到不可对应的排版时两侧都
   // 不亮，不误导。
@@ -294,8 +320,9 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     );
   };
   const locateLowConfidence = (direction: 1 | -1) => {
-    // 编辑（含保存中）不定位：失焦会提交草稿，模式切换会卸载编辑器。
-    if (editingResult || !linesInfo) return;
+    // 编辑（含保存中）或校对回执未发布（结果树即将重挂，此刻开始下一行会
+    // 丢稿）都不定位。
+    if (editingResult || history.pending || !linesInfo) return;
     const current =
       locatedLine && locatedLine.origin === reviewOrigin
         ? locatedLine.index
@@ -361,7 +388,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
           // lines 区块时 line 模式必发布），再发起跳转请求；图上不再原位
           // 打开编辑器。
           onActivateLine: (index: number) => {
-            if (editingResult) return;
+            if (editingResult || history.pending) return;
             setResultTextMode("line");
             setActivateLineRequest({ index });
           },
@@ -699,7 +726,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                 }
                 line={locatedLine ? locatedLine.index + 1 : undefined}
                 switchedToLines={locatedLine?.switchedToLines}
-                disabled={editingResult}
+                disabled={editingResult || history.pending}
                 onPrevious={() => locateLowConfidence(-1)}
                 onNext={() => locateLowConfidence(1)}
               />
@@ -942,34 +969,9 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                           ? updateTableCell
                           : undefined
                       }
-                      onUpdateLine={async (
-                        lineIndex,
-                        expectedOldText,
-                        newText,
-                      ) => {
-                        const target = nextLine.current;
-                        nextLine.current = undefined;
-                        return history.submit(
-                          {
-                            type: "recognition.updateLine",
-                            resourceUri: displayedTableResult.url,
-                            lineIndex,
-                            expectedOldText,
-                            newText,
-                          },
-                          undefined,
-                          target
-                            ? () =>
-                                setActivateLineRequest({
-                                  ...target,
-                                  origin:
-                                    typeof state.resultEditOrigin === "string"
-                                      ? state.resultEditOrigin
-                                      : structuredUrl,
-                                })
-                            : undefined,
-                        );
-                      }}
+                      onUpdateLine={
+                        history.pending && !editingLine ? undefined : updateLine
+                      }
                     />
                   </div>
                 </InlineResultEditing.Provider>

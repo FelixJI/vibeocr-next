@@ -58,7 +58,7 @@ describe("canLocateLineInMode", () => {
     expect(canLocateLineInMode(1, "line", undefined)).toBe(true);
     const raw = mapModeTextLineSegments("重复\n重复\n末行", lines);
     expect(canLocateLineInMode(1, "raw", raw)).toBe(true);
-    const merged = mapModeTextLineSegments("重复重复末行", lines);
+    const merged = mapModeTextLineSegments("重复重复末行", lines, "merged");
     expect(canLocateLineInMode(2, "merged", merged)).toBe(false);
     expect(canLocateLineInMode(2, "smart", undefined)).toBe(false);
   });

@@ -112,14 +112,18 @@ export interface ModeTextSegment {
  *  只做可证实的完整行映射，不做子串模糊匹配：
  *  1) 行序列与模式文本按 '\n' 拆分的整行序列完全一致（raw 的常规
  *     形态）时同序整段映射，重复行也按同序绑定；
- *  2) 否则仅“两侧都恰好出现一次的完整行文本”作唯一锚点绑定（宿主
- *     允许 raw 与 bbox 排序后的 lines 顺序不同，唯一文本与顺序无关）；
- *  3) 非同序下的重复文本无法证明对应关系，拼接/改写后的行也找不到
- *     完整行 —— 一律保留原文不高亮，不误亮。
- *  片段拼接恒等于原文，原文不做任何规范化。 */
+ *  2) raw/未指定模式：仅“两侧都恰好出现一次的完整行文本”作唯一锚点
+ *     绑定（宿主允许 raw 与 bbox 排序后的 lines 顺序不同，唯一文本与
+ *     顺序无关）；
+ *  3) smart/merged：宿主按行序严格拼接，文本唯一不能证明来源（多行
+ *     拼接可能恰与某行相同），改为按行序证明各段是连续整行的拼接，
+ *     仅恰为一行的段绑定；对不上（含内嵌换行）保守不绑定；
+ *  4) 其余拼接/改写后的行找不到完整行 —— 保留原文不高亮，不误亮。
+ *  片段拼接恒等于原文，原文不做任何规范化。线性一次遍历。 */
 export function mapModeTextLineSegments(
   modeText: string,
   lines: readonly ResultTextLine[],
+  mode?: ResultTextMode,
 ): readonly ModeTextSegment[] {
   const segments = modeText.split("\n");
   // CRLF：匹配键忽略行尾 \r（Windows 原文行内容含 \r，宿主行不含），
@@ -137,6 +141,29 @@ export function mapModeTextLineSegments(
   const segmentToLine = new Map<number, number>();
   if (sameOrder) {
     lineKeys.forEach((_, index) => segmentToLine.set(index, index));
+  } else if (mode === "smart" || mode === "merged") {
+    // smart 由空行分段，merged 只有一段。证明每段依次消耗的整行，
+    // 避免把内容恰好相同的多行拼接段绑定到其他位置的单行。
+    const structured =
+      mode === "merged"
+        ? segments.length === 1
+        : segments.every((text, index) => (index % 2 === 1) === (text === ""));
+    if (structured) {
+      let cursor = 0;
+      for (let i = 0; i < segments.length; i += 2) {
+        const text = segments[i]!;
+        const start = cursor;
+        let offset = 0;
+        while (cursor < lines.length && offset < text.length) {
+          const line = lines[cursor]!.text;
+          if (!text.startsWith(line, offset)) break;
+          offset += line.length;
+          cursor++;
+        }
+        if (offset !== text.length) break;
+        if (cursor === start + 1) segmentToLine.set(i, start);
+      }
+    }
   } else {
     // 一次遍历建立两侧的唯一锚点（文本 → 下标；重复出现即标歧义 -1），
     // 不再逐行 indexOf 扫描（万行逆序原文下为 O(n²)）。

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   mapModeTextLineSegments,
   type ResultTextLine,
+  type ResultTextMode,
 } from "./resultTextModes";
 
 const line = (text: string): ResultTextLine => ({
@@ -11,8 +12,12 @@ const line = (text: string): ResultTextLine => ({
 });
 
 /** 片段拼接恒等于原文；仅返回可悬停片段对应的宿主行下标。 */
-function mapped(modeText: string, lines: readonly ResultTextLine[]) {
-  const segments = mapModeTextLineSegments(modeText, lines);
+function mapped(
+  modeText: string,
+  lines: readonly ResultTextLine[],
+  mode?: ResultTextMode,
+) {
+  const segments = mapModeTextLineSegments(modeText, lines, mode);
   expect(segments.map((segment) => segment.text).join("")).toBe(modeText);
   return segments.flatMap((segment) =>
     segment.lineIndex === undefined ? [] : [segment.lineIndex],
@@ -27,7 +32,7 @@ describe("mapModeTextLineSegments", () => {
 
   it("非同序时仅两侧都唯一的完整行作锚点，重复文本任一侧重复都不绑定", () => {
     const lines = [line("甲"), line("乙"), line("甲"), line("丙")];
-    // 原文逆序：乙、丙唯一可锚定；甲在行侧重复，不精顺序。
+    // 原文逆序：乙、丙唯一可锚定；甲在行侧重复，不猜顺序。
     expect(mapped("丙\n乙\n甲", lines)).toEqual([3, 1]);
     // 文本侧重复、行侧唯一：同样无法证明对应。
     expect(mapped("乙\n乙\n丙", lines)).toEqual([3]);
@@ -48,5 +53,27 @@ describe("mapModeTextLineSegments", () => {
     const lines = [line("甲"), line("乙")];
     expect(mapped("甲乙\n甲\n", lines)).toEqual([0]);
     expect(mapped("\n\n甲", lines)).toEqual([0]);
+  });
+});
+
+describe("mapModeTextLineSegments 的模式约束", () => {
+  it("智能/一段：文本唯一但来自多行拼接的段不绑定，仅按宿主顺序证明为独立行的段绑定", () => {
+    const lines = [line("甲"), line("乙"), line("甲乙"), line("丙")];
+    // 宿主按顺序把第 1、2 行与第 3、4 行各拼成一段：首段文本与第 3 行相同，
+    // 但它并非第 3 行。
+    expect(mapped("甲乙\n\n甲乙丙", lines, "smart")).toEqual([]);
+    expect(mapped("甲乙甲乙丙", lines, "merged")).toEqual([]);
+    // 独立成段的行按顺序证明，重复文本也绑定。
+    expect(
+      mapped("甲\n\n乙\n\n甲", [line("甲"), line("乙"), line("甲")], "smart"),
+    ).toEqual([0, 1, 2]);
+  });
+
+  it("智能/一段：与行序对不上（如内嵌换行）时保守不绑定；原文不受影响", () => {
+    const lines = [line("a\nb"), line("c")];
+    expect(mapped("a\nb\n\nc", lines, "smart")).toEqual([]);
+    expect(mapped("a\nb\n\nc", lines, "merged")).toEqual([]);
+    // 原文保留唯一锚点语义。
+    expect(mapped("a\nb\n\nc", lines, "raw")).toEqual([1]);
   });
 });

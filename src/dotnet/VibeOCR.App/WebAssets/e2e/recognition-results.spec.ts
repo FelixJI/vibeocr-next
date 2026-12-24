@@ -919,8 +919,44 @@ test("bbox proofreading edits through the frozen result image", async ({
   });
   await expect(page.getByRole("textbox", { name: "编辑第 1 行" })).toBeHidden();
 
-  // 键盘路径：聚焦低置信行 + Enter 编辑，Escape 取消。
+  // 回执先于新资源到达时，图框也不能打开即将被重挂的旧编辑器。
   const lowLine = page.getByLabel("低置信行", { exact: true });
+  await lowLine.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("textbox", { name: "编辑第 2 行" })).toBeHidden();
+  await page.route("/proofread.json", (route) =>
+    route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify(structuredPayload).replaceAll(
+        "第一段行一",
+        "改后的行文本",
+      ),
+    }),
+  );
+  await sendState(page, "recognition", {
+    isBusy: false,
+    statusCode: "recognition.completed",
+    resultEditOrigin: STRUCTURED_URL,
+    input: {
+      url: INPUT_URL,
+      mediaType: "image/png",
+      byteLength: PROOF_PNG.byteLength,
+    },
+    result: { url: RESULT_URL, mediaType: "text/plain", byteLength: 8 },
+    structuredResult: {
+      url: "/proofread.json",
+      mediaType: "application/json",
+      byteLength: 8,
+    },
+    resultImage: {
+      url: RESULT_IMAGE_URL,
+      mediaType: "image/png",
+      byteLength: PROOF_PNG.byteLength,
+    },
+  });
+  const corrected = page.getByLabel("改后的行文本", { exact: true });
+  await expect(corrected).toBeVisible();
+  // 键盘路径：聚焦低置信行 + Enter 编辑，Escape 取消。
   await expect(lowLine).toHaveClass(/low-confidence/);
   await lowLine.focus();
   await page.keyboard.press("Enter");
@@ -931,13 +967,13 @@ test("bbox proofreading edits through the frozen result image", async ({
   await expect(page.getByRole("textbox", { name: "编辑第 2 行" })).toBeHidden();
 
   // 窄屏 resize：行框随舞台缩放，不溢出视口。
-  const before = await line.boundingBox();
+  const before = await corrected.boundingBox();
   await page.screenshot({ path: testInfo.outputPath("bbox-left-preview.png") });
   await page.setViewportSize({ width: 480, height: 900 });
   await expect
-    .poll(async () => (await line.boundingBox())?.width ?? Infinity)
+    .poll(async () => (await corrected.boundingBox())?.width ?? Infinity)
     .toBeLessThan(before!.width);
-  const after = await line.boundingBox();
+  const after = await corrected.boundingBox();
   expect(before).not.toBeNull();
   expect(after).not.toBeNull();
   expect(after!.width).toBeLessThan(before!.width);

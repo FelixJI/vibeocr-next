@@ -718,7 +718,7 @@ function LinesBlock({
     () =>
       mode === "line" || modeText === undefined
         ? []
-        : mapModeTextLineSegments(modeText, lines),
+        : mapModeTextLineSegments(modeText, lines, mode),
     [lines, mode, modeText],
   );
   // 跳转请求消费在 render 期派生调整（同页级 hover 绑定先例）：新对象

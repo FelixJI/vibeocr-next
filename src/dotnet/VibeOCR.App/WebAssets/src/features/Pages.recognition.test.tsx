@@ -1003,6 +1003,15 @@ it("低置信行连续核对：循环定位、Enter 就地校正，同源保存�
     newText: "校正后的第二行",
   });
   await waitFor(() => expect(editor).not.toBeInTheDocument());
+  // 成功回执先到、同源新 URL 尚未发布：此刻开始下一行会随结果重挂丢稿，
+  // 导航禁用且锚点保留。
+  expect(next()).toBeDisabled();
+  expect(previous()).toBeDisabled();
+  expect(nav()).toHaveTextContent("低置信 1/3 · 第 2 行");
+  fireEvent.keyDown(located(5)!, { key: "Enter" });
+  expect(screen.queryByRole("textbox", { name: "编辑第 6 行" })).toBeNull();
+  fireEvent.click(located(5)!);
+  expect(screen.queryByRole("textbox", { name: "编辑第 6 行" })).toBeNull();
   // 同源校对换 URL：进度保留，重挂的结果树不重复定位夺焦。
   view.rerender(
     page(
@@ -1079,6 +1088,34 @@ it("无低置信行时不提供可误用的核对跳转", async () => {
   await screen.findByText(/共 2 行/);
   expect(screen.queryByRole("group", { name: "低置信行核对" })).toBeNull();
   expect(screen.queryByRole("button", { name: "下一个低置信行" })).toBeNull();
+});
+
+it("智能分段的拼接段与低置信行文本相同时不误定位，改切每行模式", async () => {
+  Element.prototype.scrollIntoView = vi.fn();
+  const tops = [0, 12, 80, 92];
+  const lines = ["甲", "乙", "甲乙", "丙"].map((text, index) => ({
+    text,
+    score: index === 2 ? 0.5 : 0.9,
+    bbox: [0, tops[index]!, 100, tops[index]! + 10],
+  }));
+  const { viewState, actions } = setup(true, [
+    {
+      ...structuredPayload,
+      lines,
+      // 宿主智能分段把第 1、2 行拼成首段：文本与低置信的第 3 行相同。
+      modes: { line: "甲\n乙\n甲乙\n丙", smart: "甲乙\n\n甲乙丙" },
+    },
+  ]);
+  render(<RecognitionPage actions={actions} viewState={viewState} />);
+  await screen.findByText(/共 4 行/);
+  const mode = screen.getByRole("combobox", { name: "排版模式" });
+  fireEvent.change(mode, { target: { value: "smart" } });
+  fireEvent.click(screen.getByRole("button", { name: "下一个低置信行" }));
+  expect(mode).toHaveValue("line");
+  expect(screen.getByText("已切换到每行模式")).toBeVisible();
+  expect(document.activeElement).toBe(
+    document.querySelector('[data-line-index="2"]'),
+  );
 });
 
 it("loads raw text only on demand when structured content is available", async () => {
