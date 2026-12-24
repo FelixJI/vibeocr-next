@@ -281,6 +281,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   }
 
   private ReplacementRead? readingReplacement;
+  private CancellationTokenSource? loadingInputCatalog;
   private ReplacementRead? CurrentRead =>
     readingReplacement?.Generation == Volatile.Read(ref recognitionChannel.Generation) ? readingReplacement : null;
   private ReplacementRead? PendingRead =>
@@ -3223,7 +3224,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     if (read?.Outcome is { } finished)
       return PreservedInputState(finished.Code, finished.Message);
     if (recognitionChannel.RecognitionDemand is not { } demand) return null;
-    if (read is null && recognitionChannel.ViewModel?.IsBusy is not true) return null;
+    if (read is null && !ReferenceEquals(loadingInputCatalog, demand) &&
+      recognitionChannel.ViewModel?.IsBusy is not true) return null;
     if (demand.IsCancellationRequested) return CancellingRecognitionState();
     var running = ScreenshotCaptureState(true, "recognition.running");
     return read is null ? running : running with { StatusMessage = "正在读取新图片…" };
@@ -3250,6 +3252,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     var demand = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operations.Token);
     recognitionChannel.RecognitionDemand = demand;
     readingReplacement = keepResult ? new ReplacementRead(generation) : null;
+    loadingInputCatalog = demand;
     return operations.Start(
       ActiveRecognitionState() ?? RecognitionState(true, "recognition.running"),
       () => CompleteRecognitionAsync(action, generation, demand));
@@ -3320,7 +3323,11 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
 
     try
     {
-      bool deferredSelection = !await selectionPolicy.EnsureSelectionLoadedAsync(cancellationToken);
+      // 首次读取目录时 ViewModel 还没进入忙态。拖入被拒绝也不能提前
+      // 结束选图进度，旧读取退出时不撤销下一次请求的标记。
+      bool deferredSelection;
+      try { deferredSelection = !await selectionPolicy.EnsureSelectionLoadedAsync(cancellationToken); }
+      finally { Interlocked.CompareExchange(ref loadingInputCatalog, null, demand); }
       cancellationToken.ThrowIfCancellationRequested();
       SynchronizeRecognitionMode(requireUsable: true);
       RecognitionWorkbenchState state =

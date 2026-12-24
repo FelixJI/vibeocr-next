@@ -279,8 +279,13 @@ public sealed class DesktopWorkbenchCommandHandler :
       state = Pdf.NormalizeOutcome(state);
       if (command is SetRecognitionOptionsCommand)
       {
-        // 保存的模式选项同时驱动批量/PDF 的引擎投影；与旧 Rapid 设备选项
-        // 链一样，保存后同步发布两个页面的状态。
+        // 识别页的投影属于保存这一刻。先发布，避免等待 PDF 缩略图后，
+        // 把期间已经结束的读取、新图或校正覆盖成旧的忙状态。
+        if (state is not null)
+        {
+          operations.Publish(state);
+          state = null;
+        }
         operations.Publish(Batch.CurrentBatchState());
         await Pdf.RefreshCatalogStateAsync(cancellationToken);
       }
