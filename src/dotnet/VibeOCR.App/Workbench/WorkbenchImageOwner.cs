@@ -3267,7 +3267,14 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         line.Y2 >= boundary.Center && line.Y2 - line.Y1 > Math.Min(shortest, boundary.Height) &&
         !HasSeparateCellBelow(below, line, boundary, row, top);
 
-      if (row.Any(Spanning))
+      double bottom = row.Max(line => line.Y2);
+      bool level = bottom - row.Min(line => line.Y2) <= shortest / 2 && bottom - top < shortest * 2;
+      var fields = parallel ?? SeparateColumns(row);
+      // 同一排可能有不同字号。遇到下沿明显不齐或碰到下一排的高框，
+      // 先核对每列的实际行间距，再决定是否把某一格单独提到排首。
+      bool paired = fields is not null && parallel is null && (!level || double.IsFinite(boundary.Center)) &&
+        ParallelRow(result, end, fields, out _, verifyGaps: true) is not null;
+      if (!paired && row.Any(Spanning))
       {
         if (parallel is not null)
         {
@@ -3285,9 +3292,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         continue;
       }
 
-      double bottom = row.Max(line => line.Y2);
-      bool level = bottom - row.Min(line => line.Y2) <= shortest / 2 && bottom - top < shortest * 2;
-      above = parallel ?? (level ? SeparateColumns(row) : null);
+      above = paired || level || parallel is not null ? fields : null;
       above?.CopyTo(result, start);
       if (parallel is not null) following?.CopyTo(result, end);
     }
@@ -3309,7 +3314,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   // 斜拍时，小字下排两端的高度差可能超过半行。按上一排的列位各取
   // 一格，核对行距再沿用其方向。缺格、跨排或无法定位新栏时保守回退。
   private static RecognitionTextLayerLine[]? ParallelRow(RecognitionTextLayerLine[] lines, int start,
-    RecognitionTextLayerLine[] above, out List<RecognitionTextLayerLine>? following)
+    RecognitionTextLayerLine[] above, out List<RecognitionTextLayerLine>? following,
+    bool verifyGaps = false)
   {
     following = null;
     if (start + above.Length > lines.Length) return null;
@@ -3318,6 +3324,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     double height = lines[start].Y2 - top;
     List<RecognitionTextLayerLine>? extra = null;
     double first = double.PositiveInfinity, last = double.NegativeInfinity;
+    double near = double.PositiveInfinity, far = double.NegativeInfinity;
     for (int i = start; i < lines.Length && lines[i].Y1 - top < height; i++)
     {
       var field = lines[i];
@@ -3344,14 +3351,25 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       row[column] = field;
       height = Math.Min(height, field.Y2 - field.Y1);
       if (field.Y1 - top >= height) return null;
+      // 不同字号的相邻格上沿未必等距，但实际行间空隙可以一致。
       double spacing = field.Y1 - upper.Y1;
       first = Math.Min(first, spacing);
       last = Math.Max(last, spacing);
+      double gap = field.Y1 - upper.Y2;
+      near = Math.Min(near, gap);
+      far = Math.Max(far, gap);
     }
-    if (last - first > height / 2 || row.Any(field => field is null || field.Y2 - field.Y1 - height > height / 2))
+    if (Math.Min(last - first, far - near) > height / 2 || row.Any(field => field is null || field.Y2 - field.Y1 - height > height / 2))
       return null;
     for (int i = 1; i < row.Length; i++)
       if (SameColumn(row[i - 1], row[i])) return null;
+    if (verifyGaps)
+    {
+      // 行间距的变化量必须小于下排实际共用的高度，否则更靠下的一格
+      // 可能是合并栏之后的小计，不能把它算进原本空缺的这一排。
+      if (extra is not null || far - near >= row.Min(cell => cell.Y2) - row.Max(cell => cell.Y1)) return null;
+      return row;
+    }
     if (extra is not null)
     {
       // 跨行标题结束后，中间可以重新有一格。其上沿必须位于已经确认的

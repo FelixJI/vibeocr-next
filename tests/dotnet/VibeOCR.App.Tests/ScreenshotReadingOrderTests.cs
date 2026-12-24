@@ -212,12 +212,14 @@ public sealed class ScreenshotReadingOrderTests
   }
 
   [Theory]
-  [InlineData(150)]
-  [InlineData(149)]
-  public void AdjacentLowerColumnsSupportOneAnotherWhenTheNextRowUsesSmallPrint(double secondAmount)
+  [InlineData(150, 40)]
+  [InlineData(149, 40)]
+  [InlineData(141, 31)]
+  [InlineData(141, 32)]
+  public void AdjacentLowerColumnsSupportOneAnotherWhenTheNextRowUsesSmallPrint(double secondAmount, double amountHeight)
   {
     JsonElement[] blocks = [
-      Block("编号甲", 80, 100), Block("件数甲", 340, 109), Block("金额甲", 640, 109),
+      Block("编号甲", 80, 100), Block("件数甲", 340, 109), Block("金额甲", 640, 109, amountHeight),
       Block("编号乙", 80, 141, 16), Block("件数乙", 340, 150, 16), Block("金额乙", 640, secondAmount, 16),
     ];
     var lines = Project(blocks);
