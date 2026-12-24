@@ -269,18 +269,32 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   private RecognitionInput? latestInputSource;
   private WorkbenchResourceReference? latestPlainText;
   private RecognizeResponse? latestPlainTextSource;
-  // 选图与旧结果校正可以同时进行。校正先完成时保留读图进度，
-  // 读图先失败时把这次失败随校正结果回显，不缓存图片或旧资源。
+  // 选图与已有结果的校正、导出、文字层加载可以同时进行。
+  // 只保留本次读取的提示，迟到回执仍从当前结果取资源。
   private sealed class ReplacementRead(long generation)
   {
     internal long Generation { get; } = generation;
     internal (string Code, string? Message)? Outcome { get; set; }
+    internal bool ExportIncomplete { get; set; }
+
+    internal RecognitionWorkbenchState WithExportNotice(RecognitionWorkbenchState state) =>
+      ExportIncomplete ? state with
+      {
+        StatusMessage = state.StatusMessage + " 文件已保存，但部分图片缺失或格式不支持图片，请检查导出文件。",
+      } : state;
   }
 
   private ReplacementRead? readingReplacement;
+  private ReplacementRead? CurrentRead =>
+    readingReplacement?.Generation == Volatile.Read(ref recognitionChannel.Generation) ? readingReplacement : null;
   private ReplacementRead? PendingRead =>
-    readingReplacement?.Generation == Volatile.Read(ref recognitionChannel.Generation) &&
-    recognitionChannel.RecognitionDemand is not null ? readingReplacement : null;
+    CurrentRead is { Outcome: null } read && recognitionChannel.RecognitionDemand is not null ? read : null;
+
+  private void BeginResultAction()
+  {
+    // 用户随后主动操作旧结果时让出状态栏。文字层等后台刷新不清除读取结论。
+    if (CurrentRead?.Outcome is not null) readingReplacement = null;
+  }
 
   private void SetResultImage(
     WorkbenchResourceReference? image, RecognizeResponse? response = null, RecognitionInput? source = null)
@@ -3041,12 +3055,14 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
 
   private RecognitionWorkbenchState? ActiveRecognitionState()
   {
+    var read = CurrentRead;
+    if (read?.Outcome is { } finished)
+      return read.WithExportNotice(PreservedInputState(finished.Code, finished.Message));
     if (recognitionChannel.RecognitionDemand is not { } demand) return null;
-    bool reading = PendingRead is not null;
-    if (!reading && recognitionChannel.ViewModel?.IsBusy is not true) return null;
-    if (demand.IsCancellationRequested) return ScreenshotCaptureState(true, "recognition.cancelling");
+    if (read is null && recognitionChannel.ViewModel?.IsBusy is not true) return null;
+    if (demand.IsCancellationRequested) return CancellingRecognitionState();
     var running = ScreenshotCaptureState(true, "recognition.running");
-    return reading ? running with { StatusMessage = "正在读取新图片…" } : running;
+    return read?.WithExportNotice(running with { StatusMessage = "正在读取新图片…" }) ?? running;
   }
 
   private RecognitionWorkbenchState? StartRecognition(
@@ -3109,9 +3125,10 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       if (PendingRead is { } read)
       {
         // 读取期间仍可校正。按最后一次成功提交的结果回显，不创建新的编辑会话。
+        if (cancellationToken.IsCancellationRequested)
+          state = new RecognitionWorkbenchState(false, "recognition.cancelled");
         read.Outcome = (state.StatusCode, state.StatusMessage);
-        readingReplacement = null;
-        state = PreservedInputState(state.StatusCode, state.StatusMessage);
+        state = read.WithExportNotice(PreservedInputState(state.StatusCode, state.StatusMessage));
       }
       if (ReferenceEquals(recognitionChannel.RecognitionDemand, demand))
         recognitionChannel.RecognitionDemand = null;
@@ -3391,6 +3408,12 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     return SessionRecognitionState(state.IsBusy, state.StatusCode);
   }
 
+  private RecognitionWorkbenchState CancellingRecognitionState()
+  {
+    var cancelling = ScreenshotCaptureState(true, "recognition.cancelling");
+    return PendingRead?.WithExportNotice(cancelling with { StatusMessage = "正在取消读取…" }) ?? cancelling;
+  }
+
   private RecognitionWorkbenchState? CancelRecognition()
   {
     RecognitionViewModel viewModel = RecognitionVm;
@@ -3406,7 +3429,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     if (demand?.IsCancellationRequested == true) return null;
     // Publish before signaling the owned operation. Its terminal event can arrive
     // synchronously, so a later command echo would be able to overwrite it.
-    operations.Publish(ScreenshotCaptureState(true, "recognition.cancelling"));
+    operations.Publish(CancellingRecognitionState());
     if (demand is not null) demand.Cancel();
     else viewModel.Cancel();
     return null;
@@ -3418,7 +3441,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   {
     ResultActions actions = resultActions ??
       throw new InvalidOperationException("No recognition result is available.");
-    var read = PendingRead;
+    BeginResultAction();
     ResultCopyFormat format = command.Format switch
     {
       "rich" => ResultCopyFormat.Rich,
@@ -3426,7 +3449,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       _ => ResultCopyFormat.Plain,
     };
     await actions.CopyAsync(format, cancellationToken);
-    if (!ReferenceEquals(resultActions, actions) || read?.Outcome is not null) return null;
+    if (!ReferenceEquals(resultActions, actions)) return null;
     return await CurrentRecognitionStateAsync("recognition.copied", cancellationToken);
   }
 
@@ -3600,7 +3623,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     RecognitionViewModel viewModel = RecognitionVm;
     RecognizeResponse expected = viewModel.Result ?? throw new InvalidOperationException("No result is available.");
     long generation = Volatile.Read(ref recognitionChannel.Generation);
-    var read = PendingRead;
+    BeginResultAction();
     RecognizeResponse updated = command switch
     {
       UpdateRecognitionLineCommand line => viewModel.TryPrepareLineEdit(
@@ -3656,7 +3679,6 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       }
       // 文本校对不改变几何：承接原参考图并重绑到新响应，避免后续刷新重复取图/重编码。
       if (resultImage is not null) resultImageResponse = viewModel.Result;
-      if (read?.Outcome is { } finished) return PreservedInputState(finished.Code, finished.Message);
       return ActiveRecognitionState() ?? ScreenshotCaptureState(false, "recognition.completed");
     }
     finally
@@ -3693,7 +3715,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     // 权威快照：选择器 await 期间结果被替换/编辑时拒绝导出旧内容。
     ResultActions actions = resultActions ??
       throw new InvalidOperationException("No recognition result is available.");
-    var read = PendingRead;
+    BeginResultAction();
     if (command.Format == "xlsx_numeric")
     {
       if (!CanExportNumericTables || command.ResourceUri is null || command.TextMode is not null)
@@ -3738,7 +3760,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       () => ReferenceEquals(resultActions, actions) &&
         (format != ResultExportFormat.XlsxNumeric ||
           (CanExportNumericTables && latestStructuredUri == command.ResourceUri)));
-    if (!ReferenceEquals(resultActions, actions) || read?.Outcome is not null) return null;
+    if (!ReferenceEquals(resultActions, actions)) return null;
+    if (export is { Incomplete: true } && CurrentRead is { } read) read.ExportIncomplete = true;
     return await CurrentRecognitionStateAsync(
       export is null ? "recognition.exportCancelled" : export.Incomplete ? "recognition.exportedIncomplete" : "recognition.exported",
       cancellationToken);

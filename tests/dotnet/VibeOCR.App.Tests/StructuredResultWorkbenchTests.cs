@@ -865,6 +865,7 @@ public sealed class StructuredResultWorkbenchTests
   [InlineData("unavailable", "recognition.failed")]
   [InlineData("cancelBeforeRead", "recognition.cancelled")]
   [InlineData("cancelLate", "recognition.cancelled")]
+  [InlineData("cancelError", "recognition.cancelled")]
   public async Task AbandonedInputKeepsTheEditableResultWhileWaitingAndAfterwards(string source, string status)
   {
     var ct = TestContext.Current.CancellationToken;
@@ -893,10 +894,11 @@ public sealed class StructuredResultWorkbenchTests
       _ => new SelectRecognitionImageCommand(),
     };
     Assert.Null((await handler.ExecuteAsync(open, demand.Token)).Error);
-    if (source == "cancelLate")
+    if (source is "cancelLate" or "cancelError")
     {
       Assert.Null((await handler.ExecuteAsync(new CancelRecognitionCommand(), ct)).Error);
-      read.SetResult(new RecognitionInput(RecognitionPng, "image/png", "late.png", "file"));
+      if (source == "cancelError") read.SetException(new InvalidDataException());
+      else read.SetResult(new RecognitionInput(RecognitionPng, "image/png", "late.png", "file"));
     }
     else if (source is "picker" or "cancelBeforeRead") read.SetResult(null);
     else if (source == "unavailable") read.SetException(new InvalidOperationException("Picker unavailable."));
@@ -1001,6 +1003,70 @@ public sealed class StructuredResultWorkbenchTests
     Assert.Null((await fixture.Handler.ExecuteAsync(
       new CopyStructuredCellsCommand(edited.StructuredResult!.Url, 0, 0, 0, 0, 0), ct)).Error);
     Assert.Equal("1250\n", fixture.Clipboard.Tsv);
+  }
+
+  [Theory]
+  [InlineData(true)]
+  [InlineData(false)]
+  public async Task IncompleteExportWarnsAlongsideAnUnsuccessfulRead(bool readFirst)
+  {
+    var ct = TestContext.Current.CancellationToken;
+    var client = NumericTableClient(true, true);
+    client.IncompleteExport = true;
+    await using var fixture = await ResultHandlerFixture.CreateAsync(client);
+    var read = new TaskCompletionSource<RecognitionInput?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var path = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var done = new TaskCompletionSource<RecognitionWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+    fixture.Inputs.Read = () => read.Task;
+    fixture.PendingExportPath = path.Task;
+    fixture.Handler.StateChanged += state =>
+    {
+      if (state is RecognitionWorkbenchState { IsBusy: false } settled) done.TrySetResult(settled);
+    };
+    await fixture.Handler.ExecuteAsync(new ReadRecognitionClipboardCommand(), ct);
+    var exporting = fixture.Handler.ExecuteAsync(new ExportRecognitionResultCommand(
+      "xlsx_numeric", ResourceUri: fixture.Completed.StructuredResult!.Url), ct);
+    if (readFirst)
+    {
+      read.SetException(new InvalidDataException());
+      await done.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    }
+    path.SetResult("test.xlsx");
+    var reply = await exporting;
+    if (!readFirst) read.SetException(new InvalidDataException());
+    Assert.Null(reply.Error);
+    var printed = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(reply.States));
+    Assert.Equal(!readFirst, printed.IsBusy);
+    Assert.Contains("图片缺失", printed.StatusMessage);
+    var final = readFirst ? printed : await done.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    Assert.False(final.IsBusy);
+    Assert.Equal("recognition.failed", final.StatusCode);
+    Assert.Contains("仍显示原图", final.StatusMessage);
+    Assert.Contains("图片缺失", final.StatusMessage);
+    Assert.Equal(fixture.Completed.StructuredResult, final.StructuredResult);
+  }
+
+  [Fact]
+  public async Task TextLayerRefreshKeepsTheAbandonedReadStatus()
+  {
+    var ct = TestContext.Current.CancellationToken;
+    await using var fixture = await ResultHandlerFixture.CreateAsync(new PlainLinesInferenceClient());
+    var done = new TaskCompletionSource<RecognitionWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+    fixture.Inputs.Read = () => Task.FromResult<RecognitionInput?>(null);
+    fixture.Handler.StateChanged += state =>
+    {
+      if (state is RecognitionWorkbenchState { IsBusy: false } settled) done.TrySetResult(settled);
+    };
+    await fixture.Handler.ExecuteAsync(new SelectRecognitionImageCommand(), ct);
+    var cancelled = await done.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    Assert.Equal("recognition.cancelled", cancelled.StatusCode);
+    var session = cancelled.ScreenshotSession!;
+    var refresh = await fixture.Handler.ExecuteAsync(
+      new CancelScreenshotTextLayerCommand(Guid.Parse(session.SessionId), session.Revision), ct);
+    var current = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(refresh.States));
+    Assert.Equal(cancelled.StatusCode, current.StatusCode);
+    Assert.Equal(cancelled.StatusMessage, current.StatusMessage);
+    Assert.Equal(cancelled.StructuredResult, current.StructuredResult);
   }
 
   [Fact]
@@ -1363,12 +1429,13 @@ public sealed class StructuredResultWorkbenchTests
       if (PendingEdit is { } pending) await pending.WaitAsync(cancellationToken);
       return TableEditor!(request);
     }
+    public bool IncompleteExport { get; set; }
     public ExportRequest? ExportRequest { get; private set; }
 
     public override Task<ExportResult> ExportAsync(ExportRequest request, CancellationToken cancellationToken)
     {
       ExportRequest = request;
-      return Task.FromResult(new ExportResult(request.OutputPath, 1));
+      return Task.FromResult(new ExportResult(request.OutputPath, 1, Incomplete: IncompleteExport));
     }
 
     public override Task<VibeOCR.Runtime.Contracts.Generated.Wire.Health> GetHealthAsync(
