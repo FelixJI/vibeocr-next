@@ -119,7 +119,10 @@ export function ImageTextLayer({
       className="image-text-layer"
       onMouseDown={(event) => {
         drag.current?.abort();
-        drag.current = followLineEdge(event.nativeEvent);
+        drag.current = followLineEdge(
+          event.nativeEvent,
+          lines.every((line) => line.order !== undefined),
+        );
       }}
       ref={(node) => {
         if (node) lastLinesRoot.current = node;
@@ -145,7 +148,23 @@ function columnOffset(target: Text, box: DOMRect, x: number) {
 
 // 原生选区一定包含两个端点之间的所有文字。只沿阅读顺序连续的同排
 // 字段寻找留白终点，跨行高框即使覆盖本行也不能让选区绕回上一排。
-function adjacentColumns(line: Element, box: DOMRect) {
+function adjacentColumns(line: Element, box: DOMRect, engineOrdered: boolean) {
+  // 引擎可能交替排列不同列。此时只用起始框判断终点，不按界面左右
+  // 顺序截断中间文字，原生 Selection 始终按 DOM 中的引擎读序取字。
+  if (engineOrdered) {
+    return Array.from(line.parentElement?.children ?? []).filter((item) => {
+      if (item === line) return false;
+      const rect = item.getBoundingClientRect();
+      const overlapY =
+        Math.min(rect.bottom, box.bottom) - Math.max(rect.top, box.top);
+      const overlapX =
+        Math.min(rect.right, box.right) - Math.max(rect.left, box.left);
+      return (
+        overlapY >= Math.min(rect.height, box.height) / 2 &&
+        overlapX < Math.min(rect.width, box.width) / 2
+      );
+    });
+  }
   const columns: Element[] = [];
   const row = line.getAttribute("data-parallel-row");
   for (const step of [
@@ -177,7 +196,7 @@ function adjacentColumns(line: Element, box: DOMRect) {
 
 // 字框外是不可选的画布。Chromium 会把同行的空白当作文档末尾，
 // 连带选中另一列甚至整张截图。只校准普通拖选在起始行左右两侧的终点。
-function followLineEdge(event: MouseEvent) {
+function followLineEdge(event: MouseEvent, engineOrdered: boolean) {
   if (
     event.button !== 0 ||
     event.detail !== 1 ||
@@ -235,10 +254,11 @@ function followLineEdge(event: MouseEvent) {
       // 跨排框的字尾留白仍会命中外层 div。只有命中文字、起始框、
       // 同排相邻栏，或已经拖离起始行时才交还原生选择。
       if (
+        engineOrdered ||
         hit === line ||
         e.target !== hit ||
         !inStart ||
-        (neighbors ??= adjacentColumns(line, box)).includes(hit)
+        (neighbors ??= adjacentColumns(line, box, engineOrdered)).includes(hit)
       ) {
         reached = hit;
         return;
@@ -248,7 +268,7 @@ function followLineEdge(event: MouseEvent) {
     if (!left && e.clientX < box.right) return;
     // 以鼠标横向到达的最远一栏为终点。按实际位置计算，浏览器合并
     // 中间的鼠标事件或指针折回两栏之间时也能正确命中。
-    neighbors ??= adjacentColumns(line, box);
+    neighbors ??= adjacentColumns(line, box, engineOrdered);
     // 快速拖动可能只命中首尾两栏。向回微调时，中间的矮栏也已
     // 被跨过。指针从未到达的旁栏下方仍按空隙处理。
     const previous =

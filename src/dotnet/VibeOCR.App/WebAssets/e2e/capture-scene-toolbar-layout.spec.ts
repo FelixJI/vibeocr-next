@@ -1257,36 +1257,52 @@ for (const reverse of [false, true]) {
   });
 }
 
-test("按给定顺序跨过较低的件数栏，拖出金额右端不丢字段", async ({ page }) => {
-  await mountScene(page, 2560, 1440, { initialTool: "select" });
-  const fields = ["编号", "件数", "金额"].map((text, order) => {
-    const x1 = [80, 340, 640][order]!;
-    const y1 = order === 1 ? 151 : 140;
-    return {
-      text,
-      order,
-      x1,
-      x2: x1 + 150,
-      y1,
-      y2: y1 + (order === 2 ? 32 : 20),
-    };
+for (const scenario of [
+  {
+    title: "按给定顺序跨过较低的件数栏，拖出金额右端不丢字段",
+    columns: [80, 340, 640],
+    fields: ["编号", "件数", "金额"],
+    lowered: true,
+  },
+  {
+    title: "引擎指定的中间两列交换位置，拖出末栏仍保留完整选区",
+    columns: [80, 480, 280, 680],
+    fields: ["编号", "件数", "说明", "金额"],
+    lowered: false,
+  },
+]) {
+  test(scenario.title, async ({ page }) => {
+    await mountScene(page, 2560, 1440, { initialTool: "select" });
+    const fields = scenario.fields.map((text, order) => {
+      const x1 = scenario.columns[order]!;
+      const y1 = scenario.lowered && order === 1 ? 151 : 140;
+      return {
+        text,
+        order,
+        x1,
+        x2: x1 + 150,
+        y1,
+        y2: y1 + (scenario.lowered && order === 2 ? 32 : 20),
+      };
+    });
+    await sendState(page, "recognition", textLayerState(0, fields));
+    const glyphs = page.locator(".editor-selectable-text .image-text-glyphs");
+    await expect(glyphs).toHaveCount(fields.length);
+    const { start, amount, out } = await glyphs.evaluateAll((items) => {
+      const first = items[0]!.getBoundingClientRect();
+      const last = items[items.length - 1]!.getBoundingClientRect();
+      const end =
+        items[items.length - 1]!.parentElement!.getBoundingClientRect();
+      const y = first.top + first.height / 2;
+      return {
+        start: { x: first.left + 1, y },
+        amount: { x: last.right - 1, y },
+        out: { x: end.right + 4, y },
+      };
+    });
+    await dragText(page, scenario.fields.join("\n"), start, amount, out);
   });
-  await sendState(page, "recognition", textLayerState(0, fields));
-  const glyphs = page.locator(".editor-selectable-text .image-text-glyphs");
-  await expect(glyphs).toHaveCount(3);
-  const { start, amount, out } = await glyphs.evaluateAll((items) => {
-    const first = items[0]!.getBoundingClientRect();
-    const last = items[2]!.getBoundingClientRect();
-    const end = items[2]!.parentElement!.getBoundingClientRect();
-    const y = first.top + first.height / 2;
-    return {
-      start: { x: first.left + 1, y },
-      amount: { x: last.right - 1, y },
-      out: { x: end.right + 4, y },
-    };
-  });
-  await dragText(page, "编号\n件数\n金额", start, amount, out);
-});
+}
 
 test("快速跨过矮栏再退回栏间时仍保留中间字段", async ({ page }) => {
   await mountScene(page, 1280, 720, { initialTool: "select" });

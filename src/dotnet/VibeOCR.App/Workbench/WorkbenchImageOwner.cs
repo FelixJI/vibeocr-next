@@ -3249,7 +3249,9 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         {
           var candidate = result[end];
           double height = candidate.Y2 - candidate.Y1;
-          if (candidate.Y1 - top > Math.Min(shortest, height) / 2) break;
+          // 初选以当前排已知的行高为界。较晚出现的短框也可能跨到
+          // 下一排，先交由下方的跨排判定，再决定能否横向重排。
+          if (candidate.Y1 - top > shortest / 2) break;
           shortest = Math.Min(shortest, height);
         }
       }
@@ -3263,7 +3265,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       var boundary = NextRowBoundary(below, row);
       bool Spanning(RecognitionTextLayerLine line) =>
         line.Y2 >= boundary.Center && line.Y2 - line.Y1 > Math.Min(shortest, boundary.Height) &&
-        !HasSeparateCellBelow(below, line, boundary.Center, line.Y1 - top);
+        !HasSeparateCellBelow(below, line, boundary, line.Y1 - top);
 
       if (row.Any(Spanning))
       {
@@ -3356,14 +3358,15 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   // 照片中两列可能一起倾斜。金额抵达下一排编号的中线，但若同列的
   // 下一格与它上下分明，则不能把它当成跨排标题移到本排编号之前。
   private static bool HasSeparateCellBelow(IEnumerable<RecognitionTextLayerLine> lines,
-    RecognitionTextLayerLine field, double nextCenter, double offset)
+    RecognitionTextLayerLine field, (double Center, double Height) nextRow, double offset)
   {
     foreach (var next in lines)
     {
       // 字号不同时，下一格不一定覆盖按上沿差推算的单个点。核对实际
       // 下排中线到斜排预期中线之间的区间，并仍要求同列上下分明。
-      if (next.Y1 > nextCenter + offset) break;
-      if (next.Y2 < nextCenter || !SeparateRows(field, next)) continue;
+      // 已越过下排行框的同列文字属于更后面的行，不能参与本排判断。
+      if (next.Y1 >= nextRow.Center + nextRow.Height / 2 || next.Y1 > nextRow.Center + offset) break;
+      if (next.Y2 < nextRow.Center || !SeparateRows(field, next)) continue;
       if (SameColumn(next, field)) return true;
     }
     return false;

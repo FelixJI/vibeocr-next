@@ -6357,32 +6357,32 @@ export function ImageCanvasEditor({
       return [{ x: 0, y: 0, width: 1000, height: 1000 }];
     }
   }, [layerReady, state, imageForLayer, displayCanvas]);
-  const visibleLayerLines = useMemo(
-    () =>
-      toImageTextLines(
-        (layerLines ?? [])
-          .filter(
-            (line) =>
-              !layerExclusionRects?.some((rect) =>
-                rectIntersectsBox(rect, {
-                  x1: Math.min(line.x1, line.x2),
-                  y1: Math.min(line.y1, line.y2),
-                  x2: Math.max(line.x1, line.x2),
-                  y2: Math.max(line.y1, line.y2),
-                }),
-              ),
-          )
-          .map((line) => ({
-            text: line.text,
-            bbox: [line.x1, line.y1, line.x2, line.y2] as const,
-            order: line.order ?? undefined,
-            parallelRow: line.parallelRow,
-            score: line.score ?? undefined,
-          })),
-        "projected",
-      ),
-    [layerLines, layerExclusionRects],
-  );
+  const visibleLayerLines = useMemo(() => {
+    // 遮挡后也沿用整批的读序来源。缺序字段被过滤不代表引擎给出了完整顺序。
+    const ordered = layerLines?.every((line) => (line.order ?? -1) >= 0);
+    return toImageTextLines(
+      (layerLines ?? [])
+        .filter(
+          (line) =>
+            !layerExclusionRects?.some((rect) =>
+              rectIntersectsBox(rect, {
+                x1: Math.min(line.x1, line.x2),
+                y1: Math.min(line.y1, line.y2),
+                x2: Math.max(line.x1, line.x2),
+                y2: Math.max(line.y1, line.y2),
+              }),
+            ),
+        )
+        .map((line) => ({
+          text: line.text,
+          bbox: [line.x1, line.y1, line.x2, line.y2] as const,
+          order: ordered ? (line.order ?? undefined) : undefined,
+          parallelRow: line.parallelRow,
+          score: line.score ?? undefined,
+        })),
+      "projected",
+    );
+  }, [layerLines, layerExclusionRects]);
   const bindingForSelection = !layerReady
     ? ""
     : readTall

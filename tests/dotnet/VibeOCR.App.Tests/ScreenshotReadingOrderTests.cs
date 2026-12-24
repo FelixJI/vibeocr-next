@@ -146,6 +146,27 @@ public sealed class ScreenshotReadingOrderTests
   }
 
   [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public void SubtotalBelowAMergedColumnDoesNotBreakEarlierRows(bool includeOtherColumns)
+  {
+    List<JsonElement> blocks = [
+      Block("编号甲", 80, 100), Block("跨两行", 340, 110, 48), Block("金额甲", 640, 100),
+      Block("编号乙", 80, 141, 17), Block("金额乙", 640, 141, 17),
+      Block("小计", 340, 159, 17),
+    ];
+    if (includeOtherColumns)
+    {
+      blocks.Add(Block("编号丙", 80, 159, 17));
+      blocks.Add(Block("金额丙", 640, 159, 17));
+    }
+    var lines = Project([.. blocks]);
+    Assert.Equal((string[])["跨两行", "编号甲", "金额甲", "编号乙", "金额乙"],
+      lines.Take(5).Select(line => line.Text));
+    Assert.Equal(lines, Project([.. blocks.AsEnumerable().Reverse()]));
+  }
+
+  [Theory]
   [InlineData(109)]
   [InlineData(110)]
   public void SlopingColumnsKeepThePriceBesideItsOwnNumber(double priceTop)
