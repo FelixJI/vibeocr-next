@@ -604,7 +604,7 @@ for (const viewport of [
     await page.route("**/landscape-hd.svg", (route) =>
       route.fulfill({
         contentType: "image/svg+xml",
-        body: '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1080"><rect width="1600" height="1080" fill="white"/><text x="160" y="1800" font-size="64">合成 PDF LONGTAIL-005</text></svg>',
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1080"><rect width="1600" height="1080" fill="white"/><text x="160" y="1010" font-size="52">合成 PDF LONGTAIL-005</text></svg>',
       }),
     );
     const documentId = "abcdef0123456789abcdef0123456789";
@@ -685,7 +685,14 @@ for (const viewport of [
     // 放大到 100% 后选页底部的块：目标框仍在视口内可查看。
     await page.getByRole("button", { name: "100%", exact: true }).click();
     const bottom = page.locator('.pdf-text-box.ocr[data-block-index="5"]');
-    await bottom.click();
+    await expect
+      .poll(async () => {
+        const box = (await bottom.boundingBox())!;
+        const visible = (await region.boundingBox())!;
+        return box.y >= visible.y + visible.height;
+      })
+      .toBe(true);
+    await items.nth(5).click();
     await expect(input).toHaveValue(/LONGTAIL-005/);
     // 组件在下一帧把目标框滚进视口，轮询直到完整可见。
     await expect
