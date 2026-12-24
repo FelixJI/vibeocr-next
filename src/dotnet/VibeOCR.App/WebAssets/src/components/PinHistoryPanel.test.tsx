@@ -77,6 +77,28 @@ function selected(key: string, entryId = recordId) {
 }
 
 describe("截图历史文字", () => {
+  it("大工程恢复的紧凑记录和普通记录一致，字段缺失或混排时拒收", () => {
+    const original = selected("a");
+    const rows = original.entries.map(
+      ({ entryId, createdAt, width, height, bytes, recognizedText }) => [
+        entryId,
+        createdAt,
+        width,
+        height,
+        bytes,
+        recognizedText,
+      ],
+    );
+    const compact = { ...original, compactEntries: true, entries: rows };
+    expect(parsePinHistory(compact)).toEqual(parsePinHistory(original));
+    for (const malformed of [
+      { ...compact, compactEntries: false },
+      { ...compact, entries: [rows[0], original.entries[1]] },
+      { ...compact, entries: [rows[0]!.slice(1)] },
+      { ...compact, entries: [["not-an-id", ...rows[0]!.slice(1)]] },
+    ])
+      expect(parsePinHistory(malformed)).toBeUndefined();
+  });
   afterEach(() => vi.unstubAllGlobals());
 
   it("旧宿主或没有已存文字时不提供查看，忽略其他记录和非正文资源", () => {

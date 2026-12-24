@@ -244,8 +244,18 @@ public static class WorkbenchBridgeCodec
     WorkbenchStateEnvelope state)
   {
     ArgumentNullException.ThrowIfNull(state);
-    object? statePayload = SerializeWorkbenchState(state.State);
-    string json = JsonSerializer.Serialize(new
+    // 正常状态保留具名字段。钉图工程、屏蔽框和历史同帧超限时，仅消除
+    // 每条历史重复的字段名，不截断摘要或丢弃资源。快照也走同一入口。
+    string json = EncodeState(sessionId, state, compactHistory: false);
+    if (state.State is PinEditWorkbenchState { History.Entries.Count: > 0 } &&
+        Encoding.UTF8.GetByteCount(json) > MaxMessageBytes)
+      json = EncodeState(sessionId, state, compactHistory: true);
+    EnsureMessageSize(json);
+    return json;
+  }
+
+  private static string EncodeState(Guid sessionId, WorkbenchStateEnvelope state, bool compactHistory) =>
+    JsonSerializer.Serialize(new
     {
       version = WorkbenchProtocol.Version,
       kind = "event",
@@ -257,12 +267,9 @@ public static class WorkbenchBridgeCodec
         revision = state.Revision,
         scope = state.Scope,
         change = state.Change.ToString().ToLowerInvariant(),
-        state = statePayload,
+        state = SerializeWorkbenchState(state.State, compactHistory),
       },
     }, SerializerOptions);
-    EnsureMessageSize(json);
-    return json;
-  }
 
   internal static string SerializePdfPreviewFlush(Guid id, Guid session, string documentId) =>
     JsonSerializer.Serialize(new { version = WorkbenchProtocol.Version, kind = "request", id,
@@ -1882,7 +1889,7 @@ public static class WorkbenchBridgeCodec
   private static TextLayerProjection? SerializeTextLayerState(RecognitionTextLayerState? layer) =>
     layer is null ? null : new(layer);
 
-  private static object? SerializeWorkbenchState(WorkbenchState? state) => state switch
+  private static object? SerializeWorkbenchState(WorkbenchState? state, bool compactHistory = false) => state switch
   {
     ShellWorkbenchState shell => new { route = FormatRoute(shell.Route) },
     ImageEditWorkbenchState imageEdit => new
@@ -1930,15 +1937,13 @@ public static class WorkbenchBridgeCodec
         totalBytes = pinEdit.History.TotalBytes,
         maximumEntries = pinEdit.History.MaximumEntries,
         maximumBytes = pinEdit.History.MaximumBytes,
-        entries = pinEdit.History.Entries.Select(entry => new
-        {
-          entry.EntryId,
-          createdAt = entry.CreatedAt,
-          entry.Width,
-          entry.Height,
-          entry.Bytes,
-          recognizedText = entry.RecognizedText,
-        }).ToArray(),
+        compactEntries = compactHistory,
+        entries = compactHistory
+          ? (object)pinEdit.History.Entries.Select(entry => new object?[]
+          {
+            entry.EntryId, entry.CreatedAt, entry.Width, entry.Height, entry.Bytes, entry.RecognizedText,
+          }).ToArray()
+          : pinEdit.History.Entries,
       },
     },
     RecognitionWorkbenchState recognition => new
