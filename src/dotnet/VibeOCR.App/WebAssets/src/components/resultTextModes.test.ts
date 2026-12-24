@@ -69,9 +69,14 @@ describe("mapModeTextLineSegments 的模式约束", () => {
     ).toEqual([0, 1, 2]);
   });
 
-  it("智能/一段：与行序对不上（如内嵌换行）时保守不绑定；原文不受影响", () => {
+  it("智能分段保留行内换行，只绑定有来源的独立段", () => {
     const lines = [line("a\nb"), line("c")];
-    expect(mapped("a\nb\n\nc", lines, "smart")).toEqual([]);
+    expect(mapped("a\nb\n\nc", lines, "smart")).toEqual([0, 1]);
+    expect(mapped("a\nbc", lines, "smart")).toEqual([]);
+    expect(mapped("a\nb\n\n不同", lines, "smart")).toEqual([]);
+    expect(mapped("a\n\nb\n\nc", [line("a\n\nb"), line("c")], "smart")).toEqual(
+      [0, 1],
+    );
     expect(mapped("a\nb\n\nc", lines, "merged")).toEqual([]);
     // 原文保留唯一锚点语义。
     expect(mapped("a\nb\n\nc", lines, "raw")).toEqual([1]);

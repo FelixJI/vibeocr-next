@@ -135,7 +135,8 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   const [proofreadBindingKey, setProofreadBindingKey] = useState<string>();
   // 排版模式为结果单一状态：唯一的一组复制/导出按钮按它提交，避免
   // 结果区再叠一套全局输出按钮。
-  const [editingLine, setEditingLine] = useState(false);
+  const [editingLineIndex, setEditingLineIndex] = useState<number>();
+  const editingLine = editingLineIndex !== undefined;
   // 锁住打开单元格时的资源。宿主可能在命令回执之前推送新结果，
   // 保留旧表及其草稿，直至提交成功或用户取消。
   const [editingTable, setEditingTable] = useState<{
@@ -155,10 +156,12 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   const nextLine = useRef<{ index: number; caret: number } | undefined>(
     undefined,
   );
-  const editingChanged = useCallback((editing: boolean) => {
-    setEditingLine(editing);
-    if (editing) setActivateLineRequest(undefined);
-    else nextLine.current = undefined;
+  const editingChanged = useCallback((index: number | undefined) => {
+    setEditingLineIndex(index);
+    if (index !== undefined) {
+      setHoveredLine(undefined);
+      setActivateLineRequest(undefined);
+    } else nextLine.current = undefined;
   }, []);
   const state = feature(viewState, "recognition");
   const input = resource(state.input);
@@ -320,6 +323,8 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     canLocateLineInMode(locatedLine.index, effectiveMode, locateSegments)
       ? locatedLine.index
       : undefined;
+  // 手动校正别的行时，原定位仅作下次导航的进度，不能盖住当前编辑行。
+  const highlightedLine = hoveredLine ?? editingLineIndex ?? locatedHighlight;
   const [locateLineRequest, setLocateLineRequest] = useState<
     { index: number } | undefined
   >(undefined);
@@ -403,7 +408,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                   newText,
                 })
               : Promise.resolve(false),
-          highlightIndex: hoveredLine ?? locatedHighlight,
+          highlightIndex: highlightedLine,
           onHoverLine: setHoveredLine,
           // 双击 bbox → 结果区对应行承载编辑：先切“每行”模式（宿主合成
           // lines 区块时 line 模式必发布），再发起跳转请求；图上不再原位
@@ -941,7 +946,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                   >
                     <StructuredResult
                       key={displayedTableResult.url}
-                      onEditingChange={editingChanged}
+                      onEditingLineChange={editingChanged}
                       onTableEditingChange={(editing) =>
                         setEditingTable(
                           editing ? displayedTableResult : undefined,
@@ -949,7 +954,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                       }
                       model={displayedTableResult.model}
                       mode={effectiveMode}
-                      highlightLineIndex={hoveredLine ?? locatedHighlight}
+                      highlightLineIndex={highlightedLine}
                       onHoverLine={setHoveredLine}
                       activateLineRequest={activateLineRequest}
                       locateLineRequest={locateLineRequest}

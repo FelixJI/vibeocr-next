@@ -1121,9 +1121,16 @@ it("低置信行连续核对：循环定位、Enter 就地校正，同源保存�
   expect(next()).toBeEnabled();
 });
 
-it.each([true, false])(
-  "智能分段改成多行后仍可跨行继续校对（回执先到 %s）",
-  async (receiptFirst) => {
+it.each([
+  ["smart", true],
+  ["smart", false],
+  ["raw", true],
+  ["raw", false],
+] as const)(
+  "%s 改成多行后仍可跨行继续校对（回执先到 %s）",
+  async (layout, receiptFirst) => {
+    // 原文中新增的 b 与目标重名，必须切每行。智能分段的独立段仍可精确证明。
+    const corrected = layout === "smart" ? "A\nX" : "A\nb";
     Element.prototype.scrollIntoView = vi.fn();
     const block = (first: string) => {
       const text = [first, "b", "c"];
@@ -1154,18 +1161,18 @@ it.each([true, false])(
     );
     await screen.findByText(/共 3 行/);
     const mode = screen.getByRole("combobox", { name: "排版模式" });
-    fireEvent.change(mode, { target: { value: "smart" } });
+    fireEvent.change(mode, { target: { value: layout } });
     fireEvent.click(screen.getByRole("button", { name: "下一个低置信行" }));
     fireEvent.keyDown(screen.getByText("a"), { key: "Enter" });
     const first = screen.getByRole("textbox", { name: "编辑第 1 行" });
-    fireEvent.change(first, { target: { value: "A\nX" } });
+    fireEvent.change(first, { target: { value: corrected } });
     fireEvent.mouseDown(screen.getByText("b"), { button: 0 });
     fireEvent.blur(first);
     if (receiptFirst) {
       confirm(true);
       await waitFor(() => expect(first).not.toBeInTheDocument());
     }
-    blocks[0] = block("A\nX");
+    blocks[0] = block(corrected);
     view.rerender(
       <RecognitionPage
         actions={actions}
@@ -1195,7 +1202,7 @@ it.each([true, false])(
     fireEvent.keyDown(second, { key: "Escape" });
     expect(second).not.toBeInTheDocument();
     const refreshed = screen.getByRole("combobox", { name: "排版模式" });
-    expect(refreshed).toHaveValue("line");
+    expect(refreshed).toHaveValue(layout === "smart" ? "smart" : "line");
     expect(refreshed).toBeEnabled();
     expect(
       screen.getByRole("button", { name: "下一个低置信行" }),
@@ -1237,6 +1244,93 @@ it.each(["raw", "smart"])(
     expect(run).not.toHaveBeenCalled();
   },
 );
+
+it("核对中改点其他图框，移开鼠标和保存失败后仍对应实际编辑行", async () => {
+  Element.prototype.scrollIntoView = vi.fn();
+  const user = userEvent.setup();
+  const { viewState, actions, run } = setup(true);
+  run.mockResolvedValue(false);
+  render(<RecognitionPage viewState={viewState} actions={actions} />);
+  await screen.findByText(/共 2 行/);
+  const image = screen.getByRole("img", { name: "识别结果参考图" });
+  Object.defineProperties(image, {
+    naturalWidth: { value: 800 },
+    naturalHeight: { value: 400 },
+  });
+  fireEvent.load(image);
+  const next = screen.getByRole("button", { name: "下一个低置信行" });
+  await user.click(next);
+  const first = screen.getByLabelText("第一段行一");
+  const second = screen.getByLabelText("第一段行二");
+  expect(second).toHaveClass("hovered");
+  await user.dblClick(first);
+  await user.hover(next);
+  const editor = screen.getByRole("textbox", { name: "编辑第 1 行" });
+  expect(editor).toHaveFocus();
+  expect(first).toHaveClass("hovered");
+  expect(second).not.toHaveClass("hovered");
+  await user.keyboard("修订{Control>}{Enter}{/Control}");
+  await screen.findByRole("alert");
+  expect(first).toHaveClass("hovered");
+  expect(editor).toHaveValue("修订");
+  await user.keyboard("{Escape}");
+  expect(second).toHaveClass("hovered");
+});
+
+it("智能分段中的一行改成多行并发布后，仍能手动校正下一独立段", async () => {
+  const user = userEvent.setup();
+  const blocks = [structuredPayload];
+  const { viewState, actions } = setup(false, blocks);
+  const view = render(
+    <RecognitionPage viewState={viewState} actions={actions} />,
+  );
+  await screen.findByText(/共 2 行/);
+  await user.selectOptions(
+    screen.getByRole("combobox", { name: "排版模式" }),
+    "smart",
+  );
+  await user.click(screen.getByText("第一段行一"));
+  const editor = screen.getByRole("textbox", { name: "编辑第 1 行" });
+  fireEvent.change(editor, { target: { value: "A\nX" } });
+  await user.keyboard("{Control>}{Enter}{/Control}");
+  await waitFor(() => expect(editor).not.toBeInTheDocument());
+  blocks[0] = {
+    ...structuredPayload,
+    lines: structuredPayload.lines.map((line, i) =>
+      i === 0 ? { ...line, text: "A\nX" } : line,
+    ),
+    modes: {
+      raw: "A\nX\n第一段行二",
+      smart: "A\nX\n\n第一段行二",
+      line: "A\nX\n第一段行二",
+      merged: "A\nX第一段行二",
+    },
+  };
+  view.rerender(
+    <RecognitionPage
+      actions={actions}
+      viewState={{
+        ...viewState,
+        features: {
+          recognition: {
+            ...feature(viewState, "recognition"),
+            resultEditOrigin: "https://resource.vibeocr/structured.json",
+            structuredResult: {
+              url: "https://resource.vibeocr/structured-edit.json",
+              mediaType: "application/json",
+              byteLength: 80,
+            },
+          },
+        },
+      }}
+    />,
+  );
+  await screen.findByText(/共 2 行/);
+  const second = document.querySelector<HTMLElement>('[data-line-index="1"]');
+  expect(second).toHaveTextContent("第一段行二");
+  await user.click(second!);
+  expect(screen.getByRole("textbox", { name: "编辑第 2 行" })).toHaveFocus();
+});
 
 it("无低置信行时不提供可误用的核对跳转", async () => {
   const { viewState, actions } = setup(true, [

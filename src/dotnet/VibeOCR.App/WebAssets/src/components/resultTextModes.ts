@@ -108,6 +108,46 @@ export interface ModeTextSegment {
   readonly lineIndex?: number;
 }
 
+/** 依次消耗宿主原行，不在行内换行处分段。只有独占一段的行才可编辑。
+ * 拼接、段间空行和行内换行都保留原文。若任一行不符合宿主顺序，整段只读。 */
+function mapParagraphs(
+  text: string,
+  lines: readonly ResultTextLine[],
+  mode: "smart" | "merged",
+): readonly ModeTextSegment[] {
+  const parts: ModeTextSegment[] = [];
+  let offset = 0;
+  let start = 0;
+  let firstLine = 0;
+  for (let index = 0; index < lines.length; index++) {
+    const value = lines[index]!.text;
+    if (!value || !text.startsWith(value, offset)) return [{ text }];
+    offset += value.length;
+    const last = index === lines.length - 1;
+    if (!last) {
+      if (
+        mode === "merged" ||
+        !text.startsWith("\n\n", offset) ||
+        text.startsWith(lines[index + 1]!.text, offset)
+      )
+        continue;
+    }
+    const paragraph = text.slice(start, offset);
+    parts.push(
+      index === firstLine
+        ? { text: paragraph, lineIndex: index }
+        : { text: paragraph },
+    );
+    if (!last) {
+      parts.push({ text: "\n\n" });
+      offset += 2;
+      start = offset;
+      firstLine = index + 1;
+    }
+  }
+  return offset === text.length ? parts : [{ text }];
+}
+
 /** 把宿主预计算的模式文本映射为可悬停片段（raw/merged/smart 共用）。
  *  只做可证实的完整行映射，不做子串模糊匹配：
  *  1) 行序列与模式文本按 '\n' 拆分的整行序列完全一致（raw 的常规
@@ -117,7 +157,7 @@ export interface ModeTextSegment {
  *     顺序无关）；
  *  3) smart/merged：宿主按行序严格拼接，文本唯一不能证明来源（多行
  *     拼接可能恰与某行相同），改为按行序证明各段是连续整行的拼接，
- *     仅恰为一行的段绑定；对不上（含内嵌换行）保守不绑定；
+ *     仅恰为一行的段绑定；对不上时保守不绑定；
  *  4) 其余拼接/改写后的行找不到完整行 —— 保留原文不高亮，不误亮。
  *  片段拼接恒等于原文，原文不做任何规范化。线性一次遍历。 */
 export function mapModeTextLineSegments(
@@ -142,28 +182,7 @@ export function mapModeTextLineSegments(
   if (sameOrder) {
     lineKeys.forEach((_, index) => segmentToLine.set(index, index));
   } else if (mode === "smart" || mode === "merged") {
-    // smart 由空行分段，merged 只有一段。证明每段依次消耗的整行，
-    // 避免把内容恰好相同的多行拼接段绑定到其他位置的单行。
-    const structured =
-      mode === "merged"
-        ? segments.length === 1
-        : segments.every((text, index) => (index % 2 === 1) === (text === ""));
-    if (structured) {
-      let cursor = 0;
-      for (let i = 0; i < segments.length; i += 2) {
-        const text = segments[i]!;
-        const start = cursor;
-        let offset = 0;
-        while (cursor < lines.length && offset < text.length) {
-          const line = lines[cursor]!.text;
-          if (!text.startsWith(line, offset)) break;
-          offset += line.length;
-          cursor++;
-        }
-        if (offset !== text.length) break;
-        if (cursor === start + 1) segmentToLine.set(i, start);
-      }
-    }
+    return mapParagraphs(modeText, lines, mode);
   } else {
     // 一次遍历建立两侧的唯一锚点（文本 → 下标；重复出现即标歧义 -1），
     // 不再逐行 indexOf 扫描（万行逆序原文下为 O(n²)）。

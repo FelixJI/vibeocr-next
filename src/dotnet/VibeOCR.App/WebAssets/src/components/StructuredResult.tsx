@@ -644,7 +644,7 @@ function LinesBlock({
   modes,
   mode,
   onUpdateLine,
-  onEditingChange,
+  onEditingLineChange,
   highlightLineIndex,
   onHoverLine,
   activateLineRequest,
@@ -655,7 +655,7 @@ function LinesBlock({
   readonly modes: ResultTextModes;
   readonly mode: ResultTextMode;
   readonly onUpdateLine?: LineEditHandler;
-  readonly onEditingChange?: (editing: boolean) => void;
+  readonly onEditingLineChange?: (index: number | undefined) => void;
   /** 双向高亮：左侧图上行框悬停时对应行加亮（同一宿主行下标）。 */
   readonly highlightLineIndex?: number;
   readonly onHoverLine?: (index: number | undefined) => void;
@@ -704,9 +704,9 @@ function LinesBlock({
   // Enter 在旧资源上开启随重挂丢失的草稿。
   useLayoutEffect(() => {
     if (editing === undefined) return;
-    onEditingChange?.(true);
-    return () => onEditingChange?.(false);
-  }, [editing, onEditingChange]);
+    onEditingLineChange?.(editing);
+    return () => onEditingLineChange?.(undefined);
+  }, [editing, onEditingLineChange]);
   const scores = useMemo(
     () => ({
       known: lines.some((line) => line.score !== null),
@@ -911,7 +911,7 @@ export function StructuredResult({
   onUpdateTableCell,
   onUpdateTableCells,
   onTableEditingChange,
-  onEditingChange,
+  onEditingLineChange,
   highlightLineIndex,
   onHoverLine,
   activateLineRequest,
@@ -925,7 +925,7 @@ export function StructuredResult({
   readonly onUpdateTableCell?: TableCellEditHandler;
   readonly onUpdateTableCells?: RangeEditHandler;
   readonly onTableEditingChange?: (editing: boolean) => void;
-  readonly onEditingChange?: (editing: boolean) => void;
+  readonly onEditingLineChange?: (index: number | undefined) => void;
   /** 双向高亮：与左侧校对图共享的悬停行下标（仅 lines 块消费）。 */
   readonly highlightLineIndex?: number;
   readonly onHoverLine?: (index: number | undefined) => void;
@@ -1004,7 +1004,7 @@ export function StructuredResult({
               modes={lineModes}
               mode={mode}
               onUpdateLine={cellEdit || pasting ? undefined : onUpdateLine}
-              onEditingChange={onEditingChange}
+              onEditingLineChange={onEditingLineChange}
               highlightLineIndex={highlightLineIndex}
               onHoverLine={onHoverLine}
               activateLineRequest={activateLineRequest}
