@@ -748,7 +748,8 @@ export function PdfInspection({
         </Tooltip>
       </div>
       <p className="pdf-inspection-hint">
-        换文字块前请先提交或取消校正。切页或修订变化会丢弃未提交的草稿。
+        {canEdit && "换文字块前请先提交或取消校正。"}
+        切页或修订变化会丢弃未提交的草稿。
       </p>
       {(status === "pdf.inspect.failed" ||
         error ||
@@ -963,7 +964,9 @@ export function PdfInspection({
                   className="pdf-block-switch-notice"
                   role="status"
                 >
-                  草稿已保留。请先「提交校正」或「取消校正」，再选择其他文字块。
+                  {canEdit
+                    ? "草稿已保留。请先「提交校正」或「取消校正」，再选择其他文字块。"
+                    : "草稿已保留。当前无法提交，按 Esc 取消校正后可选择其他文字块。"}
                 </p>
               )}
               <p className="pdf-block-editor-label">{blockLabel(selected)}</p>

@@ -653,6 +653,29 @@ describe("same-page block switch draft guard", () => {
     expect(screen.queryByText(notice)).not.toBeInTheDocument();
   });
 
+  it("explains how to leave a protected draft if editing becomes unavailable", async () => {
+    resource({ page: 0, ocr_blocks: [ocr, other] });
+    const value = props();
+    const view = render(<PdfInspection {...value} />);
+    fireEvent.click(await screen.findByRole("button", { name: currentBox }));
+    fireEvent.change(screen.getByLabelText("校正文字"), {
+      target: { value: "暂时不能提交的草稿" },
+    });
+    view.rerender(<PdfInspection {...value} canEdit={false} />);
+    const target = screen.getByRole("button", { name: otherBox });
+    fireEvent.click(target);
+    expect(screen.getByText(/草稿已保留。当前无法提交/)).toHaveTextContent(
+      "Esc",
+    );
+    expect(screen.queryByRole("button", { name: "提交校正" })).toBeNull();
+    fireEvent.keyDown(target, { key: "Escape" });
+    fireEvent.click(target);
+    expect(screen.getByText(otherBox)).toBeInTheDocument();
+    expect(value.actions.run).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "pdf.updateBlockText" }),
+    );
+  });
+
   it("protects a cleared draft and releases switching after explicit cancel", async () => {
     mount();
     fireEvent.click(await screen.findByRole("button", { name: currentBox }));
