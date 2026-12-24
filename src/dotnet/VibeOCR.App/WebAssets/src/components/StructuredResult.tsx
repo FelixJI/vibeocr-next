@@ -516,13 +516,27 @@ function TableBlock({
       <header className="structured-block-header">
         <strong>表格 {ordinal}</strong>
         {hostActionsAvailable && (
-          <Button size="small" onClick={() => void onCopy(blockIndex, "table")}>
-            复制表格 HTML / TSV
+          <Button
+            size="small"
+            aria-label="复制表格 HTML / TSV"
+            title="复制表格 HTML / TSV"
+            onClick={() => void onCopy(blockIndex, "table")}
+          >
+            {onCopyCells ? "复制表格" : "复制表格 HTML / TSV"}
           </Button>
         )}
-        {onCopyCells && hostActionsAvailable && selection && (
-          <Button size="small" onClick={() => void copyCells(selection)}>
-            复制所选单元格
+        {/* 首次按下时保持表格位置，避免拖选或双击落到新出现的按钮。 */}
+        {onCopyCells && hostActionsAvailable && (
+          <Button
+            size="small"
+            aria-label="复制所选单元格"
+            title="复制所选单元格"
+            disabled={!selection}
+            onClick={() => {
+              if (selection) void copyCells(selection);
+            }}
+          >
+            复制所选
           </Button>
         )}
       </header>

@@ -102,6 +102,13 @@
   gap: 6px;
 }
 
+.structured-block-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+
 /* 图片区块预览：约束固有尺寸，防止高分辨率图片撑破结果面板。 */
 .structured-block .structured-image {
   display: block;

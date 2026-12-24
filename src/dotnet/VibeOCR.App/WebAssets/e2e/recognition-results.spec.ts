@@ -1,7 +1,8 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import {
   expectCommand,
   mountHost,
+  readCommands,
   rejectNextCommand,
   sendState,
   snapshot,
@@ -248,11 +249,61 @@ test("reading order renders real content and block actions use original indexes"
   });
 });
 
+test("窄栏首次双击仍编辑原格，不移动表格或触发复制", async ({ page }) => {
+  await page.setViewportSize({ width: 680, height: 860 });
+  await mountRecognitionResults(page);
+  const table = page.getByRole("region", { name: "表格 1" });
+  const amount = table.getByRole("cell", { name: "乙" });
+  await amount.scrollIntoViewIfNeeded();
+  const box = await amount.boundingBox();
+  expect(box).not.toBeNull();
+  // 同一坐标连续按下。若首次选中挤开表格，后一次可能落在复制按钮。
+  await page.mouse.dblclick(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  const editor = table.getByRole("textbox", { name: "编辑第 1 行第 2 列" });
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue("乙");
+  expect(
+    (await readCommands(page)).filter((command) =>
+      command.action.startsWith("copy"),
+    ),
+  ).toEqual([]);
+  await editor.fill("1250.00");
+  await editor.press("Control+Enter");
+  await expectCommand(page, {
+    scope: "recognition",
+    action: "updateTableCell",
+    arguments: {
+      resourceUri: STRUCTURED_URL,
+      blockIndex: 2,
+      row: 0,
+      column: 1,
+      expectedOldText: "乙",
+      newText: "1250.00",
+    },
+  });
+});
+
 test("table cell selection via drag, shift-click and keyboard", async ({
   page,
 }, testInfo) => {
+  await exerciseCellSelection(page, testInfo);
+});
+
+test("窄栏首次拖选与键盘复制不偏移或串表", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 680, height: 860 });
+  await exerciseCellSelection(page, testInfo);
+});
+
+async function exerciseCellSelection(page: Page, testInfo: TestInfo) {
   await mountRecognitionResults(page);
 
+  const table = page.getByRole("region", { name: "表格 1" });
+  const selected = table.getByRole("button", { name: "复制所选单元格" });
+  const other = page
+    .getByRole("region", { name: "表格 2" })
+    .getByRole("button", { name: "复制所选单元格" });
+  await expect(selected).toBeDisabled();
+  await expect(other).toBeDisabled();
   // 拖选：甲（th）→ 乙；th 角色在 Playwright ARIA 引擎下不稳定，用文本定位。
   const first = page.locator("th").filter({ hasText: "甲" });
   const second = page.getByRole("cell", { name: "乙" });
@@ -268,6 +319,10 @@ test("table cell selection via drag, shift-click and keyboard", async ({
     firstBox!.y + firstBox!.height / 2,
   );
   await page.mouse.down();
+  const pressed = await first.boundingBox();
+  expect(pressed).not.toBeNull();
+  expect(Math.abs(pressed!.x - firstBox!.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs(pressed!.y - firstBox!.y)).toBeLessThanOrEqual(1);
   await page.mouse.move(
     secondBox!.x + secondBox!.width / 2,
     secondBox!.y + secondBox!.height / 2,
@@ -276,7 +331,9 @@ test("table cell selection via drag, shift-click and keyboard", async ({
   await page.mouse.up();
   await expect(first).toHaveClass(/cell-selected/);
   await expect(second).toHaveClass(/cell-selected/);
-  await page.getByRole("button", { name: "复制所选单元格" }).click();
+  await expect(selected).toBeEnabled();
+  await expect(other).toBeDisabled();
+  await selected.click();
   await expectCommand(page, {
     scope: "recognition",
     action: "copyStructuredCells",
@@ -297,7 +354,9 @@ test("table cell selection via drag, shift-click and keyboard", async ({
   await expect(page.getByRole("cell", { name: "丙" })).toHaveClass(
     /cell-selected/,
   );
-  await page.getByRole("button", { name: "复制所选单元格" }).click();
+  await page.keyboard.press("Shift+Tab");
+  await expect(selected).toBeFocused();
+  await page.keyboard.press("Enter");
   await expectCommand(page, {
     scope: "recognition",
     action: "copyStructuredCells",
@@ -313,7 +372,7 @@ test("table cell selection via drag, shift-click and keyboard", async ({
 
   // 失败不静默：宿主拒绝时展示错误。
   await rejectNextCommand(page);
-  await page.getByRole("button", { name: "复制所选单元格" }).click();
+  await selected.click();
   await expect(page.getByText(/复制所选单元格失败/)).toBeVisible();
 
   // 稀疏 + 合并：第 2 行只有 col2 单元格，col0 为空占位；合并块跨入
@@ -367,10 +426,37 @@ test("table cell selection via drag, shift-click and keyboard", async ({
       columnEnd: 2,
     },
   });
+  await expect(other).toBeEnabled();
+  await selected.click();
+  await expect
+    .poll(async () => (await readCommands(page)).at(-1))
+    .toMatchObject({
+      action: "copyStructuredCells",
+      arguments: {
+        blockIndex: 2,
+        rowStart: 0,
+        rowEnd: 1,
+        columnStart: 0,
+        columnEnd: 0,
+      },
+    });
+  await other.click();
+  await expect
+    .poll(async () => (await readCommands(page)).at(-1))
+    .toMatchObject({
+      action: "copyStructuredCells",
+      arguments: {
+        blockIndex: 4,
+        rowStart: 0,
+        rowEnd: 1,
+        columnStart: 0,
+        columnEnd: 2,
+      },
+    });
   await page.screenshot({
     path: testInfo.outputPath("cell-selection.png"),
   });
-});
+}
 
 test("edits a merged anchor with multiline text and preserves a rejected draft", async ({
   page,

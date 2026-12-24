@@ -183,6 +183,9 @@ it("keeps blocks past the host index limit readable while the last supported blo
       onUpdateTableCell={vi.fn()}
     />,
   );
+  // 仅传入整表复制能力，始终不展示单元格复制入口。
+  fireEvent.click(screen.getByRole("cell", { name: "末个可编辑块" }));
+  expect(screen.queryByRole("button", { name: "复制所选单元格" })).toBeNull();
   const readOnly = screen.getByRole("cell", { name: "超限块" });
   fireEvent.dblClick(readOnly);
   fireEvent.keyDown(readOnly, { key: "F2" });
