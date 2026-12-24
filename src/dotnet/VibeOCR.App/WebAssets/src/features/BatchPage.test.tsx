@@ -691,7 +691,10 @@ it("does not jump to a replacement file or wait indefinitely for a missing snaps
     ),
   );
   expect(screen.getByText("队列已变化，未定位到目标。")).toBeVisible();
-  expect(selectedRow()).not.toHaveFocus();
+  expect(selectedRow()).toBeNull();
+  expect(screen.getByRole("listitem").contains(document.activeElement)).toBe(
+    false,
+  );
 });
 
 it("keeps draft focus within a group and refuses a cross-group move while editing pages", async () => {
@@ -723,13 +726,12 @@ it("hides zero counts and handles an unavailable target without sending a comman
   };
   const { rerender } = render(queue(done, run));
   expect(screen.queryByRole("button", { name: /定位下一个/ })).toBeNull();
-  rerender(
-    queue(
-      { ...done, itemCount: 41, failedCount: 1, nextFailed: { index: -2 } },
-      run,
-    ),
-  );
-  await user.click(failedLink());
-  expect(screen.getByText("没有可定位的目标。")).toBeVisible();
+  for (const nextFailed of [{ index: -2 }, { index: 41, id: "missing" }]) {
+    rerender(
+      queue({ ...done, itemCount: 41, failedCount: 1, nextFailed }, run),
+    );
+    await user.click(failedLink());
+    expect(screen.getByText("没有可定位的目标。")).toBeVisible();
+  }
   expect(run).not.toHaveBeenCalled();
 });

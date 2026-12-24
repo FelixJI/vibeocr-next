@@ -223,29 +223,34 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
   const running = booleanValue(state.isRunning);
   const cancelling = booleanValue(state.isCancelling);
   const ranges = useBatchPageRanges(actions);
+  const canRun = viewState.capabilities.includes("batch.run");
+  const targets = canRun
+    ? {
+        "batch.item.failed": queueTarget(state.nextFailed, count),
+        "batch.item.cancelled": queueTarget(state.nextCancelled, count),
+        "batch.item.ownershipunknown": queueTarget(
+          state.nextUnconfirmed,
+          count,
+        ),
+      }
+    : {};
   const items = useMemo(() => batchItems(state.items), [state.items]);
   const start = countValue(state.windowStart);
-  const canRun = viewState.capabilities.includes("batch.run");
   const queue = useRef<HTMLOListElement>(null);
-  const { current, pending, note, locate, inspect } = useBatchLocate(
+  const { current, pending, note, failed, locate, inspect } = useBatchLocate(
     items,
     start,
     count > 0 && !running && !cancelling && viewState.connected,
     ranges.hasChanges,
-    canRun
-      ? {
-          "batch.item.failed": queueTarget(state.nextFailed),
-          "batch.item.cancelled": queueTarget(state.nextCancelled),
-          "batch.item.ownershipunknown": queueTarget(state.nextUnconfirmed),
-        }
-      : {},
+    targets,
     ranges.run,
   );
   // 新组可能先于回执到达，不能把默认的首份成功结果当成正在定位的文件。
   const confirming = pending && start !== pending.from;
   const inspected = confirming
     ? undefined
-    : (items.find((item) => item.id === current?.id) ?? items.find(hasPreview));
+    : (items.find((item) => item.id === current?.id) ??
+      (failed ? undefined : items.find(hasPreview)));
   const [editingUrl, setEditingUrl] = useState<string>();
   const editing =
     !!editingUrl && editingUrl === inspected?.structuredResult?.url;
@@ -648,6 +653,10 @@ export function BatchPage({ viewState, actions }: FeatureProps) {
                 </p>
               )}
             </>
+          ) : failed ? (
+            <p className="form-note">
+              未定位到目标，请在队列中选择要查看的文件。
+            </p>
           ) : (
             <EmptyStage
               title={

@@ -137,22 +137,41 @@ test("按状态跨组核对部分结果，取消项不冒用上一个文件的�
     })),
   );
 });
-test("切组快照先到时不把同名成功文件当成未确认项", async ({ page }) => {
-  await openBatch(page);
-  await deferCommand(page, "setWindow");
-  await page.getByRole("button", { name: /未确认/ }).click();
-  await sendState(page, "batch", group(40, 80, 0));
-  const preview = page.getByRole("region", { name: "结果预览" });
-  await expect(preview).toContainText("等待确认第 41 项");
-  await expect(preview).not.toContainText(/当前文件|发票/);
-  await expect(page.locator('li.batch-item[aria-current="true"]')).toHaveCount(
-    0,
-  );
-  await releaseCommand(page, true);
-  await checkItem(page, 41);
-  await expect(preview).not.toContainText("发票");
-});
-
+for (const result of ["确认", "拒绝", "目标已替换"]) {
+  test(`切组快照先到后${result}，不把同名成功文件当成未确认项`, async ({
+    page,
+  }) => {
+    await openBatch(page);
+    await deferCommand(page, "setWindow");
+    await page.getByRole("button", { name: /未确认/ }).click();
+    const second = group(40, 80, 0);
+    if (result === "目标已替换")
+      second.items[0] = { ...second.items[0], id: "replacement" };
+    await sendState(page, "batch", second);
+    const preview = page.getByRole("region", { name: "结果预览" });
+    await expect(preview).toContainText("等待确认第 41 项");
+    await expect(preview).not.toContainText(/当前文件|发票/);
+    await expect(
+      page.locator('li.batch-item[aria-current="true"]'),
+    ).toHaveCount(0);
+    await releaseCommand(page, result !== "拒绝");
+    if (result === "确认") {
+      await checkItem(page, 41);
+      await expect(preview).not.toContainText("发票");
+    } else {
+      await expect(preview).toContainText("请在队列中选择要查看的文件");
+      await expect(preview).not.toContainText(/当前文件|发票/);
+      await expect(
+        page.locator('li.batch-item[aria-current="true"]'),
+      ).toHaveCount(0);
+      await page
+        .getByRole("button", { name: "查看 扫描.png 的文本结果" })
+        .first()
+        .click();
+      await expect(preview).toContainText("发票 42");
+    }
+  });
+}
 test("回执先到时保护旧组页码，重新同步后才解锁", async ({ page }) => {
   // 宿主重新同步返回第二组。第三组为 WebView 当前的旧快照。
   await mountHost(page, {

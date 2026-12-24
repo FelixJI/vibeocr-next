@@ -12,9 +12,13 @@ interface QueueTarget {
 }
 
 /** 宿主只公布当前组外的下一个目标；旧宿主或畸形字段视为没有目标。 */
-export function queueTarget(value: unknown): QueueTarget | undefined {
+export function queueTarget(
+  value: unknown,
+  count: number,
+): QueueTarget | undefined {
   return isRecord(value) &&
     isCount(value.index) &&
+    value.index < count &&
     typeof value.id === "string" &&
     value.id
     ? { index: value.index, id: value.id }
@@ -27,11 +31,17 @@ interface Request extends QueueTarget {
   readonly accepted?: boolean;
 }
 
+const notices = {
+  draft: "页码尚未保存，请先保存或恢复后再定位其他分组。",
+  unavailable: "没有可定位的目标。",
+  changed: "队列已变化，未定位到目标。",
+  rejected: "未能定位到目标，请重试。",
+};
+
 interface Selection {
   readonly current?: { id: string; reveal: boolean };
   readonly pending?: Request;
-  readonly note?: string;
-  readonly blockedByDraft?: boolean;
+  readonly note?: keyof typeof notices;
 }
 
 /** 组内直接定位。跨组复用已有分组命令，回执和快照都到达后才选择目标。 */
@@ -44,14 +54,11 @@ export function useBatchLocate(
   run: AppActions["run"],
 ) {
   const [selection, setSelection] = useState<Selection>({});
-  const { current, pending, note, blockedByDraft } = selection;
+  const { current, pending, note } = selection;
 
   // 其他状态更新也会重发当前组。只要窗口和下一目标未变，就继续等待。
   const outside = pending && targets[pending.status];
-  if (
-    (!active && (pending || note || blockedByDraft)) ||
-    (blockedByDraft && !hasChanges)
-  ) {
+  if ((!active && (pending || note)) || (note === "draft" && !hasChanges)) {
     setSelection({ current });
   } else if (
     pending?.accepted &&
@@ -63,7 +70,7 @@ export function useBatchLocate(
     setSelection(
       item?.id === pending.id && item.statusCode === pending.status
         ? { current: { id: item.id, reveal: true } }
-        : { current, note: "队列已变化，未定位到目标。" },
+        : { current, note: "changed" },
     );
   }
 
@@ -87,11 +94,11 @@ export function useBatchLocate(
       !target ||
       (target.index >= start && target.index < start + items.length)
     ) {
-      setSelection({ current, note: "没有可定位的目标。" });
+      setSelection({ current, note: "unavailable" });
       return;
     }
     if (hasChanges) {
-      setSelection({ current, blockedByDraft: true });
+      setSelection({ current, note: "draft" });
       return;
     }
 
@@ -105,16 +112,15 @@ export function useBatchLocate(
       if (previous.pending !== request) return previous;
       return accepted
         ? { current, pending: { ...request, accepted } }
-        : { current, note: "未能定位到目标，请重试。" };
+        : { current, note: "rejected" };
     });
   }
 
   return {
     current,
     pending,
-    note: blockedByDraft
-      ? "页码尚未保存，请先保存或恢复后再定位其他分组。"
-      : note,
+    note: note && notices[note],
+    failed: note === "changed" || note === "rejected",
     locate,
     inspect: (id: string) => setSelection({ current: { id, reveal: false } }),
   };
