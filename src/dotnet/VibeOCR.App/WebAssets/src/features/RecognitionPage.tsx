@@ -271,15 +271,16 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     typeof state.resultEditOrigin === "string" && structuredUrl
       ? state.resultEditOrigin
       : structuredUrl;
-  // 同源校正的新 URL 先于正文到达。只记已确认的排版，不保留旧正文或
-  // 旧复制命令。两个复制入口和导出始终针对宿主当前的结果。
+  // 同源校正的新 URL 先于正文到达，读取失败后也可重试。只记已确认的
+  // 排版，不保留旧正文或旧命令。复制和导出始终针对宿主当前的结果。
   const [publishedMode, setPublishedMode] = useState<{
     origin: string;
     mode: ResultTextMode;
   }>();
   const deliveryMode = linesInfo?.hasLines
     ? effectiveMode
-    : structuredText.status === "loading" &&
+    : (structuredText.status === "loading" ||
+          structuredText.status === "failed") &&
         state.resultEditOrigin === reviewOrigin &&
         publishedMode?.origin === reviewOrigin
       ? publishedMode?.mode

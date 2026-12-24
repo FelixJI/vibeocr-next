@@ -139,7 +139,7 @@ test("无低分也可循环查找，缺框行不沿用邻行框，保留查找�
   await expect(search.getByRole("checkbox")).not.toBeChecked();
 });
 
-for (const order of ["即时", "回执先到", "状态先到"]) {
+for (const order of ["即时", "回执先到", "状态先到", "失败后重读"]) {
   test(`校正命中后继续核对与复制导出完整排版（${order}）`, async ({ page }) => {
     let finish!: () => void;
     const loading =
@@ -180,10 +180,14 @@ for (const order of ["即时", "回执先到", "状态先到"]) {
         newText: "已校正",
       },
     });
-    if (order === "回执先到") {
+    if (order === "回执先到" || order === "失败后重读") {
       await releaseCommand(page, true);
       await expect(draft).toHaveCount(0);
     }
+    if (order === "失败后重读")
+      await page.route("/saved.json", (r) => r.fulfill({ status: 404 }), {
+        times: 1,
+      });
     const reading = page.waitForRequest((r) => r.url().endsWith("/saved.json"));
     await sendState(page, "recognition", {
       ...recognition,
@@ -191,6 +195,13 @@ for (const order of ["即时", "回执先到", "状态先到"]) {
       structuredResult: { ...recognition.structuredResult, url: "/saved.json" },
     });
     await reading;
+    if (order === "失败后重读") {
+      await expect(page.getByText(/无法读取识别结果/)).toBeVisible();
+      await expect(search).toHaveCount(0);
+      const retry = page.waitForRequest((r) => r.url().endsWith("/saved.json"));
+      await page.getByRole("button", { name: /重新读取/ }).click();
+      await retry;
+    }
     if (loading) {
       await expect(row(70)).toHaveCount(0);
       await expect(next).toBeDisabled();
@@ -362,6 +373,70 @@ test("条件和命中行都能用 Esc 返回，草稿单独取消", async ({ pag
   await page.keyboard.press("Escape");
   await expect(find).toBeFocused();
   await expect(search).toHaveCount(0);
+});
+
+test("同源校正资源缺行时重新统计，查找和低置信都不把邻行标成已定位", async ({
+  page,
+}) => {
+  const { recognition, row, find, next, input, search } = await open(page);
+  async function replace(words: string[], url: string) {
+    const lines = words.map((text, index) => ({
+      text,
+      bbox: [40, 10 + index * 20, 504, 25 + index * 20],
+      score: 0.51,
+    }));
+    await page.route(url, (r) =>
+      r.fulfill({
+        json: [
+          {
+            type: "lines",
+            schema_version: 1,
+            lines,
+            modes: { raw: words.join("\n"), line: words.join("\n") },
+          },
+        ],
+      }),
+    );
+    await sendState(page, "recognition", {
+      ...recognition,
+      resultEditOrigin: "/invoice.json",
+      structuredResult: { ...recognition.structuredResult, url },
+    });
+  }
+  await replace(["甲1", "乙2", "丙3", "丁4"], "/all.json");
+  await expect(row(1)).toHaveText("乙2");
+  const low = page.getByRole("button", { name: "下一个低置信行" });
+  await low.click();
+  await expect(row(0)).toBeFocused();
+  await find.click();
+  await search.getByRole("checkbox").check();
+  await next.click();
+  await next.click();
+  await expect(row(1)).toBeFocused();
+  await page.keyboard.press("Enter");
+  const editor = page.getByRole("textbox", { name: "编辑第 2 行" });
+  await editor.fill("乙9");
+  await editor.press("Control+Enter");
+  await expectCommand(page, {
+    scope: "recognition",
+    action: "updateLine",
+    arguments: {
+      resourceUri: "/all.json",
+      lineIndex: 1,
+      expectedOldText: "乙2",
+      newText: "乙9",
+    },
+  });
+  await expect(editor).toHaveCount(0);
+  await replace(["甲1", "丙3", "丁4"], "/short.json");
+  await expect(row(1)).toHaveText("丙3");
+  await expect(search.getByRole("checkbox")).toBeChecked();
+  await expect(search.getByRole("status")).toHaveText("匹配 3 行");
+  await next.click();
+  await expect(row(0)).toBeFocused();
+  await input.press("Escape");
+  await low.click();
+  await expect(row(0)).toBeFocused();
 });
 
 test("同源结果读取失败时不留下禁用的查找栏", async ({ page }) => {

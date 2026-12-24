@@ -14,6 +14,7 @@ import type { LocateLineRequest } from "../components/StructuredResult";
 interface Review {
   readonly origin?: string;
   readonly imageUrl?: string;
+  readonly lineCount?: number;
   readonly lowIndex?: number;
   readonly find?: { readonly value: LineFindValue; readonly index?: number };
   readonly switchedToLines?: boolean;
@@ -28,14 +29,20 @@ export function useLineReview(
   const [review, setReview] = useState<Review>({ origin, imageUrl });
   const [request, setRequest] = useState<LocateLineRequest>();
   const handled = useCallback(() => setRequest(undefined), []);
-  if (
-    review.origin !== origin ||
-    review.imageUrl !== imageUrl ||
-    (lines &&
-      ((review.lowIndex ?? -1) >= lines.length ||
-        (review.find?.index ?? -1) >= lines.length))
-  ) {
+  if (review.origin !== origin || review.imageUrl !== imageUrl) {
     setReview({ origin, imageUrl });
+    setRequest(undefined);
+  } else if (
+    lines &&
+    review.lineCount !== undefined &&
+    review.lineCount !== lines.length
+  ) {
+    // 校正不增删行。异常资源即使下标仍在范围内，也不能把邻行算作已核对。
+    setReview({
+      origin,
+      imageUrl,
+      find: review.find && { value: review.find.value },
+    });
     setRequest(undefined);
   }
 
@@ -67,7 +74,12 @@ export function useLineReview(
     const next = review.find
       ? { find: { value: review.find.value, index } }
       : { lowIndex: index };
-    setReview({ ...review, ...next, switchedToLines });
+    setReview({
+      ...review,
+      ...next,
+      lineCount: lines?.length,
+      switchedToLines,
+    });
     setRequest({ index, focus: keepInputFocus ? "preserve" : undefined });
   }
   return {
