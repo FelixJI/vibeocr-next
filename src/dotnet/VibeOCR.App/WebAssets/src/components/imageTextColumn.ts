@@ -35,12 +35,27 @@ export function columnExclusions(
   // 合并行会占用旁栏的水平空间。遇到不与任何本列行并排的零散
   // 段落也放弃，不把缩进或浮动的文字当成应当丢弃的另一列。
   let row = 0;
-  let peer = kept[row];
   for (const index of skipped) {
     const box = boxes[index];
     if (!box || (box.right > minX && box.left < maxX)) return;
-    while (peer && peer.bottom <= box.top) peer = kept[++row];
-    if (!peer || peer.top >= box.bottom) return;
+    while (row < kept.length && kept[row]!.bottom <= box.top) row++;
+    // 轻微擦到上一行的缩进段落不能当作旁栏。相交的行可能不止一个，
+    // 只要其中一行与它重叠至少半个较小框的高度，就存在同排文字。
+    let aligned = false;
+    for (let i = row; i < kept.length; i++) {
+      const peer = kept[i]!;
+      if (peer.top >= box.bottom) break;
+      const overlap =
+        Math.min(peer.bottom, box.bottom) - Math.max(peer.top, box.top);
+      if (
+        overlap >=
+        Math.min(peer.bottom - peer.top, box.bottom - box.top) / 2
+      ) {
+        aligned = true;
+        break;
+      }
+    }
+    if (!aligned) return;
   }
   // 首行或末行合并了多列时，拆开的相邻框可能刚好在原选区之外。
   // 这些框只用于排除歧义，不扩展原生选区。

@@ -26,6 +26,12 @@ describe("columnExclusions", () => {
     expect(columnExclusions(selected, [box(40, 80, 40)])).toEqual([1]);
   });
 
+  it("uses the aligned row even when the neighbor slightly overlaps the previous row", () => {
+    expect(
+      columnExclusions([box(0, 30, 0), box(45, 80, 9), box(0, 30, 12)]),
+    ).toEqual([1]);
+  });
+
   it.each([
     ["单栏", [box(0, 30, 0), box(0, 30, 20), box(0, 30, 40)]],
     ["首尾跨列", [box(0, 30, 0), box(45, 80, 0), box(45, 80, 20)]],
@@ -34,6 +40,7 @@ describe("columnExclusions", () => {
       [box(0, 30, 0), box(45, 80, 0), box(0, 80, 20), box(0, 30, 40)],
     ],
     ["中间是单独缩进的段落", [box(0, 30, 0), box(45, 80, 20), box(0, 30, 40)]],
+    ["缩进中行仅擦过上下两行", [box(0, 30, 0), box(45, 80, 9), box(0, 30, 18)]],
     ["行框交叠", [box(0, 30, 0), box(45, 80, 0), box(0, 30, 5)]],
     [
       "引擎读序回到上方",
