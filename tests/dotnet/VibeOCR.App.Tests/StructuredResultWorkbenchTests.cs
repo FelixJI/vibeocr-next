@@ -608,20 +608,50 @@ public sealed class StructuredResultWorkbenchTests
     Assert.Equal(before, fixture.Clipboard.Html);
   }
 
-  [Theory]
-  [InlineData(false, true)]
-  [InlineData(true, false)]
-  public async Task NumericExportRequiresBothATableAndRuntimeSupport(bool enabled, bool table)
+  private static PlainLinesInferenceClient NumericTableClient(bool enabled, bool table)
   {
     using var content = JsonDocument.Parse("""
       {"type":"table","table":{"schema_version":1,"row_count":1,"column_count":1,
       "cells":[{"row":0,"column":0,"rowspan":1,"colspan":1,"text":"36"}]}}
       """);
-    var client = new PlainLinesInferenceClient
+    return new PlainLinesInferenceClient
     {
       NumericExport = enabled,
       ContentBlocks = table ? [content.RootElement.Clone()] : [],
     };
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task NumericExportChecksResourceExpiryBeforeAndAfterPickingPath(bool expireInPicker)
+  {
+    var client = NumericTableClient(enabled: true, table: true);
+    await using var fixture = await ResultHandlerFixture.CreateAsync(client);
+    var ct = TestContext.Current.CancellationToken;
+    string uri = fixture.Completed.StructuredResult!.Url;
+    Assert.True(fixture.Completed.CanExportNumericTables);
+    if (!expireInPicker) fixture.Clock.Elapsed = TimeSpan.FromHours(2);
+    bool picked = false;
+    fixture.PickingPath = () =>
+    {
+      picked = true;
+      fixture.Clock.Elapsed = TimeSpan.FromHours(2);
+    };
+    var outcome = await fixture.Handler.ExecuteAsync(
+      new ExportRecognitionResultCommand("xlsx_numeric", ResourceUri: uri), ct);
+    await Assert.ThrowsAsync<WorkbenchResourceAccessException>(() => fixture.OpenAsync(uri, ct).AsTask());
+    Assert.NotNull(outcome.Error);
+    Assert.Equal(expireInPicker, picked);
+    Assert.Null(client.ExportRequest);
+  }
+
+  [Theory]
+  [InlineData(false, true)]
+  [InlineData(true, false)]
+  public async Task NumericExportRequiresBothATableAndRuntimeSupport(bool enabled, bool table)
+  {
+    var client = NumericTableClient(enabled, table);
     await using var fixture = await ResultHandlerFixture.CreateAsync(client);
     Assert.False(fixture.Completed.CanExportNumericTables);
     var numeric = new ExportRecognitionResultCommand(
@@ -900,6 +930,7 @@ public sealed class StructuredResultWorkbenchTests
     private readonly WorkbenchResourceBroker broker;
     private readonly WorkbenchAnnotationStore annotations;
     internal CallbackTimeProvider Clock { get; } = new();
+    internal Action? PickingPath { get; set; }
     internal IEnumerable<string> TextFiles => Directory.EnumerateFiles(Path.Combine(root, "session"), "*.txt");
     internal PlainLinesInferenceClient Client { get; }
     internal RecognitionViewModel ViewModel { get; }
@@ -920,7 +951,8 @@ public sealed class StructuredResultWorkbenchTests
         () => settings, static () => throw new InvalidOperationException(), static () => throw new InvalidOperationException(),
         new DiagnosticsViewModel("test", new PrerequisiteReport([])), broker, root, static () => 0, annotations,
         structuredClipboard: Clipboard, inferenceAttached: () => true,
-        resultActionPlatform: new FixtureResultActionPlatform(cancelPicker ? null : Path.Combine(root, "export-output")));
+        resultActionPlatform: new FixtureResultActionPlatform(
+          cancelPicker ? null : Path.Combine(root, "export-output"), () => PickingPath?.Invoke()));
     }
 
     internal ValueTask<WorkbenchResourceResponse> OpenAsync(string uri, CancellationToken ct) =>
@@ -966,11 +998,15 @@ public sealed class StructuredResultWorkbenchTests
     }
   }
 
-  private sealed class FixtureResultActionPlatform(string? path) : IResultActionPlatform
+  private sealed class FixtureResultActionPlatform(string? path, Action pickingPath) : IResultActionPlatform
   {
     public Task WriteClipboardAsync(RecognitionResultContent result, ResultCopyFormat format, CancellationToken cancellationToken) =>
       throw new NotSupportedException();
-    public Task<string?> PickExportPathAsync(ResultExportFormat format, CancellationToken cancellationToken) => Task.FromResult(path);
+    public Task<string?> PickExportPathAsync(ResultExportFormat format, CancellationToken cancellationToken)
+    {
+      pickingPath();
+      return Task.FromResult(path);
+    }
     public Task<bool> ConfirmOverwriteAsync(string target, CancellationToken cancellationToken) => Task.FromResult(true);
   }
 

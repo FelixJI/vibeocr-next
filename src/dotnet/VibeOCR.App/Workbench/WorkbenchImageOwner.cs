@@ -3469,7 +3469,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   }
 
   private bool CanExportNumericTables => resultActions?.HasTable is true &&
-    settingsOwner.CurrentModel?.RecognitionSelection?.Catalog.SupportsNumericTableExport is true;
+    settingsOwner.CurrentModel?.RecognitionSelection?.Catalog.SupportsNumericTableExport is true &&
+    latestStructuredResult is { } current && resources.IsResourceActive(current);
   private bool CanEditTableRanges => settingsOwner.CurrentModel?.RecognitionSelection?.Catalog.SupportsTableRangeEdit is true;
   private bool CanEditTableCells => settingsOwner.CurrentModel?.RecognitionSelection?.Catalog.SupportsTableCellEdit is true;
 

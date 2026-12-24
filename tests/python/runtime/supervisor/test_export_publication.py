@@ -121,6 +121,7 @@ async def test_numeric_xlsx_no_table_or_overlong_value_keeps_target(client, tmp_
     target.write_bytes(b"previous")
     for blocks in (
         [],
+        [{"type": "table", "table_body": "<table><tr></tr></table>"}],
         [{"type": "table", "table_body": "<tr><td>" + "字" * 32768 + "</td></tr>"}],
     ):
         response = await client.post(
@@ -128,6 +129,7 @@ async def test_numeric_xlsx_no_table_or_overlong_value_keeps_target(client, tmp_
             json=payload(
                 target,
                 "无表格",
+                html_text="<table><tr><td>旧的 HTML</td></tr></table>",
                 format="xlsx_numeric",
                 raw_blocks=blocks,
                 overwrite=True,
@@ -135,6 +137,33 @@ async def test_numeric_xlsx_no_table_or_overlong_value_keeps_target(client, tmp_
         )
         assert response.status_code == 400
         assert target.read_bytes() == b"previous"
+
+
+async def test_numeric_xlsx_skips_empty_rows_before_the_first_real_table(
+    client, tmp_path
+):
+    from contextlib import closing
+
+    from openpyxl import load_workbook
+
+    target = tmp_path / "first.xlsx"
+    response = await client.post(
+        "/v2/export",
+        json=payload(
+            target,
+            "",
+            format="xlsx_numeric",
+            raw_blocks=[
+                {"type": "table", "table_body": "<table><tr></tr></table>"},
+                {"type": "table", "table_body": "<tr><td>42.50</td></tr>"},
+            ],
+        ),
+    )
+    assert response.status_code == 200
+    with closing(load_workbook(target)) as book:
+        assert book.sheetnames == ["表格 1", "数值 1"]
+        assert book["表格 1"]["A1"].value == "42.50"
+        assert book.active["A1"].value == 42.5
 
 
 async def test_xlsx_overlong_cell_preserves_existing_workbook(client, tmp_path):

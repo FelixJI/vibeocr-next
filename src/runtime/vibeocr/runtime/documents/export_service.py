@@ -771,6 +771,10 @@ class ExportService:
                             ws_text.title = "文本汇总"
                         _xlsx_append_row(ws_text, [f"[代码] {body}"])
 
+        # 数值副表必须与用户看到的结构化表格一一对应。正文中的 HTML 不能代替空表。
+        if numeric_tables and not table_count:
+            raise XlsxTableRequired("No table for numeric Excel export")
+
         # 兜底：content_list 无 table 块时，从 html_text/markdown_text/text_blocks
         # 提取表格 HTML，补写为工作表（前后端分离下表格可能只存活在 html_text）。
         if table_count == 0:
@@ -785,11 +789,8 @@ class ExportService:
                         fallback_table_id=f"table-{table_count + 1}",
                     ),
                     table_count,
-                    numeric_tables=numeric_tables,
                 )
 
-        if numeric_tables and not table_count:
-            raise XlsxTableRequired("No table for numeric Excel export")
         if not content_list and table_count == 0:
             # 表格已在上方解析；纯文本中的尖括号不是 HTML 标记。
             ws_text.title = "文本"
@@ -818,7 +819,7 @@ class ExportService:
         from openpyxl.styles import Alignment
         from openpyxl.utils import get_column_letter
 
-        if not table_model.row_count:
+        if not table_model.row_count or (numeric_tables and not table_model.cells):
             return table_count
         table_count += 1
         ws = wb.create_sheet(title=f"表格 {table_count}")
