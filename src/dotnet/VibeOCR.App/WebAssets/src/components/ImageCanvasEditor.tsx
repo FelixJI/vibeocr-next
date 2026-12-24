@@ -7341,6 +7341,7 @@ export function ImageCanvasEditor({
     hasSelection ||
     (!captureStyle &&
       !proofreading &&
+      !tallImage &&
       imagesReady &&
       visibleLayerLines.length > 0);
   const textLayerActionsActive =
@@ -7351,6 +7352,7 @@ export function ImageCanvasEditor({
       textLayerStatus === "textlayer.unavailable" ||
       textLayerStatus === "textlayer.failed" ||
       textLayerStatus === "textlayer.cancelled" ||
+      !!tallImage ||
       showSelectionCopy);
   const textLayerControls = (
     <>
@@ -7404,6 +7406,15 @@ export function ImageCanvasEditor({
             重新准备
           </ToolbarButton>
         )}
+      {/* 长图用模式切换按钮保持这排高度，返回编辑后仍收起空选区的复制。 */}
+      {tallImage && (
+        <Button
+          size="small"
+          onClick={() => setReadingChoice({ key: layerKey, active: !readTall })}
+        >
+          {readTall ? "返回编辑画布" : "长图取字"}
+        </Button>
+      )}
       {hasSelection && session && column && (
         <Button
           size="small"
@@ -8815,16 +8826,6 @@ export function ImageCanvasEditor({
         </details>
         {(tool === "select" || tool === "textSelect") && textLayerHint && (
           <p className="editor-guidance">{textLayerHint}</p>
-        )}
-        {tallImage && (
-          <Button
-            size="small"
-            onClick={() =>
-              setReadingChoice({ key: layerKey, active: !readTall })
-            }
-          >
-            {readTall ? "返回编辑画布" : "长图取字"}
-          </Button>
         )}
         {/* 截图现场不提供显示缩放：画布宽度 = 选区宽 × zoom，缩放会破坏
             原位几何；该控件仅保留在识别页与普通编辑页。 */}
