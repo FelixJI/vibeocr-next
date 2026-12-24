@@ -10,7 +10,9 @@
 /* 首次量出的尺寸必须在本帧生效。全局的缩减动画时长仍会让定位
    和最大宽高跨帧过渡，导致操作区短暂换行或被裁切。 */
 @media (prefers-reduced-motion: reduce) {
-  .capture-scene-editor {
+  .capture-scene-editor,
+  .capture-scene-editor > .canvas-stage,
+  .capture-scene-mask {
     transition-property: none;
   }
 }
@@ -40,6 +42,8 @@
 }
 
 .scroll-overview {
+  /* 导航与视口同步定位，避免按钮过渡让导航短暂落在视口之外。 */
+  transition-property: none;
   position: fixed;
   top: var(--overview-top);
   left: var(--overview-left);

@@ -147,6 +147,15 @@ for (const motion of ["reduce", "no-preference"] as const) {
               top: rect.top,
               left: rect.left,
               clipped: tools.scrollHeight > tools.clientHeight,
+              stageBottom: tools
+                .querySelector(".canvas-stage")!
+                .getBoundingClientRect().bottom,
+              maskBottom: document
+                .querySelector(".capture-scene-mask")!
+                .getBoundingClientRect().bottom,
+              overviewBottom: document
+                .querySelector(".scroll-overview")!
+                .getBoundingClientRect().bottom,
             },
           });
         });
@@ -166,12 +175,22 @@ for (const motion of ["reduce", "no-preference"] as const) {
       () =>
         (
           window as Window & {
-            firstTools: { top: number; left: number; clipped: boolean };
+            firstTools: {
+              top: number;
+              left: number;
+              clipped: boolean;
+              stageBottom: number;
+              maskBottom: number;
+              overviewBottom: number;
+            };
           }
         ).firstTools,
     );
     const settled = (await toolbar.boundingBox())!;
     expect(first.clipped).toBe(false);
+    expect(first.stageBottom).toBeLessThanOrEqual(first.top);
+    expect(first.maskBottom).toBe(first.stageBottom);
+    expect(first.overviewBottom).toBeLessThanOrEqual(first.stageBottom);
     expect(Math.abs(settled.y - first.top)).toBeLessThanOrEqual(1);
     expect(Math.abs(settled.x - first.left)).toBeLessThanOrEqual(1);
   });
