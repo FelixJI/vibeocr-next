@@ -966,15 +966,15 @@ def _long_image_detection_limit(image: object) -> int | None:
     if len(shape) < 2:
         return None
     short, long = sorted(shape[:2])
-    if short < 32 or long < 12_000 or long < 16 * short:
+    if short < 32 or long <= 8000 or long < 16 * short:
         return None
-    # 默认长边 4000 会把 2.4 万像素截图的 16px 字压至约 3px。
-    # 9600 可为同一张图保留约 6px。更窄的图按长边约 40% 向下取
-    # 128 的倍数，限制常驻会话的尺寸变化。检测图按 32 对齐后至多
-    # 9600×608 或 13056×416。放大上限并非越大越准，尤其是密集小字。
+    # 默认长边 4000 会把 1.2 万像素截图的 14px 字压至不足 5px。
+    # 尽可能保留半幅分辨率，按 1024 向上分档减少常驻会话的尺寸变化。
+    # 2.4 万以上的极窄图保留约 40%，避免极小字漏行。检测图按 32
+    # 对齐后至多 9600×608 或 13056×416，不扩大普通图的像素预算。
     if long > 24_000 and long >= 32 * short:
         return min(13_056, long * 2 // 5 // 128 * 128)
-    return 9_600
+    return min(9_600, (long + 2047) // 2048 * 1024)
 
 
 def _opencv_crop_input(image):

@@ -392,6 +392,21 @@ def test_long_screenshot_batch_preserves_native_call_and_per_image_limits(
     assert sizes[-1][1] == 4000
 
 
+def test_dense_screenshots_keep_small_print_at_least_half_size(
+    text_pipeline,
+):
+    pipeline, calls, sizes, _, _ = text_pipeline
+    images = [
+        SimpleNamespace(shape=(height, 336, 3))
+        for height in (7976, 8984, 10020, 11980, 12008, 14584)
+    ]
+    list(pipeline.predict(input=images))
+    assert len(calls) == 1
+    assert sizes[0][1] == 4000
+    for (height, _), limit in sizes[1:]:
+        assert height <= 2 * limit <= 2 * 9600
+
+
 @pytest.mark.parametrize("shape", [(32767, 240, 3), (240, 32768, 3)])
 def test_opencv_crop_boundary_keeps_both_ends_and_the_original(text_pipeline, shape):
     import numpy as np
