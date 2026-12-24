@@ -3226,30 +3226,42 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
 
   private static RecognitionTextLayerLine[] OrderTextRows(RecognitionTextLayerLine[] original)
   {
-    // 引擎未提供完整读序时，同排金额可能比编号高出几个像素。
-    // 先按上沿排，再逐排决定能否按横坐标读。禁止在比较器里做模糊相等。
+    // 引擎未提供完整读序时，先按上沿找出可能同排的字段。与编号、金额
+    // 同时起始的跨排框也要一起判断，不能任由它把本排拆成两组。
     RecognitionTextLayerLine[]? result = null;
     for (int start = 0, end; start < original.Length; start = end)
     {
       double top = original[start].Y1;
       double shortest = original[start].Y2 - top;
-      double minBottom = original[start].Y2, maxBottom = minBottom;
       for (end = start + 1; end < original.Length; end++)
       {
         var candidate = original[end];
         double height = candidate.Y2 - candidate.Y1;
+        if (candidate.Y1 - top > Math.Min(shortest, height) / 2) break;
         shortest = Math.Min(shortest, height);
-        minBottom = Math.Min(minBottom, candidate.Y2);
-        maxBottom = Math.Max(maxBottom, candidate.Y2);
-        // 整组上下沿都应接近，避免一串局部重叠的框连到下一排，
-        // 也避免在两行略有交叠时把跨行高框当作首行的一格。
-        if (candidate.Y1 - top > shortest / 2 || maxBottom - minBottom > shortest / 2 ||
-            maxBottom - top >= shortest * 2) break;
       }
       if (end - start < 2) continue;
       var row = original[start..end];
+      double boundary = NextRowCenter(original, end, row);
+      bool Spanning(RecognitionTextLayerLine line) =>
+        line.Y2 >= boundary && line.Y2 - line.Y1 > shortest;
+
+      int offset = start;
+      if (row.Any(Spanning))
+      {
+        // 跨行字段独立于各行，放在该组之前。保留它们之间的原始顺序。
+        result ??= [.. original];
+        foreach (var field in row)
+          if (Spanning(field)) result[offset++] = field;
+        row = [.. row.Where(field => !Spanning(field))];
+        row.CopyTo(result, offset);
+      }
+      if (row.Length < 2) continue;
+      // 下沿偏差过大或横向重叠过半时，不能可靠断定字段在同一行。
+      double bottom = row.Max(line => line.Y2);
+      if (bottom - row.Min(line => line.Y2) > shortest / 2 ||
+          bottom - row[0].Y1 >= shortest * 2) continue;
       Array.Sort(row, (a, b) => a.X1.CompareTo(b.X1));
-      // 横向重合过半时可能是同一列的上下文字，整组保留原有顺序。
       bool separate = true;
       for (int index = 1; index < row.Length; index++)
       {
@@ -3261,35 +3273,33 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
           break;
         }
       }
-      if (separate && !SpansNextRow(original, start, end, row.Max(line => line.Y2)))
-      {
-        result ??= [.. original];
-        row.CopyTo(result, start);
-      }
+      if (!separate) continue;
+      result ??= [.. original];
+      row.CopyTo(result, offset);
     }
     return result ?? original;
   }
 
-  // 只防止原来排在前面的高框被移到两行之间。若它已覆盖后行中心，
-  // 而本排另一个框和后行上下分明，即使后行缩进也保留原序。
-  // 按原上沿顺序扫描，避免把向下倾斜的同排字段误作跨行高框。
-  private static bool SpansNextRow(RecognitionTextLayerLine[] original, int start, int end, double bottom)
+  // 若本排有字段和下排纵向分明，覆盖下排中心的高框不参与横排排序。
+  // 不依赖缩进或高框在本排出现的先后。等高的斜排字段不是跨行框。
+  private static double NextRowCenter(RecognitionTextLayerLine[] original, int end,
+    RecognitionTextLayerLine[] row)
   {
+    double bottom = row.Max(line => line.Y2);
+    double boundary = double.PositiveInfinity;
     for (int index = end; index < original.Length && original[index].Y1 < bottom; index++)
     {
       var next = original[index];
       double center = (next.Y1 + next.Y2) / 2;
-      if (center > bottom) continue;
-      double earlierBottom = original[start].Y2;
-      for (int i = start + 1; i < end; i++)
+      if (center > bottom || center >= boundary) continue;
+      foreach (var field in row)
       {
-        var cell = original[i];
-        if (earlierBottom >= center &&
-            cell.Y2 - next.Y1 < Math.Min(cell.Y2 - cell.Y1, next.Y2 - next.Y1) / 2) return true;
-        earlierBottom = Math.Max(earlierBottom, cell.Y2);
+        if (field.Y2 - next.Y1 >= Math.Min(field.Y2 - field.Y1, next.Y2 - next.Y1) / 2) continue;
+        boundary = center;
+        break;
       }
     }
-    return false;
+    return boundary;
   }
 
   private void ClearScreenshotSession(ImageSessionChannel channel, bool notifyDetached = true)

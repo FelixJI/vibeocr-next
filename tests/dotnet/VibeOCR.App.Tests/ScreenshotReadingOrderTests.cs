@@ -89,6 +89,30 @@ public sealed class ScreenshotReadingOrderTests
     Assert.Equal(lines, Project([.. blocks.Reverse()]));
   }
 
+  [Theory]
+  [InlineData(101, 57, 100, 100)]
+  [InlineData(100, 58, 100, 100)]
+  [InlineData(100, 58, 102, 101)]
+  [InlineData(101, 90, 103, 100)]
+  [InlineData(101, 57, 100, 102)]
+  public void MiddleColumnSpanningBothRowsDoesNotInterruptEitherPair(
+    double top, double height, double firstLeft, double firstRight)
+  {
+    JsonElement[] blocks = [
+      Block("编号甲", 80, firstLeft), Block("金额甲", 640, firstRight),
+      Block("跨两行", 340, top, height),
+      Block("编号乙", 80, 141, 17), Block("金额乙", 640, 141, 17),
+    ];
+    var lines = Project(blocks);
+    string[] values = [.. lines.Select(line => line.Text)];
+    Assert.Equal(5, values.Length);
+    int left = Array.IndexOf(values, "编号甲");
+    Assert.Equal(left + 1, Array.IndexOf(values, "金额甲"));
+    Assert.Equal(Array.IndexOf(values, "编号乙") + 1, Array.IndexOf(values, "金额乙"));
+    Assert.True(left < Array.IndexOf(values, "编号乙"));
+    Assert.Equal(lines, Project([.. blocks.Reverse()]));
+  }
+
   [Fact]
   public void StaggeredNeighborsCannotChainIntoTheNextRow()
   {
