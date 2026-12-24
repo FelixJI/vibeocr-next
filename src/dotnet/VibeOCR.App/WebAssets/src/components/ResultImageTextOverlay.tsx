@@ -150,7 +150,8 @@ export function ResultImageTextOverlay({
       : undefined;
   const target = targetBox ? (targetBox[1] + targetBox[3]) / 2000 : undefined;
 
-  // 编辑行变化时即使指针在图上也要能看到新目标。图上双击可见行则保留视口。
+  // 在局部视图双击可见行时保留位置。全览中每一行都可见，
+  // 仍须记住新的编辑目标，确保回到局部时能核对它。
   const highlightOnly = !revealLine;
   useLayoutEffect(() => {
     if (loadingLines || (highlightOnly && overImage.current)) return;
@@ -169,6 +170,7 @@ export function ResultImageTextOverlay({
     const view = viewport.current;
     if (
       !request &&
+      detail &&
       overImage.current &&
       view &&
       (targetBox[1] * view.scrollHeight) / 1000 >= view.scrollTop &&
@@ -180,6 +182,7 @@ export function ResultImageTextOverlay({
     // 视图切换交给下方重测，保留手动位置。
     if (view) restorePosition(view, position.current);
   }, [
+    detail,
     editingIndex,
     highlightOnly,
     loadingLines,

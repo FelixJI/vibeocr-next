@@ -432,6 +432,21 @@ test("低置信定位后从文字移向原图可继续核对另一行", async ({
   await expectVisibleLine(page, 832);
 });
 
+test("指针停在全览时键盘编辑，切回局部仍显示编辑行", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 740 });
+  const { rawLine } = await mountLongResult(page);
+  await page.getByRole("button", { name: "查看全图" }).click();
+  await rawLine(832).focus();
+  const overview = page.locator(".result-image-viewport.overview");
+  await overview.hover({ position: { x: 285, y: 30 } });
+  await page.keyboard.press("Enter");
+  const editor = page.getByRole("textbox", { name: "编辑第 832 行" });
+  await expect(editor).toBeFocused();
+  await page.getByRole("button", { name: "查看局部" }).click();
+  await expectVisibleLine(page, 832);
+  await expect(editor).toBeFocused();
+});
+
 test("指针停在原图空白时直接用键盘编辑末行", async ({ page }) => {
   const { rawLine, box } = await mountLongResult(page);
   const view = page.getByRole("region", { name: "长图局部校对" });
