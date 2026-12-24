@@ -858,6 +858,129 @@ public sealed class StructuredResultWorkbenchTests
     Assert.True(fixture.ViewModel.HasResult);
   }
 
+  [Theory]
+  [InlineData("picker", "recognition.cancelled")]
+  [InlineData("clipboard", "recognition.failed")]
+  [InlineData("drop", "recognition.failed")]
+  [InlineData("unavailable", "recognition.failed")]
+  [InlineData("cancelBeforeRead", "recognition.cancelled")]
+  [InlineData("cancelLate", "recognition.cancelled")]
+  public async Task AbandonedInputKeepsTheEditableResultWhileWaitingAndAfterwards(string source, string status)
+  {
+    var ct = TestContext.Current.CancellationToken;
+    await using var fixture = await ResultHandlerFixture.CreateAsync(new PlainLinesInferenceClient());
+    var handler = fixture.Handler;
+    var edit = await handler.ExecuteAsync(new UpdateRecognitionLineCommand(
+      fixture.Completed.StructuredResult!.Url, 0, "第一段行一", "金额 1120.30"), ct);
+    var edited = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(edit.States));
+    Assert.NotNull(edited.ResultEditOrigin);
+    var read = new TaskCompletionSource<RecognitionInput?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    fixture.Inputs.Read = () => read.Task;
+    var complete = new TaskCompletionSource<RecognitionWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+    using var demand = CancellationTokenSource.CreateLinkedTokenSource(ct);
+    RecognitionWorkbenchState? first = null;
+    handler.StateChanged += state =>
+    {
+      if (state is not RecognitionWorkbenchState current) return;
+      first ??= current;
+      if (current.IsBusy && source == "cancelBeforeRead") demand.Cancel();
+      if (!current.IsBusy) complete.TrySetResult(current);
+    };
+    WorkbenchCommand open = source switch
+    {
+      "clipboard" => new ReadRecognitionClipboardCommand(),
+      "drop" => new RecognizeDroppedFileCommand("unreadable.png"),
+      _ => new SelectRecognitionImageCommand(),
+    };
+    Assert.Null((await handler.ExecuteAsync(open, demand.Token)).Error);
+    if (source == "cancelLate")
+    {
+      Assert.Null((await handler.ExecuteAsync(new CancelRecognitionCommand(), ct)).Error);
+      read.SetResult(new RecognitionInput(RecognitionPng, "image/png", "late.png", "file"));
+    }
+    else if (source is "picker" or "cancelBeforeRead") read.SetResult(null);
+    else if (source == "unavailable") read.SetException(new InvalidOperationException("Picker unavailable."));
+    else read.SetException(new InvalidDataException("No readable image."));
+    var settled = await complete.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    Assert.Equal(status, settled.StatusCode);
+    Assert.NotNull(first);
+    Assert.True(first.IsBusy);
+    foreach (var state in new[] { settled, first })
+    {
+      Assert.Equal(edited.Input, state.Input);
+      Assert.Equal(edited.ScreenshotSession?.SessionId, state.ScreenshotSession?.SessionId);
+      Assert.Equal(edited.Result, state.Result);
+      Assert.Equal(edited.ResultImage, state.ResultImage);
+      Assert.Equal(edited.StructuredResult, state.StructuredResult);
+      Assert.Equal(edited.ResultEditOrigin, state.ResultEditOrigin);
+    }
+    Assert.Equal("file.png", fixture.ViewModel.CurrentInput?.DisplayName);
+    string uri = edited.StructuredResult!.Url;
+    Assert.Null((await handler.ExecuteAsync(new CopyRecognitionLinesCommand(uri, "raw"), ct)).Error);
+    Assert.Equal("金额 1120.30\n第二段行二", fixture.Clipboard.Text);
+    Assert.Null((await handler.ExecuteAsync(
+      new UpdateRecognitionLineCommand(uri, 1, "第二段行二", "已复核"), ct)).Error);
+    Assert.Null((await handler.ExecuteAsync(new ExportRecognitionResultCommand("text", "raw"), ct)).Error);
+    Assert.Equal("金额 1120.30\n已复核", fixture.Client.ExportRequest!.RawText);
+  }
+
+  [Theory]
+  [InlineData(true)]
+  [InlineData(false)]
+  public async Task AcceptedReplacementReleasesThePreviousSessionEvenIfRecognitionIsCancelled(bool cancel)
+  {
+    var ct = TestContext.Current.CancellationToken;
+    await using var fixture = await ResultHandlerFixture.CreateAsync(new PlainLinesInferenceClient());
+    string old = fixture.Completed.StructuredResult!.Url;
+    fixture.Inputs.Read = () => Task.FromResult<RecognitionInput?>(
+      new RecognitionInput(RecognitionPng, "image/png", "second.png", "file"));
+    using var demand = CancellationTokenSource.CreateLinkedTokenSource(ct);
+    var complete = new TaskCompletionSource<RecognitionWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+    string? accepted = null;
+    fixture.Handler.StateChanged += state =>
+    {
+      if (state is not RecognitionWorkbenchState current) return;
+      if (!current.IsBusy) complete.TrySetResult(current);
+      else if (current.ScreenshotSession is null && current.Result is null && current.StructuredResult is null)
+      {
+        accepted = fixture.ViewModel.CurrentInput?.DisplayName;
+        if (cancel) demand.Cancel();
+      }
+    };
+    Assert.Null((await fixture.Handler.ExecuteAsync(new SelectRecognitionImageCommand(), demand.Token)).Error);
+    var settled = await complete.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    Assert.Equal("second.png", accepted);
+    Assert.Equal(cancel ? "recognition.cancelled" : "recognition.completed", settled.StatusCode);
+    Assert.Equal(!cancel, settled.StructuredResult is not null);
+    Assert.NotEqual(old, settled.StructuredResult?.Url);
+    await Assert.ThrowsAsync<WorkbenchResourceAccessException>(() => fixture.OpenAsync(old, ct).AsTask());
+    Assert.NotNull((await fixture.Handler.ExecuteAsync(new CopyRecognitionLinesCommand(old, "raw"), ct)).Error);
+  }
+
+  [Fact]
+  public async Task CancelledPickerCannotMakeAnExpiredEditReferenceCurrentAgain()
+  {
+    var ct = TestContext.Current.CancellationToken;
+    await using var fixture = await ResultHandlerFixture.CreateAsync(new PlainLinesInferenceClient());
+    string uri = fixture.Completed.StructuredResult!.Url;
+    fixture.Inputs.Read = () =>
+    {
+      fixture.Clock.Elapsed = TimeSpan.FromHours(2);
+      return Task.FromResult<RecognitionInput?>(null);
+    };
+    var complete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    fixture.Handler.StateChanged += state =>
+    {
+      if (state is RecognitionWorkbenchState { IsBusy: false }) complete.TrySetResult();
+    };
+    await fixture.Handler.ExecuteAsync(new SelectRecognitionImageCommand(), ct);
+    await complete.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    var rejected = await fixture.Handler.ExecuteAsync(
+      new UpdateRecognitionLineCommand(uri, 0, "第一段行一", "来自旧引用"), ct);
+    Assert.NotNull(rejected.Error);
+    Assert.DoesNotContain("来自旧引用", fixture.ViewModel.ResultText);
+  }
+
   [Fact]
   public async Task RawTextIsMaterializedOnlyOnDemandAndRecoversTheEditedValueAfterFileLoss()
   {
@@ -940,6 +1063,7 @@ public sealed class StructuredResultWorkbenchTests
     internal IEnumerable<string> TextFiles => Directory.EnumerateFiles(Path.Combine(root, "session"), "*.txt");
     internal PlainLinesInferenceClient Client { get; }
     internal RecognitionViewModel ViewModel { get; }
+    internal FixedRecognitionInputs Inputs { get; } = new();
     internal RecordingStructuredClipboard Clipboard { get; } = new();
     internal DesktopWorkbenchCommandHandler Handler { get; }
     internal RecognitionWorkbenchState Completed { get; private set; } = null!;
@@ -948,7 +1072,7 @@ public sealed class StructuredResultWorkbenchTests
     {
       Directory.CreateDirectory(root);
       Client = client;
-      ViewModel = new RecognitionViewModel(client, new FixedRecognitionInputs()) { TaskEngine = "windows" };
+      ViewModel = new RecognitionViewModel(client, Inputs) { TaskEngine = "windows" };
       broker = new WorkbenchResourceBroker(root, Clock);
       annotations = new WorkbenchAnnotationStore(root);
       Handler = new DesktopWorkbenchCommandHandler(
@@ -1051,6 +1175,8 @@ public sealed class StructuredResultWorkbenchTests
 
   private sealed class FixedRecognitionInputs : IInputService
   {
+    internal Func<Task<RecognitionInput?>>? Read { get; set; }
+
     public Task<RecognitionInput?> PickFileAsync(CancellationToken cancellationToken) => Acquire();
 
     public Task<RecognitionInput?> ReadClipboardAsync(CancellationToken cancellationToken) => Acquire();
@@ -1060,7 +1186,7 @@ public sealed class StructuredResultWorkbenchTests
     public Task<RecognitionInput?> ReadDroppedFileAsync(
       string path, CancellationToken cancellationToken) => Acquire();
 
-    private static Task<RecognitionInput?> Acquire() => Task.FromResult<RecognitionInput?>(
+    private Task<RecognitionInput?> Acquire() => Read?.Invoke() ?? Task.FromResult<RecognitionInput?>(
       new RecognitionInput(RecognitionPng, "image/png", "file.png", "file"));
   }
 
