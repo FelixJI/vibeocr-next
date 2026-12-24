@@ -333,11 +333,24 @@ def text_pipeline(monkeypatch):
     )
     native, _ = make_pipeline(count=2)
     calls = []
+    sizes = []
+
+    def resize(*, imgs, max_side_limit, limit_type):
+        assert limit_type == "min"
+        sizes.extend((image.shape[:2], max_side_limit) for image in imgs)
+        return list(imgs), [image.shape for image in imgs]
+
+    transforms = {"Resize": resize}
+    native.paddlex_pipeline._pipeline.text_det_model.pre_tfs = transforms
 
     def predict(*, input, **options):
         batch = input if isinstance(input, list) else [input]
-        calls.append(([image.name for image in batch], options))
-        return [image.name for image in batch]
+        calls.append((batch, options))
+        resized, shapes = transforms["Resize"](
+            imgs=batch, max_side_limit=4000, limit_type="min"
+        )
+        assert [image.shape for image in resized] == shapes
+        return [image.shape[:2] for image in batch]
 
     native.predict = predict
     native.paddlex_pipeline.predict = predict
@@ -350,69 +363,85 @@ def text_pipeline(monkeypatch):
             "selections": {"use_doc_unwarping": False},
         },
     )
-    return wrapper, calls
+    return wrapper, calls, sizes, transforms, resize
 
 
-def test_long_screenshot_detection_preserves_batch_positions_and_normal_defaults(
+def test_long_screenshot_batch_preserves_native_call_and_per_image_limits(
     text_pipeline,
 ):
-    pipeline, calls = text_pipeline
-    sample = SimpleNamespace(name="short", shape=(1080, 720, 3))
-    tall = SimpleNamespace(name="receipt", shape=(23544, 336, 3))
-    long = SimpleNamespace(name="rotated", shape=(248, 30824, 3))
-    wide_page = SimpleNamespace(name="photo", shape=(14584, 2500, 3))
+    pipeline, calls, sizes, transforms, resize = text_pipeline
+    images = [
+        SimpleNamespace(shape=shape)
+        for shape in [
+            (1080, 720, 3),
+            (23544, 336, 3),
+            (14584, 2500, 3),
+            (248, 30824, 3),
+        ]
+    ]
+    images.append(images[0])
     options = {"use_doc_orientation_classify": True, "use_textline_orientation": False}
-    images = [sample, tall, wide_page, long, sample]
     assert list(pipeline.predict(input=images, **options)) == [
-        "short",
-        "receipt",
-        "photo",
-        "rotated",
-        "short",
+        image.shape[:2] for image in images
     ]
-    assert [opts.get("text_det_max_side_limit") for _, opts in calls] == [
-        None,
-        9600,
-        None,
-        12288,
-        None,
-    ]
-    assert all(options.items() <= opts.items() for _, opts in calls)
-    calls.clear()
-    assert list(pipeline.predict(input=[wide_page, sample])) == ["photo", "short"]
-    assert calls == [(["photo", "short"], {})]
-    calls.clear()
-    assert list(pipeline.predict(input=tall)) == ["receipt"]
-    assert calls == [(["receipt"], {"text_det_max_side_limit": 9600})]
+    assert calls == [(images, options)]
+    assert [limit for _, limit in sizes] == [4000, 9600, 4000, 12288, 4000]
+    assert transforms["Resize"] is resize
+    list(pipeline.predict(input=images[:1]))
+    assert calls[-1] == (images[:1], {})
+    assert sizes[-1][1] == 4000
+
+
+@pytest.mark.parametrize("shape", [(32767, 240, 3), (240, 32768, 3)])
+def test_opencv_crop_boundary_keeps_both_ends_and_the_original(text_pipeline, shape):
+    import numpy as np
+
+    pipeline, calls, sizes, _, _ = text_pipeline
+    image = np.zeros(shape, dtype=np.uint8)
+    pixels = image if shape[0] > shape[1] else image.transpose(1, 0, 2)
+    pixels[:4] = 42
+    pixels[-4:] = 233
+    batch = [image]
+    output = list(pipeline.predict(input=batch))
+    assert len(output) == 1
+    assert sizes == [((32766, 240) if shape[0] > shape[1] else (240, 32766), 13056)]
+    assert batch[0] is image and image.shape == shape
+    prepared = calls[0][0][0]
+    assert prepared[0, 0].tolist() == [42] * 3
+    assert prepared[-1, -1].tolist() == [233] * 3
 
 
 def test_long_image_only_affects_plain_ocr_without_unwarping(text_pipeline):
-    pipeline, calls = text_pipeline
-    receipt = SimpleNamespace(name="receipt", shape=(23544, 720, 3))
+    pipeline, _, sizes, _, _ = text_pipeline
+    receipt = SimpleNamespace(shape=(23544, 720, 3))
     pipeline.snapshot["selections"]["use_doc_unwarping"] = True
     list(pipeline.predict(input=receipt, use_doc_unwarping=True))
-    assert calls[-1][1] == {"use_doc_unwarping": True}
     pipeline.snapshot.update(pipeline_id="TABLE_RECOGNITION", selections={})
     list(pipeline.predict(input=receipt))
-    assert calls[-1][1] == {}
+    assert [limit for _, limit in sizes] == [4000, 4000]
 
 
-def test_long_image_batch_never_shifts_a_later_result_on_missing_output(text_pipeline):
-    pipeline, _ = text_pipeline
-    receipt = SimpleNamespace(name="receipt", shape=(23544, 720, 3))
-    page = SimpleNamespace(name="page", shape=(1000, 720, 3))
-    pipeline.pipeline.paddlex_pipeline.predict = lambda **kwargs: iter(())
+@pytest.mark.parametrize("output", [[], [1], [{"error": "bad image"}, 2]])
+def test_long_image_batch_rejects_incomplete_results_and_restores_resize(
+    text_pipeline, output
+):
+    pipeline, _, _, transforms, resize = text_pipeline
+    receipt = SimpleNamespace(shape=(23544, 720, 3))
+    page = SimpleNamespace(shape=(1000, 720, 3))
+    pipeline.pipeline.predict = lambda **kwargs: iter(output)
     with pytest.raises(onnx.PaddleOnnxError, match="result"):
         list(pipeline.predict(input=[receipt, page]))
+    assert transforms["Resize"] is resize
 
 
 def test_long_image_batch_observes_cancellation_between_inputs(text_pipeline):
-    pipeline, calls = text_pipeline
-    receipt = SimpleNamespace(name="receipt", shape=(23544, 720, 3))
-    with onnx.request_snapshot(pipeline.snapshot, cancelled=lambda: bool(calls)):
+    pipeline, calls, sizes, transforms, resize = text_pipeline
+    receipt = SimpleNamespace(shape=(23544, 720, 3))
+    with onnx.request_snapshot(pipeline.snapshot, cancelled=lambda: bool(sizes)):
         with pytest.raises(onnx.PaddleOnnxCancelled):
             list(pipeline.predict(input=[receipt, receipt]))
-    assert len(calls) == 1
+    assert len(calls) == len(sizes) == 1
+    assert transforms["Resize"] is resize
 
 
 def test_dml_run_is_serialized_until_generator_is_consumed(monkeypatch):

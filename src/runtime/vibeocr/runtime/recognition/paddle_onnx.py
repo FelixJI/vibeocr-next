@@ -969,11 +969,29 @@ def _long_image_detection_limit(image: object) -> int | None:
     if short < 32 or long < 12_000 or long < 16 * short:
         return None
     # 默认长边 4000 会把 2.4 万像素截图的 16px 字压至约 3px。
-    # 9600 可为同一张图保留约 6px。更长的图仅在更窄时再加大上限。
-    # 按 32 对齐后两档检测图至多 9600×608 或 12288×384。
+    # 9600 可为同一张图保留约 6px。更窄的图按长边约 40% 向下取
+    # 128 的倍数，限制常驻会话的尺寸变化。检测图按 32 对齐后至多
+    # 9600×608 或 13056×416。放大上限并非越大越准，尤其是密集小字。
     if long > 24_000 and long >= 32 * short:
-        return 12_288
+        return min(13_056, long * 2 // 5 // 128 * 128)
     return 9_600
+
+
+def _opencv_crop_input(image):
+    # PaddleX 逐框透视裁剪仍把整张原图交给 cv2.remap，其源边必须小于
+    # SHRT_MAX。滚动截图允许 32768px，仅缩放推理副本，不截掉首尾。
+    # 归一化和校对参考图均使用同一预处理结果。
+    height, width = image.shape[:2]
+    longest = max(height, width)
+    if longest < 32_767:
+        return image
+
+    import numpy as np
+    from PIL import Image
+
+    scale = 32_766 / longest
+    size = (max(1, round(width * scale)), max(1, round(height * scale)))
+    return np.array(Image.fromarray(image).resize(size, Image.Resampling.BILINEAR))
 
 
 def _predict_ocr_images(pipeline, images, options):
@@ -983,23 +1001,44 @@ def _predict_ocr_images(pipeline, images, options):
         yield from pipeline.predict(input=images, **options)
         return
 
-    # PaddleOCR 3.8 的 predict 不转发 max_side_limit。沿用它持有的同一
-    # PaddleX 管线和整图预处理，只对本张图传参，不修改常驻模型的默认值。
-    for image, limit in zip(batch, limits, strict=True):
-        if cancelled():
-            raise PaddleOnnxCancelled("Paddle ONNX task cancelled")
-        if limit is None:
-            output = pipeline.predict(input=image, **options)
-        else:
-            output = pipeline.paddlex_pipeline.predict(
-                input=image, text_det_max_side_limit=limit, **options
+    # PaddleOCR 3.8 的检测上限由一批图片共享。仅在当前会话的推理锁内
+    # 适配 PaddleX 的检测缩放，保持一次原生多图调用、排序与方向处理。
+    detector = _unwrap(pipeline.paddlex_pipeline).text_det_model
+    transforms = detector.pre_tfs
+    original_resize = transforms["Resize"]
+
+    def resize(imgs, **params):
+        resized, shapes = [], []
+        for image in imgs:
+            if cancelled():
+                raise PaddleOnnxCancelled("Paddle ONNX task cancelled")
+            limit = _long_image_detection_limit(image)
+            values, sizes = original_resize(
+                imgs=[image],
+                **(params if limit is None else {**params, "max_side_limit": limit}),
             )
-        results = list(output)
-        if len(results) != 1 or (
-            isinstance(results[0], dict) and "error" in results[0]
-        ):
-            raise PaddleOnnxError("Expected one OCR result per input image")
-        yield results[0]
+            resized.extend(values)
+            shapes.extend(sizes)
+        return resized, shapes
+
+    prepared = [
+        _opencv_crop_input(image) if limit else image
+        for image, limit in zip(batch, limits, strict=True)
+    ]
+    transforms["Resize"] = resize
+    try:
+        outputs = list(
+            pipeline.predict(
+                input=prepared if isinstance(images, list) else prepared[0], **options
+            )
+        )
+    finally:
+        transforms["Resize"] = original_resize
+    if len(outputs) != len(batch) or any(
+        isinstance(result, dict) and "error" in result for result in outputs
+    ):
+        raise PaddleOnnxError("Expected one OCR result per input image")
+    yield from outputs
 
 
 class PaddleOnnxPipeline:

@@ -666,7 +666,7 @@ class OCRService(metaclass=SingletonMeta):
         """对一组图像批量执行 OCR 识别。
 
         普通图片由 PaddleOCR 的 ImageBatchSampler 按 batch_size 分批处理。
-        通用 OCR 遇到极长窄图时，ONNX 适配层会对这批图片逐张预测。
+        通用 OCR 的极长窄图仍在同一批次中，ONNX 适配层仅按图调整检测尺寸。
 
         输入图像需为 numpy 数组（RGB，与单次识别路径一致）。结果顺序与输入
         一致。``asset_sinks``（可选）与 images 逐位对齐：结构类管线用它把
