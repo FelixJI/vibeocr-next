@@ -4021,12 +4021,13 @@ public sealed class ScreenshotSessionWorkbenchTests
     private readonly byte[] captureData = data ?? CaptureBytes;
     public ScreenshotSelectionActions? ReceivedActions { get; private set; }
     public int CaptureCalls;
+    public bool EmptyClipboard { get; init; }
 
     public Task<RecognitionInput?> PickFileAsync(CancellationToken cancellationToken) =>
       Task.FromResult<RecognitionInput?>(null);
 
     public Task<RecognitionInput?> ReadClipboardAsync(CancellationToken cancellationToken) =>
-      Task.FromResult<RecognitionInput?>(null);
+      EmptyClipboard ? throw new InvalidDataException("No bitmap.") : Task.FromResult<RecognitionInput?>(null);
 
     public Task<RecognitionInput?> CaptureScreenAsync(CancellationToken cancellationToken) =>
       Task.FromResult<RecognitionInput?>(
@@ -4772,15 +4773,20 @@ public sealed class ScreenshotSessionWorkbenchTests
     }
   }
 
-  [Fact]
-  public async Task PickingNothingAfterAScreenshotResultKeepsItsCorrectionsWithoutCreatingAnEditor()
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task AbandonedReplacementKeepsTheCorrectedScreenshotAcrossModeChanges(bool emptyClipboard)
   {
     var ct = TestContext.Current.CancellationToken;
     string root = TemporaryRoot();
     try
     {
       var client = new CompletedImageSelectionClient();
-      var inputs = new SelectionActionCaptureInput(ScreenshotSelectionAction.Recognize, "windows_text");
+      var inputs = new SelectionActionCaptureInput(ScreenshotSelectionAction.Recognize, "windows_text")
+      {
+        EmptyClipboard = emptyClipboard,
+      };
       var settings = new SettingsViewModel(client);
       await settings.LoadSelectionAsync(ct);
       using var broker = new WorkbenchResourceBroker(root);
@@ -4796,9 +4802,15 @@ public sealed class ScreenshotSessionWorkbenchTests
         initial.StructuredResult!.Url, 0, "selection text", "金额 1120.30"), ct);
       var edited = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(edit.States));
       using var cancelled = new RecognitionStateAwaiter(handler, state => !state.IsBusy);
-      await handler.ExecuteAsync(new SelectRecognitionImageCommand(), ct);
+      await handler.ExecuteAsync(emptyClipboard
+        ? new ReadRecognitionClipboardCommand()
+        : new SelectRecognitionImageCommand(), ct);
       var state = await cancelled.Task;
-      Assert.Equal("recognition.cancelled", state.StatusCode);
+      Assert.Equal(emptyClipboard ? "recognition.failed" : "recognition.cancelled", state.StatusCode);
+      var beforeEdit = await handler.ExecuteAsync(new SetTaskEngineCommand(null), ct);
+      var notice = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(beforeEdit.States));
+      Assert.Equal(state.StatusCode, notice.StatusCode);
+      Assert.Equal(state.StatusMessage, notice.StatusMessage);
       Assert.Null(state.ScreenshotSession);
       Assert.Equal(edited.Input, state.Input);
       Assert.Equal(edited.Result, state.Result);
@@ -4816,6 +4828,7 @@ public sealed class ScreenshotSessionWorkbenchTests
       {
         var changed = await handler.ExecuteAsync(command, ct);
         var projected = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(changed.States));
+        Assert.Equal("recognition.completed", projected.StatusCode);
         Assert.Null(projected.ScreenshotSession);
         Assert.Equal(revised.Input, projected.Input);
         Assert.Equal(revised.Result, projected.Result);

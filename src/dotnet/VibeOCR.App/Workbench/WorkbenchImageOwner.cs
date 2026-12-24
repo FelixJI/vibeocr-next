@@ -278,6 +278,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   {
     internal long Generation { get; } = generation;
     internal (string Code, string? Message)? Outcome { get; set; }
+    internal bool NoticeDismissed { get; set; }
   }
 
   private ReplacementRead? readingReplacement;
@@ -290,7 +291,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   private void BeginResultAction()
   {
     // 用户随后主动操作旧结果时让出状态栏。文字层等后台刷新不清除读取结论。
-    if (CurrentRead?.Outcome is not null) readingReplacement = null;
+    if (CurrentRead is { Outcome: not null } read) read.NoticeDismissed = true;
     recognitionImportError = null;
   }
 
@@ -3221,7 +3222,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     var read = CurrentRead;
     // 对象导入也在读取图片。文字层可以先返回，但不能让尚未导入的画布可识别。
     if (includeImport && ImportOwnsProgress) return ImportProgress();
-    if (read?.Outcome is { } finished)
+    if (read is { Outcome: { } finished, NoticeDismissed: false })
       return PreservedInputState(finished.Code, finished.Message);
     if (recognitionChannel.RecognitionDemand is not { } demand) return null;
     if (read is null && !ReferenceEquals(loadingInputCatalog, demand) &&
@@ -4136,6 +4137,10 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         ? "recognition.cancelling" : "recognition.running"
       : viewModel.JobOwnershipIssue is not null
         ? "recognition.ownershipUnknown"
+      // 最近一次失败或取消来自换图，不属于正在继续校对的结果。
+      // 用户处理过这条提示后，设置与目录刷新不能再显示旧读取状态。
+      : CurrentRead is { NoticeDismissed: true } && viewModel.HasResult
+        ? "recognition.completed"
       : viewModel.TerminalState switch
       {
         JobState.Failed => "recognition.failed",
