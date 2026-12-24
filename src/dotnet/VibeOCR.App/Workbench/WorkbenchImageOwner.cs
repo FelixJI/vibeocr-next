@@ -3424,9 +3424,11 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
             !SeparateRows(next, cell) && !SeparateRows(cell, next))
         {
           if (Next(cell, ref right) is not { } below) return true;
-          // 必须还有一排真正相交的字段。仅在本列更远处单列的页尾合计
-          // 不能补齐上面的空缺，否则会把小计和跨排标签都夹回前两排。
-          if (Math.Min(next.Y2, below.Y2) <= Math.Max(next.Y1, below.Y1)) return true;
+          // 与上一组同样，只有轻微交叠时要验证两列仍按同样的步长延伸。
+          // 只在边缘相擦、字号却突变的独立合计不能补齐上面的空缺。
+          double overlap = Math.Min(next.Y2, below.Y2) - Math.Max(next.Y1, below.Y1);
+          if (Math.Abs(next.Y1 - other.Y1 - (below.Y1 - cell.Y1)) >= overlap ||
+              Math.Abs(next.Y2 - other.Y2 - (below.Y2 - cell.Y2)) >= overlap) return true;
           other = next;
           cell = below;
         }

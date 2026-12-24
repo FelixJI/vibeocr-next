@@ -41,6 +41,7 @@ async function mountScene(
   height: number,
   geometry?: Partial<typeof sceneGeometry> & { scrolling?: boolean },
   ready = true,
+  excludeBoxes: { x: number; y: number; width: number; height: number }[] = [],
 ) {
   await page.setViewportSize({ width, height });
   await page.route("**/__capture_background", (route) =>
@@ -88,6 +89,7 @@ async function mountScene(
             sessionId: "toolbar-layout",
             revision: 0,
             sceneEditing: true,
+            excludeBoxes,
           },
         },
       },
@@ -1318,13 +1320,29 @@ test("斜拍金额比编号略高且越过下排中线，拖到外侧仍复制�
   await dragText(page, "编号甲\n金额甲", start, end, out);
 });
 
-for (const { title, top, footer } of [
-  { title: "跨排标签下的小计与次排仅重叠一个像素", top: 110, footer: false },
-  { title: "跨排标签与首排等高", top: 116, footer: false },
-  { title: "小计下方还有独立合计", top: 110, footer: true },
+for (const { title, top, footer, hideSecond } of [
+  { title: "跨排标签下的小计与次排仅重叠一个像素", top: 110 },
+  { title: "跨排标签与首排等高", top: 116 },
+  { title: "小计下方还有独立合计", top: 110, footer: 190 },
+  { title: "合计与第三排仅边缘相擦", top: 110, footer: 175 },
+  {
+    title: "遮挡起点下方的金额后仍可按对侧编号识别跨排标签",
+    top: 116,
+    hideSecond: true,
+  },
 ]) {
   test(`${title}，回拖留白不选入编号`, async ({ page }) => {
-    await mountScene(page, 1280, 720, { initialTool: "select" });
+    const excludeBoxes = hideSecond
+      ? [{ x: 655, y: 144, width: 120, height: 10 }]
+      : [];
+    await mountScene(
+      page,
+      1280,
+      720,
+      { initialTool: "select" },
+      true,
+      excludeBoxes,
+    );
     const fields = [
       { text: "跨两行", x1: 340, x2: 490, y1: top, y2: 156 },
       { text: "编号甲", x1: 80, x2: 230, y1: 100, y2: 140 },
@@ -1334,11 +1352,19 @@ for (const { title, top, footer } of [
       { text: "编号丙", x1: 80, x2: 230, y1: 159, y2: 176 },
       { text: "小计", x1: 340, x2: 490, y1: 157, y2: 174 },
       { text: "金额丙", x1: 640, x2: 790, y1: 159, y2: 176 },
-      ...(footer ? [{ text: "合计", x1: 340, x2: 490, y1: 190, y2: 222 }] : []),
+      ...(footer
+        ? [{ text: "合计", x1: 340, x2: 490, y1: footer, y2: footer + 32 }]
+        : []),
     ].map((line, order) => ({ ...line, order }));
-    await sendState(page, "recognition", textLayerState(0, fields));
+    const projection = textLayerState(0, fields);
+    await sendState(page, "recognition", {
+      ...projection,
+      screenshotSession: { ...projection.screenshotSession, excludeBoxes },
+    });
     const glyphs = page.locator(".editor-selectable-text .image-text-glyphs");
-    await expect(glyphs).toHaveCount(footer ? 9 : 8);
+    await expect(glyphs).toHaveCount(fields.length - excludeBoxes.length);
+    if (hideSecond)
+      await expect(page.getByText("金额乙", { exact: true })).toHaveCount(0);
     const { start, end, gap } = await glyphs.evaluateAll((items) => {
       const a = items[1]!.getBoundingClientRect();
       const b = items[2]!.getBoundingClientRect();

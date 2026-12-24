@@ -152,10 +152,11 @@ public sealed class ScreenshotReadingOrderTests
   [InlineData(false, 157)]
   [InlineData(true, 157, 46)]
   [InlineData(true, 157, 46, true)]
-  [InlineData(true, 157, 46, false, true)]
+  [InlineData(true, 157, 46, false, 190d)]
+  [InlineData(true, 157, 46, false, 175d)]
   public void SubtotalBelowAMergedColumnDoesNotBreakEarlierRows(
     bool includeOtherColumns, double subtotalTop, double mergedHeight = 48, bool withNextRow = false,
-    bool withFooter = false)
+    double? footerTop = null)
   {
     List<JsonElement> blocks = [
       Block("编号甲", 80, 100), Block("跨两行", 340, 110, mergedHeight), Block("金额甲", 640, 100),
@@ -173,9 +174,9 @@ public sealed class ScreenshotReadingOrderTests
       blocks.Add(Block("件数丁", 340, 177, 17));
       blocks.Add(Block("金额丁", 640, 177, 17));
     }
-    if (withFooter) blocks.Add(Block("合计", 340, 190, 32));
+    if (footerTop is { } y) blocks.Add(Block("合计", 340, y, 32));
     var lines = Project([.. blocks]);
-    if (withFooter)
+    if (footerTop is not null)
       Assert.Equal((string[])["编号丙", "小计", "金额丙", "合计"], lines.Skip(5).Select(line => line.Text));
     Assert.Equal((string[])["跨两行", "编号甲", "金额甲", "编号乙", "金额乙"],
       lines.Take(5).Select(line => line.Text));

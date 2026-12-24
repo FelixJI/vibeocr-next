@@ -154,8 +154,6 @@ function adjacentColumns(line: Element, box: DOMRect, engineOrdered: boolean) {
   if (engineOrdered) {
     // 同列上下两排的中心限制留白可吸附的范围。跨排标签仍可直接选中，
     // 但从短行拖到其右侧的空隙时，不能以它为终点选进相邻行。
-    let above: DOMRect | undefined;
-    let below: DOMRect | undefined;
     const others = Array.from(line.parentElement?.children ?? [])
       .filter((item) => item !== line)
       .map((item) => ({ item, rect: item.getBoundingClientRect() }));
@@ -167,20 +165,25 @@ function adjacentColumns(line: Element, box: DOMRect, engineOrdered: boolean) {
       Math.min(a.width, b.width) / 2;
     const separate = (a: DOMRect, b: DOMRect) =>
       overlap(a, b) < Math.min(a.height, b.height) / 2;
-    const candidates = others.filter(({ rect }) => {
-      if (!sameColumn(box, rect)) return overlap(box, rect) > 0;
-      if (separate(box, rect)) {
+    const candidates = others.filter(
+      ({ rect }) => !sameColumn(box, rect) && overlap(box, rect) > 0,
+    );
+    function boundaries(origin: DOMRect) {
+      let above: DOMRect | undefined;
+      let below: DOMRect | undefined;
+      for (const { rect } of others) {
+        if (!sameColumn(origin, rect) || !separate(origin, rect)) continue;
         const y = center(rect);
-        if (y < box.top && (!above || y > center(above))) above = rect;
-        if (y > box.bottom && (!below || y < center(below))) below = rect;
+        if (y < origin.top && (!above || y > center(above))) above = rect;
+        if (y > origin.bottom && (!below || y < center(below))) below = rect;
       }
-      return false;
-    });
+      return { origin, above, below };
+    }
 
     // 斜拍时正常金额也可能稍高，越过另一栏的下排中线。若这栏有
     // 上下分明的一格与邻排对应，就不应把当前金额当成跨排标题。
-    function hasPeer(cell: DOMRect, neighbor: DOMRect) {
-      const down = center(neighbor) > center(box);
+    function hasPeer(cell: DOMRect, neighbor: DOMRect, origin: DOMRect) {
+      const down = center(neighbor) > center(origin);
       const direction = down ? 1 : -1;
       const following = (column: DOMRect) =>
         others
@@ -196,7 +199,9 @@ function adjacentColumns(line: Element, box: DOMRect, engineOrdered: boolean) {
       const first = peers[0];
       if (!first || overlap(neighbor, first) <= 0) return false;
       if (!separate(neighbor, first)) return true;
-      const gap = down ? neighbor.top - box.bottom : box.top - neighbor.bottom;
+      const gap = down
+        ? neighbor.top - origin.bottom
+        : origin.top - neighbor.bottom;
       const actual = down ? first.top - cell.bottom : cell.top - first.bottom;
       if (Math.abs(gap - actual) >= overlap(neighbor, first)) return false;
 
@@ -207,22 +212,55 @@ function adjacentColumns(line: Element, box: DOMRect, engineOrdered: boolean) {
         const peer = peers[index];
         if (!peer || separate(other, peer)) break;
         const partner = peers[index + 1];
-        if (!partner || overlap(other, partner) <= 0) return false;
+        if (!partner) return false;
+        const prior = index === 0 ? neighbor : rest[index - 1]!;
+        const shared = overlap(other, partner);
+        if (
+          Math.abs(other.top - prior.top - (partner.top - peer.top)) >=
+            shared ||
+          Math.abs(
+            other.bottom - prior.bottom - (partner.bottom - peer.bottom),
+          ) >= shared
+        )
+          return false;
       }
       return true;
     }
+    function beside(
+      rect: DOMRect,
+      { origin, above, below }: ReturnType<typeof boundaries>,
+    ) {
+      return (
+        (!above ||
+          rect.top > center(above) ||
+          rect.height <= Math.min(origin.height, above.height) ||
+          hasPeer(rect, above, origin)) &&
+        (!below ||
+          rect.bottom < center(below) ||
+          rect.height <= Math.min(origin.height, below.height) ||
+          hasPeer(rect, below, origin))
+      );
+    }
+    const start = boundaries(box);
     return candidates
-      .filter(
-        ({ rect }) =>
-          (!above ||
-            rect.top > center(above) ||
-            rect.height <= Math.min(box.height, above.height) ||
-            hasPeer(rect, above)) &&
-          (!below ||
-            rect.bottom < center(below) ||
-            rect.height <= Math.min(box.height, below.height) ||
-            hasPeer(rect, below)),
-      )
+      .filter(({ rect }) => {
+        if (!beside(rect, start)) return false;
+        // 起点上、下某格可能为空或已遮挡。对夹在中间的框，也由另一侧
+        // 同排的可见栏核对跨排范围，不能用隔了一排的格填补空位。
+        const left = rect.left < box.left;
+        let opposite: DOMRect | undefined;
+        for (const { rect: other } of candidates) {
+          if (left ? other.right > rect.left : other.left < rect.right)
+            continue;
+          if (separate(other, box)) continue;
+          if (
+            !opposite ||
+            (left ? other.right > opposite.right : other.left < opposite.left)
+          )
+            opposite = other;
+        }
+        return !opposite || beside(rect, boundaries(opposite));
+      })
       .map(({ item }) => item);
   }
   const columns: Element[] = [];
