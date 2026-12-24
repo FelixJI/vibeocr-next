@@ -161,13 +161,14 @@ function adjacentColumns(line: Element, box: DOMRect) {
         step === "previousElementSibling"
           ? rect.right - previous.left
           : previous.right - rect.left;
-      if (
-        (overlapY < Math.min(rect.height, box.height) / 2 &&
-          (row === null || row !== item.getAttribute("data-parallel-row"))) ||
-        overlapX >= Math.min(rect.width, previous.width) / 2
-      )
-        break;
-      columns.push(item);
+      if (overlapX >= Math.min(rect.width, previous.width) / 2) break;
+      const parallel =
+        row !== null && row === item.getAttribute("data-parallel-row");
+      if (!parallel && overlapY <= 0) break;
+      // 中间一栏可能因字号或上下标偏移。仍须沿横向连续查找，只有与
+      // 起始框同排的字段可作留白终点，中间文字由原生选区一并包含。
+      if (parallel || overlapY >= Math.min(rect.height, box.height) / 2)
+        columns.push(item);
       previous = rect;
     }
   }

@@ -130,6 +130,22 @@ public sealed class ScreenshotReadingOrderTests
   }
 
   [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public void SmallerAmountsOnASlopeDoNotTurnTheFirstPriceIntoASpanningLabel(bool mirrored)
+  {
+    JsonElement[] blocks = [
+      Block("编号甲", 80, mirrored ? 115 : 100, mirrored ? 34 : 40),
+      Block("金额甲", 640, mirrored ? 100 : 115, mirrored ? 40 : 34),
+      Block("编号乙", 80, mirrored ? 150 : 141, mirrored ? 12 : 16),
+      Block("金额乙", 640, mirrored ? 141 : 150, mirrored ? 16 : 12),
+    ];
+    var lines = Project(blocks);
+    Assert.Equal((string[])["编号甲", "金额甲", "编号乙", "金额乙"], lines.Select(line => line.Text));
+    Assert.Equal(lines, Project([.. blocks.Reverse()]));
+  }
+
+  [Theory]
   [InlineData(109)]
   [InlineData(110)]
   public void SlopingColumnsKeepThePriceBesideItsOwnNumber(double priceTop)
