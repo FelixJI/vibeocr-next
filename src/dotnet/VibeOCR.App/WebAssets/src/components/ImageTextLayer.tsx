@@ -43,8 +43,8 @@ export interface ImageTextLayerProps {
 /**
  * 图片上的原生 DOM 可选文字层：每条 OCR 行渲染为真实文本节点，行框定位
  * 与画布 0° 绘制共享 annotationGeometry 变换；行内子串、跨行与正反
- * Selection、Ctrl+C/右键菜单复制全部交给原生 Range/Selection，组件不
- * 拦截 copy，也不新建文本框。行级对齐限制：OCR 只给整行框，字符水平
+ * Selection、Ctrl+C/右键菜单复制使用原生 Range/Selection，仅在拖到同行
+ * 留白时校准终点，不拦截 copy。行级对齐限制：OCR 只给整行框，字符水平
  * 位置是浏览器排版近似（字号取行框高）；整行按浏览器实测字形宽度压入
  * 行框，不假装拥有字符级识别坐标。
  * 失效（绑定/修订不一致，或旋转/裁剪后 root 重新导出识别）时行文本
@@ -62,6 +62,11 @@ export function ImageTextLayer({
   // 容器引用，才能对游离树判定 contains 并清掉可复制的旧选区。
   const lastLinesRoot = useRef<HTMLDivElement | null>(null);
   const active = isLineBindingActive(binding, activeSession);
+  const drag = useRef<AbortController | undefined>(undefined);
+  useLayoutEffect(
+    () => () => drag.current?.abort(),
+    [active, binding?.sessionId, binding?.revision],
+  );
 
   useEffect(() => {
     // 防御：主流引擎会在移除选中节点时折叠选区（复制为空），但若
@@ -107,6 +112,10 @@ export function ImageTextLayer({
   return (
     <div
       className="image-text-layer"
+      onMouseDown={(event) => {
+        drag.current?.abort();
+        drag.current = followLineEdge(event.nativeEvent);
+      }}
       ref={(node) => {
         if (node) lastLinesRoot.current = node;
       }}
@@ -114,6 +123,77 @@ export function ImageTextLayer({
       {renderedLines}
     </div>
   );
+}
+
+// 字框外是不可选的画布。Chromium 会把同行的空白当作文档末尾，
+// 连带选中另一列甚至整张截图。只校准普通拖选在起始行左右两侧的终点。
+function followLineEdge(event: MouseEvent) {
+  if (
+    event.button !== 0 ||
+    event.detail !== 1 ||
+    event.shiftKey ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    !(event.target instanceof Element)
+  )
+    return;
+  const line = event.target.closest(".image-text-line");
+  const node = line?.querySelector(".image-text-glyphs")?.firstChild;
+  if (!line || !(node instanceof Text)) return;
+  const position = document.caretPositionFromPoint?.(
+    event.clientX,
+    event.clientY,
+  );
+  if (position?.offsetNode !== node) return;
+
+  const anchor = position.offset;
+  const text = node.data;
+  const controller = new AbortController();
+  const options = { signal: controller.signal };
+  const stop = () => controller.abort();
+  let edge: number | undefined;
+  const align = () => {
+    if (edge === undefined) return;
+    if (!node.isConnected || node.data !== text) return stop();
+    const selection = document.getSelection();
+    if (
+      selection &&
+      (selection.anchorNode !== node ||
+        selection.anchorOffset !== anchor ||
+        selection.focusNode !== node ||
+        selection.focusOffset !== edge)
+    )
+      selection.setBaseAndExtent(node, anchor, node, edge);
+  };
+  const move = (e: MouseEvent) => {
+    edge = undefined;
+    if (e.type === "mousemove" && e.buttons !== 1) return stop();
+    if (e.target instanceof Element && e.target.closest(".image-text-line"))
+      return;
+    const box = line.getBoundingClientRect();
+    if (e.clientY < box.top || e.clientY >= box.bottom) return;
+    if (e.clientX < box.left) edge = 0;
+    else if (e.clientX >= box.right) edge = text.length;
+    align();
+  };
+  // 原生拖选的默认行为在 mousemove 之后更新选区。只在偏离目标时重设，
+  // 向其他行移动时立即放回原生跨行选择。
+  document.addEventListener("selectionchange", align, options);
+  window.addEventListener("mousemove", move, options);
+  window.addEventListener(
+    "mouseup",
+    (e) => {
+      if (e.button === 0) move(e);
+      stop();
+    },
+    options,
+  );
+  window.addEventListener("blur", stop, options);
+  window.addEventListener("dragstart", stop, options);
+  window.addEventListener("pointercancel", stop, options);
+  window.addEventListener("keydown", stop, options);
+  return controller;
 }
 
 function FittedLine({

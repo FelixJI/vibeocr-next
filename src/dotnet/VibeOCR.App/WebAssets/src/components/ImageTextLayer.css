@@ -27,6 +27,8 @@
 .image-text-glyphs {
   display: inline-block;
   transform-origin: left top;
+  /* 字形与命中区域须同步，避免减少动态效果的全局过渡延后压缩。 */
+  transition-property: none;
 }
 
 .image-text-line::selection {
