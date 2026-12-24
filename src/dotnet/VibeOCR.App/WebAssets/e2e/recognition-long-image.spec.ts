@@ -295,6 +295,12 @@ test("编辑开头一行后手动滚动离开原图不跳回", async ({ page }) 
   await expect(draft).toBeFocused();
   await expect(draft).toHaveValue("尚未核完");
   expect(await readTop()).toBe(after);
+  await page.getByRole("button", { name: "查看全图" }).click();
+  await page.getByRole("button", { name: "查看局部" }).click();
+  await expect(box(48)).toBeInViewport({ ratio: 1 });
+  expect(await readTop()).toBe(after);
+  await expect(draft).toBeFocused();
+  await expect(draft).toHaveValue("尚未核完");
   const commands = await page.evaluate(
     () =>
       (window as Window & { __testHost: { commands: { action: string }[] } })

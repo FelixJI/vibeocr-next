@@ -151,9 +151,9 @@ export function ResultImageTextOverlay({
     lastTarget.current = target;
     if (target === undefined) return;
     position.current.center = target;
-    if (detail && viewport.current)
-      restorePosition(viewport.current, position.current);
-  }, [detail, request, target]);
+    // 只有目标或显式请求改变时才定位。视图切换交给下方重测，保留手动位置。
+    if (viewport.current) restorePosition(viewport.current, position.current);
+  }, [request, target]);
 
   // 高度改变可能只影响视口。切换全图时也可能只有舞台在下一次布局变高。
   useLayoutEffect(() => {
@@ -199,7 +199,7 @@ export function ResultImageTextOverlay({
       {longImage && (
         <div className="result-image-controls">
           <span className="form-note">
-            {detail ? "长图校对 · 滚动查看" : "长图全览"}
+            {detail ? "滚动查看原图" : "长图全览"}
           </span>
           <Button size="small" onClick={() => setOverview(!overview)}>
             {detail ? "查看全图" : "查看局部"}
@@ -346,9 +346,11 @@ export function ResultImageTextOverlay({
         <figcaption className="form-note">
           {longImage && overview
             ? "选择“查看局部”可放大原图，低置信行（<80%）会用红框标出。"
-            : onActivateLine
-              ? "双击或聚焦后按 Enter 跳转到右侧识别结果对应行修改；低置信（<80%）行以红色标记。"
-              : "双击或聚焦后按 Enter 在图上校对并修改文本；低置信（<80%）行以红色标记。"}
+            : longImage
+              ? "双击或按 Enter 校正。红框表示置信度低于 80%。"
+              : onActivateLine
+                ? "双击或聚焦后按 Enter 跳转到右侧识别结果对应行修改；低置信（<80%）行以红色标记。"
+                : "双击或聚焦后按 Enter 在图上校对并修改文本；低置信（<80%）行以红色标记。"}
         </figcaption>
       )}
     </figure>

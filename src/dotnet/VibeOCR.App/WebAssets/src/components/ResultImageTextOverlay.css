@@ -88,6 +88,11 @@
   padding: 4px 6px;
 }
 
+.result-image-controls > button {
+  flex: none;
+  white-space: nowrap;
+}
+
 .result-image-controls .form-note {
   white-space: nowrap;
   overflow: hidden;
