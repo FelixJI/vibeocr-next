@@ -138,23 +138,22 @@ export function mapModeTextLineSegments(
   if (sameOrder) {
     lineKeys.forEach((_, index) => segmentToLine.set(index, index));
   } else {
-    const lineCount = new Map<string, number>();
-    const segmentCount = new Map<string, number>();
-    for (const text of lineKeys)
-      lineCount.set(text, (lineCount.get(text) ?? 0) + 1);
-    for (const text of segmentKeys)
-      segmentCount.set(text, (segmentCount.get(text) ?? 0) + 1);
-    for (let index = 0; index < lines.length; index += 1) {
-      const text = lineKeys[index]!;
-      // 唯一锚点：两侧都恰好出现一次才无歧义；重复文本不精顺序。
-      if (
-        !text ||
-        (lineCount.get(text) ?? 0) !== 1 ||
-        (segmentCount.get(text) ?? 0) !== 1
-      )
-        continue;
-      const segmentIndex = segmentKeys.indexOf(text);
-      if (segmentIndex >= 0) segmentToLine.set(segmentIndex, index);
+    // 一次遍历建立两侧的唯一锚点（文本 → 下标；重复出现即标歧义 -1），
+    // 不再逐行 indexOf 扫描（万行逆序原文下为 O(n²)）。
+    const anchorIndexes = (keys: readonly string[]) => {
+      const anchors = new Map<string, number>();
+      keys.forEach((text, index) =>
+        anchors.set(text, anchors.has(text) ? -1 : index),
+      );
+      return anchors;
+    };
+    const lineAnchors = anchorIndexes(lineKeys);
+    for (const [text, segmentIndex] of anchorIndexes(segmentKeys)) {
+      // 空文本与任一侧重复的文本无法证明对应关系，不猜顺序。
+      if (!text || segmentIndex < 0) continue;
+      const lineIndex = lineAnchors.get(text);
+      if (lineIndex !== undefined && lineIndex >= 0)
+        segmentToLine.set(segmentIndex, lineIndex);
     }
   }
   const result: ModeTextSegment[] = [];

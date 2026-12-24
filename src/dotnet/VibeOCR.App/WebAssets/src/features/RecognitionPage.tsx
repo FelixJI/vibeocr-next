@@ -58,6 +58,7 @@ import {
 import type { IndexedResultLine } from "../components/ResultImageTextOverlay";
 import {
   RESULT_TEXT_MODES,
+  mapModeTextLineSegments,
   type ResultTextMode,
 } from "../components/resultTextModes";
 
@@ -87,6 +88,13 @@ import {
 
 import { RawTextDetails } from "./DocumentResult";
 import { Panel, ResultNotice, StatusLine } from "./FeaturePanels";
+
+import { LowConfidenceNavigator } from "../components/LowConfidenceNavigator";
+import {
+  canLocateLineInMode,
+  lowConfidenceIndexes,
+  nextLowConfidenceIndex,
+} from "../components/lowConfidenceReview";
 
 import { statusLabel } from "./FeatureValues";
 
@@ -230,6 +238,85 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     linesInfo?.hasLines && linesInfo.modes[resultTextMode] === undefined
       ? "raw"
       : resultTextMode;
+  // 低置信行连续核对：目标按宿主行下标定位并绑定结果身份（同源校对换 URL
+  // 保留进度，重新识别清空，不跨结果沿用下标）；鼠标移开后仍标示。
+  const reviewOrigin =
+    typeof state.resultEditOrigin === "string" && structuredUrl
+      ? state.resultEditOrigin
+      : structuredUrl;
+  const [locatedLine, setLocatedLine] = useState<{
+    origin: string | undefined;
+    index: number;
+    switchedToLines: boolean;
+  }>();
+  if (
+    locatedLine &&
+    (locatedLine.origin !== reviewOrigin ||
+      (linesInfo !== undefined && locatedLine.index >= linesInfo.lines.length))
+  )
+    setLocatedLine(undefined);
+  const lowConfidenceLines = useMemo(
+    () => (linesInfo ? lowConfidenceIndexes(linesInfo.lines) : []),
+    [linesInfo],
+  );
+  // 仅有低置信目标时才为导航做当前排版的整篇映射（按结果与模式缓存）。
+  const locateSegments = useMemo(() => {
+    if (!linesInfo || effectiveMode === "line" || !lowConfidenceLines.length)
+      return undefined;
+    const modeText = linesInfo.modes[effectiveMode];
+    return modeText === undefined
+      ? undefined
+      : mapModeTextLineSegments(modeText, linesInfo.lines);
+  }, [linesInfo, effectiveMode, lowConfidenceLines]);
+  // 定位行仅在当前排版可精确对应时标示；手动切到不可对应的排版时两侧都
+  // 不亮，不误导。
+  const locatedHighlight =
+    locatedLine &&
+    canLocateLineInMode(locatedLine.index, effectiveMode, locateSegments)
+      ? locatedLine.index
+      : undefined;
+  const [locateLineRequest, setLocateLineRequest] = useState<
+    { index: number } | undefined
+  >(undefined);
+  // 结果区消费后归还请求：每次只生效一次，重挂结果树时不重复滚动夺焦。
+  const locateLineHandled = useCallback(
+    () => setLocateLineRequest(undefined),
+    [],
+  );
+  // 手动切换排版：定位锚点保留；“已切换到每行模式”只描述最近一次定位，
+  // 随之清除。
+  const selectResultTextMode = (mode: ResultTextMode) => {
+    setResultTextMode(mode);
+    setLocatedLine((current) =>
+      current?.switchedToLines
+        ? { ...current, switchedToLines: false }
+        : current,
+    );
+  };
+  const locateLowConfidence = (direction: 1 | -1) => {
+    // 编辑（含保存中）不定位：失焦会提交草稿，模式切换会卸载编辑器。
+    if (editingResult || !linesInfo) return;
+    const current =
+      locatedLine && locatedLine.origin === reviewOrigin
+        ? locatedLine.index
+        : undefined;
+    const index = nextLowConfidenceIndex(
+      lowConfidenceLines,
+      current,
+      direction,
+    );
+    if (index === undefined) return;
+    // 当前排版无法精确对应目标行时切到每行模式按行下标定位（与 bbox
+    // 双击跳转同一语义）并明示。
+    const switchedToLines = !canLocateLineInMode(
+      index,
+      effectiveMode,
+      locateSegments,
+    );
+    if (switchedToLines) setResultTextMode("line");
+    setLocatedLine({ origin: reviewOrigin, index, switchedToLines });
+    setLocateLineRequest({ index });
+  };
   const session = screenshotSession(state.screenshotSession);
   const textLayer = screenshotTextLayer(state.textLayer);
   const sessionCapable = viewState.capabilities.includes(
@@ -268,7 +355,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                   newText,
                 })
               : Promise.resolve(false),
-          highlightIndex: hoveredLine,
+          highlightIndex: hoveredLine ?? locatedHighlight,
           onHoverLine: setHoveredLine,
           // 双击 bbox → 结果区对应行承载编辑：先切“每行”模式（宿主合成
           // lines 区块时 line 模式必发布），再发起跳转请求；图上不再原位
@@ -599,7 +686,26 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
             )}
           </Panel>
         </div>
-        <Panel title="识别结果">
+        <Panel
+          title="识别结果"
+          actions={
+            lowConfidenceLines.length > 0 ? (
+              <LowConfidenceNavigator
+                total={lowConfidenceLines.length}
+                position={
+                  locatedLine && lowConfidenceLines.includes(locatedLine.index)
+                    ? lowConfidenceLines.indexOf(locatedLine.index) + 1
+                    : undefined
+                }
+                line={locatedLine ? locatedLine.index + 1 : undefined}
+                switchedToLines={locatedLine?.switchedToLines}
+                disabled={editingResult}
+                onPrevious={() => locateLowConfidence(-1)}
+                onNext={() => locateLowConfidence(1)}
+              />
+            ) : undefined
+          }
+        >
           {result || displayedTableResult ? (
             <>
               {staleTable && (
@@ -648,7 +754,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                         disabled={editingResult}
                         value={effectiveMode}
                         onChange={(event) =>
-                          setResultTextMode(
+                          selectResultTextMode(
                             event.target.value as ResultTextMode,
                           )
                         }
@@ -790,9 +896,11 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                       }
                       model={displayedTableResult.model}
                       mode={effectiveMode}
-                      highlightLineIndex={hoveredLine}
+                      highlightLineIndex={hoveredLine ?? locatedHighlight}
                       onHoverLine={setHoveredLine}
                       activateLineRequest={activateLineRequest}
+                      locateLineRequest={locateLineRequest}
+                      onLocateLineHandled={locateLineHandled}
                       onCopy={(blockIndex, format) =>
                         history.runAfterSave({
                           type: "recognition.copyStructured",

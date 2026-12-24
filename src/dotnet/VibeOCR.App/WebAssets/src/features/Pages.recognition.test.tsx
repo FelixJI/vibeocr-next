@@ -903,6 +903,184 @@ describe("recognition page result actions", () => {
   });
 });
 
+it("低置信行连续核对：循环定位、Enter 就地校正，同源保存保留进度，新结果清空", async () => {
+  // jsdom 未实现 scrollIntoView：stub 记录调用以断言滚动定位发生。
+  Element.prototype.scrollIntoView = vi.fn();
+  const lines = Array.from({ length: 12 }, (_, index) => ({
+    text: `核对行${index + 1}`,
+    // 恰好 80% 与缺分数不计；低置信行为宿主下标 1、5、10。
+    score:
+      index === 0
+        ? 0.8
+        : index === 3
+          ? null
+          : [1, 5, 10].includes(index)
+            ? 0.5
+            : 0.9,
+    bbox: [10, index * 20, 400, index * 20 + 15],
+  }));
+  const raw = lines.map((line) => line.text).join("\n");
+  const block = {
+    ...structuredPayload,
+    lines,
+    modes: {
+      raw,
+      line: raw,
+      merged: lines.map((line) => line.text).join(""),
+      smart: raw,
+    },
+  };
+  const { viewState, actions, run } = setup(true, [block]);
+  const page = (recognition: Readonly<Record<string, unknown>>) => (
+    <RecognitionPage
+      actions={actions}
+      viewState={{ ...viewState, features: { recognition } }}
+    />
+  );
+  const initial = feature(viewState, "recognition");
+  const structured = (suffix: string, extra: Record<string, unknown> = {}) => ({
+    ...initial,
+    ...extra,
+    structuredResult: {
+      url: `https://resource.vibeocr/structured${suffix}.json`,
+      mediaType: "application/json",
+      byteLength: 4,
+    },
+  });
+  const view = render(page(initial));
+  await screen.findByText(/共 12 行/);
+  // jsdom 不解码图片：注入自然尺寸并触发 load，行框才会投影（校对层随
+  // 结果 URL 重挂，需重新触发）。
+  const decodeImage = () => {
+    const image = screen.getByRole("img", { name: "识别结果参考图" });
+    Object.defineProperties(image, {
+      naturalWidth: { value: 800, configurable: true },
+      naturalHeight: { value: 400, configurable: true },
+    });
+    fireEvent.load(image);
+  };
+  decodeImage();
+  const nav = () => screen.getByRole("group", { name: "低置信行核对" });
+  const next = () =>
+    within(nav()).getByRole("button", { name: "下一个低置信行" });
+  const previous = () =>
+    within(nav()).getByRole("button", { name: "上一个低置信行" });
+  const located = (index: number) =>
+    document.querySelector<HTMLElement>(`[data-line-index="${index}"]`);
+  const mode = () => screen.getByRole("combobox", { name: "排版模式" });
+  // 默认原文下即可发现低置信数量。
+  expect(nav()).toHaveTextContent("低置信 3");
+
+  // 下一个 → 第 2 行：同序原文片段滚入视野并获得焦点，不进入编辑、不提交；
+  // 左侧原图框与右侧片段同步标示。
+  fireEvent.click(next());
+  expect(Element.prototype.scrollIntoView).toHaveBeenCalledWith({
+    block: "nearest",
+  });
+  expect(document.activeElement).toBe(located(1));
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(run).not.toHaveBeenCalled();
+  expect(nav()).toHaveTextContent("低置信 1/3 · 第 2 行");
+  expect(located(1)).toHaveClass("line-hovered");
+  expect(screen.getByLabelText("核对行2")).toHaveClass("hovered");
+  // 临时 hover 不破坏定位：悬停其他行时让位，移开后定位目标重新标示。
+  fireEvent.mouseEnter(located(4)!);
+  expect(located(1)).not.toHaveClass("line-hovered");
+  fireEvent.mouseLeave(located(4)!);
+  expect(located(1)).toHaveClass("line-hovered");
+
+  // 焦点已在目标行：Enter 就地校正；编辑期间导航禁用，不丢草稿。
+  fireEvent.keyDown(located(1)!, { key: "Enter" });
+  const editor = screen.getByRole("textbox", { name: "编辑第 2 行" });
+  expect(next()).toBeDisabled();
+  fireEvent.change(editor, { target: { value: "校正后的第二行" } });
+  fireEvent.blur(editor);
+  expect(run).toHaveBeenCalledWith({
+    type: "recognition.updateLine",
+    resourceUri: "https://resource.vibeocr/structured.json",
+    lineIndex: 1,
+    expectedOldText: "核对行2",
+    newText: "校正后的第二行",
+  });
+  await waitFor(() => expect(editor).not.toBeInTheDocument());
+  // 同源校对换 URL：进度保留，重挂的结果树不重复定位夺焦。
+  view.rerender(
+    page(
+      structured("-2", {
+        resultEditOrigin: "https://resource.vibeocr/structured.json",
+      }),
+    ),
+  );
+  await screen.findByText(/共 12 行/);
+  decodeImage();
+  expect(nav()).toHaveTextContent("低置信 1/3 · 第 2 行");
+  expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(1);
+  expect(next()).toBeEnabled();
+
+  // 下一个 → 第 6 行：按宿主下标定位，缺框/重复文字不影响。
+  fireEvent.click(next());
+  expect(document.activeElement).toBe(located(5));
+  expect(nav()).toHaveTextContent("低置信 2/3 · 第 6 行");
+
+  // 一段模式无法精确对应目标行：定位时切换到每行模式并明示，不误跳。
+  fireEvent.change(mode(), { target: { value: "merged" } });
+  fireEvent.click(next());
+  expect(mode()).toHaveValue("line");
+  expect(nav()).toHaveTextContent("低置信 3/3 · 第 11 行");
+  expect(screen.getByText("已切换到每行模式")).toBeVisible();
+  expect(document.activeElement).toBe(located(10));
+  expect(located(10)).toHaveClass("line-low-confidence");
+  // 手动改回原文（尚未再次跳转）：切换提示清除，定位锚点保留；目标可
+  // 对应，原图框继续标示第 11 行。
+  fireEvent.change(mode(), { target: { value: "raw" } });
+  expect(screen.queryByText("已切换到每行模式")).toBeNull();
+  expect(nav()).toHaveTextContent("低置信 3/3 · 第 11 行");
+  expect(located(10)).toHaveClass("line-hovered");
+  expect(screen.getByLabelText("核对行11")).toHaveClass("hovered");
+  // 手动改回一段：锚点仍保留，但当前排版无法对应 —— 两侧都不高亮，不误导。
+  fireEvent.change(mode(), { target: { value: "merged" } });
+  expect(nav()).toHaveTextContent("低置信 3/3 · 第 11 行");
+  expect(document.querySelectorAll(".line-hovered")).toHaveLength(0);
+  expect(screen.getByLabelText("核对行11")).not.toHaveClass("hovered");
+  // 仍从锚点继续：上一个 → 第 6 行，再次自动切换并明示；随后末尾循环。
+  fireEvent.click(previous());
+  expect(mode()).toHaveValue("line");
+  expect(screen.getByText("已切换到每行模式")).toBeVisible();
+  expect(nav()).toHaveTextContent("低置信 2/3 · 第 6 行");
+  expect(document.activeElement).toBe(located(5));
+  fireEvent.click(next());
+  expect(nav()).toHaveTextContent("低置信 3/3 · 第 11 行");
+  fireEvent.click(next());
+  expect(nav()).toHaveTextContent("低置信 1/3 · 第 2 行");
+  fireEvent.click(previous());
+  expect(nav()).toHaveTextContent("低置信 3/3 · 第 11 行");
+  expect(run).toHaveBeenCalledTimes(1);
+
+  // 新结果（非同源）：定位进度清空，不跨结果沿用下标。
+  view.rerender(page(structured("-next")));
+  await screen.findByText(/共 12 行/);
+  expect(nav()).toHaveTextContent("低置信 3");
+  expect(nav()).not.toHaveTextContent("第");
+  expect(next()).toBeEnabled();
+});
+
+it("无低置信行时不提供可误用的核对跳转", async () => {
+  const { viewState, actions } = setup(true, [
+    {
+      ...structuredPayload,
+      lines: [
+        { text: "第一段行一", score: 0.8, bbox: [10, 10, 400, 40] },
+        { text: "第一段行二", score: null, bbox: null },
+      ],
+      modes: { raw: "第一段行一\n第一段行二", line: "第一段行一\n第一段行二" },
+    },
+  ]);
+  render(<RecognitionPage actions={actions} viewState={viewState} />);
+  await screen.findByText(/共 2 行/);
+  expect(screen.queryByRole("group", { name: "低置信行核对" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "下一个低置信行" })).toBeNull();
+});
+
 it("loads raw text only on demand when structured content is available", async () => {
   const { actions, viewState } = setup(false);
   render(<RecognitionPage actions={actions} viewState={viewState} />);
