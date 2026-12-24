@@ -77,11 +77,19 @@ export function DocumentResult(props: DocumentProps) {
 export function TextResult({
   resource,
   refresh,
+  recoveryAttempt,
 }: {
   readonly resource: ResourceReference;
+  readonly recoveryAttempt?: number;
   readonly refresh?: () => Promise<boolean>;
 }) {
-  const content = useResourceText(resource);
+  const content = useResourceText(resource, recoveryAttempt);
+  if (recoveryAttempt !== undefined && content.status === "failed")
+    return (
+      <p className="form-note" role="alert">
+        原文暂时无法读取，请使用“恢复校对”重试。
+      </p>
+    );
   return content.status === "ready" && content.text ? (
     <pre className="result-document">{content.text}</pre>
   ) : (
@@ -93,8 +101,10 @@ export function RawTextDetails({
   resource,
   expanded,
   refresh,
+  recoveryAttempt,
 }: {
   readonly resource: ResourceReference;
+  readonly recoveryAttempt?: number;
   readonly expanded: boolean;
   readonly refresh?: () => Promise<boolean>;
 }) {
@@ -108,7 +118,11 @@ export function RawTextDetails({
     >
       <summary>原始文本</summary>
       {(expanded || requested) && (
-        <TextResult resource={resource} refresh={refresh} />
+        <TextResult
+          resource={resource}
+          refresh={refresh}
+          recoveryAttempt={recoveryAttempt}
+        />
       )}
     </details>
   );

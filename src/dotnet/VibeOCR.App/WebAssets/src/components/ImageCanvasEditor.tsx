@@ -747,6 +747,7 @@ interface ImageCanvasEditorProps {
   readonly recognitionBusy?: boolean;
   readonly recognitionModes?: readonly ImageRecognitionMode[];
   readonly source: string;
+  readonly sourceKey?: string;
   readonly captureScene?: CaptureScene;
   /** 原图体积（字节）；宿主可选提供，缺省时只显示尺寸不显示原图体积。 */
   readonly sourceByteLength?: number;
@@ -1191,6 +1192,7 @@ export function ImageCanvasEditor({
   recognitionBusy = false,
   recognitionModes,
   source,
+  sourceKey,
   sourceByteLength,
   captureScene,
   session,
@@ -1735,7 +1737,7 @@ export function ImageCanvasEditor({
   // 旧图标注/裁剪不得导出到新图。按 React 推荐在渲染期随 props 调整状态，
   // 而不是在 effect 中级联 setState。
   const sessionKey = session?.sessionId ?? "";
-  const resetKey = `${source}\n${sessionKey}`;
+  const resetKey = `${sourceKey ?? source}\n${sessionKey}`;
   const [appliedResetKey, setAppliedResetKey] = useState(resetKey);
   if (appliedResetKey !== resetKey) {
     setAppliedResetKey(resetKey);

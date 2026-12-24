@@ -37,11 +37,13 @@ internal sealed class WorkbenchResourcesOwner(
     // 空文本也是有效的预览文件，null 才代表尚未落盘。
     internal long? OwnedBytes;
     internal bool Writing;
+    internal Lazy<Task> Preparation { get; set; } = null!;
   }
 
   private sealed class StructuredAssets(IReadOnlyList<WorkbenchResourceReference> children)
   {
-    internal IReadOnlyList<WorkbenchResourceReference> Children { get; } = children;
+    internal IReadOnlyList<WorkbenchResourceReference> Children { get; set; } = children;
+    internal IReadOnlyDictionary<string, string>? ImageUrls { get; set; }
     internal int Owners = 1;
   }
 
@@ -129,8 +131,8 @@ internal sealed class WorkbenchResourcesOwner(
       }
       structuredResourceFiles[structured.Url] = structuredPath;
       structuredResourceChildren[structured.Url] = assets;
+      return assets.ImageUrls is null ? structured : structured with { ImageUrls = assets.ImageUrls };
     }
-    return structured;
   }
 
   /// <summary>
@@ -260,9 +262,8 @@ internal sealed class WorkbenchResourcesOwner(
     {
       try
       {
-        WorkbenchResourceLease lease = resourceBroker.LeaseDeferred(relative, mediaType, PreviewLifetime,
-          () => PreparePreviewAsync(
-            preview, kind, fetch, maxBytes, owner));
+        preview.Preparation = new Lazy<Task>(() => PreparePreviewAsync(preview, kind, fetch, maxBytes, owner));
+        WorkbenchResourceLease lease = resourceBroker.LeaseDeferred(relative, mediaType, PreviewLifetime, preview.Preparation);
         preview.Url = lease.Uri.AbsoluteUri;
         deferredPreviews.Add(preview.Url, preview);
         // The file length is known only when the GET prepares the preview.
@@ -339,6 +340,117 @@ internal sealed class WorkbenchResourcesOwner(
   {
     deferredPreviews.Remove(preview.Url);
     preview.Cancellation.Dispose();
+  }
+
+  internal sealed record ReviewResources(
+    WorkbenchResourceReference Text, WorkbenchResourceReference? Input,
+    WorkbenchResourceReference? Structured, WorkbenchResourceReference? Image, bool Partial = false);
+
+  // 只续发宿主仍持有的同一份文件。失效链接永不重新登记。延迟预览仍共享
+  // 最初的准备任务，已落盘图片不重复拉取、重新编码或计入第二份预算。
+  internal ReviewResources RenewReview(ReviewResources current, string rawText, Action ensureCurrent)
+  {
+    lock (gate)
+    {
+      List<(string Old, WorkbenchResourceLease Fresh)> pending = [];
+      WorkbenchResourceReference? replacementText = null;
+      bool committed = false;
+      bool partial = false;
+
+      WorkbenchResourceReference? Renew(WorkbenchResourceReference? previous)
+      {
+        if (previous is null) return null;
+        try
+        {
+          string? path;
+          Lazy<Task>? preparation = null;
+          if (deferredPreviews.TryGetValue(previous.Url, out var preview))
+          {
+            if (preview.Cancellation.IsCancellationRequested) return null;
+            path = preview.Path;
+            preparation = preview.Preparation;
+            if (preparation.IsValueCreated && (preparation.Value.IsFaulted || preparation.Value.IsCanceled))
+              return null;
+          }
+          else if (!resourceFiles.TryGetValue(previous.Url, out path)) return null;
+          if ((preparation is null || (preparation.IsValueCreated && preparation.Value.IsCompletedSuccessfully)) &&
+              !File.Exists(path)) return null;
+          if (IsResourceActive(previous)) return previous;
+
+          string relative = Path.GetRelativePath(resourceRoot, path);
+          var lease = preparation is null
+            ? resourceBroker.Lease(relative, previous.MediaType, PreviewLifetime)
+            : resourceBroker.LeaseDeferred(relative, previous.MediaType, PreviewLifetime, preparation);
+          pending.Add((previous.Url, lease));
+          return previous with { Url = lease.Uri.AbsoluteUri, DisplayKey = previous.DisplayKey ?? previous.Url };
+        }
+        catch (Exception error) when (error is WorkbenchResourceAccessException or IOException or UnauthorizedAccessException)
+        {
+          return null;
+        }
+      }
+
+      try
+      {
+        var text = Renew(current.Text);
+        if (text is null)
+          text = replacementText = LeasePreviewText(rawText) with { DisplayKey = current.Text.DisplayKey ?? current.Text.Url };
+        var input = Renew(current.Input);
+        var image = Renew(current.Image);
+        var structured = Renew(current.Structured);
+        partial = (input is null && current.Input is not null) || (image is null && current.Image is not null) ||
+          (structured is null && current.Structured is not null);
+        StructuredAssets? assets = null;
+        WorkbenchResourceReference[]? children = null;
+        Dictionary<string, string>? urls = null;
+        if (structured is not null && structuredResourceChildren.TryGetValue(current.Structured!.Url, out assets))
+        {
+          children = [.. assets.Children];
+          for (int i = 0; i < children.Length; i++)
+          {
+            var old = children[i];
+            var fresh = Renew(old);
+            if (fresh is null) partial = true;
+            else children[i] = fresh;
+            if (fresh is null || fresh.DisplayKey is not null)
+              (urls ??= new(StringComparer.Ordinal))[old.DisplayKey ?? old.Url] = fresh?.Url ?? "";
+          }
+          if (urls is not null) structured = structured with { ImageUrls = urls };
+        }
+
+        // 租约注册可能重入取消、切图或新的校正。候选全部就绪再一次性交接。
+        ensureCurrent();
+        foreach (var (old, fresh) in pending)
+        {
+          string url = fresh.Uri.AbsoluteUri;
+          if (resourceFiles.Remove(old, out var path)) resourceFiles[url] = path;
+          if (structuredResourceFiles.Remove(old, out var json)) structuredResourceFiles[url] = json;
+          if (structuredResourceChildren.Remove(old, out var shared)) structuredResourceChildren[url] = shared;
+          if (deferredPreviews.Remove(old, out var preview))
+          {
+            preview.Url = url;
+            deferredPreviews[url] = preview;
+          }
+          resourceBroker.Revoke(new WorkbenchResourceLease(new Uri(old), DateTimeOffset.MaxValue));
+        }
+        if (assets is not null && children is not null)
+        {
+          assets.Children = children;
+          assets.ImageUrls = urls;
+        }
+        if (replacementText is not null) ReleaseResource(current.Text);
+        committed = true;
+        return new(text, input ?? current.Input, structured ?? current.Structured, image ?? current.Image, partial);
+      }
+      finally
+      {
+        if (!committed)
+        {
+          foreach (var (_, fresh) in pending) resourceBroker.Revoke(fresh);
+          if (replacementText is not null) ReleaseResource(replacementText);
+        }
+      }
+    }
   }
 
   internal bool IsResourceActive(WorkbenchResourceReference resource) =>

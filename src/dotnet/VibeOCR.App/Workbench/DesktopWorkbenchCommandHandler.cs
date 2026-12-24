@@ -39,6 +39,7 @@ public sealed class DesktopWorkbenchCommandHandler :
       "recognition.scrollCapture",
       "recognition.results",
       "recognition.renewText",
+    "recognition.renewResult",
       "recognition.annotation",
       "imageConversion.convert",
       "batch.add",

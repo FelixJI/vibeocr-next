@@ -122,7 +122,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       copySelection,
       cancellationToken),
     CancelRecognitionCommand => CancelRecognition(),
-    RenewRecognitionTextCommand renew => RenewRecognitionText(renew),
+    RenewRecognitionTextCommand renew => RenewRecognitionText(renew, cancellationToken),
     CopyRecognitionResultCommand copy => await CopyRecognitionAsync(
       copy,
       cancellationToken),
@@ -257,7 +257,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   private string? resultEditOrigin;
   private void SetStructuredResult(WorkbenchResourceReference? structured, RecognizeResponse? response = null, bool edited = false)
   {
-    if (edited) resultEditOrigin ??= latestStructuredUri;
+    if (edited) resultEditOrigin ??= latestStructuredResult?.DisplayKey ?? latestStructuredUri;
     else if (latestStructuredUri != structured?.Url) resultEditOrigin = null;
     if (latestStructuredResult is { } previous && previous.Url != structured?.Url) resources.ReleaseResource(previous);
     latestStructuredResult = structured;
@@ -495,8 +495,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     return CurrentImageEditState();
   }
 
-  // 只允许续发当前显示的原文。保留结构化结果的地址和校对历史，不重新提交识别。
-  private RecognitionWorkbenchState RenewRecognitionText(RenewRecognitionTextCommand command)
+  // 保留旧宿主只重读原文的路径。恢复校对也必须先匹配当前结果。
+  private RecognitionWorkbenchState RenewRecognitionText(RenewRecognitionTextCommand command, CancellationToken cancellationToken)
   {
     bool session = recognitionChannel.SessionId is not null;
     var original = session ? recognitionChannel.SessionResult : latestPlainText;
@@ -505,6 +505,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         recognitionChannel.RecognitionDemand is not null || recognitionChannel.CaptureDemand is not null ||
         (!session && !ReferenceEquals(latestPlainTextSource, response)))
       throw new InvalidOperationException("识别结果已更改，请查看当前文件的原文。");
+    if (command.RestoreReview) return RestoreReview(original, response, cancellationToken);
     if (!resources.IsResourceActive(original))
     {
       WorkbenchResourceReference renewed = resources.LeasePreviewText(response.Text);
@@ -513,6 +514,55 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       resources.ReleaseResource(original);
     }
     return ActiveRecognitionState() ?? ScreenshotCaptureState(false, "recognition.completed");
+  }
+
+  private RecognitionWorkbenchState RestoreReview(
+    WorkbenchResourceReference original, RecognizeResponse response, CancellationToken cancellationToken)
+  {
+    var channel = recognitionChannel;
+    var session = channel.SessionId;
+    long generation = Volatile.Read(ref channel.Generation);
+    long revision = channel.Revision;
+    var actions = resultActions;
+    var current = new WorkbenchResourcesOwner.ReviewResources(original,
+      session is null ? latestInput : channel.SessionInput, latestStructuredResult, resultImage);
+
+    void EnsureCurrent()
+    {
+      cancellationToken.ThrowIfCancellationRequested();
+      if (actions is null || !ReferenceEquals(resultActions, actions) || operations.IsDisposed ||
+          generation != Volatile.Read(ref channel.Generation) || channel.SessionId != session ||
+          channel.Revision != revision || channel.CaptureDemand is not null || channel.RecognitionDemand is not null ||
+          ReadingObjects || channel.ViewModel?.IsBusy != false || !ReferenceEquals(response, channel.ViewModel.Result) ||
+          !ReferenceEquals(original, session is null ? latestPlainText : channel.SessionResult) ||
+          !ReferenceEquals(current.Input, session is null ? latestInput : channel.SessionInput) ||
+          !ReferenceEquals(current.Structured, latestStructuredResult) || !ReferenceEquals(current.Image, resultImage))
+        throw new InvalidOperationException("识别结果已更改，请查看当前文件。");
+    }
+
+    EnsureCurrent();
+    var fresh = resources.RenewReview(current, response.Text, EnsureCurrent);
+    // 所有权和同一份文件一起移交，不经过校正或换图的历史重置路径。
+    if (session is not null)
+    {
+      channel.SessionInput = fresh.Input;
+      channel.SessionResult = fresh.Text;
+      channel.SessionStructuredResult = fresh.Structured;
+    }
+    else
+    {
+      latestInput = fresh.Input;
+      latestPlainText = fresh.Text;
+    }
+    latestStructuredResult = fresh.Structured;
+    resultImage = fresh.Image;
+    BeginResultAction();
+    return ScreenshotCaptureState(false, "recognition.completed") with
+    {
+      StatusMessage = fresh.Partial
+        ? "已恢复可用内容，部分图片或校对资料已失效。仍可查看原文。"
+        : "已恢复当前校对，可继续核对或导出。",
+    };
   }
 
   private RecognitionWorkbenchState CurrentRecognitionState()
@@ -3920,7 +3970,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     ResultActions actions = resultActions ??
       throw new InvalidOperationException("No recognition result is available.");
     // 同一张图的校正会更新 actions 和资源地址，仍须告知已写入文件的缺图情况。
-    string? exportOrigin = resultEditOrigin ?? latestStructuredUri;
+    string? exportOrigin = resultEditOrigin ?? latestStructuredResult?.DisplayKey ?? latestStructuredUri;
     BeginResultAction();
     if (command.Format == "xlsx_numeric")
     {
