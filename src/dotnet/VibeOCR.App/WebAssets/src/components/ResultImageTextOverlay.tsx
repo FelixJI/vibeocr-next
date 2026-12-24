@@ -1,5 +1,6 @@
 import { createPortal } from "react-dom";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { Button } from "@fluentui/react-components";
 import "./ResultImageTextOverlay.css";
 import { LineEditor } from "./LineEditor";
 import { startEditOnEnterOrDoubleActivate } from "./lineEditorTrigger";
@@ -26,6 +27,20 @@ interface Stage {
   image: HTMLImageElement;
   width: number;
   height: number;
+}
+
+// 记住视口中心的归一化位置。缩放或看过全图后，仍能回到相同的原图内容。
+interface ReadingPosition {
+  center: number;
+  height: number;
+  top: number;
+}
+
+function restorePosition(view: HTMLDivElement, position: ReadingPosition) {
+  if (!view.clientHeight || !view.scrollHeight) return;
+  position.height = view.scrollHeight;
+  view.scrollTop = position.center * position.height - view.clientHeight / 2;
+  position.top = view.scrollTop;
 }
 
 /**
@@ -58,19 +73,26 @@ export function ResultImageTextOverlay({
   readonly highlightIndex?: number;
   readonly onHoverLine?: (index: number | undefined) => void;
 }) {
-  const [aspectRatio, setAspectRatio] = useState(1);
   const [figure, setFigure] = useState<HTMLElement | null>(null);
   const imageRef = useRef<HTMLImageElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
-  const [stage, setStage] = useState<Stage | undefined>();
+  const [decoded, setDecoded] = useState<Stage | undefined>();
   const [editing, setEditing] = useState<number | undefined>(undefined);
   const [failedUrl, setFailedUrl] = useState<string>();
 
-  const applyStage = (
-    image: HTMLImageElement,
-    width: number,
-    height: number,
-  ) => {
+  const [overview, setOverview] = useState(false);
+  const viewport = useRef<HTMLDivElement>(null);
+  const position = useRef<ReadingPosition>({ center: 0, height: 0, top: 0 });
+  const overImage = useRef(false);
+  const lastTarget = useRef<number | undefined>(undefined);
+
+  const applyStage = (image: HTMLImageElement) => {
+    // clientWidth 的整数舍入误差会被长图纵横比放大，使末端行框跨行。
+    const parent = image.parentElement;
+    const bounds = parent?.getBoundingClientRect();
+    const width = bounds?.width || parent?.clientWidth || image.naturalWidth;
+    const height =
+      bounds?.height || parent?.clientHeight || image.naturalHeight;
     if (
       !image.naturalWidth ||
       !image.naturalHeight ||
@@ -78,7 +100,7 @@ export function ResultImageTextOverlay({
       height <= 0
     )
       return;
-    setStage((current) =>
+    setDecoded((current) =>
       current &&
       current.image === image &&
       current.width === width &&
@@ -88,153 +110,224 @@ export function ResultImageTextOverlay({
     );
   };
 
-  // ResizeObserver 跟踪布局尺寸（含 cleanup）：面板缩放/折叠区展开后
-  // 行框即时重投影；无该 API 的环境回退 load 时 1:1 测量。
-  useEffect(() => {
-    const stage = stageRef.current;
-    if (!stage || typeof ResizeObserver === "undefined") return undefined;
-    const remeasure = () => {
-      if (!imageRef.current) return;
-      applyStage(
-        imageRef.current,
-        stage.clientWidth || imageRef.current.naturalWidth,
-        stage.clientHeight || imageRef.current.naturalHeight,
-      );
-    };
-    const observer = new ResizeObserver(remeasure);
-    observer.observe(stage);
-    remeasure();
-    return () => observer.disconnect();
-  }, []);
-
   const submit = async (
     entry: IndexedResultLine,
     newText: string,
   ): Promise<boolean> =>
     onUpdateLine ? onUpdateLine(entry.index, entry.line.text, newText) : false;
 
-  const decoded = stage;
+  const aspectRatio = decoded
+    ? decoded.image.naturalWidth / decoded.image.naturalHeight
+    : 1;
+  // 仅对有框、图高至少为宽度四倍的校对图启用局部浏览。
+  const longImage =
+    fit &&
+    !!decoded &&
+    aspectRatio <= 1 / 4 &&
+    lines.some(({ line }) => line.bbox);
+  const detail = longImage && !overview;
+  const targetBox =
+    longImage && highlightIndex !== undefined
+      ? lines.find(({ index }) => index === highlightIndex)?.line.bbox
+      : undefined;
+  const target = targetBox ? (targetBox[1] + targetBox[3]) / 2000 : undefined;
+
+  // 高亮由两侧共用。图上悬停及移出后恢复的原高亮都不触发定位。
+  useLayoutEffect(() => {
+    if (overImage.current || target === lastTarget.current) return;
+    lastTarget.current = target;
+    if (target === undefined) return;
+    position.current.center = target;
+    if (detail && viewport.current)
+      restorePosition(viewport.current, position.current);
+  }, [detail, target]);
+
+  // 高度改变可能只影响视口。切换全图时也可能只有舞台在下一次布局变高。
+  useLayoutEffect(() => {
+    const stage = stageRef.current;
+    const view = viewport.current;
+    if (!stage || !view) return;
+    const remeasure = () => {
+      if (!imageRef.current) return;
+      applyStage(imageRef.current);
+      if (detail) restorePosition(view, position.current);
+    };
+    if (typeof ResizeObserver === "undefined") {
+      if (detail) restorePosition(view, position.current);
+      return;
+    }
+    const observer = new ResizeObserver(remeasure);
+    observer.observe(stage);
+    if (detail) observer.observe(view);
+    remeasure();
+    return () => observer.disconnect();
+  }, [detail]);
+
+  const fitHeight = longImage ? "100cqh" : "(100cqh - 48px)";
+  const fitWidth = detail
+    ? "100%"
+    : `min(100cqw, calc(${fitHeight} * ${aspectRatio}))`;
+
   return (
     <figure
       className={`result-image-overlay${fit ? " fit-preview" : ""}`}
       ref={setFigure}
       aria-label="识别结果图像校对"
+      onMouseDown={(event) => {
+        // 结果行以失焦提交。图上浏览及切换视图不能抢走右侧草稿的焦点。
+        if (
+          longImage &&
+          document.activeElement instanceof HTMLTextAreaElement &&
+          !event.currentTarget.contains(document.activeElement)
+        )
+          event.preventDefault();
+      }}
     >
+      {longImage && (
+        <div className="result-image-controls">
+          <span className="form-note">
+            {detail ? "长图校对 · 滚动查看" : "长图全览"}
+          </span>
+          <Button size="small" onClick={() => setOverview(!overview)}>
+            {detail ? "查看全图" : "查看局部"}
+          </Button>
+        </div>
+      )}
       <div
-        className="result-image-stage"
-        ref={stageRef}
-        style={
-          fit
-            ? { width: `min(100cqw, calc((100cqh - 48px) * ${aspectRatio}))` }
-            : undefined
+        className={
+          longImage
+            ? `result-image-viewport ${detail ? "detail" : "overview"}`
+            : "result-image-viewport"
         }
+        ref={viewport}
+        role={detail ? "region" : undefined}
+        aria-label={detail ? "长图局部校对" : undefined}
+        tabIndex={detail ? 0 : undefined}
+        onMouseEnter={() => {
+          overImage.current = true;
+        }}
+        onMouseLeave={() => {
+          overImage.current = false;
+        }}
+        onScroll={(event) => {
+          const view = event.currentTarget;
+          const saved = position.current;
+          // 忽略程序定位及折叠/缩放时浏览器自动钳位产生的滚动事件。
+          if (
+            !detail ||
+            !view.clientHeight ||
+            saved.height !== view.scrollHeight ||
+            saved.top === view.scrollTop
+          )
+            return;
+          saved.top = view.scrollTop;
+          if (saved.top === 0) saved.center = 0;
+          else if (saved.top + view.clientHeight >= saved.height)
+            saved.center = 1;
+          else
+            saved.center = (saved.top + view.clientHeight / 2) / saved.height;
+        }}
       >
-        {failedUrl === imageUrl ? (
-          <p className="form-note">参考图不可用</p>
-        ) : (
-          <img
-            ref={imageRef}
-            src={imageUrl}
-            alt={lines.length ? "识别结果参考图" : "图片预览"}
-            onError={() => {
-              setStage(undefined);
-              setFailedUrl(imageUrl);
-            }}
-            onLoad={(event) => {
-              setAspectRatio(
-                event.currentTarget.naturalWidth /
-                  event.currentTarget.naturalHeight,
+        <div
+          className="result-image-stage"
+          ref={stageRef}
+          style={fit ? { width: fitWidth } : undefined}
+        >
+          {failedUrl === imageUrl ? (
+            <p className="form-note">参考图不可用</p>
+          ) : (
+            <img
+              ref={imageRef}
+              src={imageUrl}
+              alt={lines.length ? "识别结果参考图" : "图片预览"}
+              onError={() => {
+                setDecoded(undefined);
+                setFailedUrl(imageUrl);
+              }}
+              onLoad={(event) => applyStage(event.currentTarget)}
+              style={{ width: "100%" }}
+            />
+          )}
+          {decoded &&
+            lines.map(({ line, index }) => {
+              if (!line.bbox) return null;
+              const box = layoutTextBox(line.bbox, decoded.image, {
+                width: decoded.width,
+                height: decoded.height,
+              });
+              if (!box) return null;
+              const low = isLowConfidence(line.score);
+              const editable = onUpdateLine !== undefined;
+              const trigger = editable
+                ? startEditOnEnterOrDoubleActivate(() => {
+                    if (editing !== undefined) return;
+                    if (onActivateLine) {
+                      onActivateLine(index);
+                      return;
+                    }
+                    setEditing(index);
+                  })
+                : undefined;
+              const editingThis = editing === index;
+              // 编辑面板锚定行框并钳位到舞台内，避免越过右/下边缘。
+              const panelLeft = Math.max(
+                0,
+                Math.min(box.left, Math.max(0, decoded.width - 320)),
               );
-              applyStage(
-                event.currentTarget,
-                event.currentTarget.parentElement?.clientWidth ||
-                  event.currentTarget.naturalWidth,
-                event.currentTarget.parentElement?.clientHeight ||
-                  event.currentTarget.naturalHeight,
+              const panelTop = Math.max(
+                0,
+                Math.min(box.top, Math.max(0, decoded.height - 140)),
               );
-            }}
-            style={{ width: "100%" }}
-          />
-        )}
-        {decoded &&
-          lines.map(({ line, index }) => {
-            if (!line.bbox) return null;
-            const box = layoutTextBox(line.bbox, decoded.image, {
-              width: decoded.width,
-              height: decoded.height,
-            });
-            if (!box) return null;
-            const low = isLowConfidence(line.score);
-            const editable = onUpdateLine !== undefined;
-            const trigger = editable
-              ? startEditOnEnterOrDoubleActivate(() => {
-                  if (editing !== undefined) return;
-                  if (onActivateLine) {
-                    onActivateLine(index);
-                    return;
-                  }
-                  setEditing(index);
-                })
-              : undefined;
-            const editingThis = editing === index;
-            // 编辑面板锚定行框并钳位到舞台内，避免越过右/下边缘。
-            const panelLeft = Math.max(
-              0,
-              Math.min(box.left, Math.max(0, decoded.width - 320)),
-            );
-            const panelTop = Math.max(
-              0,
-              Math.min(box.top, Math.max(0, decoded.height - 140)),
-            );
-            const editor =
-              editingThis && editable ? (
-                <div
-                  className="overlay-line-editor"
-                  style={
-                    fit
-                      ? undefined
-                      : { left: `${panelLeft}px`, top: `${panelTop}px` }
-                  }
-                >
-                  <LineEditor
-                    label={`编辑第 ${index + 1} 行`}
-                    initialText={line.text}
-                    onSubmit={async (newText) => {
-                      const applied = await submit({ line, index }, newText);
-                      if (applied) setEditing(undefined);
-                      return applied;
+              const editor =
+                editingThis && editable ? (
+                  <div
+                    className="overlay-line-editor"
+                    style={
+                      fit
+                        ? undefined
+                        : { left: `${panelLeft}px`, top: `${panelTop}px` }
+                    }
+                  >
+                    <LineEditor
+                      label={`编辑第 ${index + 1} 行`}
+                      initialText={line.text}
+                      onSubmit={async (newText) => {
+                        const applied = await submit({ line, index }, newText);
+                        if (applied) setEditing(undefined);
+                        return applied;
+                      }}
+                      onCancel={() => setEditing(undefined)}
+                    />
+                  </div>
+                ) : null;
+              return (
+                <div key={index}>
+                  <div
+                    className={`overlay-line${
+                      low ? " low-confidence" : ""
+                    }${highlightIndex === index ? " hovered" : ""}`}
+                    title={
+                      line.score === null
+                        ? undefined
+                        : confidenceLabel(line.score)
+                    }
+                    style={{
+                      left: `${box.left}px`,
+                      top: `${box.top}px`,
+                      width: `${box.width}px`,
+                      height: `${box.height}px`,
                     }}
-                    onCancel={() => setEditing(undefined)}
+                    aria-label={line.text}
+                    onMouseEnter={() => onHoverLine?.(index)}
+                    onMouseLeave={() => onHoverLine?.(undefined)}
+                    {...trigger}
                   />
+                  {editor &&
+                    (fit && figure ? createPortal(editor, figure) : editor)}
                 </div>
-              ) : null;
-            return (
-              <div key={index}>
-                <div
-                  className={`overlay-line${
-                    low ? " low-confidence" : ""
-                  }${highlightIndex === index ? " hovered" : ""}`}
-                  title={
-                    line.score === null
-                      ? undefined
-                      : confidenceLabel(line.score)
-                  }
-                  style={{
-                    left: `${box.left}px`,
-                    top: `${box.top}px`,
-                    width: `${box.width}px`,
-                    height: `${box.height}px`,
-                  }}
-                  aria-label={line.text}
-                  onMouseEnter={() => onHoverLine?.(index)}
-                  onMouseLeave={() => onHoverLine?.(undefined)}
-                  {...trigger}
-                />
-                {editor &&
-                  (fit && figure ? createPortal(editor, figure) : editor)}
-              </div>
-            );
-          })}
+              );
+            })}
+        </div>
       </div>
       {onUpdateLine && (
         <figcaption className="form-note">

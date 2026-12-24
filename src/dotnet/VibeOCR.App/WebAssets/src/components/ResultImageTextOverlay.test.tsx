@@ -305,3 +305,78 @@ it("keeps valid bbox lines when another result line has no bbox", () => {
   expect(screen.queryByText("无位置")).not.toBeInTheDocument();
   expect(screen.getByLabelText("有位置")).toBeInTheDocument();
 });
+
+describe("长图校对", () => {
+  const lines: IndexedResultLine[] = [
+    { index: 0, line: { text: "缺框", score: null, bbox: null } },
+    { index: 11, line: { text: "重复", score: 0.8, bbox: [10, 99, 500, 101] } },
+    {
+      index: 831,
+      line: { text: "重复", score: 0.71, bbox: [10, 899, 500, 901] },
+    },
+  ];
+  const props = { fit: true, imageUrl: "/long.png", lines };
+
+  it("仅已解码且有框的长图允许在局部与全图间切换，结果替换或出错时清空", () => {
+    const view = render(<ResultImageTextOverlay {...props} />);
+    const toggle = () =>
+      screen.queryByRole("button", { name: /查看全图|查看局部/ });
+    expect(toggle()).toBeNull();
+    const image = screen.getByRole("img") as HTMLImageElement;
+    loadWithSize(image, 1000, 600);
+    expect(toggle()).toBeNull();
+    loadWithSize(image, 240, 32768);
+    expect(toggle()).toHaveTextContent("查看全图");
+    fireEvent.click(toggle()!);
+    expect(toggle()).toHaveTextContent("查看局部");
+
+    view.rerender(
+      <ResultImageTextOverlay {...props} key="next" imageUrl="/next.png" />,
+    );
+    expect(toggle()).toBeNull();
+    expect(screen.queryAllByLabelText("重复")).toHaveLength(0);
+    const next = screen.getByRole("img") as HTMLImageElement;
+    loadWithSize(next, 336, 23544);
+    expect(toggle()).toHaveTextContent("查看全图");
+    fireEvent.error(next);
+    expect(screen.getByText("参考图不可用")).toBeInTheDocument();
+    expect(screen.queryAllByLabelText("重复")).toHaveLength(0);
+    expect(toggle()).toBeNull();
+
+    view.rerender(<ResultImageTextOverlay {...props} key="empty" lines={[]} />);
+    loadWithSize(screen.getByRole("img") as HTMLImageElement, 336, 23544);
+    expect(screen.getByRole("img", { name: "图片预览" })).toBeInTheDocument();
+    expect(toggle()).toBeNull();
+  });
+
+  it("依宿主原行号定位，图上悬停及恢复原高亮不抢走手动滚动位置", () => {
+    const view = render(<ResultImageTextOverlay {...props} />);
+    loadWithSize(screen.getByRole("img") as HTMLImageElement, 336, 23544);
+    const viewport = screen.getByRole("region", { name: "长图局部校对" });
+    Object.defineProperties(viewport, {
+      clientHeight: { value: 400 },
+      scrollHeight: { value: 20000 },
+    });
+    const highlight = (index: number) =>
+      view.rerender(
+        <ResultImageTextOverlay {...props} highlightIndex={index} />,
+      );
+    highlight(831);
+    expect(viewport.scrollTop).toBe(17800);
+    const [first, last] = screen.getAllByLabelText("重复");
+    expect(last).toHaveClass("hovered");
+    viewport.scrollTop = 1860;
+    fireEvent.scroll(viewport);
+    fireEvent.mouseEnter(first!);
+    highlight(11);
+    expect(viewport.scrollTop).toBe(1860);
+    fireEvent.mouseLeave(first!);
+    highlight(831);
+    expect(viewport.scrollTop).toBe(1860);
+    highlight(0);
+    expect(last).not.toHaveClass("hovered");
+    expect(viewport.scrollTop).toBe(1860);
+    highlight(11);
+    expect(viewport.scrollTop).toBe(1800);
+  });
+});
