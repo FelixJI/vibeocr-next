@@ -9,6 +9,7 @@ export function LineEditor({
   caret,
   submitButtonText = "保存",
   lengthLimit,
+  shouldRefocusOnError,
   errorMessage = "保存失败：结果已更新或该行内容已变化，请重试。",
   onSubmit,
   onCancel,
@@ -19,6 +20,7 @@ export function LineEditor({
   readonly caret?: number;
   readonly submitButtonText?: string;
   readonly lengthLimit?: number;
+  readonly shouldRefocusOnError?: () => boolean;
   readonly errorMessage?: string;
   readonly onSubmit: (
     newText: string,
@@ -42,8 +44,9 @@ export function LineEditor({
     else textareaRef.current?.select();
   }, [caret]);
   useEffect(() => {
-    if (failed && !pending) textareaRef.current?.focus();
-  }, [failed, pending]);
+    if (failed && !pending && (!shouldRefocusOnError || shouldRefocusOnError()))
+      textareaRef.current?.focus();
+  }, [failed, pending, shouldRefocusOnError]);
   const save = async (trigger: "save" | "blur") => {
     if (
       cancelled.current ||

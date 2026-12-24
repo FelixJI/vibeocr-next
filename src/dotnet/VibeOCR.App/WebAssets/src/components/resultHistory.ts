@@ -4,6 +4,10 @@ import type { AppActions } from "../app/types";
 
 export const InlineResultEditing = createContext(false);
 
+export function canRestoreLineFocus() {
+  return !document.hidden && document.activeElement === document.body;
+}
+
 type Edit = Extract<
   AppAction,
   {

@@ -14,7 +14,7 @@ import { flushSync } from "react-dom";
 import "katex/dist/katex.min.css";
 import "./StructuredResult.css";
 import { hasTextSelection, shouldRunDocumentCommand } from "../app/keyboard";
-import { InlineResultEditing } from "./resultHistory";
+import { InlineResultEditing, canRestoreLineFocus } from "./resultHistory";
 import { LineEditor } from "./LineEditor";
 import { prepareTablePaste, type TableCellEdit } from "./tableClipboardPaste";
 import { startEditOnEnterOrDoubleActivate } from "./lineEditorTrigger";
@@ -768,10 +768,7 @@ function LinesBlock({
       target.scrollIntoView({ block: "nearest" });
       if (
         editing === undefined &&
-        (focus === undefined ||
-          (focus === "restore" &&
-            !document.hidden &&
-            document.activeElement === document.body))
+        (focus === undefined || (focus === "restore" && canRestoreLineFocus()))
       )
         target.focus({ preventScroll: true });
     }
@@ -782,6 +779,7 @@ function LinesBlock({
       label={`编辑第 ${index + 1} 行`}
       initialText={line.text}
       caret={caret}
+      shouldRefocusOnError={canRestoreLineFocus}
       onSubmit={async (newText, trigger) => {
         const applied = await onUpdateLine!(index, line.text, newText, trigger);
         if (applied) setEditing(undefined);

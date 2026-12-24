@@ -24,6 +24,7 @@ import {
 
 import {
   InlineResultEditing,
+  canRestoreLineFocus,
   useResultHistory,
 } from "../components/resultHistory";
 import {
@@ -227,14 +228,13 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
         newText,
       },
       undefined,
-      target
-        ? () => setActivateLineRequest({ ...target, origin: reviewOrigin })
-        : (url) =>
-            setResumeLine({
-              url,
-              index: lineIndex,
-              focus: trigger === "save" ? "restore" : "preserve",
-            }),
+      (url) =>
+        setResumeLine({
+          url,
+          index: target?.index ?? lineIndex,
+          caret: target?.caret,
+          focus: !target && trigger === "save" ? "restore" : "preserve",
+        }),
     );
   };
   const updateTableCell: TableCellEditHandler = (
@@ -287,7 +287,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
       : structuredUrl;
   // 仅恢复本次校正成功发布的文字资源，不重放导航或切换排版。
   const [resumeLine, setResumeLine] = useState<
-    LocateLineRequest & { url: string }
+    LocateLineRequest & { url: string; caret?: number }
   >();
   if (
     resumeLine &&
@@ -352,11 +352,22 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
   // 手动校正别的行时，原定位仅作下次导航的进度，不能盖住当前编辑行。
   const reviewAnchor = editingLineIndex ?? locatedHighlight;
   const highlightedLine = hoveredLine?.index ?? reviewAnchor;
-  // 结果区消费后归还请求：每次只生效一次，重挂结果树时不重复滚动夺焦。
   const locateLineHandled = useCallback(() => {
+    // 跨行点击也要等新文字真正挂载。其间改选其他控件时，只滚到
+    // 用户选过的下一行，不再替用户打开编辑器。
+    if (
+      !locateLineRequest &&
+      resumeLine?.caret !== undefined &&
+      canRestoreLineFocus()
+    )
+      setActivateLineRequest({
+        index: resumeLine.index,
+        caret: resumeLine.caret,
+        origin: reviewOrigin,
+      });
     setLocateLineRequest(undefined);
     setResumeLine(undefined);
-  }, []);
+  }, [locateLineRequest, resumeLine, reviewOrigin]);
   // 手动切换排版：定位锚点保留；“已切换到每行模式”只描述最近一次定位，
   // 随之清除。
   const selectResultTextMode = (mode: ResultTextMode) => {

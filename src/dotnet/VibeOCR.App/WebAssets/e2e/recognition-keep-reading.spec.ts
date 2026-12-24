@@ -164,12 +164,27 @@ test.describe("同源校正后保持阅读连续性", () => {
     });
   }
 
-  for (const blur of [true, false]) {
-    test(`${blur ? "失焦保存" : "新资源读取期间移焦"}不打断用户复制`, async ({
-      page,
-    }) => {
-      const { submit, publish, target, copy } = await edit(page, 839, "校正后");
-      await submit(blur);
+  for (const step of ["失焦保存", "新资源读取期间移焦", "点击下一行后移焦"]) {
+    test(`${step}不打断用户复制`, async ({ page }) => {
+      const { submit, publish, target, copy, panel } = await edit(
+        page,
+        839,
+        "校正后",
+      );
+      const cross = step === "点击下一行后移焦";
+      if (cross) {
+        await panel.locator('[data-line-index="840"]').click();
+        await expectCommand(page, {
+          scope: "recognition",
+          action: "updateLine",
+          arguments: {
+            resourceUri: original,
+            lineIndex: 839,
+            expectedOldText: lines[839]!.text,
+            newText: "校正后",
+          },
+        });
+      } else await submit(step === "失焦保存");
       let resolve!: () => void;
       const promise = new Promise<void>((done) => {
         resolve = done;
@@ -178,14 +193,75 @@ test.describe("同源校正后保持阅读连续性", () => {
       await publish({ delay: promise });
       await reading;
       await expect(target).toHaveCount(0);
-      if (!blur) await copy.focus();
+      if (step !== "失焦保存") await copy.focus();
       await expect(copy).toBeFocused();
       resolve();
       await expect(target).toHaveText("校正后");
-      await expect(target).toBeInViewport({ ratio: 1 });
+      await expect(
+        cross ? panel.locator('[data-line-index="840"]') : target,
+      ).toBeInViewport({ ratio: 1 });
       await expect(copy).toBeFocused();
+      await expect(panel.getByRole("textbox", { name: /编辑第/ })).toHaveCount(
+        0,
+      );
     });
   }
+
+  for (const blur of [true, false]) {
+    test(`${blur ? "失焦" : "键盘"}保存被拒后保留草稿，不抢复制按钮的焦点`, async ({
+      page,
+    }) => {
+      const { submit, editor, copy } = await edit(page, 500, "需核对的草稿");
+      await deferCommand(page, "updateLine");
+      await submit(blur);
+      if (!blur) await copy.focus();
+      await expect(copy).toBeFocused();
+      await releaseCommand(page, false, "recognition.conflict");
+      await expect(page.getByText(/保存失败/)).toBeVisible();
+      await expect(editor).toHaveValue("需核对的草稿");
+      await expect(copy).toBeFocused();
+      await editor.focus();
+      await editor.press("Control+Enter");
+      await expect(editor).toHaveCount(0);
+    });
+  }
+
+  test("失败资源重试不重放原来的定位或跨行编辑", async ({ page }) => {
+    const { target, panel, scroller } = await edit(page, 500, "原行校正");
+    await panel.locator('[data-line-index="501"]').click();
+    await expectCommand(page, {
+      scope: "recognition",
+      action: "updateLine",
+      arguments: {
+        resourceUri: original,
+        lineIndex: 500,
+        expectedOldText: lines[500]!.text,
+        newText: "原行校正",
+      },
+    });
+    let failed = false;
+    await page.route(published, (r) => {
+      if (!failed) {
+        failed = true;
+        return r.fulfill({ status: 404 });
+      }
+      return r.fulfill({
+        json: payload(
+          lines.map((l, i) => (i === 500 ? { ...l, text: "原行校正" } : l)),
+        ),
+      });
+    });
+    await sendState(page, "recognition", {
+      ...state,
+      resultEditOrigin: original,
+      structuredResult: resource(published),
+    });
+    await expect(page.getByText(/无法读取识别结果/)).toBeVisible();
+    await panel.getByRole("button", { name: "重新读取" }).click();
+    await expect(target).toHaveText("原行校正");
+    await expect(panel.getByRole("textbox", { name: /编辑第/ })).toHaveCount(0);
+    expect(await scroller.evaluate((el) => el.scrollTop)).toBe(0);
+  });
 
   test("同图重新识别不沿用旧行号", async ({ page }) => {
     const { submit, publish, scroller, target } = await edit(
