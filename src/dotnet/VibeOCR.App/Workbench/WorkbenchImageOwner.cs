@@ -3261,13 +3261,32 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
           break;
         }
       }
-      if (separate)
+      if (separate && !SpansNextRow(row, original, end))
       {
         result ??= [.. original];
         row.CopyTo(result, start);
       }
     }
     return result ?? original;
+  }
+
+  // 小字号的下一行可能被另一列的高框覆盖，单看本行的高度差无法识别。
+  // 只在下方存在同列、纵向分开的文字时保留原序，避免把高框插入两行之间。
+  private static bool SpansNextRow(RecognitionTextLayerLine[] row, RecognitionTextLayerLine[] original, int end)
+  {
+    double bottom = row.Max(line => line.Y2);
+    for (int index = end; index < original.Length && original[index].Y1 < bottom; index++)
+    {
+      var next = original[index];
+      if ((next.Y1 + next.Y2) / 2 > bottom) continue;
+      foreach (var cell in row)
+      {
+        if (cell.Y2 - next.Y1 >= Math.Min(cell.Y2 - cell.Y1, next.Y2 - next.Y1) / 2) continue;
+        double overlap = Math.Min(next.X2, cell.X2) - Math.Max(next.X1, cell.X1);
+        if (overlap >= Math.Min(cell.X2 - cell.X1, next.X2 - next.X1) / 2) return true;
+      }
+    }
+    return false;
   }
 
   private void ClearScreenshotSession(ImageSessionChannel channel, bool notifyDetached = true)

@@ -59,10 +59,14 @@ public sealed class ScreenshotReadingOrderTests
       lines.Select(line => line.Text));
   }
 
-  [Fact]
-  public void ABoxCoveringTwoTightlySpacedLinesCannotSeparateThem()
+  [Theory]
+  [InlineData(79, 139, 40)]
+  [InlineData(58, 141, 17)]
+  [InlineData(55, 139, 15)]
+  public void ABoxCoveringTwoTightlySpacedLinesCannotSeparateThem(double height, double top, double secondHeight)
   {
-    var lines = Project(Block("跨两行", 500, 100, 79), Block("第一行", 80, 101), Block("第二行", 80, 139));
+    var lines = Project(Block("跨两行", 500, 100, height), Block("第一行", 80, 101),
+      Block("第二行", 80, top, secondHeight));
     Assert.Equal((string[])["跨两行", "第一行", "第二行"], lines.Select(line => line.Text));
   }
 
