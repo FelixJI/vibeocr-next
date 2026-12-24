@@ -179,6 +179,92 @@ public sealed class PinHistoryStoreTests : IDisposable
   }
 
   [Fact]
+  public void MatchingExcerptShowsTheOrderNumberAndKeepsTextElementsWhole()
+  {
+    var store = LoadedStore(root);
+    store.SetEnabled(true);
+    foreach (string code in new[] { "SO-2741", "SO-2742" })
+    {
+      store.RecordSuccessfulCapture(code, PngWithTag(1));
+      store.EnrichRecognizedText(code, $"蓝桥仓库商品出库明细清单\n编号 {code}\n金额 1271.80");
+    }
+    var rows = store.Projection(" so-27 ").Entries;
+    Assert.Equal(2, rows.Count);
+    Assert.Contains(rows, item => item.RecognizedText == "编号 SO-2741");
+    Assert.Contains(rows, item => item.RecognizedText == "编号 SO-2742");
+    Assert.All(store.Projection("1271.80").Entries, item => Assert.Contains("1271.80", item.RecognizedText));
+
+    const string prefix = "第1页编号0012XY";
+    foreach (string element in new[] { "😀", "A\u0301", "👩‍🔧" })
+    {
+      store.RecordSuccessfulCapture(element, PngWithTag(2));
+      store.EnrichRecognizedText(element, prefix + element + "待发货");
+      var hit = Assert.Single(store.Projection(element).Entries);
+      Assert.Contains(element, hit.RecognizedText);
+      Assert.InRange(hit.RecognizedText!.Length, element.Length, 12);
+      Assert.Equal(prefix, store.Projection(null).Entries.Single(entry => entry.EntryId == hit.EntryId).RecognizedText);
+    }
+  }
+
+  [Fact]
+  public void OnlyVerifiedEntriesReturnTheFirstRecordedTextEvenAfterDisablingAndReloading()
+  {
+    var store = LoadedStore(root);
+    store.SetEnabled(true);
+    store.RecordSuccessfulCapture("doc", PngWithTag(1));
+    store.RecordSuccessfulCapture("empty", PngWithTag(2));
+    string text = new string('中', 16_374) + "\n配件 R097\n合";
+    store.EnrichRecognizedText("doc", text);
+    store.EnrichRecognizedText("doc", "修订后的内容");
+    store.SetEnabled(false);
+    store = LoadedStore(root);
+    var hit = Assert.Single(store.Projection("r097").Entries);
+    Assert.Contains("R097", hit.RecognizedText);
+    Assert.Equal(text, store.TryReadRecognizedText(hit.EntryId));
+    Assert.Equal(text, store.TryReadRecognizedText(Assert.Single(store.Projection(new string('中', 128)).Entries).EntryId));
+    Assert.Null(store.TryReadRecognizedText(store.Projection(null).Entries.Single(e => e.EntryId != hit.EntryId).EntryId));
+    Assert.Null(store.TryReadRecognizedText("doc"));
+    Assert.True(store.DeleteEntry(hit.EntryId));
+    Assert.Null(store.TryReadRecognizedText(hit.EntryId));
+  }
+
+  [Theory]
+  [InlineData("出库单标题过长不显示\n", "SO-2741")]
+  [InlineData("上一行过长需要省略\nA", "ASO-2741")]
+  [InlineData("出库清单\t", "SO-2741")]
+  [InlineData("出库清单🇨🇳", "SO-2741")]
+  [InlineData("货物名称及其编号e\u0301", "号e\u0301SO-2741")]
+  public void SearchContextPreservesLineAndElementBoundaries(string prefix, string expected)
+  {
+    var store = LoadedStore(root);
+    store.SetEnabled(true);
+    store.RecordSuccessfulCapture("order", PngWithTag(1));
+    store.EnrichRecognizedText("order", prefix + "SO-2741\r\n金额 17");
+    var hit = Assert.Single(store.Projection("SO-27").Entries);
+    Assert.Equal(expected, hit.RecognizedText);
+  }
+
+  [Theory]
+  [InlineData(3, ' ')]
+  [InlineData(16_385, '字')]
+  public void InvalidLegacyTextDoesNotAdvertiseAPreview(int length, char fill)
+  {
+    var store = LoadedStore(root);
+    store.SetEnabled(true);
+    store.RecordSuccessfulCapture("doc", PngWithTag(1));
+    string path = Path.Combine(PinHistoryStore.RootFor(root), "index.json");
+    var index = JsonNode.Parse(File.ReadAllText(path))!;
+    index["entries"]![0]!["recognizedText"] = new string(fill, length);
+    File.WriteAllText(path, index.ToJsonString());
+
+    store = LoadedStore(root);
+    var entry = Assert.Single(store.Projection(null).Entries);
+    Assert.Null(entry.RecognizedText);
+    Assert.Null(store.TryReadRecognizedText(entry.EntryId));
+    Assert.NotNull(store.TryReadImage(entry.EntryId));
+  }
+
+  [Fact]
   public void CorruptEntryIsSkippedWithoutBlockingOthers()
   {
     var time = new FrozenTime();
@@ -465,6 +551,8 @@ public sealed class PinHistoryStoreTests : IDisposable
     var seed = LoadedStore(root); seed.SetEnabled(true);
     seed.RecordSuccessfulCapture("a", PngWithTag(1));
     seed.RecordSuccessfulCapture("b", PngWithTag(2));
+    seed.EnrichRecognizedText("a", "原记录甲");
+    seed.EnrichRecognizedText("b", "原记录乙");
     string deleted = seed.Projection(null).Entries[0].EntryId;
     var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -478,6 +566,7 @@ public sealed class PinHistoryStoreTests : IDisposable
       await started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
       Assert.False(loading.Initialization.IsCompleted);
       Assert.Empty(loading.Projection(null).Entries);
+      Assert.Null(loading.TryReadRecognizedText(deleted));
       Assert.True(loading.IsEnabled);
       Assert.True(loading.DeleteEntry(deleted));
       loading.RecordSuccessfulCapture("new", PngWithTag(3));
