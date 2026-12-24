@@ -876,6 +876,40 @@ test("截图取字反向拖到另一行时保留换行和首尾子串", async ({
   );
 });
 
+for (const move of ["正向", "反向", "折回栏间"] as const) {
+  test(`横跨同排两栏后${move}，按越过的文字边界结束`, async ({ page }) => {
+    const point = await mountTextRows(page, 2);
+    const other = page
+      .locator(".editor-selectable-text")
+      .getByText("右侧 1 元", { exact: true });
+    const right = await other.evaluate((el) => {
+      const glyphs = el.getBoundingClientRect();
+      const box = el.parentElement!.getBoundingClientRect();
+      const y = box.top + box.height / 2;
+      return {
+        end: { x: glyphs.right - 2, y },
+        outside: { x: box.right + 4, y },
+      };
+    });
+    const start = await point(0, 0);
+    const both = "项目验收第一组\n右侧 1 元";
+    if (move === "反向") {
+      await dragText(page, both, right.end, start, await point(0, "left"));
+    } else if (move === "正向") {
+      await dragText(page, both, start, right.end, right.outside);
+    } else {
+      await dragText(
+        page,
+        "项目验收第一组",
+        start,
+        right.end,
+        right.outside,
+        await point(0, "right"),
+      );
+    }
+  });
+}
+
 test("截图取字在空隙中取消拖动后不会重新建立已清除的选区", async ({ page }) => {
   const point = await mountTextRows(page, 2);
   const a = await point(0, 0);

@@ -152,19 +152,26 @@ function followLineEdge(event: MouseEvent) {
   const controller = new AbortController();
   const options = { signal: controller.signal };
   const stop = () => controller.abort();
-  let edge: number | undefined;
+  let edge: { target: Text; offset: number } | undefined;
+  let neighbors: Element[] | undefined;
   const align = () => {
     if (edge === undefined) return;
-    if (!node.isConnected || node.data !== text) return stop();
+    if (
+      !node.isConnected ||
+      node.data !== text ||
+      !edge.target.isConnected ||
+      edge.offset > edge.target.length
+    )
+      return stop();
     const selection = document.getSelection();
     if (
       selection &&
       (selection.anchorNode !== node ||
         selection.anchorOffset !== anchor ||
-        selection.focusNode !== node ||
-        selection.focusOffset !== edge)
+        selection.focusNode !== edge.target ||
+        selection.focusOffset !== edge.offset)
     )
-      selection.setBaseAndExtent(node, anchor, node, edge);
+      selection.setBaseAndExtent(node, anchor, edge.target, edge.offset);
   };
   const move = (e: MouseEvent) => {
     edge = undefined;
@@ -173,8 +180,37 @@ function followLineEdge(event: MouseEvent) {
       return;
     const box = line.getBoundingClientRect();
     if (e.clientY < box.top || e.clientY >= box.bottom) return;
-    if (e.clientX < box.left) edge = 0;
-    else if (e.clientX >= box.right) edge = text.length;
+    const left = e.clientX < box.left;
+    if (!left && e.clientX < box.right) return;
+    // 空隙前已完整越过另一栏时，终点应在该栏。按实际位置计算，
+    // 即使浏览器合并了中间的鼠标事件，或折回两栏之间也能正确命中。
+    neighbors ??= Array.from(line.parentElement?.children ?? []).filter(
+      (item) => {
+        if (item === line) return false;
+        const rect = item.getBoundingClientRect();
+        return rect.bottom > box.top && rect.top < box.bottom;
+      },
+    );
+    let target = node;
+    let last = box;
+    for (const other of neighbors) {
+      const rect = other.getBoundingClientRect();
+      if (e.clientY < rect.top || e.clientY >= rect.bottom) continue;
+      const crossed = left
+        ? e.clientX < rect.left &&
+          rect.right <= box.left &&
+          rect.left < last.left
+        : e.clientX >= rect.right &&
+          rect.left >= box.right &&
+          rect.right > last.right;
+      if (!crossed) continue;
+      const glyphs = other.querySelector(".image-text-glyphs")?.firstChild;
+      if (glyphs instanceof Text) {
+        target = glyphs;
+        last = rect;
+      }
+    }
+    edge = { target, offset: left ? 0 : target.length };
     align();
   };
   // 原生拖选的默认行为在 mousemove 之后更新选区。只在偏离目标时重设，
