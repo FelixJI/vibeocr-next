@@ -117,6 +117,64 @@ for (const scope of ["recognition", "imageEdit"] as const)
     },
   );
 
+for (const scope of ["recognition", "imageEdit"] as const)
+  test(scope + " 首次横拖取字时画布不移动也不带出下一排", async ({ page }) => {
+    await page.setViewportSize({ width: 1080, height: 730 });
+    await page.route("**/tall-layer.svg", (route) =>
+      route.fulfill({
+        contentType: "image/svg+xml",
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="400"><rect width="900" height="400" fill="white"/></svg>',
+      }),
+    );
+    const fields = ["编号007", "1250.00", "编号008", "120.30"].map(
+      (text, index) => {
+        const x1 = index % 2 === 0 ? 40 : 580;
+        const y1 = index < 2 ? 100 : 160;
+        return { text, x1, y1, x2: x1 + 120, y2: y1 + 25, score: 0.96 };
+      },
+    );
+    await mountHost(page, {
+      ...snapshot,
+      route: scope,
+      capabilities: ["recognition.annotation", "recognition.screenshotSession"],
+      features: {
+        [scope]: {
+          isBusy: false,
+          recognitionModes: readyImageRecognitionModes,
+          input: image,
+          screenshotSession: binding,
+          textLayer: {
+            status: "textlayer.ready",
+            binding,
+            image,
+            lines: fields,
+          },
+        },
+      },
+    });
+    if (scope === "recognition")
+      await page.getByRole("button", { name: "编辑图片", exact: true }).click();
+    const glyphs = page.locator(".editor-selectable-text .image-text-glyphs");
+    await expect(glyphs).toHaveCount(4);
+    const start = (await glyphs.first().boundingBox())!;
+    const end = (await glyphs.nth(1).boundingBox())!;
+    await page.mouse.move(start.x + 1, start.y + start.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(end.x + end.width - 1, end.y + end.height / 2, {
+      steps: 12,
+    });
+    await page.mouse.up();
+    const text = "编号007\n1250.00";
+    expect.soft(await glyphs.first().boundingBox()).toEqual(start);
+    expect(await page.evaluate(() => getSelection()?.toString())).toBe(text);
+    await page.getByRole("button", { name: "复制所选", exact: true }).click();
+    await expectCommand(page, {
+      scope,
+      action: "copyScreenshotSelection",
+      arguments: { ...binding, text },
+    });
+  });
+
 test("过长选区切换为单列后可以复制且清除旧提示", async ({ page, baseURL }) => {
   const url = new URL(resourcePath, baseURL).href;
   const body = JSON.stringify(

@@ -6308,7 +6308,7 @@ export function ImageCanvasEditor({
     () =>
       measuredSize && measuredSize.image === layerImage && layerImage
         ? measuredSize.size
-        : layerImage
+        : layerImage && typeof ResizeObserver === "undefined"
           ? {
               width: canvasRef.current?.clientWidth || layerImage.naturalWidth,
               height:
@@ -6317,12 +6317,13 @@ export function ImageCanvasEditor({
           : undefined,
     [measuredSize, layerImage],
   );
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!layerReady || !layerImage) return undefined;
     const element = canvasRef.current;
     if (!element || typeof ResizeObserver === "undefined") return undefined;
-    // 布局尺寸优先；无布局环境回退为最终 PNG 自然尺寸（1:1 显示）。
-    const observer = new ResizeObserver(() => {
+    // 画布刚展开时宽高可能为零。等量到真实尺寸再接受拖选，
+    // 避免用 PNG 自然尺寸短暂盖在较小的画布上。
+    const measure = () => {
       const width = element.clientWidth;
       const height = element.clientHeight;
       if (width > 0 && height > 0) {
@@ -6333,8 +6334,11 @@ export function ImageCanvasEditor({
             ? current
             : { image: layerImage, size: { width, height } },
         );
-      }
-    });
+      } else setMeasuredSize(undefined);
+    };
+    // 工具栏与文字层在同一帧出现。先量提交后的画布，首帧就使用正确的坐标。
+    measure();
+    const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
   }, [layerReady, layerImage]);
@@ -7330,6 +7334,15 @@ export function ImageCanvasEditor({
   // 取字上下文操作（按钮，非属性）：主排按工具显示。
   // 取字上下文动作出现条件（textLayerControls 是恒真 fragment，需要独立
   // 布尔驱动第二排收起判定）。
+  // 普通画布会随设置栏高度缩放。在第一次拖选前留出复制按钮的位置，
+  // 避免同一鼠标落点移到另一排。截图现场有独立的浮动工具栏。
+  const showSelectionCopy =
+    readTall ||
+    hasSelection ||
+    (!captureStyle &&
+      !proofreading &&
+      imagesReady &&
+      visibleLayerLines.length > 0);
   const textLayerActionsActive =
     (tool === "select" || tool === "textSelect") &&
     (textLayerStatus === "textlayer.reading" ||
@@ -7338,8 +7351,7 @@ export function ImageCanvasEditor({
       textLayerStatus === "textlayer.unavailable" ||
       textLayerStatus === "textlayer.failed" ||
       textLayerStatus === "textlayer.cancelled" ||
-      readTall ||
-      hasSelection);
+      showSelectionCopy);
   const textLayerControls = (
     <>
       {(tool === "select" || tool === "textSelect") &&
@@ -7409,7 +7421,7 @@ export function ImageCanvasEditor({
         </Button>
       )}
       {(tool === "select" || tool === "textSelect") &&
-        (readTall || hasSelection) &&
+        showSelectionCopy &&
         session && (
           <Button
             disabled={!hasSelection}
