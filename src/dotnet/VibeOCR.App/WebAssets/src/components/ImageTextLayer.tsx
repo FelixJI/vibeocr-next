@@ -261,9 +261,32 @@ function adjacentColumns(
           hasPeer(rect, below, origin))
       );
     }
+    // 以起点为准，沿引擎读序一次找出向两侧连续、同排的字段。
+    // 不用更远排的字号推翻本排读序。折返、换行或跨排时仍核对邻排。
+    const aligned = new Set<Element>();
+    for (const step of [
+      "previousElementSibling",
+      "nextElementSibling",
+    ] as const) {
+      let last = source;
+      for (let current = line[step]; current; current = current[step]) {
+        const rect = forItem(current);
+        if (
+          (step === "previousElementSibling"
+            ? rect.right > last.left
+            : rect.left < last.right) ||
+          separate(source, rect)
+        )
+          break;
+        if (overlap(rect, source) >= Math.max(rect.height, source.height) / 2)
+          aligned.add(current);
+        last = rect;
+      }
+    }
     const start = boundaries(source);
     return candidates
       .filter(({ item, rect }) => {
+        if (aligned.has(item)) return true;
         // 起点上、下某格可能为空或已遮挡。对夹在中间的框，也由另一侧
         // 同排的行框核对跨排范围，不能用隔了一排的格填补空位。
         const left = rect.left < source.left;
@@ -279,15 +302,6 @@ function adjacentColumns(
           )
             opposite = other;
         }
-        // 两端直接相邻且引擎顺序与拖动方向一致时，首排两格自身
-        // 的大幅重叠优先。更远排的字号变化不应切断本次选区。
-        if (
-          !opposite &&
-          item ===
-            (left ? line.previousElementSibling : line.nextElementSibling) &&
-          overlap(rect, source) >= Math.max(rect.height, source.height) / 2
-        )
-          return true;
         return (
           beside(rect, start) &&
           (!opposite || beside(rect, boundaries(opposite)))
