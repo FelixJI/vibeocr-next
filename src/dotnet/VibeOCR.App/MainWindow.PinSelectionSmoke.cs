@@ -157,10 +157,7 @@ public sealed partial class MainWindow
     try
     {
       // 1. 真实鼠标点击：菜单比窄钉图更宽，按钮必须留在工作区内且点击点属于本进程。
-      pin.Activate();
-      string selected = await SelectWaybillAsync(pin);
-      await RevealPinActionsAsync(pin);
-      await pin.SmokeClickPinSelectionAsync();
+      string selected = await pin.SmokeSelectAndPinAsync(SelectWaybillAsync);
       await WaitForPinCheckAsync(() => Task.FromResult(typedPins.Count == 1),
         $"Real mouse click on 钉住所选 did not create a text pin: {pin.SmokeStatus}");
       TypedPinWindow created = typedPins.Single();
