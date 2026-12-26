@@ -263,8 +263,7 @@ function adjacentColumns(
     }
     const start = boundaries(source);
     return candidates
-      .filter(({ rect }) => {
-        if (!beside(rect, start)) return false;
+      .filter(({ item, rect }) => {
         // 起点上、下某格可能为空或已遮挡。对夹在中间的框，也由另一侧
         // 同排的行框核对跨排范围，不能用隔了一排的格填补空位。
         const left = rect.left < source.left;
@@ -280,7 +279,19 @@ function adjacentColumns(
           )
             opposite = other;
         }
-        return !opposite || beside(rect, boundaries(opposite));
+        // 两端直接相邻且引擎顺序与拖动方向一致时，首排两格自身
+        // 的大幅重叠优先。更远排的字号变化不应切断本次选区。
+        if (
+          !opposite &&
+          item ===
+            (left ? line.previousElementSibling : line.nextElementSibling) &&
+          overlap(rect, source) >= Math.max(rect.height, source.height) / 2
+        )
+          return true;
+        return (
+          beside(rect, start) &&
+          (!opposite || beside(rect, boundaries(opposite)))
+        );
       })
       .map(({ item }) => item);
   }
