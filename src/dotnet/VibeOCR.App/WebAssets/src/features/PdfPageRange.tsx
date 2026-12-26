@@ -24,9 +24,7 @@ export function PdfPageRange({
   const id = useId();
   const [draft, setDraft] = useState<string>();
   const [request, setRequest] = useState<"idle" | "waiting" | "failed">("idle");
-  const preview = draft?.trim()
-    ? parsePdfSelection(draft, pageCount)
-    : undefined;
+  const preview = draft ? parsePdfSelection(draft, pageCount) : undefined;
   const error = preview && "error" in preview ? preview.error : undefined;
   const pages = preview && "pages" in preview ? preview.pages : undefined;
   const waiting = request === "waiting";

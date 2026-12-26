@@ -39,6 +39,16 @@ test("PDF 总览按页码一次替换跨组的勾选，等待宿主返回后才�
   await trigger.click();
   const range = page.getByRole("textbox", { name: "页码范围" });
   await expect(range).toBeFocused();
+  await expect(page.getByText("应用后会替换当前勾选。")).toBeVisible();
+  await range.fill("  \n  ");
+  await range.press("Enter");
+  await expect(page.getByText(/第 1 段为空，请填写页码/)).toBeVisible();
+  await expect(
+    page.getByText("已选 1 / 129 页", { exact: true }),
+  ).toBeVisible();
+  expect(
+    (await readCommands(page)).filter((c) => c.action === "selectPages"),
+  ).toHaveLength(0);
   await range.fill("1，60 - 69, r1, 63-65");
   await expect(
     page.getByText("将选中 12 页，替换当前勾选的 1 页。"),
