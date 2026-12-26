@@ -19,7 +19,9 @@ import type { AppActions, PdfPageActions } from "../app/types";
 import { progressivePreviewDecoder } from "./progressivePreviewDecoder";
 
 import { isImeCompositionEvent } from "../app/keyboard";
-import { Layers } from "lucide-react";
+import { ChevronDown, ChevronUp, Layers } from "lucide-react";
+import { isLowConfidence, LOW_CONFIDENCE_THRESHOLD } from "./resultTextModes";
+import { nextReviewIndex } from "./lowConfidenceReview";
 
 interface Resource {
   readonly url: string;
@@ -34,7 +36,11 @@ interface Block {
   readonly textTruncated: boolean;
 }
 
-function blocksFrom(value: unknown, page: number): readonly Block[] {
+interface Inspection {
+  readonly blocks: readonly Block[];
+  readonly truncated: boolean;
+}
+function blocksFrom(value: unknown, page: number): Inspection {
   if (
     !value ||
     typeof value !== "object" ||
@@ -44,9 +50,11 @@ function blocksFrom(value: unknown, page: number): readonly Block[] {
     throw new Error("页面资源与当前页不一致");
   const payload = value as Record<string, unknown>;
   const result: Block[] = [];
+  let truncated = payload.truncated === true;
   for (const source of ["ocr", "native"] as const) {
     const entries = payload[source === "ocr" ? "ocr_blocks" : "native_lines"];
     if (!Array.isArray(entries)) continue;
+    if (entries.length > 1000 - result.length) truncated = true;
     entries
       .slice(0, 1000 - result.length)
       .forEach((entry: unknown, index: number) => {
@@ -89,14 +97,27 @@ function blocksFrom(value: unknown, page: number): readonly Block[] {
         });
       });
   }
-  return result;
+  return {
+    blocks: result,
+    truncated: truncated || result.some((block) => block.textTruncated),
+  };
+}
+
+// 低于阈值的块不能在原图或列表中被舍入成阈值本身。
+function confidenceLabel(score: number, decimals: 0 | 1) {
+  const percent = score * 100;
+  const rounded = decimals === 0 ? Math.round(percent) : percent.toFixed(1);
+  const threshold = LOW_CONFIDENCE_THRESHOLD * 100;
+  return isLowConfidence(score) && Number(rounded) >= threshold
+    ? `低于 ${threshold}%`
+    : `${rounded}%`;
 }
 
 function blockLabel(block: Block): string {
   return `${block.source === "ocr" ? "OCR" : "已有 PDF 文字层 / 来源未知"} · ${
     block.confidence === undefined
       ? "置信度未知"
-      : `置信度 ${(block.confidence * 100).toFixed(1)}%`
+      : `置信度 ${confidenceLabel(block.confidence, 1)}`
   }${block.edited ? " · 人工修改" : ""} · ${block.text}`;
 }
 
@@ -168,17 +189,12 @@ export function PdfInspection({
     left: number;
     top: number;
   } | null>(null);
-  const [blocks, setBlocks] = useState<readonly Block[]>([]);
+  const [inspection, setInspection] = useState<Inspection | null>(null);
+  const blocks = inspection?.blocks ?? [];
+  const truncated = inspection?.truncated;
   const [error, setError] = useState("");
-  const [truncated, setTruncated] = useState(false);
   const url = inspect?.url;
   const [inspectionUrl, setInspectionUrl] = useState(url);
-  if (inspectionUrl !== url) {
-    setInspectionUrl(url);
-    setBlocks([]);
-    setTruncated(false);
-    setError("");
-  }
   const [imageFailed, setImageFailed] = useState(false);
   const [imageDimensions, setImageDimensions] = useState({
     width: 612,
@@ -192,14 +208,23 @@ export function PdfInspection({
   const [selection, setSelection] = useState<{
     source: Block["source"];
     index: number;
+    review?: boolean;
+    originalText?: string;
   } | null>(
     position?.revision === revision &&
       position?.page === page &&
       typeof position.block === "number"
-      ? { source: "ocr", index: position.block }
+      ? {
+          source: "ocr",
+          index: position.block,
+          originalText:
+            typeof position.originalText === "string"
+              ? position.originalText
+              : undefined,
+        }
       : null,
   );
-  const selected =
+  const matched =
     blocks.find(
       (block) =>
         block.source === selection?.source && block.index === selection.index,
@@ -214,6 +239,35 @@ export function PdfInspection({
   const [submitting, setSubmitting] = useState(false);
   // 同页选块守卫被触发后的提示；草稿恢复原文、取消或真正切换后清除。
   const [switchNotice, setSwitchNotice] = useState(false);
+  // 校正基准属于草稿，刷新期间不能丢失，也不能拿复用同一编号的新文字替换。
+  const originalText =
+    selection?.source === "ocr"
+      ? (selection.originalText ??
+        (matched && !matched.textTruncated ? matched.text : null))
+      : null;
+  const draftPending = originalText !== null && draft !== originalText;
+  const draftConflict =
+    inspection !== null &&
+    originalText !== null &&
+    (!matched || matched.textTruncated || matched.text !== originalText);
+  const selected = draftConflict ? null : matched;
+  if (inspectionUrl !== url) {
+    setInspectionUrl(url);
+    setInspection(null);
+    setError("");
+    // 刷新可复用宿主编号。未编辑的定位仅属于旧检查结果，不能被当成新块的草稿。
+    if (selected && !draftPending) {
+      setSelection(null);
+      setDraft("");
+      setSwitchNotice(false);
+    } else if (
+      selection &&
+      originalText !== null &&
+      selection.originalText === undefined
+    ) {
+      setSelection({ ...selection, originalText });
+    }
+  }
   const noticeRef = useRef<HTMLParagraphElement>(null);
   const alive = useRef(true);
   const actionsRef = useRef(actions);
@@ -221,25 +275,10 @@ export function PdfInspection({
     actionsRef.current = actions;
   }, [actions]);
   const initialPosition = useRef(position);
-  const [savedOriginalText] = useState(
-    position?.revision === revision &&
-      position?.page === page &&
-      typeof position.originalText === "string"
-      ? position.originalText
-      : null,
-  );
   const restoredPosition = useRef(
     !position || !(Number(position.left) || Number(position.top)),
   );
   const restoredImage = useRef(false);
-  const originalText =
-    selection?.source === "ocr"
-      ? selected
-        ? selected.textTruncated
-          ? null
-          : selected.text
-        : savedOriginalText
-      : null;
   const pendingPosition = useRef<PreviewPositionUpdate | null>(null);
   const drainingPosition = useRef<Promise<void> | null>(null);
   // 单个在途 + 最新 pending：同一时刻至多一个排空任务，重复调度直接复用同一
@@ -450,18 +489,11 @@ export function PdfInspection({
       .then(async (response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const value: unknown = await response.json();
-        if (!cancellation.signal.aborted)
-          setTruncated(
-            !!value &&
-              typeof value === "object" &&
-              "truncated" in value &&
-              value.truncated === true,
-          );
         return blocksFrom(value, page);
       })
       .then((value) => {
         if (!cancellation.signal.aborted) {
-          setBlocks(value);
+          setInspection(value);
           setError("");
         }
       })
@@ -584,6 +616,7 @@ export function PdfInspection({
   };
   const [internalLayerInfo, setInternalLayerInfo] = useState(false);
   const layerInfoOpen = layerInfoOpenProp ?? internalLayerInfo;
+  const showSide = layerInfoOpen || selected !== null || draftConflict;
   const toggleLayerInfo = () => {
     if (onLayerInfoToggle) onLayerInfoToggle();
     else setInternalLayerInfo((value) => !value);
@@ -603,19 +636,56 @@ export function PdfInspection({
             confidences.length) *
             100,
         );
+  // 数组位置仅用于遍历。选中、恢复与校正始终使用宿主块编号。
+  const targets = blocks.flatMap((block, index) =>
+    block.source === "ocr" &&
+    !block.edited &&
+    isLowConfidence(block.confidence ?? null)
+      ? [index]
+      : [],
+  );
+  const anchor = selected ? blocks.indexOf(selected) : undefined;
+  const ordinal = anchor === undefined ? -1 : targets.indexOf(anchor);
+  const activeItem = useRef<HTMLButtonElement>(null);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  // 列表可在定位后才展开。只滚动列表自身，避免窄屏下把原图和导航挤出视野。
+  useLayoutEffect(() => {
+    const row = activeItem.current;
+    const list = row?.closest("ol");
+    if (!row || !list) return;
+    const delta =
+      row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    if (delta < 0 || delta + row.offsetHeight > list.clientHeight)
+      list.scrollTop += delta - (list.clientHeight - row.offsetHeight) / 2;
+  }, [layerInfoOpen, selected, selection]);
+  // 定位后即使首图稍后才到达，或缩放改变了几何，也要能看到对应原文。
+  // 不改动宿主恢复的滚动位置，也不在输入草稿时反复滚动。
+  const hasSheet = demandMode ? !!committedImage : !!previewUrl;
+  useLayoutEffect(() => {
+    if (!selection?.review || !selected || !showBoxes || !hasSheet) return;
+    const frame = requestAnimationFrame(() => {
+      viewport.current
+        ?.querySelector(".pdf-text-box.selected")
+        ?.scrollIntoView?.({ block: "nearest", inline: "start" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [
+    selection,
+    selected,
+    showBoxes,
+    hasSheet,
+    scale,
+    dimensions.width,
+    dimensions.height,
+  ]);
   // 同页选块守卫：当前 OCR 块草稿已偏离原文（含清空）时，切到其他块会丢稿。
-  // 图框与列表共用：此时保留选择、草稿与提交身份，只提示先提交或取消；同一
+  // 图框、列表与低置信导航共用：此时保留选择、草稿与提交身份，只提示先提交或取消；同一
   // 块重复点击不丢稿，草稿恢复原文或显式取消后可直接切换。
-  const draftPending =
-    selected !== null &&
-    selected.source === "ocr" &&
-    !selected.textTruncated &&
-    draft !== selected.text;
-  const selectBlock = (block: Block) => {
+  const selectBlock = (block: Block, review = false) => {
     if (submitting) return;
     const same =
       selection?.source === block.source && selection.index === block.index;
-    if (!same && draftPending) {
+    if (draftConflict || (!same && draftPending)) {
       setSwitchNotice(true);
       // 窄屏下编辑器位于原图下方，提示可能在屏幕之外。
       requestAnimationFrame(() =>
@@ -623,10 +693,21 @@ export function PdfInspection({
       );
       return;
     }
-    setSelection({ source: block.source, index: block.index });
+    setSelection({
+      source: block.source,
+      index: block.index,
+      review,
+      originalText:
+        block.source === "ocr" && !block.textTruncated ? block.text : undefined,
+    });
     if (!same) setDraft(block.text);
     setSwitchNotice(false);
     setError("");
+    if (review) {
+      restoredPosition.current = true;
+      setShowBoxes(true);
+      return;
+    }
     requestAnimationFrame(() => {
       viewport.current
         ?.querySelector(
@@ -635,9 +716,13 @@ export function PdfInspection({
         ?.scrollIntoView?.({ block: "nearest" });
     });
   };
+  const reviewBlock = (direction: 1 | -1) => {
+    const index = nextReviewIndex(targets, anchor, direction);
+    if (index !== undefined) selectBlock(blocks[index]!, true);
+  };
   return (
     <div
-      className={`pdf-inspection${layerInfoOpen || selected ? " has-side" : ""}`}
+      className={`pdf-inspection${showSide ? " has-side" : ""}`}
       aria-busy={busy || submitting}
       onKeyDown={(event) => {
         // 组件内任意位置的 Esc 先取消校正选择/草稿/在途提交；只有真的取消
@@ -747,10 +832,63 @@ export function PdfInspection({
           </Button>
         </Tooltip>
       </div>
-      <p className="pdf-inspection-hint">
-        {canEdit && "换文字块前请先提交或取消校正。"}
-        切页或修订变化会丢弃未提交的草稿。
-      </p>
+      <div className="pdf-inspection-hint">
+        {inspection && (
+          <div
+            className="pdf-block-review"
+            role="group"
+            aria-label="本页低置信核对"
+          >
+            <span
+              aria-live="polite"
+              title={`仅统计已加载且未经人工修改、置信度低于 ${LOW_CONFIDENCE_THRESHOLD * 100}% 的 OCR 文字块`}
+            >
+              {ocrCount === 0
+                ? "本页无可检查的 OCR 文字块"
+                : confidences.length === 0
+                  ? "本页 OCR 置信度未知"
+                  : `本页${truncated ? "已加载 · " : ""}未修订低置信 ${targets.length} 块`}
+              {truncated && "（已截断）"}
+            </span>
+            {targets.length > 0 && (
+              <>
+                <Button
+                  size="small"
+                  aria-label="上一个低置信文字块"
+                  title="上一个低置信文字块"
+                  disabled={submitting}
+                  icon={<ChevronUp size={16} aria-hidden="true" />}
+                  onClick={() => reviewBlock(-1)}
+                />
+                <Button
+                  size="small"
+                  aria-label="下一个低置信文字块"
+                  title="下一个低置信文字块"
+                  disabled={submitting}
+                  icon={<ChevronDown size={16} aria-hidden="true" />}
+                  onClick={() => reviewBlock(1)}
+                />
+                <span aria-live="polite">
+                  {ordinal >= 0 && `第 ${ordinal + 1} 块`}
+                </span>
+                {ordinal >= 0 && canEdit && !selected?.textTruncated && (
+                  <Button
+                    size="small"
+                    disabled={busy || submitting}
+                    onClick={() => editor.current?.focus()}
+                  >
+                    校正此块
+                  </Button>
+                )}
+              </>
+            )}
+          </div>
+        )}
+        <span>
+          {canEdit && "换文字块前请先提交或取消校正。"}
+          切页或修订变化会丢弃未提交的草稿。
+        </span>
+      </div>
       {(status === "pdf.inspect.failed" ||
         error ||
         imageFailed ||
@@ -901,7 +1039,7 @@ export function PdfInspection({
       {/* 宽屏下原图占满左侧剩余高度，文字层列表与校正编辑器收在右侧栏并各自
        滚动，展开列表与选块都不再挤占原图高度（样式见 PdfPage.css）；窄屏
        退回纵向流。 */}
-      {(layerInfoOpen || selected) && (
+      {showSide && (
         <div className="pdf-inspection-side">
           {layerInfoOpen && (
             <section
@@ -929,6 +1067,7 @@ export function PdfInspection({
                         className={`pdf-layer-item ${block.source}${
                           selected === block ? " is-active" : ""
                         }`}
+                        ref={selected === block ? activeItem : undefined}
                         aria-current={selected === block ? "true" : undefined}
                         title={blockLabel(block)}
                         onClick={() => selectBlock(block)}
@@ -938,7 +1077,7 @@ export function PdfInspection({
                         </span>
                         {block.confidence !== undefined && (
                           <span className="pdf-layer-item-confidence">
-                            {Math.round(block.confidence * 100)}%
+                            {confidenceLabel(block.confidence, 0)}
                           </span>
                         )}
                         {block.edited && (
@@ -955,6 +1094,19 @@ export function PdfInspection({
                 </ol>
               )}
             </section>
+          )}
+          {draftConflict && (
+            <div className="pdf-block-editor">
+              <p
+                ref={noticeRef}
+                role="alert"
+                className="pdf-block-switch-notice"
+              >
+                刷新后无法确认原文字块。草稿已保留，请先记录草稿，再取消校正并重新选块。
+              </p>
+              <Textarea aria-label="校正文字" value={draft} readOnly />
+              <Button onClick={cancel}>取消校正</Button>
+            </div>
           )}
           {selected && (
             <div className="pdf-block-editor" aria-label="文字块检查">
@@ -975,6 +1127,7 @@ export function PdfInspection({
               !selected.textTruncated ? (
                 <>
                   <Textarea
+                    ref={editor}
                     aria-label="校正文字"
                     value={draft}
                     resize="vertical"
