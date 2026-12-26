@@ -533,25 +533,47 @@ test("停止后等在途文件确认，退休和未确认的输出不进入重�
   await expect(rows.nth(2)).toContainText("尚未处理");
 });
 
-test("停止后离开时不保留待确认结果，旧回执不能恢复重试入口", async ({
-  page,
-}) => {
-  const { start, stop, status } = await mountConversion(page, 1, queueFrame(1));
-  await deferCommand(page, "convertItem");
-  await start.click();
-  await conversionItem(page, 0, 0);
-  await stop.click();
-  await expect(status).toContainText("等待宿主确认");
-  await sendState(page, "shell", { route: "settings" });
-  await expect(start).toHaveCount(0);
-  await sendState(page, "shell", { route: "imageConversion" });
-  await expect(start).toBeEnabled();
-  await releaseCommand(page, false, "image_conversion_decode_unavailable");
-  await expect(status).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /仅重试失败项/ })).toHaveCount(
-    0,
-  );
-});
+for (const { count, stopFirst, lateSuccess } of [
+  { count: 1, stopFirst: true, lateSuccess: false },
+  { count: 2, stopFirst: true, lateSuccess: true },
+  { count: 2, stopFirst: false, lateSuccess: false },
+]) {
+  test(`${count} 张首项在途时${stopFirst ? "停止后" : "直接"}离页，返回可定位且旧回执不再结算`, async ({
+    page,
+  }) => {
+    const { start, stop, status } = await mountConversion(
+      page,
+      count,
+      queueFrame(count),
+    );
+    await deferCommand(page, "convertItem");
+    await start.click();
+    await conversionItem(page, 0, 0);
+    if (stopFirst) {
+      await stop.click();
+      await expect(status).toContainText("等待宿主确认");
+    }
+    await sendState(page, "shell", { route: "settings" });
+    await expect(start).toHaveCount(0);
+    await sendState(page, "shell", { route: "imageConversion" });
+    await expect(start).toBeEnabled();
+    await expect(status).toContainText("1 项输出结果未确认");
+    const rows = page
+      .getByRole("list", { name: "图像转换队列" })
+      .getByRole("listitem");
+    await page.getByRole("button", { name: "定位未确认项 #1" }).click();
+    await expect(rows.first()).toBeFocused();
+    if (count > 1) await expect(rows.nth(1)).toContainText("尚未处理");
+    if (lateSuccess) await releaseCommand(page);
+    else
+      await releaseCommand(page, false, "image_conversion_decode_unavailable");
+    await expect(rows.first()).toContainText("结果未确认");
+    await expect(
+      page.getByRole("button", { name: /仅重试失败项/ }),
+    ).toHaveCount(0);
+    expect(await submittedIndexes(page)).toEqual([0]);
+  });
+}
 
 test("同页重新开始后，旧批次晚到的失败不会给新结果添加重试入口", async ({
   page,

@@ -79,14 +79,6 @@ function summarize(
   };
 }
 
-// 离开页面后不再接收旧批次的回执。保留已有结算，把仍在写入的项降为未确认。
-function interruptedReport(run: ConversionRun) {
-  for (const result of run.outcomes.values()) {
-    if (result !== "pending") return summarize(run, "detached");
-  }
-  return undefined;
-}
-
 async function untilStopped<T>(
   signal: AbortSignal,
   operation: Promise<T>,
@@ -161,7 +153,7 @@ export function useImageConversion({ viewState, actions }: FeatureProps) {
         !previous.finished &&
         previous.revision !== undefined
       ) {
-        setSettled?.(interruptedReport(previous));
+        setSettled?.(summarize(previous, "detached"));
       }
     },
     [setSettled],
@@ -211,7 +203,7 @@ export function useImageConversion({ viewState, actions }: FeatureProps) {
         setTransient(value);
       } else if (value.pending) {
         setTransient(value);
-        setSettled(interruptedReport(run));
+        setSettled(summarize(run, "detached"));
       } else {
         setTransient(undefined);
         setSettled(value);

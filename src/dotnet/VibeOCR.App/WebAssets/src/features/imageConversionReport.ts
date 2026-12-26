@@ -17,7 +17,7 @@ export interface ConversionReport extends QueueSnapshot {
   summary: string;
 }
 
-// 路由切换会卸载转换页。仅在本工作台内保留已结算的序号与结果，不缓存文件。
+// 离页时在本工作台保留已结算项和待核对的序号，不缓存文件或继续接收旧回执。
 export const ConversionReportContext = createContext<
   | readonly [
       ConversionReport | undefined,
