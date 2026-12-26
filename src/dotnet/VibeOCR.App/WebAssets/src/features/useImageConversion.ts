@@ -16,20 +16,29 @@ interface ConversionRun extends QueueSnapshot {
   controller: AbortController;
   observed: boolean;
   finished: boolean;
+  submitted: boolean;
+  retry: boolean;
+  outcomes: Map<number, Outcome>;
 }
+
+const startError = "无法开始转换，请检查队列和输出预设后重试。";
 
 function summarize(
   run: ConversionRun,
-  outcomes: ReadonlyMap<number, Outcome>,
-  retry: boolean,
-  startupFailed: boolean,
+  mode: "normal" | "detached" | "refused" = "normal",
 ): ConversionReport {
+  const outcomes = new Map(run.outcomes);
   let succeeded = 0;
   let unavailable = 0;
   let pending = false;
   const failed: number[] = [];
   const unconfirmed: number[] = [];
   for (const [index, result] of outcomes) {
+    if (result === "pending" && mode === "detached") {
+      outcomes.set(index, "unconfirmed");
+      unconfirmed.push(index);
+      continue;
+    }
     if (result === "succeeded") succeeded++;
     else if (result === "pending") pending = true;
     else if (result === "unconfirmed") unconfirmed.push(index);
@@ -40,33 +49,42 @@ function summarize(
   }
   const title = run.controller.signal.aborted
     ? "已停止"
-    : retry
+    : run.retry
       ? "重试完成（累计）"
       : "输出完成";
-  const summary = startupFailed
-    ? "无法开始转换，请检查队列和输出预设后重试。"
-    : [
-        `${title}：成功 ${succeeded}，失败/非图片 ${failed.length}。`,
-        pending && "1 项输出等待宿主确认。",
-        unconfirmed.length &&
-          `${unconfirmed.length} 项输出结果未确认，请先核对输出目录。`,
-        outcomes.size < run.count &&
-          `${run.count - outcomes.size} 项尚未处理。`,
-        unavailable && `其中 ${unavailable} 项格式解码不可用或图片内容损坏。`,
-        "已成功文件保留，原图与已有文件未覆盖。",
-      ]
-        .filter(Boolean)
-        .join("");
+  const summary =
+    mode === "refused"
+      ? startError
+      : [
+          `${title}：成功 ${succeeded}，失败/非图片 ${failed.length}。`,
+          pending && "1 项输出等待宿主确认。",
+          unconfirmed.length &&
+            `${unconfirmed.length} 项输出结果未确认，请先核对输出目录。`,
+          outcomes.size < run.count &&
+            `${run.count - outcomes.size} 项尚未处理。`,
+          unavailable && `其中 ${unavailable} 项格式解码不可用或图片内容损坏。`,
+          "已成功文件保留，原图与已有文件未覆盖。",
+        ]
+          .filter(Boolean)
+          .join("");
   return {
     count: run.count,
     revision: run.revision,
     connection: run.connection,
-    outcomes: new Map(outcomes),
+    outcomes,
     failed,
     unconfirmed,
     pending,
     summary,
   };
+}
+
+// 离开页面后不再接收旧批次的回执。保留已有结算，把仍在写入的项降为未确认。
+function interruptedReport(run: ConversionRun) {
+  for (const result of run.outcomes.values()) {
+    if (result !== "pending") return summarize(run, "detached");
+  }
+  return undefined;
 }
 
 async function untilStopped<T>(
@@ -138,8 +156,15 @@ export function useImageConversion({ viewState, actions }: FeatureProps) {
       const previous = active.current;
       active.current = undefined;
       previous?.controller.abort();
+      if (
+        previous?.submitted &&
+        !previous.finished &&
+        previous.revision !== undefined
+      ) {
+        setSettled?.(interruptedReport(previous));
+      }
     },
-    [],
+    [setSettled],
   );
 
   async function start(retry = false) {
@@ -158,17 +183,17 @@ export function useImageConversion({ viewState, actions }: FeatureProps) {
       connection,
       observed: false,
       finished: false,
+      submitted: false,
+      retry,
+      outcomes: new Map(retry ? report?.outcomes : undefined),
     };
     active.current = run;
     const { batchId, controller } = run;
     const { signal } = controller;
     const indexes = retry ? report?.failed : undefined;
     const total = indexes?.length ?? count;
-    const outcomes = new Map<number, Outcome>(
-      retry ? report?.outcomes : undefined,
-    );
-    setTransient(undefined);
-    setSettled?.(undefined);
+    const { outcomes } = run;
+    const previous = report?.pending ? settled : report;
     setProgress("正在准备转换队列…");
     let succeeded = 0;
     let failed = 0;
@@ -176,15 +201,17 @@ export function useImageConversion({ viewState, actions }: FeatureProps) {
 
     function showSummary() {
       if (active.current !== run) return;
-      const value = summarize(run, outcomes, retry, startupFailed);
-      // 等待保存回执时结果只属于当前页面。离开后旧回执不得产生可重试项。
-      if (
-        !setSettled ||
-        revision === undefined ||
-        value.pending ||
-        startupFailed
-      ) {
+      if (!run.submitted && previous?.outcomes.size) {
+        const reason = startupFailed ? startError : "已停止，未提交新文件。";
+        setTransient({ ...previous, summary: reason + "已保留上次转换结果。" });
+        return;
+      }
+      const value = summarize(run, startupFailed ? "refused" : "normal");
+      if (!setSettled || revision === undefined || startupFailed) {
         setTransient(value);
+      } else if (value.pending) {
+        setTransient(value);
+        setSettled(interruptedReport(run));
       } else {
         setTransient(undefined);
         setSettled(value);
@@ -228,6 +255,11 @@ export function useImageConversion({ viewState, actions }: FeatureProps) {
           requestId: crypto.randomUUID(),
           index,
         };
+        if (!run.submitted) {
+          run.submitted = true;
+          setTransient(undefined);
+          setSettled?.(undefined);
+        }
         outcomes.set(index, "pending");
         const conversion =
           actions.runWithReceipt?.(action) ??

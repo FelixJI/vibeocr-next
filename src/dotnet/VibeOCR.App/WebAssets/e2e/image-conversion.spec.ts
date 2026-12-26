@@ -314,6 +314,98 @@ test("三张图片只补做解码失败的第二项，保留全队列与原始�
   expect(await submittedIndexes(page)).toEqual([0, 1, 2, 1, 0, 1, 2]);
 });
 
+test("启动被拒绝时保留已有结果，修复输出目录后仍可补做", async ({ page }) => {
+  const { start, status, preset } = await mountConversion(
+    page,
+    3,
+    queueFrame(3),
+  );
+  const retry = page.getByRole("button", { name: /仅重试失败项/ });
+  const rows = page
+    .getByRole("list", { name: "图像转换队列" })
+    .getByRole("listitem");
+  await deferCommand(page, "convertItem");
+  await start.click();
+  await conversionItem(page, 0, 0);
+  await deferCommand(page, "convertItem");
+  await releaseCommand(page);
+  await conversionItem(page, 1, 1);
+  await releaseCommand(page, false, "image_conversion_decode_unavailable");
+  await expect(status).toContainText("成功 2，失败/非图片 1");
+  for (const button of [retry, start]) {
+    await deferCommand(page, "start");
+    await button.click();
+    await expect(start).toBeDisabled();
+    await releaseCommand(page, false, "image_output_refused");
+    await expect(status).toContainText("无法开始转换");
+    await expect(rows.nth(0)).toContainText("已输出");
+    await expect(rows.nth(1)).toContainText("解码失败");
+    expect(await submittedIndexes(page)).toEqual([0, 1, 2]);
+    await sendState(page, "shell", { route: "settings" });
+    await expect(start).toHaveCount(0);
+    await sendState(page, "settings", {
+      editorPreferences: { ...DEFAULT_EDITOR_PREFERENCES, output: preset },
+      imageOutputDirectory: button === retry ? "C:/moved" : "C:/restored",
+    });
+    await sendState(page, "shell", { route: "imageConversion" });
+    await expect(status).toContainText("成功 2，失败/非图片 1");
+    await expect(retry).toBeEnabled();
+  }
+  await page.getByRole("button", { name: "定位失败项 #2" }).click();
+  await expect(rows.nth(1)).toBeFocused();
+  await retry.click();
+  await expect(status).toContainText("成功 3");
+  expect(await submittedIndexes(page)).toEqual([0, 1, 2, 1]);
+});
+
+for (const stopFirst of [true, false]) {
+  test(`混合批次${stopFirst ? "停止后" : "直接"}离页只保留明确失败作为重试范围`, async ({
+    page,
+  }) => {
+    const { start, stop, status } = await mountConversion(
+      page,
+      4,
+      queueFrame(4),
+    );
+    await deferCommand(page, "convertItem");
+    await start.click();
+    await conversionItem(page, 0, 0);
+    await deferCommand(page, "convertItem");
+    await releaseCommand(page);
+    await conversionItem(page, 1, 1);
+    await deferCommand(page, "convertItem");
+    await releaseCommand(page, false, "image_conversion_decode_unavailable");
+    await conversionItem(page, 2, 2);
+    if (stopFirst) {
+      await stop.click();
+      await expect(status).toContainText("等待宿主确认");
+    }
+    await sendState(page, "shell", { route: "settings" });
+    await expect(start).toHaveCount(0);
+    await sendState(page, "shell", { route: "imageConversion" });
+    await expect(status).toContainText(
+      "成功 1，失败/非图片 1。1 项输出结果未确认",
+    );
+    const rows = page
+      .getByRole("list", { name: "图像转换队列" })
+      .getByRole("listitem");
+    await expect(rows.nth(0)).toContainText("已输出");
+    await expect(rows.nth(1)).toContainText("解码失败");
+    await expect(rows.nth(2)).toContainText("结果未确认");
+    await expect(rows.nth(3)).toContainText("尚未处理");
+    await page.getByRole("button", { name: "仅重试失败项（1）" }).click();
+    await expect(status).toContainText(
+      "成功 2，失败/非图片 0。1 项输出结果未确认",
+    );
+    await releaseCommand(page, false, "image_conversion_decode_unavailable");
+    await expect(rows.nth(2)).toContainText("结果未确认");
+    await expect(
+      page.getByRole("button", { name: /仅重试失败项/ }),
+    ).toHaveCount(0);
+    expect(await submittedIndexes(page)).toEqual([0, 1, 2, 1]);
+  });
+}
+
 test("同名图片跨组定位后只重试第 1 项，重排和清空立即作废旧结果", async ({
   page,
 }) => {
