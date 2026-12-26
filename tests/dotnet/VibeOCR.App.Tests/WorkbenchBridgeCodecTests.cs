@@ -86,6 +86,16 @@ public sealed class WorkbenchBridgeCodecTests
     string start = JsonSerializer.Serialize(new { batchId, itemCount = 2, presetBinding }, EditorPreferencesStore.Json);
     Assert.Equal(new StartImageConversionCommand(batchId, 2, presetBinding),
       ParseForTest(CommandJson(session, "imageConversion", "start", start), session).Command);
+    var queue = new ImageConversionWorkbenchState(2, []) { QueueRevision = 7 };
+    using var frame = JsonDocument.Parse(WorkbenchBridgeCodec.SerializeState(session,
+      new WorkbenchStateEnvelope(12, queue.Scope, WorkbenchStateChange.Replace, queue)));
+    long queueRevision = frame.RootElement.GetProperty("payload").GetProperty("state").GetProperty("queueRevision").GetInt64();
+    string retry = JsonSerializer.Serialize(new { batchId, itemCount = 2, presetBinding, queueRevision }, EditorPreferencesStore.Json);
+    Assert.Equal(new StartImageConversionCommand(batchId, 2, presetBinding, 7),
+      ParseForTest(CommandJson(session, "imageConversion", "start", retry), session).Command);
+    string invalid = JsonSerializer.Serialize(new { batchId, itemCount = 2, presetBinding, queueRevision = -1 }, EditorPreferencesStore.Json);
+    Assert.Throws<WorkbenchBridgeProtocolException>(() =>
+      ParseForTest(CommandJson(session, "imageConversion", "start", invalid), session));
     string cancel = JsonSerializer.Serialize(new { batchId });
     Assert.Equal(new CancelImageConversionCommand(batchId),
       ParseForTest(CommandJson(session, "imageConversion", "cancel", cancel), session).Command);

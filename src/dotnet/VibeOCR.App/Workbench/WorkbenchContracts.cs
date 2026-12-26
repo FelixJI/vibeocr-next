@@ -706,11 +706,13 @@ public sealed record SetImageConversionWindowCommand(int Start) : WorkbenchComma
 public sealed record ImageConversionItem(Guid Id, string Name);
 public sealed record ImageConversionWorkbenchState(int ItemCount, IReadOnlyList<ImageConversionItem> Items, int WindowStart = 0) : WorkbenchState
 {
+  public long QueueRevision { get; init; }
   public int WindowSize { get; init; }
   public override string Scope => "imageConversion";
   public Guid? BatchId { get; init; }
 }
-public sealed record StartImageConversionCommand(Guid BatchId, int ItemCount, ImageOutputBinding Binding) : WorkbenchCommand;
+public sealed record StartImageConversionCommand(
+  Guid BatchId, int ItemCount, ImageOutputBinding Binding, long? QueueRevision = null) : WorkbenchCommand;
 public sealed record CancelImageConversionCommand(Guid BatchId) : WorkbenchCommand;
 public sealed record ConvertImageItemCommand(Guid BatchId, Guid RequestId, int Index) : WorkbenchCommand;
 

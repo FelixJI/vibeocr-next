@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
-using Microsoft.Web.WebView2.Core;
 using VibeOCR.App.Features.Pins;
 using VibeOCR.App.Features.Recognition;
 using VibeOCR.App.Web;
@@ -13,60 +12,6 @@ namespace VibeOCR.App;
 
 public sealed partial class MainWindow
 {
-  // 在 Activate 之前订阅，避免错过早到的首帧。冷启动和场景操作共享外层
-  // 30 秒进程预算，订阅任务存在本身并不表示首次快照已经发完。
-  internal async Task ActivatePinSmokeAsync()
-  {
-    var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    void Observe(string state)
-    {
-      CaptureUiSmokeTrace.Stage($"pins.host.{state}");
-      if (state == "bridge-ready") ready.TrySetResult();
-    }
-    webHost.StateChanged += Observe;
-    try
-    {
-      Activate();
-      await ready.Task;
-      if (!webHost.HasSubscription)
-        throw new InvalidOperationException("Pin workbench subscription ended during bootstrap.");
-    }
-    finally { webHost.StateChanged -= Observe; }
-  }
-
-  internal async Task ShutdownPinsSmokeAsync(bool verifyBrowserExit)
-  {
-    CoreWebView2? core = verifyBrowserExit ? WorkbenchWebView.CoreWebView2 : null;
-    CoreWebView2Environment? environment = core?.Environment;
-    uint browserPid = core?.BrowserProcessId ?? 0;
-    var browserExited = new TaskCompletionSource<CoreWebView2BrowserProcessExitKind>(
-      TaskCreationOptions.RunContinuationsAsynchronously);
-    void OnBrowserExited(CoreWebView2Environment _, CoreWebView2BrowserProcessExitedEventArgs args)
-    {
-      if (args.BrowserProcessId == browserPid) browserExited.TrySetResult(args.BrowserProcessExitKind);
-    }
-
-    // A closed App process does not prove the browser group released the isolated test profile.
-    if (environment is not null) environment.BrowserProcessExited += OnBrowserExited;
-    try
-    {
-      Close();
-      await ShutdownCompletion;
-      if (!verifyBrowserExit) return;
-      if (environment is null || browserPid == 0)
-        throw new InvalidOperationException("Pin smoke WebView2 browser process is missing.");
-      WorkbenchWebView.Close();
-      CoreWebView2BrowserProcessExitKind exitKind = await browserExited.Task.WaitAsync(TimeSpan.FromSeconds(10));
-      if (exitKind != CoreWebView2BrowserProcessExitKind.Normal)
-        throw new InvalidOperationException($"Pin smoke WebView2 process {browserPid} exited with {exitKind}.");
-      CaptureUiSmokeTrace.Stage("pins.browser-exited");
-    }
-    finally
-    {
-      if (environment is not null) environment.BrowserProcessExited -= OnBrowserExited;
-    }
-  }
-
   private static async Task WaitForPinCheckAsync(Func<Task<bool>> condition, string failure)
   {
     var elapsed = Stopwatch.StartNew();

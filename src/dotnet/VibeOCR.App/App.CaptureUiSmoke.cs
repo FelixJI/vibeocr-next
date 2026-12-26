@@ -61,6 +61,9 @@ public sealed partial class App
         case "PinsSelectionCreatesEditableTextPin":
           await VerifyPinsUiAsync(layout, lifecycle: false, selection: true);
           break;
+        case "ImageConversionRetriesOnlyFailedOutput":
+          await VerifyImageConversionRetryUiAsync(layout);
+          break;
         case "WebResourceResponseStopsAfterWebViewCloses":
           await VerifyClosedWebResourceResponseAsync(layout, disposeBeforeResponse: true);
           await VerifyClosedWebResourceResponseAsync(layout, disposeBeforeResponse: false, waitForBrowserExit: true);
