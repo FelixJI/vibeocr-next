@@ -45,6 +45,7 @@ import { isEditableTarget, shouldRunDocumentCommand } from "../app/keyboard";
 import { CapabilityGate } from "../components/CapabilityGate";
 
 import { PdfInspection } from "../components/PdfInspection";
+import { PdfPageRange } from "./PdfPageRange";
 
 import { DocumentResult } from "./DocumentResult";
 
@@ -1440,6 +1441,20 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
                       >
                         取消选择
                       </Button>
+                      {!showDetail && (
+                        <PdfPageRange
+                          key={`${documentRevision}:${pageCount}:${viewState.recoveryGeneration ?? 0}`}
+                          pageCount={pageCount}
+                          selectedCount={selectedPages.length}
+                          disabled={
+                            busy ||
+                            !viewState.connected ||
+                            !documentId ||
+                            documentRevision === undefined
+                          }
+                          run={actions.run}
+                        />
+                      )}
                       <span>
                         已选 {selectedPages.length} / {pageCount} 页
                       </span>

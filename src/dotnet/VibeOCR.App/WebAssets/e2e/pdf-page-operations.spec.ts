@@ -1,12 +1,169 @@
 import { expect, test } from "@playwright/test";
 import {
+  deferCommand,
   expectCommand,
   mountHost,
+  readCommands,
+  rejectNextCommand,
+  releaseCommand,
   sendState,
   snapshot,
 } from "./workbench-host";
 
 const documentId = "abcdef0123456789abcdef0123456789";
+
+function selectionFrame() {
+  return {
+    documentId,
+    revision: 9,
+    pageCount: 129,
+    windowStart: 0,
+    selectedPages: [1],
+    selectedPage: 1,
+    pages: Array.from({ length: 64 }, (_, index) => ({
+      index,
+      statusCode: "pdf.page.none",
+      detected: true,
+    })),
+  };
+}
+
+test("PDF 总览按页码一次替换跨组的勾选，等待宿主返回后才更新", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 640, height: 768 });
+  const pdf = selectionFrame();
+  await mountHost(page, { ...snapshot, route: "pdf", features: { pdf } });
+  const trigger = page.getByRole("button", { name: "按页码选择" });
+  await expect(trigger).toBeInViewport();
+  await trigger.click();
+  const range = page.getByRole("textbox", { name: "页码范围" });
+  await expect(range).toBeFocused();
+  await expect(page.getByText("应用后会替换当前勾选。")).toBeVisible();
+  await range.fill("  \n  ");
+  await range.press("Enter");
+  await expect(page.getByText(/第 1 段为空，请填写页码/)).toBeVisible();
+  await expect(
+    page.getByText("已选 1 / 129 页", { exact: true }),
+  ).toBeVisible();
+  expect(
+    (await readCommands(page)).filter((c) => c.action === "selectPages"),
+  ).toHaveLength(0);
+  await range.fill("1，60 - 69, r1, 63-65");
+  await expect(
+    page.getByText("将选中 12 页，替换当前勾选的 1 页。"),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "替换勾选", exact: true }),
+  ).toBeInViewport();
+  await deferCommand(page, "selectPages");
+  await range.press("Enter");
+  const pages = [0, ...Array.from({ length: 10 }, (_, i) => 59 + i), 128];
+  await expectCommand(page, {
+    scope: "pdf",
+    action: "selectPages",
+    arguments: { documentId, documentRevision: 9, pages },
+  });
+  await expect(
+    page.getByRole("button", { name: "替换勾选", exact: true }),
+  ).toBeDisabled();
+  await releaseCommand(page);
+  await expect(range).toHaveCount(0);
+  await expect(
+    page.getByText("已选 1 / 129 页", { exact: true }),
+  ).toBeVisible();
+  const selected = { ...pdf, selectedPages: pages, selectedPage: 0 };
+  await sendState(page, "pdf", selected);
+  await expect(
+    page.getByText("已选 12 / 129 页", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("checkbox", { name: "选择第 1 页", exact: true }),
+  ).toBeChecked();
+  await expect(
+    page.getByRole("checkbox", { name: "选择第 2 页", exact: true }),
+  ).not.toBeChecked();
+  const commands = (await readCommands(page)).filter(
+    (c) =>
+      c.scope === "pdf" &&
+      ["selectPages", "selectPage", "selectAll", "setWindow"].includes(
+        c.action,
+      ),
+  );
+  expect(commands.map((c) => c.action)).toEqual(["selectPages"]);
+  await page.getByRole("button", { name: "状态格", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: /^第 60 页，已勾选/ }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "下一组" })).toBeInViewport();
+  await trigger.click();
+  await range.fill("1-5,,7");
+  await expect(
+    page.getByRole("button", { name: "替换勾选", exact: true }),
+  ).toBeDisabled();
+  await expect(page.getByText(/第 2 段为空/)).toBeVisible();
+  await range.press("Escape");
+  await expect(range).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  expect(
+    (await readCommands(page)).filter((c) => c.action === "selectPages"),
+  ).toHaveLength(1);
+});
+
+test("PDF 页码草稿不跨修订或文档，拒绝提交可修正，迟到回执不清空新文档", async ({
+  page,
+}) => {
+  const pdf = selectionFrame();
+  await mountHost(page, { ...snapshot, route: "pdf", features: { pdf } });
+  const trigger = page.getByRole("button", { name: "按页码选择" });
+  const range = page.getByRole("textbox", { name: "页码范围" });
+  const apply = page.getByRole("button", { name: "替换勾选", exact: true });
+  await page.getByRole("button", { name: "状态格", exact: true }).click();
+  await trigger.click();
+  await range.fill("1-4");
+  await sendState(page, "pdf", { ...pdf, isBusy: true });
+  await expect(apply).toBeDisabled();
+  const reordered = { ...pdf, revision: 10 };
+  await sendState(page, "pdf", reordered);
+  await expect(range).toHaveCount(0);
+  await trigger.click();
+  await expect(range).toHaveValue("");
+  await range.fill("1,130");
+  await range.press("Enter");
+  await expect(apply).toBeDisabled();
+  expect(
+    (await readCommands(page)).some((c) => c.action === "selectPages"),
+  ).toBe(false);
+  await range.fill("4-6");
+  await rejectNextCommand(page);
+  await apply.click();
+  await expect(page.getByText(/未确认新的勾选/)).toBeVisible();
+  await expect(range).toHaveValue("4-6");
+  await expect(
+    page.getByText("已选 1 / 129 页", { exact: true }),
+  ).toBeVisible();
+  await deferCommand(page, "selectPages");
+  await range.fill("7-8");
+  await apply.click();
+  await expectCommand(page, {
+    scope: "pdf",
+    action: "selectPages",
+    arguments: { documentId, documentRevision: 10, pages: [6, 7] },
+  });
+  await sendState(page, "pdf", {
+    ...reordered,
+    documentId: "fedcba0123456789abcdef0123456789",
+  });
+  await expect(range).toHaveCount(0);
+  await trigger.click();
+  await expect(range).toHaveValue("");
+  await range.fill("11");
+  await releaseCommand(page);
+  await expect(range).toHaveValue("11");
+  await expect(
+    page.getByText("已选 1 / 129 页", { exact: true }),
+  ).toBeVisible();
+});
 
 test("narrow PDF page operations remain keyboard reachable and keep explicit scope", async ({
   page,
