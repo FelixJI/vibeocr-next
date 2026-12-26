@@ -1294,13 +1294,15 @@ for (const reverse of [false, true]) {
   });
 }
 
-for (const [third, quantity] of [
-  [false, false],
-  [true, false],
-  [true, true],
+for (const [third, quantityX] of [
+  [false, null],
+  [true, null],
+  [true, 340],
+  [true, 229],
+  [true, 491],
 ] as const)
   for (const masked of [false, true]) {
-    test(`${quantity ? "三栏" : "双栏"}斜拍金额越过下排中线${third ? "且第三排金额增高" : ""}${masked ? "且下方金额已遮挡" : ""}，拖到外侧仍复制同排`, async ({
+    test(`${quantityX ? "三栏件数位于" + quantityX : "双栏"}斜拍金额越过下排中线${third ? "且第三排金额增高" : ""}${masked ? "且下方金额已遮挡" : ""}，拖到外侧仍复制同排`, async ({
       page,
     }) => {
       const excludeBoxes = masked
@@ -1327,14 +1329,14 @@ for (const [third, quantity] of [
           : []),
       ]
         .flatMap((line) =>
-          quantity && line.text.startsWith("编号")
+          quantityX !== null && line.text.startsWith("编号")
             ? [
                 line,
                 {
                   ...line,
                   text: line.text.replace("编号", "件数"),
-                  x1: 340,
-                  x2: 490,
+                  x1: quantityX,
+                  x2: quantityX + 150,
                 },
               ]
             : [line],
@@ -1364,11 +1366,11 @@ for (const [third, quantity] of [
             },
           };
         },
-        quantity ? 2 : 1,
+        quantityX ? 2 : 1,
       );
       await dragText(
         page,
-        quantity ? "编号甲\n件数甲\n金额甲" : "编号甲\n金额甲",
+        quantityX ? "编号甲\n件数甲\n金额甲" : "编号甲\n金额甲",
         start,
         end,
         out,

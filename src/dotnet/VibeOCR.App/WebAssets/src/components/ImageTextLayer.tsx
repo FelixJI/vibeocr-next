@@ -261,8 +261,8 @@ function adjacentColumns(
           hasPeer(rect, below, origin))
       );
     }
-    // 以起点为准，沿引擎读序一次找出向两侧连续、同排的字段。
-    // 不用更远排的字号推翻本排读序。折返、换行或跨排时仍核对邻排。
+    // 以起点为准，沿引擎读序找出同排字段。邻栏行框可局部重叠，
+    // 沿用同列的半宽判定。折返或换行时再看周边各排。
     const aligned = new Set<Element>();
     for (const step of [
       "previousElementSibling",
@@ -273,8 +273,9 @@ function adjacentColumns(
         const rect = forItem(current);
         if (
           (step === "previousElementSibling"
-            ? rect.right > last.left
-            : rect.left < last.right) ||
+            ? rect.left >= last.left
+            : rect.left <= last.left) ||
+          sameColumn(last, rect) ||
           separate(source, rect)
         )
           break;
@@ -293,7 +294,8 @@ function adjacentColumns(
         let opposite: DOMRect | undefined;
         for (const other of context) {
           if (sameColumn(source, other)) continue;
-          if (left ? other.right > rect.left : other.left < rect.right)
+          if (sameColumn(rect, other)) continue;
+          if (left ? other.left >= rect.left : other.left <= rect.left)
             continue;
           if (separate(other, source)) continue;
           if (
