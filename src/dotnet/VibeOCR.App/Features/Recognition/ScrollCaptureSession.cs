@@ -104,7 +104,7 @@ internal static partial class ScrollCaptureSession
         $"frames={_state.Stitcher?.FrameCount ?? 0}, canFinish={_state.CanFinish}, " +
         $"overlapMissing={_state.OverlapMissing}, review={_state.Review is not null}, " +
         $"input={_driver?.ScrollInputDiagnostic ?? _lastScrollInputDiagnostic}, failure={_state.Failure?.Message}";
-    internal bool HasReleasedCaptureResources => _loop?.IsCompleted != false && _deadlineTask.IsCompleted &&
+    internal bool HasReleasedCaptureResources => _loop?.IsCompleted != false && _deadlineTask.IsCompleted && _countdownTimer is null &&
         _previewTask.IsCompleted && _queuedPreview is null && !_acceptedPreviewQueued &&
         _state.HasReleasedFrames && _driver is null && _mask is null && _previewWindow is null;
 
@@ -149,11 +149,6 @@ internal static partial class ScrollCaptureSession
         {
           Fail(new InvalidOperationException(sourceError ?? "选区中心的源窗口解析失败，请重新框选。"));
         }
-        else
-        {
-          SetReadyUi();
-        }
-
         CapturedFrame? result = await _state.Completion;
         if (result is not null && _selectionWindow is not null && !_closed)
         {
@@ -167,6 +162,7 @@ internal static partial class ScrollCaptureSession
       }
       finally
       {
+        StopCountdown();
         _state.Stop();
         _registration.Dispose();
         Task? loop = _loop;
@@ -217,10 +213,14 @@ internal static partial class ScrollCaptureSession
       }
     }
 
-    /// <summary>构建原生 WinUI 控制窗：置顶、禁最大/最小/resize，按选区四边在工作区内找空位。</summary>
-    private void CreateWindow()
+    private StackPanel CreateToolbar(double width)
     {
-      _statusText = new TextBlock { Text = "准备中…", TextWrapping = TextWrapping.Wrap, FontSize = 12 };
+      _statusText = new TextBlock
+      {
+        Text = "手动支持四向拼接，自动默认向下。固定边缘请先在设置中选方向。",
+        TextWrapping = TextWrapping.Wrap,
+        FontSize = 12,
+      };
       _errorText = new TextBlock
       {
         Foreground = new SolidColorBrush(Microsoft.UI.Colors.OrangeRed),
@@ -277,10 +277,9 @@ internal static partial class ScrollCaptureSession
       buttons.Children.Add(_finishButton);
       buttons.Children.Add(_cancelButton);
       buttons.Children.Add(_settingsButton);
-      var root = new StackPanel { Spacing = 4, Padding = new Thickness(6), Width = WindowLogicalWidth };
-      _toolbarContent = root;
+      var root = new StackPanel { Spacing = 4, Padding = new Thickness(6), Width = width };
       root.Children.Add(buttons);
-      root.Children.Add(_statusText);
+      root.Children.Add(CreateProgressRow());
       _offsetBox = EdgeNumber("纠偏位移（px）", "scroll-capture-offset");
       _offsetBox.Minimum = 1;
       _offsetBox.Visibility = Visibility.Collapsed;
@@ -290,6 +289,18 @@ internal static partial class ScrollCaptureSession
       _confirmButton.Click += OnConfirm;
       root.Children.Add(_confirmButton);
       root.Children.Add(_errorText);
+      return root;
+    }
+
+    /// <summary>构建原生 WinUI 控制窗，按选区四边在工作区内找空位。</summary>
+    private void CreateWindow()
+    {
+      double scale = _source.Dpi > 0 ? _source.Dpi / 96.0 : 1.0;
+      int width = Math.Min(GetWorkArea(_bounds).Width, (int)Math.Ceiling(WindowLogicalWidth * scale));
+      StackPanel root = CreateToolbar(Math.Min(WindowLogicalWidth, width / scale));
+      _toolbarContent = root;
+      // 首次 Measure 可能尚未应用按钮模板，Loaded 后按实际行高重新避让选区。
+      root.Loaded += OnToolbarLoaded;
       _window = _selectionWindow ?? new Window();
       _window.Title = "VibeOCR 长截图";
       _window.Content = new ScrollViewer
@@ -300,9 +311,8 @@ internal static partial class ScrollCaptureSession
       };
       ConfigureOverlayWindow(_window);
       _controlHandle = WinRT.Interop.WindowNative.GetWindowHandle(_window);
-      root.Measure(new Windows.Foundation.Size(WindowLogicalWidth, double.PositiveInfinity));
-      double scale = _source.Dpi > 0 ? _source.Dpi / 96.0 : 1.0;
-      if (!PlaceWindow((int)Math.Ceiling(WindowLogicalWidth * scale), (int)Math.Ceiling(root.DesiredSize.Height * scale)))
+      root.Measure(new Windows.Foundation.Size(root.Width, double.PositiveInfinity));
+      if (!PlaceWindow(width, (int)Math.Ceiling(root.DesiredSize.Height * scale)))
       {
         throw new InvalidOperationException("选区旁没有工具栏空间，请缩小选区后重试。");
       }
@@ -461,13 +471,23 @@ internal static partial class ScrollCaptureSession
       return false;
     }
 
+    private void OnToolbarLoaded(object sender, RoutedEventArgs args)
+    {
+      ((StackPanel)sender).Loaded -= OnToolbarLoaded;
+      if (!_closed && _state.IsActive) FitToolbar();
+    }
+
     private void FitToolbar()
     {
       if (_toolbarContent is null) return;
-      _toolbarContent.Measure(new Windows.Foundation.Size(WindowLogicalWidth, double.PositiveInfinity));
       double scale = _source.Dpi > 0 ? _source.Dpi / 96.0 : 1;
-      int height = (int)Math.Ceiling(_toolbarContent.DesiredSize.Height * scale);
       SizeInt32 current = _window.AppWindow.Size;
+      SizeInt32 client = _window.AppWindow.ClientSize;
+      // 无标题栏的窗口仍可能有非客户区。按客户区排版，按外框尺寸避让选区。
+      if (client.Width <= 0 || client.Height <= 0) return;
+      _toolbarContent.Width = Math.Min(WindowLogicalWidth, client.Width / scale);
+      _toolbarContent.Measure(new Windows.Foundation.Size(_toolbarContent.Width, double.PositiveInfinity));
+      int height = (int)Math.Ceiling(_toolbarContent.DesiredSize.Height * scale) + Math.Max(0, current.Height - client.Height);
       if (height != current.Height) PlaceWindow(current.Width, height);
       if (_acceptedPreviewWidth > 0 && _state.IsActive) EnsurePreviewVisible();
     }
@@ -558,9 +578,7 @@ internal static partial class ScrollCaptureSession
           RunOnUi(() =>
           {
             if (!_state.CanPresentCaptureProgress || _state.Stitcher?.FrameCount != 1) return;
-            _statusText.Text = _state.Automatic
-                ? "已收首帧 · 自动滚动中，完成后点击“完成”"
-                : "已收首帧 · 请滚动源窗口，完成后点击“完成”";
+            _statusText.Text = _state.Automatic ? "已收首帧 · 自动滚动中" : "已收首帧 · 请滚动源窗口";
           });
           break;
         case ScrollCaptureUpdate.Accepted:
@@ -633,7 +651,7 @@ internal static partial class ScrollCaptureSession
       RunOnUi(() =>
       {
         if (!_state.IsCurrentReview(review)) return;
-        _statusText.Text = $"已收选段：{count} 帧 · 缺少可靠重叠，需确认交付";
+        _statusText.Text = $"已收 {count} 帧 · 等待确认期间仍计时";
         _errorText.Text = "已长时间没有新增内容，且当前画面与已收选段之间缺少可靠重叠。确认仅交付已收选段（不含中间缺失内容），或取消放弃本次采集。";
         _errorText.Visibility = Visibility.Visible;
         _confirmButton.Content = "确认交付已收选段";
@@ -834,6 +852,8 @@ internal static partial class ScrollCaptureSession
       AppLog.Warn($"scroll-capture 停止：{error.Message}");
       RunOnUi(() =>
       {
+        StopCountdown();
+        if (_timeText is not null) _timeText.Visibility = Visibility.Collapsed;
         HideReview();
         _errorText.Text = error.Message;
         _errorText.Visibility = Visibility.Visible;
@@ -913,7 +933,7 @@ internal static partial class ScrollCaptureSession
       RunOnUi(() =>
       {
         if (!_state.IsCurrentReview(review)) return;
-        _statusText.Text = "已暂停 · 确认后继续";
+        _statusText.Text = "采集已暂停 · 确认期间仍计时";
         _errorText.Text = message;
         _errorText.Visibility = Visibility.Visible;
         _confirmButton.Content = confirmLabel;
@@ -1008,6 +1028,7 @@ internal static partial class ScrollCaptureSession
           if (!_state.AuthorizeCorrection(review, (int)offset)) return;
           _confirmButton.IsEnabled = false;
           _offsetBox.IsEnabled = false;
+          RefreshCountdown();
         }
         return;
       }
@@ -1018,13 +1039,9 @@ internal static partial class ScrollCaptureSession
         HideReview();
         _finishButton.IsEnabled = _state.CanFinish;
         _statusText.Text = "滚动源窗口 · 完成后核对结果";
+        RefreshCountdown();
       }
       ScrollCaptureDriver.RestoreForeground(_state, _source.Handle);
-    }
-
-    private void SetReadyUi()
-    {
-      _statusText.Text = "鼠标滚动可上下左右拼接；自动滚动默认向下。需要固定边缘时可在设置中指定方向。";
     }
 
     private ScrollCaptureDirection SelectedDirection =>
@@ -1059,6 +1076,7 @@ internal static partial class ScrollCaptureSession
       if (!_state.Start(direction, automatic, (int)leading, (int)trailing)) return;
       DisableStartControls();
       _errorText.Visibility = Visibility.Collapsed;
+      StartCountdown();
       ShowScrollMode();
       _driver = new ScrollCaptureDriver(_state, _bounds, _source, _owner, _controlHandle, _previewHandle, _mask);
       _loop = Task.Run(RunLoopAsync);
@@ -1086,6 +1104,7 @@ internal static partial class ScrollCaptureSession
         HideReview();
         _finishButton.IsEnabled = false;
         _statusText.Text = "请停止滚动，正在收尾…";
+        RefreshCountdown();
       }
     }
 
@@ -1094,6 +1113,7 @@ internal static partial class ScrollCaptureSession
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
       _closed = true;
+      StopCountdown();
       if (!_state.Completion.IsCompleted) CancelFromUi();
     }
 
@@ -1152,6 +1172,7 @@ internal static partial class ScrollCaptureSession
           {
             action();
             if (_loop is not null) UpdateModeButtons();
+            RefreshCountdown();
             FitToolbar();
           }
           catch (Exception error)

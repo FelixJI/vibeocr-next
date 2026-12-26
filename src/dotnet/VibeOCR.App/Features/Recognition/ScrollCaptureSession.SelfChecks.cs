@@ -42,7 +42,48 @@ internal static partial class ScrollCaptureSession
       return session;
     }
 
-    private void AdvanceSelfCheckClock(int milliseconds) => _selfCheckClock!.Now += milliseconds;
+    private void AdvanceSelfCheckClock(long milliseconds) => _selfCheckClock!.Now += milliseconds;
+
+    private async Task WaitForCountdownTickAsync()
+    {
+      var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      var timer = _countdownTimer ?? throw new InvalidOperationException("The capture countdown stopped too early.");
+      void Observed(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args) => received.TrySetResult();
+      timer.Tick += Observed;
+      try { await received.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
+      finally { timer.Tick -= Observed; }
+    }
+
+    private async Task<StackPanel> MountSelfCheckToolbarAsync(int width)
+    {
+      StackPanel toolbar = CreateToolbar(width);
+      var loaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      void OnLoaded(object sender, RoutedEventArgs args) => loaded.TrySetResult();
+      toolbar.Loaded += OnLoaded;
+      _window.Content = null;
+      var host = new StackPanel();
+      host.Children.Add(toolbar);
+      host.Children.Add(_previewImage);
+      _window.Content = host;
+      try { await loaded.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
+      finally { toolbar.Loaded -= OnLoaded; }
+      return toolbar;
+    }
+
+    private void VerifyTimeRowFits(StackPanel toolbar)
+    {
+      toolbar.Measure(new Windows.Foundation.Size(toolbar.Width, double.PositiveInfinity));
+      toolbar.Arrange(new Windows.Foundation.Rect(0, 0, toolbar.Width, toolbar.DesiredSize.Height));
+      foreach (FrameworkElement element in new FrameworkElement[] { _settingsButton, _timeText, _statusText })
+      {
+        var bounds = element.TransformToVisual(toolbar).TransformBounds(
+            new Windows.Foundation.Rect(0, 0, element.ActualWidth, element.ActualHeight));
+        if (bounds.X < 0 || bounds.Width <= 0 || bounds.Height <= 0 || bounds.Right > toolbar.Width + 1 ||
+            bounds.Bottom > toolbar.ActualHeight + 1)
+          throw new InvalidOperationException($"Scroll control {element.GetType().Name} outside {toolbar.Width} DIP: {bounds}.");
+      }
+      CaptureUiSmokeTrace.Stage($"scroll.time width={toolbar.Width}, time={_timeText.Text}, height={toolbar.ActualHeight}");
+    }
 
     private Task ObserveFrameAsync(CapturedFrame frame)
     {
@@ -88,12 +129,18 @@ internal static partial class ScrollCaptureSession
       var witness = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
       try
       {
+        final.CreateProgressRow();
+        final._state.Start(ScrollCaptureDirection.Down, false, 0, 0);
+        final.AdvanceSelfCheckClock(ScrollCaptureState.TotalTimeoutMs - 20_000);
+        final.StartCountdown();
         final._previewTask = witness.Task;
         ScrollCaptureReview segment = final._state.OpenReview(ScrollCaptureUpdate.SegmentReview,
             segment: new VerticalScrollStitcher(frame).BuildFrame()).Review!;
         final.PresentSegmentReview(segment);
         Check(final._confirmButton.Visibility == Visibility.Visible && !final._confirmButton.IsEnabled,
             "Final confirmation must disable immediately, even if the preceding preview enabled it.");
+        Check(final._timeText.Text.Contains("预览加载中", StringComparison.Ordinal),
+            "The countdown must not suggest reviewing a segment that has not been decoded.");
         final.OnConfirm(final._confirmButton, new RoutedEventArgs());
         Check(!final._state.Completion.IsCompleted, "An unfinished preview must not publish its frame.");
         witness.SetResult();
@@ -145,6 +192,7 @@ internal static partial class ScrollCaptureSession
         witness.TrySetResult();
         foreach (Session session in new[] { final, pending, first, manual })
         {
+          session.StopCountdown();
           session._state.Stop();
           await session._previewTask;
           session._previewImage.Source = null;
@@ -234,7 +282,10 @@ internal static partial class ScrollCaptureSession
       {
         foreach (Session session in sessions)
         {
+          StackPanel toolbar = await session.MountSelfCheckToolbarAsync(ReferenceEquals(session, sessions[0]) ? 400 : WindowLogicalWidth);
+          session.VerifyTimeRowFits(toolbar);
           await session.ObserveFrameAsync(Frame(32));
+          session.StartCountdown();
           await session.ObserveFrameAsync(Frame(32));
           await session._previewTask;
           if (session._state.Failure is not null || session._state.Review is not null || session._state.Stitcher is null ||
@@ -256,10 +307,20 @@ internal static partial class ScrollCaptureSession
             await session._previewTask;
           }
           session.AdvanceSelfCheckClock(ScrollCaptureState.NoProgressTimeoutMs + 1000);
+          await session.WaitForCountdownTickAsync();
+          if (!session._timeText.Text.Contains("02:29", StringComparison.Ordinal) ||
+              !session._statusText.Text.Contains("仍计时", StringComparison.Ordinal))
+            throw new InvalidOperationException("A paused review must show the elapsed 31 seconds without waiting for a new frame.");
+          session.AdvanceSelfCheckClock(ScrollCaptureState.TotalTimeoutMs - session._state.ElapsedMilliseconds - 30_000);
+          await session.WaitForCountdownTickAsync();
+          if (!session._timeText.Text.Contains("00:30 · 请核对预览", StringComparison.Ordinal))
+            throw new InvalidOperationException("A review waiting on the user must receive the deadline warning without a new frame.");
+          session.VerifyTimeRowFits(toolbar);
           long elapsedBefore = session._state.ElapsedMilliseconds;
           session.OnConfirm(session, new RoutedEventArgs());
-          if (session._state.Review is not null)
-            throw new InvalidOperationException("Confirmation must resume capture from the review pause.");
+          if (session._state.Review is not null || !session._finishButton.IsEnabled ||
+              !session._timeText.Text.Contains("00:30 · 请尽快完成", StringComparison.Ordinal))
+            throw new InvalidOperationException("Resuming must preserve the remaining time and offer the available finish action.");
           await session.ObserveFrameAsync(RepaintingFrame(52));
           if (session._state.Failure is not null)
             throw new InvalidOperationException("A changed frame immediately after a long review must get a fresh dynamic window.", session._state.Failure);
@@ -274,12 +335,15 @@ internal static partial class ScrollCaptureSession
           await session.ObserveFrameAsync(RepaintingFrame(54));
           if (session._state.Failure is not InvalidDataException)
             throw new InvalidOperationException("Changing content beyond the same five-second window must still stop.");
+          if (session._countdownTimer is not null || session._timeText.Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("A capture failure must retire the countdown.");
         }
       }
       finally
       {
         foreach (Session session in sessions)
         {
+          session.StopCountdown();
           session._state.Stop();
           await session._previewTask;
           session._previewImage.Source = null;
@@ -382,12 +446,20 @@ internal static partial class ScrollCaptureSession
       try
       {
         Session boundary = sessions[0];
+        StackPanel boundaryToolbar = await boundary.MountSelfCheckToolbarAsync(400);
         await boundary.ObserveFrameAsync(Frame(32));
         await boundary.ObserveFrameAsync(Frame(32));
         await boundary._previewTask;
         if (boundary._state.Failure is not null || boundary._state.Review is not null || boundary._state.Stitcher?.FrameCount != 1)
           throw new InvalidOperationException("The boundary regression must start from an accepted single-frame segment.", boundary._state.Failure);
-        boundary.AdvanceSelfCheckClock(ScrollCaptureState.NoProgressTimeoutMs + 1);
+        boundary.StartCountdown();
+        boundary.AdvanceSelfCheckClock(ScrollCaptureState.NoProgressTimeoutMs - 1000);
+        await boundary.ObserveFrameAsync(Frame(32));
+        await boundary.WaitForCountdownTickAsync();
+        boundary.VerifyTimeRowFits(boundaryToolbar);
+        if (!boundary._timeText.Text.Contains("02:31 · 无新增，1 秒后自动完成", StringComparison.Ordinal))
+          throw new InvalidOperationException($"Warn before ending a stationary capture despite the remaining total time: {boundary._timeText.Text}.");
+        boundary.AdvanceSelfCheckClock(1001);
         boundary.HandleNoProgressBoundary();
         if (boundary._state.Failure is not null || boundary._state.Review?.Segment is not null || boundary._state.Review is not null ||
             !boundary._state.Completion.IsCompletedSuccessfully)
@@ -407,23 +479,71 @@ internal static partial class ScrollCaptureSession
           throw new InvalidOperationException("Without any accepted frame the boundary stop must still report a real first-frame failure.");
 
         Session reviewing = sessions[2];
+        StackPanel reviewToolbar = await reviewing.MountSelfCheckToolbarAsync(400);
         await reviewing.ObserveFrameAsync(Frame(32));
         await reviewing.ObserveFrameAsync(Frame(32));
         await reviewing._previewTask;
+        reviewing.StartCountdown();
+        reviewing.AdvanceSelfCheckClock(ScrollCaptureState.NoProgressTimeoutMs - 10_000);
+        await reviewing.WaitForCountdownTickAsync();
+        if (!reviewing._timeText.Text.Contains("10 秒后自动完成", StringComparison.Ordinal))
+          throw new InvalidOperationException("A stationary capture must warn in time to resume scrolling.");
+        reviewing.VerifyTimeRowFits(reviewToolbar);
+        await reviewing.ObserveFrameAsync(Frame(52));
+        await reviewing.ObserveFrameAsync(Frame(52));
+        await reviewing._previewTask;
+        if (reviewing._state.Stitcher?.FrameCount != 2 || reviewing._timeText.Text.Contains("自动完成", StringComparison.Ordinal))
+          throw new InvalidOperationException("A new accepted frame must clear the earlier stop warning.");
+        reviewing.AdvanceSelfCheckClock(ScrollCaptureState.NoProgressTimeoutMs - 1000);
         reviewing.PauseForReview("synthetic review wait", null);
+        await reviewing.WaitForCountdownTickAsync();
+        if (reviewing._timeText.Text.Contains("自动完成", StringComparison.Ordinal))
+          throw new InvalidOperationException("While waiting for a user decision only the total deadline applies.");
         reviewing.AdvanceSelfCheckClock(ScrollCaptureState.NoProgressTimeoutMs + 1);
         if (reviewing._state.Failure is not null)
           throw new InvalidOperationException("The synthetic review pause must succeed.", reviewing._state.Failure);
         if (reviewing._state.NoProgressExpired)
           throw new InvalidOperationException("Waiting for an explicit user decision must pause the no-progress boundary.");
 
+        // 刚好剩 30 秒时恢复，两种期限同时到达。此时到点会拒绝交付，不能承诺自动完成。
+        await reviewing._previewTask;
+        reviewing.AdvanceSelfCheckClock(ScrollCaptureState.TotalTimeoutMs - reviewing._state.ElapsedMilliseconds -
+            ScrollCaptureState.NoProgressTimeoutMs);
+        reviewing.OnConfirm(reviewing._confirmButton, new RoutedEventArgs());
+        reviewing.AdvanceSelfCheckClock(ScrollCaptureState.NoProgressTimeoutMs - 1000);
+        await reviewing.WaitForCountdownTickAsync();
+        if (!reviewing._timeText.Text.Contains("00:01 · 请尽快完成", StringComparison.Ordinal))
+          throw new InvalidOperationException("The hard deadline must take precedence over an equal no-progress boundary.");
+        reviewing.AdvanceSelfCheckClock(999);
+        var segment = reviewing._state.OpenReview(ScrollCaptureUpdate.SegmentReview, segment: Frame(32));
+        reviewing.PresentChange(segment, null);
+        await reviewing._previewTask;
+        string message = reviewing._errorText.Text;
+        await reviewing.WaitForCountdownTickAsync();
+        if (!reviewing._timeText.Text.Contains("00:01 · 请核对选段", StringComparison.Ordinal) ||
+            reviewing._finishButton.IsEnabled || reviewing._errorText.Text != message || !message.Contains("可靠重叠", StringComparison.Ordinal))
+          throw new InvalidOperationException("The last fraction of a second must preserve the missing-overlap warning and only suggest reviewing the segment.");
+        reviewing.VerifyTimeRowFits(reviewToolbar);
+        reviewing.AdvanceSelfCheckClock(1);
+        if (reviewing._state.ConfirmSegment(segment.Review!))
+          throw new InvalidOperationException("A countdown must not allow publishing the segment at the deadline.");
+        reviewing.PresentFailure();
+        if (reviewing._errorText.Text != ScrollCaptureState.DeadlineMessage || reviewing._countdownTimer is not null)
+          throw new InvalidOperationException("The deadline must replace the countdown without returning a partial image.");
+
         Session missing = sessions[3];
+        await missing.MountSelfCheckToolbarAsync(400);
         await missing.ObserveFrameAsync(Frame(32));
         await missing.ObserveFrameAsync(Frame(32));
         await missing._previewTask;
         await missing.ObserveFrameAsync(Frame(160));
         await missing.ObserveFrameAsync(Frame(160));
-        missing.AdvanceSelfCheckClock(ScrollCaptureState.NoProgressTimeoutMs + 1);
+        missing.StartCountdown();
+        missing.AdvanceSelfCheckClock(ScrollCaptureState.NoProgressTimeoutMs - 1000);
+        await missing.WaitForCountdownTickAsync();
+        if (missing._timeText.Text.Contains("自动完成", StringComparison.Ordinal))
+          throw new InvalidOperationException("Missing overlap must not promise automatic delivery.");
+        missing.AdvanceSelfCheckClock(1001);
         missing.HandleNoProgressBoundary();
         await missing._previewTask;
         if (missing._state.Failure is not null || missing._state.Review?.Segment is null || missing._state.Review is null ||
@@ -437,6 +557,7 @@ internal static partial class ScrollCaptureSession
       {
         foreach (Session session in sessions)
         {
+          session.StopCountdown();
           session._state.Stop();
           await session._previewTask;
           session._previewImage.Source = null;
@@ -776,8 +897,15 @@ internal static partial class ScrollCaptureSession
         await session.ObserveFrameAsync(Periodic(96, 2));
         await session.ObserveFrameAsync(Periodic(96, 2));
         await session._previewTask;
+        session.CreateProgressRow();
+        session.AdvanceSelfCheckClock(ScrollCaptureState.TotalTimeoutMs - 25_000);
+        session.StartCountdown();
+        if (!session._timeText.Text.Contains("请核对位移", StringComparison.Ordinal))
+          throw new InvalidOperationException("A pending correction must offer offset review instead of Finish.");
         session._offsetBox.Value = 10;
         session.OnConfirm(session, new RoutedEventArgs());
+        if (!session._timeText.Text.Contains("正在校验", StringComparison.Ordinal))
+          throw new InvalidOperationException("An authorized correction cannot accept another offset during validation.");
         worker = Task.Run(() => session.ApplyConfirmedOffset(afterClaimForTest: () =>
         {
           claimed.SetResult();
@@ -858,6 +986,7 @@ internal static partial class ScrollCaptureSession
         await worker.WaitAsync(TimeSpan.FromSeconds(5));
         foreach (Session owned in sessions)
         {
+          owned.StopCountdown();
           owned._state.Stop();
           await owned._previewTask;
           owned._window.Close();
