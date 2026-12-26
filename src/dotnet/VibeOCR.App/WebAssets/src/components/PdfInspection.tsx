@@ -103,11 +103,21 @@ function blocksFrom(value: unknown, page: number): Inspection {
   };
 }
 
+// 低于阈值的块不能在原图或列表中被舍入成阈值本身。
+function confidenceLabel(score: number, decimals: 0 | 1) {
+  const percent = score * 100;
+  const rounded = decimals === 0 ? Math.round(percent) : percent.toFixed(1);
+  const threshold = LOW_CONFIDENCE_THRESHOLD * 100;
+  return isLowConfidence(score) && Number(rounded) >= threshold
+    ? `低于 ${threshold}%`
+    : `${rounded}%`;
+}
+
 function blockLabel(block: Block): string {
   return `${block.source === "ocr" ? "OCR" : "已有 PDF 文字层 / 来源未知"} · ${
     block.confidence === undefined
       ? "置信度未知"
-      : `置信度 ${(block.confidence * 100).toFixed(1)}%`
+      : `置信度 ${confidenceLabel(block.confidence, 1)}`
   }${block.edited ? " · 人工修改" : ""} · ${block.text}`;
 }
 
@@ -1067,7 +1077,7 @@ export function PdfInspection({
                         </span>
                         {block.confidence !== undefined && (
                           <span className="pdf-layer-item-confidence">
-                            {Math.round(block.confidence * 100)}%
+                            {confidenceLabel(block.confidence, 0)}
                           </span>
                         )}
                         {block.edited && (

@@ -241,6 +241,27 @@ describe("PDF 当前页低置信核对", () => {
   const button = (name: string) => screen.getByRole("button", { name });
   const active = () => document.querySelector(".pdf-text-box.selected");
 
+  it("临界低分在原图、列表和校正区都不会被舍入成阈值", async () => {
+    resource({
+      page: 0,
+      ocr_blocks: [first, { ...low, index: 4, score: 0.8, text: "阈值" }],
+    });
+    render(<PdfInspection {...props()} layerInfoOpen />);
+    fireEvent.click(await screen.findByRole("button", { name: next }));
+    expect(active()).toHaveAccessibleName(/低于 80%/);
+    expect(
+      screen.getByText(/OCR · 置信度 低于 80% · 原文/),
+    ).toBeInTheDocument();
+    const list = within(screen.getByRole("region", { name: "文字层信息" }));
+    expect(list.getByRole("button", { name: /原文/ })).toHaveTextContent(
+      "低于 80%",
+    );
+    expect(list.getByRole("button", { name: /阈值/ })).toHaveTextContent("80%");
+    expect(list.getByRole("button", { name: /阈值/ })).not.toHaveTextContent(
+      "低于",
+    );
+  });
+
   it("按已加载顺序循环，手选为锚点，重复文本按宿主编号校正", async () => {
     resource({
       page: 0,
