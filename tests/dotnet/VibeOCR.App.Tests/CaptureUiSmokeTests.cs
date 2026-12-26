@@ -30,6 +30,11 @@ public sealed class CaptureUiSmokeTests : IDisposable
   public Task PinsFormulaWindowLifecycleAndExitRecovery() =>
       RunUiSmokeAsync(nameof(PinsFormulaWindowLifecycleAndExitRecovery));
 
+  // #514 图片钉图选区 → 独立可编辑文字钉图（真实 WinUI/WebView2，隔离合成内容）。
+  [Fact]
+  public Task PinsSelectionCreatesEditableTextPin() =>
+      RunUiSmokeAsync(nameof(PinsSelectionCreatesEditableTextPin));
+
   [Fact]
   public Task WebResourceResponseStopsAfterWebViewCloses() =>
       RunUiSmokeAsync(nameof(WebResourceResponseStopsAfterWebViewCloses));

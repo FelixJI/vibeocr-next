@@ -1136,6 +1136,8 @@ public sealed partial class MainWindow : Window
     captureReplacementShutdownVerification = null;
   }
 
+  private bool PinLimitReached => pinnedImages.Count + typedPins.Count >= 4;
+
   private void PinScreenshot(
     WorkbenchAnnotationFile image,
     Guid sessionId,
@@ -1144,7 +1146,7 @@ public sealed partial class MainWindow : Window
     IReadOnlyList<WorkbenchExclusionBox> excludeBoxes)
   {
     if (shuttingDown || pinsExitReview) throw new InvalidOperationException("Pin creation is unavailable while preparing to exit.");
-    if (pinnedImages.Count + typedPins.Count >= 4)
+    if (PinLimitReached)
     {
       // C6：专属回执文案；宿主仍以此处为最终防竞态防线。
       throw new PinLimitReachedException();
@@ -1181,6 +1183,8 @@ public sealed partial class MainWindow : Window
     pinned.PassThroughToggleRequested += pin => pin.SetPassThrough(!pin.PassThrough);
     pinned.GroupToggleRequested += TogglePinGroup;
     pinned.PinManagerRequested += ShowPinManager;
+    pinned.SelectionPinRequested += text =>
+      CreateTypedPin(Features.Pins.TypedPinWindow.ContentKind.Text, initialText: text);
     pinned.Closed += closed =>
     {
       if (pinEditing?.Window == closed) pinEditing = null;
@@ -1251,16 +1255,13 @@ public sealed partial class MainWindow : Window
     void Create()
     {
       if (shuttingDown || pinsExitReview) return;
-      if (pinnedImages.Count + typedPins.Count >= 4)
+      try
       {
-        _ = ShowPinMessageAsync("最多同时打开四张钉图，请先关闭一张。");
-        return;
+        var pin = CreateTypedPin(kind);
+        if (kind == Features.Pins.TypedPinWindow.ContentKind.FilePreview)
+          _ = PickTypedPinFileAsync(pin);
       }
-      var pin = CreateTypedPin(kind);
-      if (kind == Features.Pins.TypedPinWindow.ContentKind.FilePreview)
-      {
-        _ = PickTypedPinFileAsync(pin);
-      }
+      catch (PinLimitReachedException error) { _ = ShowPinMessageAsync(error.Message); }
     }
     if (DispatcherQueue.HasThreadAccess) Create();
     else DispatcherQueue.TryEnqueue(Create);
@@ -1288,9 +1289,12 @@ public sealed partial class MainWindow : Window
     };
   }
 
-  private Features.Pins.TypedPinWindow CreateTypedPin(Features.Pins.TypedPinWindow.ContentKind kind, Guid? id = null)
+  private Features.Pins.TypedPinWindow CreateTypedPin(Features.Pins.TypedPinWindow.ContentKind kind,
+    Guid? id = null, string? initialText = null)
   {
     if (shuttingDown || pinsExitReview) throw new InvalidOperationException("Pin creation is unavailable while preparing to exit.");
+    // 带 id 的现有恢复记录沿用启动恢复策略。所有新建入口共用同一上限。
+    if (id is null && PinLimitReached) throw new PinLimitReachedException();
     var pin = new Features.Pins.TypedPinWindow(kind, id, async view =>
     {
       var host = new WebWorkbenchHost(application, resourceBroker, annotationStore,
@@ -1323,15 +1327,27 @@ public sealed partial class MainWindow : Window
         throw;
       }
     });
+    bool opened = false;
     pin.Closed += closed =>
     {
       typedPins.Remove(closed);
-      if (!shuttingDown) pinSnapshotStore?.DeleteSnapshot(closed.PinId);
+      if (opened && !shuttingDown) pinSnapshotStore?.DeleteSnapshot(closed.PinId);
       pinManager?.Refresh();
     };
-    typedPins.Add(pin);
-    pin.Show();
-    return pin;
+    try
+    {
+      if (initialText is not null) pin.SetText(initialText);
+      typedPins.Add(pin);
+      pin.Show();
+      pinManager?.Refresh();
+      opened = true;
+      return pin;
+    }
+    catch
+    {
+      pin.ForceClose();
+      throw;
+    }
   }
 
   private async Task PickTypedPinFileAsync(Features.Pins.TypedPinWindow pin)
@@ -1580,7 +1596,7 @@ public sealed partial class MainWindow : Window
     void Reopen()
     {
       if (shuttingDown || pinsExitReview) throw new InvalidOperationException("Application is closing.");
-      if (pinnedImages.Count + typedPins.Count >= 4) throw new PinLimitReachedException();
+      if (PinLimitReached) throw new PinLimitReachedException();
       string temp = Path.Combine(resourceRoot, $"pin-{Guid.NewGuid():N}.png");
       File.WriteAllBytes(temp, image.Png);
       var annotation = new WorkbenchAnnotationFile(temp, image.Width, image.Height);

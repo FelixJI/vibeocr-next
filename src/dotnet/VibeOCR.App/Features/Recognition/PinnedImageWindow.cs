@@ -26,7 +26,7 @@ namespace VibeOCR.App.Features.Recognition;
 
 /// <summary>
 /// 独立钉图窗口：原大小图片加窄边框贴屏。窗口无原生标题栏，右上角悬浮
-/// 置顶/原大小/最小化/最大化/关闭五个窗口控制；自动取字，复制所选、复制图片、
+/// 置顶/原大小/最小化/最大化/关闭五个窗口控制；自动取字，复制所选、钉住所选、复制图片、
 /// 保存、缩放与透明度收进左上角“更多”按钮的原生 Flyout，不占布局空间；
 /// 顶部窄条是拖动把手。文字选择/复制/保存能力保持不变。
 /// </summary>
@@ -114,8 +114,15 @@ internal sealed class PinnedImageWindow : IDisposable
     MaxWidth = 420,
   };
   /// <summary>左上角“更多”Flyout：原生开关/焦点/轻量关闭，不自建悬停。</summary>
-  private readonly Flyout actionsFlyout = new() { Placement = FlyoutPlacementMode.Bottom };
+  // 窄截图也要能完整显示操作菜单，不能让按钮被钉图客户区裁掉。
+  private readonly Flyout actionsFlyout = new()
+  {
+    Placement = FlyoutPlacementMode.Bottom,
+    ShouldConstrainToRootBounds = false,
+  };
   private readonly Button copySelectionButton;
+  private readonly Button pinSelectionButton;
+  private Windows.Foundation.IAsyncOperation<string>? pendingSelection;
   private readonly WindowMessageService messages;
   private readonly GlobalHotkeyService hotkeys;
   private IDisposable? restoreShortcut;
@@ -201,6 +208,7 @@ internal sealed class PinnedImageWindow : IDisposable
     if (disposed || exitFrozen == frozen) return;
     if (frozen) { previousHitTestVisible = root.IsHitTestVisible; previousWindowEnabled = IsWindowEnabled(Handle); }
     exitFrozen = frozen;
+    SyncSelectionButtons();
     root.IsHitTestVisible = frozen ? false : previousHitTestVisible;
     EnableWindow(Handle, frozen ? false : previousWindowEnabled);
     dragOrigin = null;
@@ -355,6 +363,74 @@ internal sealed class PinnedImageWindow : IDisposable
       JsonSerializer.Serialize(new { type, x, y, button = "left", buttons, clickCount = 1 }));
   internal void SmokeInvokeCopySelection() =>
     new ButtonAutomationPeer(copySelectionButton).Invoke();
+  internal void SmokeInvokePinSelection() => new ButtonAutomationPeer(pinSelectionButton).Invoke();
+  internal bool SmokePinSelectionEnabled => pinSelectionButton.IsEnabled;
+  /// <summary>smoke 注入：选区已读回、尚未校验/建窗之间的挂起点（一次性）。</summary>
+  internal Func<Task>? SmokeSelectionReadStep { get; set; }
+  // 窄钉图的菜单可超出窗口。先核对弹层命中与屏幕边界，再在按下前复核 HWND 和光标。
+  internal async Task SmokeClickPinSelectionAsync()
+  {
+    var dip = pinSelectionButton.TransformToVisual(root).TransformBounds(
+      new Windows.Foundation.Rect(0, 0, pinSelectionButton.ActualWidth, pinSelectionButton.ActualHeight));
+    var center = new Windows.Foundation.Point(dip.X + dip.Width / 2, dip.Y + dip.Height / 2);
+    double scale = GetDpiForWindow(Handle) / 96.0;
+    PointL origin = new();
+    if (!ClientToScreen(Handle, ref origin)) throw new Win32Exception(Marshal.GetLastWin32Error());
+    var target = new PointL
+    {
+      X = origin.X + (int)Math.Round(center.X * scale),
+      Y = origin.Y + (int)Math.Round(center.Y * scale),
+    };
+    RectInt32 work = DisplayArea.GetFromWindowId(window.AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
+    bool onScreen = dip.Width > 0 && dip.Height > 0 && scale > 0 &&
+      origin.X + dip.X * scale >= work.X - 1 && origin.Y + dip.Y * scale >= work.Y - 1 &&
+      origin.X + (dip.X + dip.Width) * scale <= work.X + work.Width + 1 &&
+      origin.Y + (dip.Y + dip.Height) * scale <= work.Y + work.Height + 1;
+    nint hitRoot = GetAncestor(WindowFromPoint(target), GaRoot);
+    _ = GetWindowThreadProcessId(hitRoot, out uint owner);
+    if (!onScreen || hitRoot == 0 || owner != Environment.ProcessId ||
+        !actionsFlyout.IsOpen || (GetAsyncKeyState(1) & 0x8000) != 0)
+      throw new InvalidOperationException($"Selection pin button is not hittable: dip={dip}, " +
+        $"point=({target.X},{target.Y}), onScreen={onScreen}, ownWindow={owner == Environment.ProcessId}.");
+    if (!GetCursorPos(out PointL original)) throw new Win32Exception(Marshal.GetLastWin32Error());
+    // 窗口外的弹层有独立的命中树。光标可能已经在中心，先从按钮内另一点移入。
+    int entryX = target.X - (int)(dip.Width * scale / 4);
+    bool clicked = false;
+    void OnClicked(object sender, RoutedEventArgs args) => clicked = true;
+    pinSelectionButton.Click += OnClicked;
+    try
+    {
+      App.SmokeMovePointer(hitRoot, entryX, target.Y);
+      // 用两次独立的鼠标移动模拟滑向按钮中心。同一帧提交两次时，弹层可能收不到移入。
+      await Task.Delay(60);
+      if (!GetCursorPos(out PointL here) || here.X != entryX || here.Y != target.Y ||
+          (GetAsyncKeyState(1) & 0x8000) != 0) throw new InvalidOperationException("Cursor moved during hover.");
+      App.SmokeMovePointer(hitRoot, target.X, target.Y);
+      for (int i = 0; i < 40 && !pinSelectionButton.IsPointerOver; i++) await Task.Delay(25);
+      if (!pinSelectionButton.IsPointerOver || !pinSelectionButton.IsEnabled || !actionsFlyout.IsOpen ||
+          !GetCursorPos(out PointL actual) || actual.X != target.X || actual.Y != target.Y ||
+          GetAncestor(WindowFromPoint(actual), GaRoot) != hitRoot || (GetAsyncKeyState(1) & 0x8000) != 0)
+        throw new InvalidOperationException($"Pointer did not reach the enabled selection pin button: " +
+          $"over={pinSelectionButton.IsPointerOver}, enabled={pinSelectionButton.IsEnabled}, " +
+          $"open={actionsFlyout.IsOpen}, foreground={GetForegroundWindow() == Handle}.");
+      try { MouseEvent(MouseEventFLeftDown, 0, 0, 0, 0); }
+      finally { MouseEvent(MouseEventFLeftUp, 0, 0, 0, 0); }
+      for (int i = 0; i < 40 && !clicked; i++) await Task.Delay(25);
+      if (!clicked) throw new InvalidOperationException("Selection pin button did not receive the click.");
+    }
+    finally
+    {
+      pinSelectionButton.Click -= OnClicked;
+      if (GetCursorPos(out PointL current) && current.Y == target.Y && (current.X == target.X || current.X == entryX))
+        SetCursorPos(original.X, original.Y);
+    }
+  }
+
+  [DllImport("user32.dll")]
+  private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
+
+  /// <summary>smoke 观察：选区钉图流程完成次数（含迟到丢弃）。</summary>
+  internal int SmokeSelectionPinFinished { get; private set; }
   internal string SmokeRestoreHint => shortcutHint.Text;
   internal string SmokeTopmostLabel => AutomationProperties.GetName(topmostButton);
   internal void SmokeInvokeZoomIn() => new ButtonAutomationPeer(zoomInButton).Invoke();
@@ -681,6 +757,8 @@ internal sealed class PinnedImageWindow : IDisposable
     moreButton = bandButtons.More;
     var actionButtons = BuildActionsFlyout();
     copySelectionButton = actionButtons.CopySelection;
+    pinSelectionButton = actionButtons.PinSelection;
+    SyncSelectionButtons();
     zoomInButton = actionButtons.ZoomIn;
     opacitySlider = actionButtons.Opacity;
     SyncMaximizeButton();
@@ -944,12 +1022,13 @@ internal sealed class PinnedImageWindow : IDisposable
 
   internal IReadOnlyList<string> SmokeLayerTexts => layer?.Lines?.Select(line => line.Text).ToArray() ?? [];
 
-  private (Button CopySelection, Button ZoomIn, Slider Opacity)
+  private (Button CopySelection, Button PinSelection, Button ZoomIn, Slider Opacity)
     BuildActionsFlyout()
   {
     var panel = new StackPanel { Spacing = 4 };
     var primary = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
-    Button copySelection = AddButton(primary, "复制所选", CopySelectionAsync);
+    Button copySelection = AddButton(primary, "复制所选", () => UseSelectionAsync(pin: false));
+    Button pinSelection = AddButton(primary, "钉住所选", () => UseSelectionAsync(pin: true));
     AddButton(primary, "复制图片", async () =>
     {
       await platform.CopyImageAsync(CurrentImagePath, CancellationToken.None);
@@ -993,7 +1072,7 @@ internal sealed class PinnedImageWindow : IDisposable
     });
     panel.Children.Add(tertiary);
     actionsFlyout.Content = panel;
-    return (copySelection, zoomIn, opacity);
+    return (copySelection, pinSelection, zoomIn, opacity);
   }
 
   private Button? collapseButton;
@@ -1282,6 +1361,7 @@ internal sealed class PinnedImageWindow : IDisposable
   internal event Action<PinnedImageWindow>? GroupToggleRequested;
   /// <summary>#238 打开钉图管理入口（始终可达的穿透恢复路径）。</summary>
   internal event Action? PinManagerRequested;
+  internal event Action<string>? SelectionPinRequested;
 
   private void OnBandPointerReleased(object sender, PointerRoutedEventArgs args)
   {
@@ -1531,6 +1611,7 @@ internal sealed class PinnedImageWindow : IDisposable
 
   private void SyncEditButton()
   {
+    SyncSelectionButtons();
     if (editButton is not { } button) return;
     if (button.Content is TextBlock label)
     {
@@ -1580,7 +1661,7 @@ internal sealed class PinnedImageWindow : IDisposable
       if (disposed || args.NavigationId != activeNavigation) return;
       documentReady = true;
       appliedStageDpi = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(window));
-      copySelectionButton.IsEnabled = layer is not null;
+      SyncSelectionButtons();
     }
     catch (Exception error)
     {
@@ -1678,7 +1759,7 @@ internal sealed class PinnedImageWindow : IDisposable
   {
     documentReady = false;
     activeNavigation = 0;
-    copySelectionButton.IsEnabled = false;
+    SyncSelectionButtons();
     // Keep WebView2 in the layout while navigation replaces a stale text layer.
     view.Opacity = 0;
     view.IsHitTestVisible = false;
@@ -1711,29 +1792,77 @@ internal sealed class PinnedImageWindow : IDisposable
   private static string Percent(double normalized) =>
     (normalized / 10).ToString("F4", CultureInfo.InvariantCulture);
 
-  private async Task CopySelectionAsync()
+  private void SyncSelectionButtons()
   {
-    RecognitionTextLayerState? selectedLayer = layer;
-    if (selectedLayer is not null &&
-        selectedLayer.ServiceInstance != (currentServiceInstance() ?? string.Empty))
-    {
+    bool enabled = loaded && documentReady && !editing && !exitFrozen &&
+      layer is { Status: "textlayer.ready", Lines.Count: > 0 };
+    copySelectionButton.IsEnabled = pinSelectionButton.IsEnabled = enabled;
+    // 退出确认可能被取消，或编辑可能在异步回执前结束。恢复可用时，旧读取仍须失效。
+    if (!enabled) pendingSelection = null;
+  }
+
+  private bool HasCurrentTextLayer()
+  {
+    if (layer is not null && layer.ServiceInstance != (currentServiceInstance() ?? string.Empty))
       Update(null);
-      selectedLayer = null;
-    }
-    if (selectedLayer is null || !loaded || !documentReady)
+    return layer is { Status: "textlayer.ready", Lines.Count: > 0 };
+  }
+
+  internal static string? SelectionPinFailure(string? text)
+  {
+    if (string.IsNullOrWhiteSpace(text)) return "请先在图片上选中文字";
+    return text.Length > Pins.PinSnapshotStore.MaximumRecoveryCharacters
+      ? "所选文字过长，请缩小选区后再试" : null;
+  }
+
+  private async Task UseSelectionAsync(bool pin)
+  {
+    if (pendingSelection is not null || disposed || exitFrozen || editing) return;
+    if (!loaded || !documentReady || !HasCurrentTextLayer())
     {
       status.Text = "文字层尚未就绪";
       return;
     }
-    string json = await view.ExecuteScriptAsync("window.getSelection()?.toString() ?? ''");
-    string? text = JsonSerializer.Deserialize<string>(json);
-    if (!disposed && ReferenceEquals(layer, selectedLayer) &&
-      !string.IsNullOrWhiteSpace(text))
+
+    var read = view.ExecuteScriptAsync("window.getSelection()?.toString() ?? ''");
+    pendingSelection = read;
+    try
     {
-      await platform.CopyTextAsync(text, CancellationToken.None);
-      status.Text = "已复制所选文字";
+      string? text = JsonSerializer.Deserialize<string>(await read);
+      if (SmokeSelectionReadStep is { } step)
+      {
+        SmokeSelectionReadStep = null;
+        await step();
+      }
+      if (disposed || pendingSelection != read || !HasCurrentTextLayer()) return;
+      if (pin)
+      {
+        actionsFlyout.Hide();
+        if (SelectionPinFailure(text) is { } failure)
+        {
+          status.Text = failure;
+          return;
+        }
+        if (SelectionPinRequested is not { } request)
+        {
+          status.Text = "文字钉图不可用";
+          return;
+        }
+        request(text!);
+        status.Text = "已钉住所选文字";
+      }
+      else if (!string.IsNullOrWhiteSpace(text))
+      {
+        await platform.CopyTextAsync(text, CancellationToken.None);
+        if (!disposed && pendingSelection == read) status.Text = "已复制所选文字";
+      }
+      else status.Text = "请先在图片上选中文字";
     }
-    else status.Text = "请先在图片上选中文字";
+    finally
+    {
+      if (pendingSelection == read) pendingSelection = null;
+      if (pin) SmokeSelectionPinFinished++;
+    }
   }
 
   private async Task ChangeZoomAsync(double delta)
@@ -1767,6 +1896,10 @@ internal sealed class PinnedImageWindow : IDisposable
     button.Click += async (_, _) =>
     {
       try { await action(); }
+      catch (PinLimitReachedException error)
+      {
+        if (!disposed) status.Text = error.Message;
+      }
       catch (Exception error)
       {
         if (disposed) return;
