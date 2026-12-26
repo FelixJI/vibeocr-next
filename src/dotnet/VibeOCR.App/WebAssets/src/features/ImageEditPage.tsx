@@ -372,7 +372,7 @@ export function ImageEditPage({ viewState, actions }: FeatureProps) {
               <Button
                 disabled={!viewState.connected || busy}
                 onClick={() => actions.run({ type: "imageEdit.readClipboard" })}
-                title="粘贴图片 (Ctrl+V)"
+                title={pasteReady ? "粘贴图片 (Ctrl+V)" : "粘贴图片"}
                 icon={<ClipboardPaste aria-hidden="true" size={16} />}
               >
                 粘贴图片
