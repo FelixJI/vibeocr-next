@@ -198,13 +198,7 @@ public sealed partial class MainWindow
       await InvokePinSelectionAsync(pin);
       if (typedPins.Count != 0 || pin.SmokeStatus != "请先在图片上选中文字")
         throw new InvalidOperationException($"Missing selection was not refused: {pin.SmokeStatus}");
-      string blank = await SelectPinRangeAsync(pin, 2, 0, 2, 2);
-      if (blank != "\u3000\u3000")
-        throw new InvalidOperationException($"Whitespace line selection mismatch: length={blank.Length}");
-      await InvokePinSelectionAsync(pin);
-      if (typedPins.Count != 0 || pin.SmokeStatus != "请先在图片上选中文字")
-        throw new InvalidOperationException($"Blank selection was not refused: {pin.SmokeStatus}");
-      CaptureUiSmokeTrace.Stage("pins.selection-blank-refused");
+      CaptureUiSmokeTrace.Stage("pins.selection-empty-refused");
 
       // 4. 四张满额：可操作反馈，不建窗；关闭一张后重试成功。
       TypedPinWindow[] fillers = [.. Enumerable.Range(0, 3).Select(_ => CreateTypedPin(TypedPinWindow.ContentKind.Text))];
@@ -219,6 +213,17 @@ public sealed partial class MainWindow
         throw new InvalidOperationException($"Retry after closing one pin failed: {pin.SmokeStatus}");
       foreach (TypedPinWindow filler in typedPins.ToArray()) filler.ForceClose();
       CaptureUiSmokeTrace.Stage("pins.selection-capacity-retry");
+
+      // 先确认成功回执，再检查纯空白，防止误读上一次无选区的提示。
+      if (pin.SmokeStatus != "已钉住所选文字")
+        throw new InvalidOperationException($"Missing success feedback after retry: {pin.SmokeStatus}");
+      string blank = await SelectPinRangeAsync(pin, 2, 0, 2, 2);
+      if (blank != "\u3000\u3000")
+        throw new InvalidOperationException($"Whitespace line selection mismatch: length={blank.Length}");
+      await InvokePinSelectionAsync(pin);
+      if (typedPins.Count != 0 || pin.SmokeStatus != "请先在图片上选中文字")
+        throw new InvalidOperationException($"Blank selection was not refused: {pin.SmokeStatus}");
+      CaptureUiSmokeTrace.Stage("pins.selection-blank-refused");
 
       // 5. 在选区读回到创建窗口之间改变状态，确保旧结果无法落入新的文档。
       async Task VerifyLateAsync(Func<Task> during)
