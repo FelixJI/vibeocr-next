@@ -6361,31 +6361,33 @@ export function ImageCanvasEditor({
       return [{ x: 0, y: 0, width: 1000, height: 1000 }];
     }
   }, [layerReady, state, imageForLayer, displayCanvas]);
-  const visibleLayerLines = useMemo(() => {
+  const { visibleLayerLines, maskedBoxes } = useMemo(() => {
     // 遮挡后也沿用整批的读序来源。缺序字段被过滤不代表引擎给出了完整顺序。
     const ordered = layerLines?.every((line) => (line.order ?? -1) >= 0);
-    return toImageTextLines(
-      (layerLines ?? [])
-        .filter(
-          (line) =>
-            !layerExclusionRects?.some((rect) =>
-              rectIntersectsBox(rect, {
-                x1: Math.min(line.x1, line.x2),
-                y1: Math.min(line.y1, line.y2),
-                x2: Math.max(line.x1, line.x2),
-                y2: Math.max(line.y1, line.y2),
-              }),
-            ),
-        )
-        .map((line) => ({
-          text: line.text,
-          bbox: [line.x1, line.y1, line.x2, line.y2] as const,
-          order: ordered ? (line.order ?? undefined) : undefined,
-          parallelRow: line.parallelRow,
-          score: line.score ?? undefined,
-        })),
+    const projected = toImageTextLines(
+      (layerLines ?? []).map((line) => ({
+        text: line.text,
+        bbox: [line.x1, line.y1, line.x2, line.y2] as const,
+        order: ordered ? (line.order ?? undefined) : undefined,
+        parallelRow: line.parallelRow,
+        score: line.score ?? undefined,
+      })),
       "projected",
     );
+    // 屏蔽行的文字不进入选区。完整读序的斜排仍需要同列行框来判定边界。
+    const maskedBoxes: (typeof projected)[number]["bbox"][] = [];
+    const visibleLayerLines = projected.filter(({ bbox }) => {
+      const [x1, y1, x2, y2] = bbox;
+      if (
+        !layerExclusionRects?.some((rect) =>
+          rectIntersectsBox(rect, { x1, y1, x2, y2 }),
+        )
+      )
+        return true;
+      if (ordered) maskedBoxes.push(bbox);
+      return false;
+    });
+    return { visibleLayerLines, maskedBoxes };
   }, [layerLines, layerExclusionRects]);
   const bindingForSelection = !layerReady
     ? ""
@@ -8598,6 +8600,7 @@ export function ImageCanvasEditor({
                   },
                   binding: textLayer.binding,
                   lines: visibleLayerLines,
+                  maskedBoxes,
                 }
               : undefined
           }
@@ -8981,6 +8984,7 @@ export function ImageCanvasEditor({
               }}
               binding={textLayer.binding}
               lines={visibleLayerLines}
+              maskedBoxes={maskedBoxes}
               viewport={{
                 image: tallImage,
                 size: {
@@ -9007,6 +9011,7 @@ export function ImageCanvasEditor({
                 }}
                 binding={textLayer.binding}
                 lines={visibleLayerLines}
+                maskedBoxes={maskedBoxes}
                 viewport={{ image: layerImage, size: stageSize }}
                 layoutBox={(bbox) => {
                   const image = imageRef.current;

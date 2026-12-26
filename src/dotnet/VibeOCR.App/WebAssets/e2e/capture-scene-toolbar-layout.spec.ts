@@ -1294,31 +1294,52 @@ for (const reverse of [false, true]) {
   });
 }
 
-test("斜拍金额比编号略高且越过下排中线，拖到外侧仍复制同排", async ({
-  page,
-}) => {
-  await mountScene(page, 1280, 720, { initialTool: "select" });
-  const fields = [
-    { text: "编号甲", x1: 80, x2: 230, y1: 100, y2: 140 },
-    { text: "金额甲", x1: 640, x2: 790, y1: 109, y2: 151 },
-    { text: "编号乙", x1: 80, x2: 230, y1: 141, y2: 157 },
-    { text: "金额乙", x1: 640, x2: 790, y1: 152, y2: 168 },
-  ].map((line, order) => ({ ...line, order }));
-  await sendState(page, "recognition", textLayerState(0, fields));
-  const glyphs = page.locator(".editor-selectable-text .image-text-glyphs");
-  await expect(glyphs).toHaveCount(4);
-  const { start, end, out } = await glyphs.evaluateAll((items) => {
-    const a = items[0]!.getBoundingClientRect();
-    const b = items[1]!.getBoundingClientRect();
-    const y = a.top + a.height / 2;
-    return {
-      start: { x: a.left + 1, y },
-      end: { x: b.right - 1, y: b.top + b.height / 2 },
-      out: { x: items[1]!.parentElement!.getBoundingClientRect().right + 4, y },
-    };
+for (const masked of [false, true]) {
+  test(`斜拍金额越过下排中线${masked ? "且下方金额已遮挡" : ""}，拖到外侧仍复制同排`, async ({
+    page,
+  }) => {
+    const excludeBoxes = masked
+      ? [{ x: 655, y: 156, width: 120, height: 8 }]
+      : [];
+    await mountScene(
+      page,
+      1280,
+      720,
+      { initialTool: "select" },
+      true,
+      excludeBoxes,
+    );
+    const fields = [
+      { text: "编号甲", x1: 80, x2: 230, y1: 100, y2: 140 },
+      { text: "金额甲", x1: 640, x2: 790, y1: 109, y2: 151 },
+      { text: "编号乙", x1: 80, x2: 230, y1: 141, y2: 157 },
+      { text: "金额乙", x1: 640, x2: 790, y1: 152, y2: 168 },
+    ].map((line, order) => ({ ...line, order }));
+    const state = textLayerState(0, fields);
+    await sendState(page, "recognition", {
+      ...state,
+      screenshotSession: { ...state.screenshotSession, excludeBoxes },
+    });
+    const glyphs = page.locator(".editor-selectable-text .image-text-glyphs");
+    await expect(glyphs).toHaveCount(fields.length - excludeBoxes.length);
+    if (masked)
+      await expect(page.getByText("金额乙", { exact: true })).toHaveCount(0);
+    const { start, end, out } = await glyphs.evaluateAll((items) => {
+      const a = items[0]!.getBoundingClientRect();
+      const b = items[1]!.getBoundingClientRect();
+      const y = a.top + a.height / 2;
+      return {
+        start: { x: a.left + 1, y },
+        end: { x: b.right - 1, y: b.top + b.height / 2 },
+        out: {
+          x: items[1]!.parentElement!.getBoundingClientRect().right + 4,
+          y,
+        },
+      };
+    });
+    await dragText(page, "编号甲\n金额甲", start, end, out);
   });
-  await dragText(page, "编号甲\n金额甲", start, end, out);
-});
+}
 
 for (const { title, top, footer, hideSecond } of [
   { title: "跨排标签下的小计与次排仅重叠一个像素", top: 110 },

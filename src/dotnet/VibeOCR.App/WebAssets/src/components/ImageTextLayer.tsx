@@ -36,6 +36,7 @@ export interface ImageTextLayerProps {
   readonly activeSession?: ImageTextLineBinding;
   /** 已按阅读顺序整理的 OCR 行（root 用 toImageTextLines 解析宿主数据）。 */
   readonly lines: readonly ImageTextLine[];
+  readonly maskedBoxes?: readonly ImageTextLine["bbox"][];
   readonly viewport: ImageTextLayerViewport;
   readonly layoutBox?: (
     bbox: ImageTextLine["bbox"],
@@ -58,6 +59,7 @@ export function ImageTextLayer({
   activeSession,
   binding,
   lines,
+  maskedBoxes,
   viewport,
   layoutBox,
 }: ImageTextLayerProps) {
@@ -102,6 +104,7 @@ export function ImageTextLayer({
             return box ? (
               <FittedLine
                 key={index}
+                index={index}
                 inactive={inactive}
                 text={line.text}
                 box={box}
@@ -121,7 +124,9 @@ export function ImageTextLayer({
         drag.current?.abort();
         drag.current = followLineEdge(
           event.nativeEvent,
-          lines.every((line) => line.order !== undefined),
+          lines.every((line) => line.order !== undefined)
+            ? { lines, maskedBoxes }
+            : undefined,
         );
       }}
       ref={(node) => {
@@ -148,15 +153,31 @@ function columnOffset(target: Text, box: DOMRect, x: number) {
 
 // 原生选区一定包含两个端点之间的所有文字。只沿阅读顺序连续的同排
 // 字段寻找留白终点，跨行高框即使覆盖本行也不能让选区绕回上一排。
-function adjacentColumns(line: Element, box: DOMRect, engineOrdered: boolean) {
+type OrderedLayout = Pick<ImageTextLayerProps, "lines" | "maskedBoxes">;
+function adjacentColumns(
+  line: Element,
+  box: DOMRect,
+  layout: OrderedLayout | undefined,
+) {
   // 引擎可能交替排列不同列。此时只用起始框判断终点，不按界面左右
   // 顺序截断中间文字，原生 Selection 始终按 DOM 中的引擎读序取字。
-  if (engineOrdered) {
+  if (layout) {
     // 同列上下两排的中心限制留白可吸附的范围。跨排标签仍可直接选中，
     // 但从短行拖到其右侧的空隙时，不能以它为终点选进相邻行。
+    // 在原图归一化坐标中判同行，不让缩放取整或遮挡改变可见栏的归属。
+    // 被遮挡的框只参与几何判断，终点始终来自实际渲染的文字。
+    const rectOf = ([x, y, right, bottom]: ImageTextLine["bbox"]) =>
+      new DOMRect(x, y, right - x, bottom - y);
+    const forItem = (item: Element) =>
+      rectOf(layout.lines[Number(item.getAttribute("data-line-index"))]!.bbox);
+    const source = forItem(line);
     const others = Array.from(line.parentElement?.children ?? [])
       .filter((item) => item !== line)
-      .map((item) => ({ item, rect: item.getBoundingClientRect() }));
+      .map((item) => ({ item, rect: forItem(item) }));
+    const context = [
+      ...others.map(({ rect }) => rect),
+      ...(layout.maskedBoxes ?? []).map(rectOf),
+    ];
     const center = (r: DOMRect) => r.top + r.height / 2;
     const overlap = (a: DOMRect, b: DOMRect) =>
       Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
@@ -166,12 +187,12 @@ function adjacentColumns(line: Element, box: DOMRect, engineOrdered: boolean) {
     const separate = (a: DOMRect, b: DOMRect) =>
       overlap(a, b) < Math.min(a.height, b.height) / 2;
     const candidates = others.filter(
-      ({ rect }) => !sameColumn(box, rect) && overlap(box, rect) > 0,
+      ({ rect }) => !sameColumn(source, rect) && overlap(source, rect) > 0,
     );
     function boundaries(origin: DOMRect) {
       let above: DOMRect | undefined;
       let below: DOMRect | undefined;
-      for (const { rect } of others) {
+      for (const rect of context) {
         if (!sameColumn(origin, rect) || !separate(origin, rect)) continue;
         const y = center(rect);
         if (y < origin.top && (!above || y > center(above))) above = rect;
@@ -186,8 +207,7 @@ function adjacentColumns(line: Element, box: DOMRect, engineOrdered: boolean) {
       const down = center(neighbor) > center(origin);
       const direction = down ? 1 : -1;
       const following = (column: DOMRect) =>
-        others
-          .map(({ rect }) => rect)
+        context
           .filter(
             (rect) =>
               direction * (center(rect) - center(column)) > 0 &&
@@ -241,18 +261,19 @@ function adjacentColumns(line: Element, box: DOMRect, engineOrdered: boolean) {
           hasPeer(rect, below, origin))
       );
     }
-    const start = boundaries(box);
+    const start = boundaries(source);
     return candidates
       .filter(({ rect }) => {
         if (!beside(rect, start)) return false;
         // 起点上、下某格可能为空或已遮挡。对夹在中间的框，也由另一侧
-        // 同排的可见栏核对跨排范围，不能用隔了一排的格填补空位。
-        const left = rect.left < box.left;
+        // 同排的行框核对跨排范围，不能用隔了一排的格填补空位。
+        const left = rect.left < source.left;
         let opposite: DOMRect | undefined;
-        for (const { rect: other } of candidates) {
+        for (const other of context) {
+          if (sameColumn(source, other)) continue;
           if (left ? other.right > rect.left : other.left < rect.right)
             continue;
-          if (separate(other, box)) continue;
+          if (separate(other, source)) continue;
           if (
             !opposite ||
             (left ? other.right > opposite.right : other.left < opposite.left)
@@ -294,7 +315,7 @@ function adjacentColumns(line: Element, box: DOMRect, engineOrdered: boolean) {
 
 // 字框外是不可选的画布。Chromium 会把同行的空白当作文档末尾，
 // 连带选中另一列甚至整张截图。只校准普通拖选在起始行左右两侧的终点。
-function followLineEdge(event: MouseEvent, engineOrdered: boolean) {
+function followLineEdge(event: MouseEvent, layout: OrderedLayout | undefined) {
   if (
     event.button !== 0 ||
     event.detail !== 1 ||
@@ -368,7 +389,7 @@ function followLineEdge(event: MouseEvent, engineOrdered: boolean) {
     // 完整读序下，两端的细字可能错开半行以上。此时只保留鼠标确实
     // 拖到过的那一栏，不能凭很窄的重叠从留白吸到陌生的下一行。
     const canReach = (item: Element, rect: DOMRect) =>
-      !engineOrdered ||
+      !layout ||
       item === previousColumn ||
       Math.min(rect.bottom, box.bottom) - Math.max(rect.top, box.top) >=
         Math.min(rect.height, box.height) / 2;
@@ -379,9 +400,7 @@ function followLineEdge(event: MouseEvent, engineOrdered: boolean) {
         hit === line ||
         e.target !== hit ||
         !inStart ||
-        ((neighbors ??= adjacentColumns(line, box, engineOrdered)).includes(
-          hit,
-        ) &&
+        ((neighbors ??= adjacentColumns(line, box, layout)).includes(hit) &&
           canReach(hit, hit.getBoundingClientRect()))
       ) {
         reached = hit;
@@ -392,7 +411,7 @@ function followLineEdge(event: MouseEvent, engineOrdered: boolean) {
     if (!left && e.clientX < box.right) return;
     // 以鼠标横向到达的最远一栏为终点。按实际位置计算，浏览器合并
     // 中间的鼠标事件或指针折回两栏之间时也能正确命中。
-    neighbors ??= adjacentColumns(line, box, engineOrdered);
+    neighbors ??= adjacentColumns(line, box, layout);
     // 快速拖动可能只命中首尾两栏。向回微调时，中间的矮栏也已
     // 被跨过。指针从未到达的旁栏下方仍按空隙处理。
     const previous =
@@ -451,12 +470,14 @@ function followLineEdge(event: MouseEvent, engineOrdered: boolean) {
 }
 
 function FittedLine({
+  index,
   inactive,
   text,
   box,
   score,
   parallelRow,
 }: {
+  readonly index: number;
   readonly inactive: boolean;
   readonly text: string;
   readonly box: { left: number; top: number; width: number; height: number };
@@ -479,6 +500,7 @@ function FittedLine({
         lowConfidence ? "image-text-line low-confidence" : "image-text-line"
       }
       title={score === undefined ? undefined : confidenceLabel(score)}
+      data-line-index={index}
       data-parallel-row={parallelRow}
       style={{
         left: `${box.left}px`,
