@@ -150,6 +150,9 @@ test("已载入图片的编辑页：文档焦点与画布焦点的 Ctrl+V 都不
   );
   const canvas = page.getByLabel("图片检查画布");
   await expect(canvas).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "粘贴图片", exact: true }),
+  ).toHaveAttribute("title", "粘贴图片");
   // 已载入图片、焦点在文档：不隐式换图。
   await page.keyboard.press("Control+v");
   // 画布持有焦点：编辑器自己的对象粘贴先消费按键。

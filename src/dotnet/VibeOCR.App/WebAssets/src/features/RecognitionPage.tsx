@@ -701,7 +701,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
             capabilities={viewState.capabilities}
             action={{ type: "recognition.readClipboard" }}
             actions={actions}
-            title="从剪贴板 (Ctrl+V)"
+            title={pasteReady ? "从剪贴板 (Ctrl+V)" : "从剪贴板"}
             icon={<ClipboardPaste aria-hidden="true" size={16} />}
           >
             从剪贴板
