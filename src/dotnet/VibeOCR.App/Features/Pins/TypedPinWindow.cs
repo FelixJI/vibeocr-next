@@ -67,7 +67,7 @@ internal sealed class TypedPinWindow : IDisposable
   {
     PinId = pinId ?? Guid.NewGuid();
     this.kind = kind;
-    editor.MaxLength = kind == ContentKind.Formula ? 0 : 256 * 1024;
+    editor.MaxLength = kind == ContentKind.Formula ? 0 : PinSnapshotStore.MaximumRecoveryCharacters;
     editor.BeforeTextChanging += (_, args) =>
     {
       if (exitFrozen) { args.Cancel = true; return; }

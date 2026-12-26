@@ -58,6 +58,9 @@ public sealed partial class App
         case "PinsFormulaWindowLifecycleAndExitRecovery":
           await VerifyPinsUiAsync(layout, lifecycle: scenario == "PinsFormulaWindowLifecycleAndExitRecovery");
           break;
+        case "PinsSelectionCreatesEditableTextPin":
+          await VerifyPinsUiAsync(layout, lifecycle: false, selection: true);
+          break;
         case "WebResourceResponseStopsAfterWebViewCloses":
           await VerifyClosedWebResourceResponseAsync(layout, disposeBeforeResponse: true);
           await VerifyClosedWebResourceResponseAsync(layout, disposeBeforeResponse: false, waitForBrowserExit: true);
@@ -436,19 +439,22 @@ public sealed partial class App
       window.Close();
     }
 
-    void MovePointer(PointL point)
+    void MovePointer(PointL point) => SmokeMovePointer(handle, point.X, point.Y);
+  }
+
+  internal static void SmokeMovePointer(nint handle, int x, int y)
+  {
+    Check(GetAncestor(WindowFromPoint(new PointL { X = x, Y = y }), 2) == handle,
+        "Pointer target is outside the owned smoke window.");
+    var move = new SmokeInput
     {
-      Check(GetAncestor(WindowFromPoint(point), 2) == handle, "Pointer target is outside the owned hint window.");
-      var move = new SmokeInput
-      {
-        MouseX = (int)((((long)point.X - GetSystemMetrics(76)) * 65536 + 32768) / GetSystemMetrics(78)),
-        MouseY = (int)((((long)point.Y - GetSystemMetrics(77)) * 65536 + 32768) / GetSystemMetrics(79)),
-        MouseFlags = 0x0001 | 0x2000 | 0x4000 | 0x8000, // MOVE | MOVE_NOCOALESCE | VIRTUALDESK | ABSOLUTE
-      };
-      Check(SendInput(1, [move], Marshal.SizeOf<SmokeInput>()) == 1, "Cannot deliver hover input.");
-      Check(GetCursorPos(out PointL positioned) && positioned.X == point.X && positioned.Y == point.Y,
-          "Hover input did not reach the owned target.");
-    }
+      MouseX = (int)((((long)x - GetSystemMetrics(76)) * 65536 + 32768) / GetSystemMetrics(78)),
+      MouseY = (int)((((long)y - GetSystemMetrics(77)) * 65536 + 32768) / GetSystemMetrics(79)),
+      MouseFlags = 0x0001 | 0x2000 | 0x4000 | 0x8000, // MOVE | MOVE_NOCOALESCE | VIRTUALDESK | ABSOLUTE
+    };
+    Check(SendInput(1, [move], Marshal.SizeOf<SmokeInput>()) == 1, "Cannot deliver hover input.");
+    Check(GetCursorPos(out PointL positioned) && positioned.X == x && positioned.Y == y,
+        "Hover input did not reach the owned target.");
   }
 
   private static async Task VerifyScrollCaptureUiAsync(string scenario)

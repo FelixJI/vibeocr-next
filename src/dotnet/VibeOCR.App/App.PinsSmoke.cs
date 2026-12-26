@@ -21,7 +21,7 @@ public sealed partial class App
     public bool SetEnabled(bool enabled) => true;
   }
 
-  private async Task VerifyPinsUiAsync(PortableLayout layout, bool lifecycle)
+  private async Task VerifyPinsUiAsync(PortableLayout layout, bool lifecycle, bool selection = false)
   {
     layout = layout with { WebAssetsRoot = Path.Combine(AppContext.BaseDirectory, "WebAssets") };
     var decodeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -37,7 +37,7 @@ public sealed partial class App
       static () => throw new InvalidOperationException(), () => new SettingsViewModel(_inferenceGateway),
       () => new ShellViewModel(new PinSmokeHotkeys(), new PinSmokeStartup()),
       static () => throw new InvalidOperationException(), new WindowLayoutStore(Path.Combine(layout.DataRoot, "layout.json")),
-      inferenceAttached: () => false, supervisorInstanceId: () => "pins-smoke",
+      inferenceAttached: () => false, supervisorInstanceId: () => main?.SmokeServiceInstance ?? "pins-smoke",
       preparePinnedTextLayer: (session, revision, path, token) => main!.VerifyMaskedPinOcrInputAsync(session, revision, path, token),
       pinHistoryFactory: dataRoot => new PinHistoryStore(dataRoot, validateLoadedImage: async png =>
       {
@@ -62,11 +62,20 @@ public sealed partial class App
     try
     {
       await decodeStarted.Task;
-      if (!main.AppWindow.IsVisible || !main.SmokeHistoryInitializing)
-        throw new InvalidOperationException("Main window activation waited for history decoding.");
-      await main.VerifyLoadingHistoryQueryAsync(() => decodeReleased.TrySetResult(true));
-      await main.SmokeHistoryInitialization;
-      await main.VerifyPinsSelfCheckAsync(lifecycle, bridgeReady);
+      if (selection)
+      {
+        decodeReleased.TrySetResult(true);
+        await main.SmokeHistoryInitialization;
+        await main.VerifyPinSelectionToTextPinAsync(bridgeReady);
+      }
+      else
+      {
+        if (!main.AppWindow.IsVisible || !main.SmokeHistoryInitializing)
+          throw new InvalidOperationException("Main window activation waited for history decoding.");
+        await main.VerifyLoadingHistoryQueryAsync(() => decodeReleased.TrySetResult(true));
+        await main.SmokeHistoryInitialization;
+        await main.VerifyPinsSelfCheckAsync(lifecycle, bridgeReady);
+      }
       scenarioPassed = true;
     }
     finally
