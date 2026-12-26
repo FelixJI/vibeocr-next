@@ -12,6 +12,7 @@ interface CapabilityGateProps<Command> {
   readonly icon?: ReactElement;
   readonly children: ReactNode;
   readonly disabled?: boolean;
+  readonly title?: string;
 }
 
 export function CapabilityGate<

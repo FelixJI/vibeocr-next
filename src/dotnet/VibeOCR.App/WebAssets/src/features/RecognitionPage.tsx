@@ -40,6 +40,7 @@ import {
 import {
   hasTextSelection,
   isEditableTarget,
+  isPasteImageShortcut,
   shouldRunDocumentCommand,
 } from "../app/keyboard";
 
@@ -597,12 +598,30 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
       return accepted;
     },
   };
+  // 空舞台 Ctrl+V：与“从剪贴板”按钮同一命令与启用条件（已连接、有剪贴板
+  // 能力、不忙碌），仅在没有输入图、截图会话与任何在手结果/编辑时生效；
+  // 已有内容时保留画布、表格与文本各自的粘贴语义，不隐式替换。
+  const pasteReady =
+    viewState.connected &&
+    viewState.capabilities.includes("recognition.clipboard") &&
+    !booleanValue(state.isBusy) &&
+    !input &&
+    !session &&
+    result === undefined &&
+    structured === undefined &&
+    pendingEdit === undefined &&
+    !editingResult;
   // Windows 常用命令：打开与工具栏按钮同一入口；Ctrl+C 仅在无文本选择、
   // 目标非输入控件且存在可复制结果时降级为复制识别结果（镜像页级唯一
   // 复制按钮：lines 结果按当前排版模式，其余 plain），不覆盖用户已有
   // 文本选区复制。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isPasteImageShortcut(event) && pasteReady) {
+        event.preventDefault();
+        void actions.run({ type: "recognition.readClipboard" });
+        return;
+      }
       if (
         !shouldRunDocumentCommand(event) ||
         event.repeat ||
@@ -653,6 +672,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
     reviewDisabled,
     openFind,
     copyResult,
+    pasteReady,
   ]);
   const importError = importErrorLabel(state.importError);
   const showTaskStatus =
@@ -681,6 +701,7 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
             capabilities={viewState.capabilities}
             action={{ type: "recognition.readClipboard" }}
             actions={actions}
+            title="从剪贴板 (Ctrl+V)"
             icon={<ClipboardPaste aria-hidden="true" size={16} />}
           >
             从剪贴板

@@ -27,7 +27,10 @@ import {
 import { PinHistoryPanel } from "../components/PinHistoryPanel";
 import { parsePinHistory } from "../components/pinHistoryState";
 
-import { shouldRunDocumentCommand } from "../app/keyboard";
+import {
+  isPasteImageShortcut,
+  shouldRunDocumentCommand,
+} from "../app/keyboard";
 
 import { EmptyStage, Workspace } from "../components/Workspace";
 
@@ -314,11 +317,26 @@ export function ImageEditPage({ viewState, actions }: FeatureProps) {
     if (!document.hidden && document.hasFocus() && choose && !choose.disabled)
       choose.focus();
   }, [busy, scene]);
+  // 空舞台 Ctrl+V 的页面条件：普通编辑窗、已连接、不忙碌，且没有输入图、
+  // 截图会话或进行中的工程打开准备；已有画布时保留编辑器自己的对象粘贴
+  // （#232），不隐式换图。
+  const pasteReady =
+    viewState.connected &&
+    !busy &&
+    projectOpen === undefined &&
+    !input &&
+    !session;
   // Windows 打开命令：与“选择图片”按钮同一入口与启用条件；截图现场窗
-  // （scene）由 ImageCanvasEditor 承载会话命令，不接收文档级打开。
+  // （scene）与钉图窗（pin）由 ImageCanvasEditor 承载会话命令，不接收
+  // 文档级打开与粘贴。
   useEffect(() => {
     if (scene || pin) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isPasteImageShortcut(event) && pasteReady) {
+        event.preventDefault();
+        void actions.run({ type: "imageEdit.readClipboard" });
+        return;
+      }
       if (
         !shouldRunDocumentCommand(event) ||
         event.repeat ||
@@ -335,7 +353,7 @@ export function ImageEditPage({ viewState, actions }: FeatureProps) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [openImage, viewState.connected, busy, scene, pin]);
+  }, [openImage, viewState.connected, busy, scene, pin, pasteReady, actions]);
   return (
     <Workspace
       title={scene ? "截图现场编辑" : pin ? "钉图编辑" : "图片编辑"}
@@ -354,6 +372,7 @@ export function ImageEditPage({ viewState, actions }: FeatureProps) {
               <Button
                 disabled={!viewState.connected || busy}
                 onClick={() => actions.run({ type: "imageEdit.readClipboard" })}
+                title="粘贴图片 (Ctrl+V)"
                 icon={<ClipboardPaste aria-hidden="true" size={16} />}
               >
                 粘贴图片
