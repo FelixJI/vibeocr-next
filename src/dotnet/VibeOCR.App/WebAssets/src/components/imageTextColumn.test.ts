@@ -7,6 +7,16 @@ function box(left: number, right: number, top: number) {
 }
 
 describe("columnExclusions", () => {
+  it("recognizes a sloping peer only when its projected row is in the selected column", () => {
+    const first = { ...box(0, 30, 10), parallelRow: "2" };
+    const last = { ...box(0, 30, 21), parallelRow: "4" };
+    const price = { ...box(45, 80, 4), parallelRow: "2" };
+    expect(columnExclusions([first, price, last])).toEqual([1]);
+    expect(
+      columnExclusions([first, { ...price, parallelRow: "0" }, last]),
+    ).toBeUndefined();
+  });
+
   it("keeps right-aligned amounts despite different digit counts and an offset neighbor", () => {
     expect(
       columnExclusions([

@@ -117,6 +117,64 @@ for (const scope of ["recognition", "imageEdit"] as const)
     },
   );
 
+for (const scope of ["recognition", "imageEdit"] as const)
+  test(scope + " 首次横拖取字时画布不移动也不带出下一排", async ({ page }) => {
+    await page.setViewportSize({ width: 1080, height: 730 });
+    await page.route("**/tall-layer.svg", (route) =>
+      route.fulfill({
+        contentType: "image/svg+xml",
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="400"><rect width="900" height="400" fill="white"/></svg>',
+      }),
+    );
+    const fields = ["编号007", "1250.00", "编号008", "120.30"].map(
+      (text, index) => {
+        const x1 = index % 2 === 0 ? 40 : 580;
+        const y1 = index < 2 ? 100 : 160;
+        return { text, x1, y1, x2: x1 + 120, y2: y1 + 25, score: 0.96 };
+      },
+    );
+    await mountHost(page, {
+      ...snapshot,
+      route: scope,
+      capabilities: ["recognition.annotation", "recognition.screenshotSession"],
+      features: {
+        [scope]: {
+          isBusy: false,
+          recognitionModes: readyImageRecognitionModes,
+          input: image,
+          screenshotSession: binding,
+          textLayer: {
+            status: "textlayer.ready",
+            binding,
+            image,
+            lines: fields,
+          },
+        },
+      },
+    });
+    if (scope === "recognition")
+      await page.getByRole("button", { name: "编辑图片", exact: true }).click();
+    const glyphs = page.locator(".editor-selectable-text .image-text-glyphs");
+    await expect(glyphs).toHaveCount(4);
+    const start = (await glyphs.first().boundingBox())!;
+    const end = (await glyphs.nth(1).boundingBox())!;
+    await page.mouse.move(start.x + 1, start.y + start.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(end.x + end.width - 1, end.y + end.height / 2, {
+      steps: 12,
+    });
+    await page.mouse.up();
+    const text = "编号007\n1250.00";
+    expect.soft(await glyphs.first().boundingBox()).toEqual(start);
+    expect(await page.evaluate(() => getSelection()?.toString())).toBe(text);
+    await page.getByRole("button", { name: "复制所选", exact: true }).click();
+    await expectCommand(page, {
+      scope,
+      action: "copyScreenshotSelection",
+      arguments: { ...binding, text },
+    });
+  });
+
 test("过长选区切换为单列后可以复制且清除旧提示", async ({ page, baseURL }) => {
   const url = new URL(resourcePath, baseURL).href;
   const body = JSON.stringify(
@@ -537,4 +595,53 @@ test("读取长截图途中换图只保留新会话的短文字", async ({ page,
   await expect(glyphs).toHaveText(["新图"]);
   release();
   await expect(glyphs).toHaveText(["新图"]);
+});
+
+test("遮挡唯一无读序的行后，复制保留桌面投影中的同行字段顺序", async ({
+  page,
+}) => {
+  await page.route("**/tall-layer.svg", (route) =>
+    route.fulfill({ contentType: "image/svg+xml", body: preview }),
+  );
+  // 原始批次缺少完整 order。桌面按几何排成编号、金额、备注。
+  // 遮挡备注后其余两行恰好都有 order，不能再据此交换两列。
+  const input = {
+    isBusy: false,
+    recognitionModes: readyImageRecognitionModes,
+    input: image,
+    screenshotSession: {
+      ...binding,
+      excludeBoxes: [{ x: 10, y: 480, width: 880, height: 160 }],
+    },
+    textLayer: {
+      status: "textlayer.ready",
+      binding,
+      image,
+      lines: [
+        { text: "007", x1: 40, y1: 112.5, x2: 240, y2: 152.5, order: 3 },
+        { text: "168.50", x1: 640, y1: 110, x2: 890, y2: 150, order: 1 },
+        { text: "备注", x1: 40, y1: 500, x2: 250, y2: 580, order: null },
+      ],
+    },
+  };
+  await mountHost(page, {
+    ...snapshot,
+    route: "imageEdit",
+    capabilities: ["recognition.annotation", "recognition.screenshotSession"],
+    features: { imageEdit: input },
+  });
+  const glyphs = page.locator(".image-text-glyphs");
+  await expect(glyphs).toHaveText(["007", "168.50"]);
+  await glyphs.evaluateAll((nodes) => {
+    const end = nodes[1]!.firstChild!;
+    document
+      .getSelection()!
+      .setBaseAndExtent(nodes[0]!.firstChild!, 0, end, end.textContent!.length);
+  });
+  await page.getByRole("button", { name: "复制所选", exact: true }).click();
+  await expectCommand(page, {
+    scope: "imageEdit",
+    action: "copyScreenshotSelection",
+    arguments: { ...binding, text: "007\n168.50" },
+  });
 });

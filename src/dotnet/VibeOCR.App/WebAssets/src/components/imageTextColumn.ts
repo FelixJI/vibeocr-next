@@ -1,4 +1,6 @@
-type Box = Pick<DOMRect, "left" | "right" | "top" | "bottom">;
+type Box = Pick<DOMRect, "left" | "right" | "top" | "bottom"> & {
+  readonly parallelRow?: string | null;
+};
 
 // 仅擦边的两个字框可能属于相邻栏。按宽度降序检查，每个较窄框的
 // 中点都须落在之前所有宽框内，即任意两行至少重叠较窄框的一半。
@@ -50,10 +52,13 @@ export function columnExclusions(
   if (!skipped.length || !alignedColumn(kept)) return;
   // 合并行会占用旁栏的水平空间。遇到不与任何本列行并排的零散
   // 段落也放弃，不把缩进或浮动的文字当成应当丢弃的另一列。
+  const confirmedRows = new Set(kept.map((box) => box.parallelRow));
   let row = 0;
   for (const index of skipped) {
     const box = boxes[index];
     if (!box || (box.right > minX && box.left < maxX)) return;
+    // 已确认的斜排可能只在一角相交。仍须满足上面的本列对齐和栏间留白。
+    if (box.parallelRow != null && confirmedRows.has(box.parallelRow)) continue;
     while (row < kept.length && kept[row]!.bottom <= box.top) row++;
     // 轻微擦到上一行的缩进段落不能当作旁栏。相交的行可能不止一个，
     // 只要其中一行与它重叠至少半个较小框的高度，就存在同排文字。

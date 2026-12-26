@@ -226,6 +226,7 @@ export interface ScreenshotTextLayerState {
         readonly x2: number;
         readonly y2: number;
         readonly order?: number | null;
+        readonly parallelRow?: number;
         readonly score?: number | null;
       }[]
     | null;
@@ -6307,7 +6308,7 @@ export function ImageCanvasEditor({
     () =>
       measuredSize && measuredSize.image === layerImage && layerImage
         ? measuredSize.size
-        : layerImage
+        : layerImage && typeof ResizeObserver === "undefined"
           ? {
               width: canvasRef.current?.clientWidth || layerImage.naturalWidth,
               height:
@@ -6316,12 +6317,13 @@ export function ImageCanvasEditor({
           : undefined,
     [measuredSize, layerImage],
   );
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!layerReady || !layerImage) return undefined;
     const element = canvasRef.current;
     if (!element || typeof ResizeObserver === "undefined") return undefined;
-    // 布局尺寸优先；无布局环境回退为最终 PNG 自然尺寸（1:1 显示）。
-    const observer = new ResizeObserver(() => {
+    // 画布刚展开时宽高可能为零。等量到真实尺寸再接受拖选，
+    // 避免用 PNG 自然尺寸短暂盖在较小的画布上。
+    const measure = () => {
       const width = element.clientWidth;
       const height = element.clientHeight;
       if (width > 0 && height > 0) {
@@ -6332,8 +6334,11 @@ export function ImageCanvasEditor({
             ? current
             : { image: layerImage, size: { width, height } },
         );
-      }
-    });
+      } else setMeasuredSize(undefined);
+    };
+    // 工具栏与文字层在同一帧出现。先量提交后的画布，首帧就使用正确的坐标。
+    measure();
+    const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
   }, [layerReady, layerImage]);
@@ -6356,30 +6361,34 @@ export function ImageCanvasEditor({
       return [{ x: 0, y: 0, width: 1000, height: 1000 }];
     }
   }, [layerReady, state, imageForLayer, displayCanvas]);
-  const visibleLayerLines = useMemo(
-    () =>
-      toImageTextLines(
-        (layerLines ?? [])
-          .filter(
-            (line) =>
-              !layerExclusionRects?.some((rect) =>
-                rectIntersectsBox(rect, {
-                  x1: Math.min(line.x1, line.x2),
-                  y1: Math.min(line.y1, line.y2),
-                  x2: Math.max(line.x1, line.x2),
-                  y2: Math.max(line.y1, line.y2),
-                }),
-              ),
-          )
-          .map((line) => ({
-            text: line.text,
-            bbox: [line.x1, line.y1, line.x2, line.y2] as const,
-            order: line.order ?? undefined,
-            score: line.score ?? undefined,
-          })),
-      ),
-    [layerLines, layerExclusionRects],
-  );
+  const { visibleLayerLines, maskedBoxes } = useMemo(() => {
+    // 遮挡后也沿用整批的读序来源。缺序字段被过滤不代表引擎给出了完整顺序。
+    const ordered = layerLines?.every((line) => (line.order ?? -1) >= 0);
+    const projected = toImageTextLines(
+      (layerLines ?? []).map((line) => ({
+        text: line.text,
+        bbox: [line.x1, line.y1, line.x2, line.y2] as const,
+        order: ordered ? (line.order ?? undefined) : undefined,
+        parallelRow: line.parallelRow,
+        score: line.score ?? undefined,
+      })),
+      "projected",
+    );
+    // 屏蔽行的文字不进入选区。完整读序的斜排仍需要同列行框来判定边界。
+    const maskedBoxes: (typeof projected)[number]["bbox"][] = [];
+    const visibleLayerLines = projected.filter(({ bbox }) => {
+      const [x1, y1, x2, y2] = bbox;
+      if (
+        !layerExclusionRects?.some((rect) =>
+          rectIntersectsBox(rect, { x1, y1, x2, y2 }),
+        )
+      )
+        return true;
+      if (ordered) maskedBoxes.push(bbox);
+      return false;
+    });
+    return { visibleLayerLines, maskedBoxes };
+  }, [layerLines, layerExclusionRects]);
   const bindingForSelection = !layerReady
     ? ""
     : readTall
@@ -7327,6 +7336,16 @@ export function ImageCanvasEditor({
   // 取字上下文操作（按钮，非属性）：主排按工具显示。
   // 取字上下文动作出现条件（textLayerControls 是恒真 fragment，需要独立
   // 布尔驱动第二排收起判定）。
+  // 普通画布会随设置栏高度缩放。在第一次拖选前留出复制按钮的位置，
+  // 避免同一鼠标落点移到另一排。截图现场有独立的浮动工具栏。
+  const showSelectionCopy =
+    readTall ||
+    hasSelection ||
+    (!captureStyle &&
+      !proofreading &&
+      !tallImage &&
+      imagesReady &&
+      visibleLayerLines.length > 0);
   const textLayerActionsActive =
     (tool === "select" || tool === "textSelect") &&
     (textLayerStatus === "textlayer.reading" ||
@@ -7335,8 +7354,8 @@ export function ImageCanvasEditor({
       textLayerStatus === "textlayer.unavailable" ||
       textLayerStatus === "textlayer.failed" ||
       textLayerStatus === "textlayer.cancelled" ||
-      readTall ||
-      hasSelection);
+      !!tallImage ||
+      showSelectionCopy);
   const textLayerControls = (
     <>
       {(tool === "select" || tool === "textSelect") &&
@@ -7389,6 +7408,15 @@ export function ImageCanvasEditor({
             重新准备
           </ToolbarButton>
         )}
+      {/* 长图用模式切换按钮保持这排高度，返回编辑后仍收起空选区的复制。 */}
+      {tallImage && (
+        <Button
+          size="small"
+          onClick={() => setReadingChoice({ key: layerKey, active: !readTall })}
+        >
+          {readTall ? "返回编辑画布" : "长图取字"}
+        </Button>
+      )}
       {hasSelection && session && column && (
         <Button
           size="small"
@@ -7406,7 +7434,7 @@ export function ImageCanvasEditor({
         </Button>
       )}
       {(tool === "select" || tool === "textSelect") &&
-        (readTall || hasSelection) &&
+        showSelectionCopy &&
         session && (
           <Button
             disabled={!hasSelection}
@@ -8572,6 +8600,7 @@ export function ImageCanvasEditor({
                   },
                   binding: textLayer.binding,
                   lines: visibleLayerLines,
+                  maskedBoxes,
                 }
               : undefined
           }
@@ -8801,16 +8830,6 @@ export function ImageCanvasEditor({
         {(tool === "select" || tool === "textSelect") && textLayerHint && (
           <p className="editor-guidance">{textLayerHint}</p>
         )}
-        {tallImage && (
-          <Button
-            size="small"
-            onClick={() =>
-              setReadingChoice({ key: layerKey, active: !readTall })
-            }
-          >
-            {readTall ? "返回编辑画布" : "长图取字"}
-          </Button>
-        )}
         {/* 截图现场不提供显示缩放：画布宽度 = 选区宽 × zoom，缩放会破坏
             原位几何；该控件仅保留在识别页与普通编辑页。 */}
         {!captureStyle && (
@@ -8965,6 +8984,7 @@ export function ImageCanvasEditor({
               }}
               binding={textLayer.binding}
               lines={visibleLayerLines}
+              maskedBoxes={maskedBoxes}
               viewport={{
                 image: tallImage,
                 size: {
@@ -8991,6 +9011,7 @@ export function ImageCanvasEditor({
                 }}
                 binding={textLayer.binding}
                 lines={visibleLayerLines}
+                maskedBoxes={maskedBoxes}
                 viewport={{ image: layerImage, size: stageSize }}
                 layoutBox={(bbox) => {
                   const image = imageRef.current;

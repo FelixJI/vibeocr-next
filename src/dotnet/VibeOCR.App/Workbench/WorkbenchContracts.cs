@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using VibeOCR.App.Features.Configuration;
 using VibeOCR.Platform.Windows;
 using VibeOCR.Platform.Bootstrap;
@@ -968,7 +969,11 @@ public sealed record RecognitionTextLayerLine(
   double X2,
   double Y2,
   int? Order = null,
-  double? Score = null);
+  double? Score = null)
+{
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public int? ParallelRow { get; init; }
+}
 
 /// <summary>
 /// One selectable recognition mode on the recognition page. <see cref="Selected"/>

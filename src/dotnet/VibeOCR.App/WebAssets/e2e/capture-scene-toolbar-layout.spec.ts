@@ -41,6 +41,7 @@ async function mountScene(
   height: number,
   geometry?: Partial<typeof sceneGeometry> & { scrolling?: boolean },
   ready = true,
+  excludeBoxes: { x: number; y: number; width: number; height: number }[] = [],
 ) {
   await page.setViewportSize({ width, height });
   await page.route("**/__capture_background", (route) =>
@@ -88,6 +89,7 @@ async function mountScene(
             sessionId: "toolbar-layout",
             revision: 0,
             sceneEditing: true,
+            excludeBoxes,
           },
         },
       },
@@ -1041,6 +1043,183 @@ test("截图取字缩放后保留行内空格、前导零与标点", async ({ pa
   );
 });
 
+test("从金额反向快速拖至编号时跨过中间的跨行文字", async ({ page }) => {
+  await checkSpanningLabel(page, false);
+});
+
+test("引擎给出完整读序时，跨排文字旁的留白不会选中另一排", async ({ page }) => {
+  await checkSpanningLabel(page, true);
+});
+
+async function checkSpanningLabel(page: Page, ordered: boolean) {
+  await mountScene(page, 1280, 720, { initialTool: "select" });
+  await expect(page.getByLabel("图片检查画布")).toHaveAttribute(
+    "data-frame-ready",
+    "true",
+  );
+  const rows = [
+    { text: "跨两行", x1: 340, x2: 490, y1: 101, y2: 158 },
+    { text: "编号甲", x1: 80, x2: 230, y1: 100, y2: 140 },
+    { text: "金额甲", x1: 640, x2: 790, y1: 100, y2: 140 },
+    { text: "编号乙", x1: 80, x2: 230, y1: 141, y2: 158 },
+    { text: "金额乙", x1: 640, x2: 790, y1: 141, y2: 158 },
+  ];
+  const lines = ordered
+    ? rows.map((line, order) => ({ ...line, order }))
+    : rows;
+  await sendState(page, "recognition", textLayerState(0, lines));
+  const point = async (text: string, end: boolean) => {
+    const glyphs = page
+      .locator(".editor-selectable-text")
+      .getByText(text, { exact: true });
+    await expect(glyphs).toBeVisible();
+    const box = (await glyphs.boundingBox())!;
+    return {
+      x: end ? box.x + box.width - 1 : box.x + 1,
+      y: box.y + box.height / 2,
+    };
+  };
+  // 快速拖动时，首个移动事件已越过起点的行框。
+  await dragText(
+    page,
+    "编号甲\n金额甲",
+    await point("金额甲", true),
+    await point("编号甲", false),
+  );
+  // 跨排框排在两行之前。在框外空隙松手，不应把首排内容带进次排。
+  const start = await point("编号乙", false);
+  const span = await point("跨两行", true);
+  const gap = { x: span.x + 5, y: start.y };
+  await dragText(page, "编号乙", start, gap);
+  const right = await page
+    .locator(".editor-selectable-text")
+    .getByText("跨两行", { exact: true })
+    .evaluate((el) => el.parentElement!.getBoundingClientRect().right);
+  await dragText(page, "编号乙", start, await point("金额乙", true), {
+    x: right + 4,
+    y: start.y,
+  });
+  await dragText(page, "跨两行", await point("跨两行", false), span);
+  if (ordered) {
+    // 切到另一份按列阅读的样本前先收起刚才的选区。
+    await page.mouse.click(right + 4, start.y);
+    // 引擎按列给出读序。选区跨到右上角必须保留 DOM 中间的左下角。
+    const columns = [rows[1]!, rows[3]!, rows[2]!, rows[4]!];
+    // 编号甲排到首位，框的位置应保持不变。在文字被替换的同一帧
+    // 取点，避免等到下一次绘制才测量，漏掉沿用旧位置的过渡。
+    const before = await point("编号甲", false);
+    const firstFrame = await page
+      .locator(".editor-selectable-text")
+      .evaluateHandle((root) => ({
+        left: new Promise<number>((resolve) => {
+          const observer = new MutationObserver(() => {
+            const first = root.querySelector(".image-text-glyphs");
+            if (first?.textContent !== "编号甲") return;
+            observer.disconnect();
+            resolve(first.getBoundingClientRect().left);
+          });
+          observer.observe(root, {
+            subtree: true,
+            childList: true,
+            characterData: true,
+          });
+        }),
+      }));
+    await sendState(
+      page,
+      "recognition",
+      textLayerState(
+        0,
+        columns.map((line, order) => ({ ...line, order })),
+      ),
+    );
+    await expect(page.getByText("跨两行", { exact: true })).toHaveCount(0);
+    expect(await firstFrame.evaluate((frame) => frame.left)).toBeCloseTo(
+      before.x - 1,
+      1,
+    );
+    await firstFrame.dispose();
+    const end = await point("金额甲", true);
+    await dragText(
+      page,
+      "编号甲\n编号乙\n金额甲",
+      await point("编号甲", false),
+      end,
+      {
+        x: end.x + 100,
+        y: end.y,
+      },
+    );
+  }
+}
+
+test("紧排小字拖出斜排金额框仍复制整条记录", async ({ page }) => {
+  await mountScene(page, 1280, 720, { initialTool: "select" });
+  await expect(page.getByLabel("图片检查画布")).toHaveAttribute(
+    "data-frame-ready",
+    "true",
+  );
+  const rows = [
+    { text: "编号甲", x1: 160, x2: 310, y1: 100, y2: 140 },
+    { text: "金额甲", x1: 575, x2: 725, y1: 109, y2: 149 },
+    { text: "编号乙", x1: 160, x2: 310, y1: 141, y2: 157, parallelRow: 2 },
+    { text: "金额乙", x1: 575, x2: 725, y1: 150, y2: 166, parallelRow: 2 },
+    { text: "编号丙", x1: 160, x2: 310, y1: 156, y2: 172, parallelRow: 4 },
+    { text: "金额丙", x1: 575, x2: 725, y1: 165, y2: 181, parallelRow: 4 },
+  ];
+  await sendState(page, "recognition", textLayerState(0, rows));
+  const layer = page.locator(".editor-selectable-text");
+  const id = layer.getByText("编号乙", { exact: true });
+  const amount = layer.getByText("金额乙", { exact: true });
+  await expect(id).toBeVisible();
+  const start = (await id.boundingBox())!;
+  const end = (await amount.boundingBox())!;
+  const box = await amount.evaluate((el) => {
+    const rect = el.parentElement!.getBoundingClientRect();
+    return { right: rect.right, top: rect.top };
+  });
+  await dragText(
+    page,
+    "编号乙\n金额乙",
+    { x: Math.floor(start.x + 1), y: start.y + start.height / 2 },
+    { x: Math.ceil(end.x + end.width - 1), y: end.y + end.height / 2 },
+    { x: box.right + 4, y: Math.ceil(box.top) },
+  );
+});
+
+test("只选本列沿用小字斜排的编号与金额配对", async ({ page }) => {
+  await mountScene(page, 2560, 1440, { initialTool: "select" });
+  await expect(page.getByLabel("图片检查画布")).toHaveAttribute(
+    "data-frame-ready",
+    "true",
+  );
+  const rows = [
+    { text: "编号甲", x1: 160, x2: 310, y1: 110, y2: 150 },
+    { text: "金额甲", x1: 575, x2: 725, y1: 100, y2: 140 },
+    { text: "编号乙", x1: 160, x2: 310, y1: 151, y2: 167, parallelRow: 2 },
+    { text: "金额乙", x1: 575, x2: 725, y1: 141, y2: 157, parallelRow: 2 },
+    { text: "编号丙", x1: 160, x2: 310, y1: 168, y2: 184, parallelRow: 4 },
+    { text: "金额丙", x1: 575, x2: 725, y1: 158, y2: 174, parallelRow: 4 },
+  ];
+  await sendState(page, "recognition", textLayerState(0, rows));
+  const layer = page.locator(".editor-selectable-text");
+  const start = (await layer
+    .getByText("编号乙", { exact: true })
+    .boundingBox())!;
+  const end = (await layer.getByText("编号丙", { exact: true }).boundingBox())!;
+  await selectText(
+    page,
+    { x: Math.floor(start.x + 1), y: start.y + start.height / 2 },
+    { x: Math.ceil(end.x + end.width - 1), y: end.y + end.height / 2 },
+  );
+  await page.getByRole("button", { name: "只选本列（2 行）" }).click();
+  await expectTextCopy(page, "编号乙\n编号丙");
+  await page.getByRole("button", { name: "还原选区（3 行）" }).click();
+  expect(await page.evaluate(() => document.getSelection()?.toString())).toBe(
+    "编号乙\n金额乙\n编号丙",
+  );
+});
+
 test("截图取字反向拖到另一行时保留换行和首尾子串", async ({ page }) => {
   const point = await mountTextRows(page, 1);
   await dragText(
@@ -1137,6 +1316,247 @@ for (const reverse of [false, true]) {
       x: edge.x,
       y: bottom,
     });
+  });
+}
+
+for (const [third, quantityX] of [
+  [false, null],
+  [true, null],
+  [true, 340],
+  [true, 229],
+  [true, 491],
+] as const)
+  for (const masked of [false, true]) {
+    test(`${quantityX ? "三栏件数位于" + quantityX : "双栏"}斜拍金额越过下排中线${third ? "且第三排金额增高" : ""}${masked ? "且下方金额已遮挡" : ""}，拖到外侧仍复制同排`, async ({
+      page,
+    }) => {
+      const excludeBoxes = masked
+        ? [{ x: 655, y: 156, width: 120, height: 8 }]
+        : [];
+      await mountScene(
+        page,
+        1280,
+        720,
+        { initialTool: "select" },
+        true,
+        excludeBoxes,
+      );
+      const fields = [
+        { text: "编号甲", x1: 80, x2: 230, y1: 100, y2: 140 },
+        { text: "金额甲", x1: 640, x2: 790, y1: 109, y2: 151 },
+        { text: "编号乙", x1: 80, x2: 230, y1: 141, y2: 157 },
+        { text: "金额乙", x1: 640, x2: 790, y1: 152, y2: 168 },
+        ...(third
+          ? [
+              { text: "编号丙", x1: 80, x2: 230, y1: 158, y2: 174 },
+              { text: "金额丙", x1: 640, x2: 790, y1: 169, y2: 190 },
+            ]
+          : []),
+      ]
+        .flatMap((line) =>
+          quantityX !== null && line.text.startsWith("编号")
+            ? [
+                line,
+                {
+                  ...line,
+                  text: line.text.replace("编号", "件数"),
+                  x1: quantityX,
+                  x2: quantityX + 150,
+                },
+              ]
+            : [line],
+        )
+        .map((line, order) => ({ ...line, order }));
+      const state = textLayerState(0, fields);
+      await sendState(page, "recognition", {
+        ...state,
+        screenshotSession: { ...state.screenshotSession, excludeBoxes },
+      });
+      const glyphs = page.locator(".editor-selectable-text .image-text-glyphs");
+      await expect(glyphs).toHaveCount(fields.length - excludeBoxes.length);
+      if (masked)
+        await expect(page.getByText("金额乙", { exact: true })).toHaveCount(0);
+      const { start, end, out } = await glyphs.evaluateAll(
+        (items, amount) => {
+          const a = items[0]!.getBoundingClientRect();
+          const b = items[amount]!.getBoundingClientRect();
+          const y = a.top + a.height / 2;
+          return {
+            start: { x: a.left + 1, y },
+            end: { x: b.right - 1, y: b.top + b.height / 2 },
+            out: {
+              x:
+                items[amount]!.parentElement!.getBoundingClientRect().right + 4,
+              y,
+            },
+          };
+        },
+        quantityX ? 2 : 1,
+      );
+      await dragText(
+        page,
+        quantityX ? "编号甲\n件数甲\n金额甲" : "编号甲\n金额甲",
+        start,
+        end,
+        out,
+      );
+    });
+  }
+
+for (const { title, top, footer, hideSecond } of [
+  { title: "跨排标签下的小计与次排仅重叠一个像素", top: 110 },
+  { title: "跨排标签与首排等高", top: 116 },
+  { title: "小计下方还有独立合计", top: 110, footer: 190 },
+  { title: "合计与第三排仅边缘相擦", top: 110, footer: 175 },
+  {
+    title: "遮挡起点下方的金额后仍可按对侧编号识别跨排标签",
+    top: 116,
+    hideSecond: true,
+  },
+]) {
+  test(`${title}，回拖留白不选入编号`, async ({ page }) => {
+    const excludeBoxes = hideSecond
+      ? [{ x: 655, y: 144, width: 120, height: 10 }]
+      : [];
+    await mountScene(
+      page,
+      1280,
+      720,
+      { initialTool: "select" },
+      true,
+      excludeBoxes,
+    );
+    const fields = [
+      { text: "跨两行", x1: 340, x2: 490, y1: top, y2: 156 },
+      { text: "编号甲", x1: 80, x2: 230, y1: 100, y2: 140 },
+      { text: "金额甲", x1: 640, x2: 790, y1: 100, y2: 140 },
+      { text: "编号乙", x1: 80, x2: 230, y1: 141, y2: 158 },
+      { text: "金额乙", x1: 640, x2: 790, y1: 141, y2: 158 },
+      { text: "编号丙", x1: 80, x2: 230, y1: 159, y2: 176 },
+      { text: "小计", x1: 340, x2: 490, y1: 157, y2: 174 },
+      { text: "金额丙", x1: 640, x2: 790, y1: 159, y2: 176 },
+      ...(footer
+        ? [{ text: "合计", x1: 340, x2: 490, y1: footer, y2: footer + 32 }]
+        : []),
+    ].map((line, order) => ({ ...line, order }));
+    const projection = textLayerState(0, fields);
+    await sendState(page, "recognition", {
+      ...projection,
+      screenshotSession: { ...projection.screenshotSession, excludeBoxes },
+    });
+    const glyphs = page.locator(".editor-selectable-text .image-text-glyphs");
+    await expect(glyphs).toHaveCount(fields.length - excludeBoxes.length);
+    if (hideSecond)
+      await expect(page.getByText("金额乙", { exact: true })).toHaveCount(0);
+    const { start, end, gap } = await glyphs.evaluateAll((items) => {
+      const a = items[1]!.getBoundingClientRect();
+      const b = items[2]!.getBoundingClientRect();
+      const y = a.top + a.height / 2;
+      return {
+        start: { x: b.right - 1, y },
+        end: { x: a.left + 1, y },
+        gap: {
+          x: items[0]!.parentElement!.getBoundingClientRect().left - 4,
+          y,
+        },
+      };
+    });
+    await dragText(page, "金额甲", start, end, gap);
+  });
+}
+test("完整读序的细字栏上下错开时，拖过金额再到外侧仍保留实选的两栏", async ({
+  page,
+}) => {
+  await mountScene(page, 2560, 1440, { initialTool: "select" });
+  const fields = [
+    { text: "编号甲", x1: 80, x2: 230, y1: 100, y2: 140 },
+    { text: "金额甲", x1: 640, x2: 790, y1: 109, y2: 149 },
+    { text: "编号乙", x1: 80, x2: 230, y1: 141, y2: 157 },
+    { text: "金额乙", x1: 640, x2: 790, y1: 150, y2: 166 },
+  ].map((line, order) => ({ ...line, order }));
+  await sendState(page, "recognition", textLayerState(0, fields));
+  const glyphs = page.locator(".editor-selectable-text .image-text-glyphs");
+  await expect(glyphs).toHaveCount(4);
+  const { left, right, out, back } = await glyphs.evaluateAll((items) => {
+    const a = items[2]!.getBoundingClientRect();
+    const b = items[3]!.getBoundingClientRect();
+    const y = Math.ceil(b.top);
+    return {
+      left: { x: a.left + 1, y: a.top + a.height / 2 },
+      right: { x: b.right - 1, y: b.top + b.height / 2 },
+      out: { x: items[3]!.parentElement!.getBoundingClientRect().right + 4, y },
+      back: { x: a.left - 4, y },
+    };
+  });
+  const expected = "编号乙\n金额乙";
+  await dragText(page, expected, left, right, out);
+  // 从仍高亮的文字拖起会触发浏览器原生拖放。校准留白不能改写载荷。
+  await page.evaluate(() =>
+    document.addEventListener(
+      "dragstart",
+      (event) => {
+        document.body.dataset.draggedText = event.dataTransfer
+          ?.getData("text/plain")
+          .replaceAll("\r\n", "\n");
+        event.preventDefault();
+      },
+      { once: true },
+    ),
+  );
+  await selectText(page, right, left, back);
+  await expect(page.locator("body")).toHaveAttribute(
+    "data-dragged-text",
+    expected,
+  );
+  // 点一下收起旧选区，再从金额反向框选。
+  await page.mouse.click(out.x, out.y);
+  await dragText(page, expected, right, left, back);
+});
+
+for (const scenario of [
+  {
+    title: "按给定顺序跨过较低的件数栏，拖出金额右端不丢字段",
+    columns: [80, 340, 640],
+    fields: ["编号", "件数", "金额"],
+    lowered: true,
+  },
+  {
+    title: "引擎指定的中间两列交换位置，拖出末栏仍保留完整选区",
+    columns: [80, 480, 280, 680],
+    fields: ["编号", "件数", "说明", "金额"],
+    lowered: false,
+  },
+]) {
+  test(scenario.title, async ({ page }) => {
+    await mountScene(page, 2560, 1440, { initialTool: "select" });
+    const fields = scenario.fields.map((text, order) => {
+      const x1 = scenario.columns[order]!;
+      const y1 = scenario.lowered && order === 1 ? 151 : 140;
+      return {
+        text,
+        order,
+        x1,
+        x2: x1 + 150,
+        y1,
+        y2: y1 + (scenario.lowered && order === 2 ? 32 : 20),
+      };
+    });
+    await sendState(page, "recognition", textLayerState(0, fields));
+    const glyphs = page.locator(".editor-selectable-text .image-text-glyphs");
+    await expect(glyphs).toHaveCount(fields.length);
+    const { start, amount, out } = await glyphs.evaluateAll((items) => {
+      const first = items[0]!.getBoundingClientRect();
+      const last = items[items.length - 1]!.getBoundingClientRect();
+      const end =
+        items[items.length - 1]!.parentElement!.getBoundingClientRect();
+      const y = first.top + first.height / 2;
+      return {
+        start: { x: first.left + 1, y },
+        amount: { x: last.right - 1, y },
+        out: { x: end.right + 4, y },
+      };
+    });
+    await dragText(page, scenario.fields.join("\n"), start, amount, out);
   });
 }
 

@@ -186,6 +186,7 @@ export interface TextLayerLineState {
   readonly x2: number;
   readonly y2: number;
   readonly order?: number | null;
+  readonly parallelRow?: number;
   readonly score?: number | null;
 }
 

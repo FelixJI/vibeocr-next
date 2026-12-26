@@ -17,6 +17,8 @@ export interface ImageTextLine {
   readonly score?: number;
   /** 引擎给出的阅读顺序（≥0 有效）；仅当全部行都有有效 order 才按 order 排。 */
   readonly order?: number;
+  /** 宿主确认的连续斜排位置。仅在同一批的留白拖选时使用。 */
+  readonly parallelRow?: number;
 }
 
 /** 识别结果绑定的会话与内容修订（识别提交时所依据的画面状态）。 */
@@ -40,12 +42,15 @@ function isFiniteNumber(value: unknown): value is number {
 }
 
 /**
- * 校验宿主透传的 text_blocks 子集并按阅读顺序整理；无效条目整行丢弃。
+ * 校验文字层条目，无效条目整行丢弃。
  * bbox 必须是 [0,1000] 内的非退化行框（x1<x2、y1<y2），超范围或退化的
- * 框不得进入 DOM。阅读顺序：全部行都有有效 order 才按 order，否则统一
- * top→left（有/无 order 混合时按 order 排序不可传递，不采用）。
+ * 框不得进入 DOM。原始行按完整有效 order 或 top→left 排列。
+ * 宿主投影已按整批行确定读序，不能在遮挡过滤后重新排。
  */
-export function toImageTextLines(value: unknown): readonly ImageTextLine[] {
+export function toImageTextLines(
+  value: unknown,
+  source: "raw" | "projected" = "raw",
+): readonly ImageTextLine[] {
   if (!Array.isArray(value)) return [];
   const lines: ImageTextLine[] = [];
   for (const entry of value) {
@@ -55,6 +60,7 @@ export function toImageTextLines(value: unknown): readonly ImageTextLine[] {
       bbox?: unknown;
       score?: unknown;
       order?: unknown;
+      parallelRow?: unknown;
     };
     if (typeof candidate.text !== "string" || candidate.text.length === 0) {
       continue;
@@ -89,8 +95,15 @@ export function toImageTextLines(value: unknown): readonly ImageTextLine[] {
       bbox: [x1, y1, x2, y2],
       ...(order !== undefined ? { order } : {}),
       ...(score !== undefined ? { score } : {}),
+      ...(source === "projected" &&
+      isFiniteNumber(candidate.parallelRow) &&
+      Number.isInteger(candidate.parallelRow) &&
+      candidate.parallelRow >= 0
+        ? { parallelRow: candidate.parallelRow }
+        : {}),
     });
   }
+  if (source === "projected") return lines;
   const byEngineOrder = lines.every((line) => line.order !== undefined);
   return lines.sort((a, b) => {
     if (byEngineOrder && a.order !== b.order) {

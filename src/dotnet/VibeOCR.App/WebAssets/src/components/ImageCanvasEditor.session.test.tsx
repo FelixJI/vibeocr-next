@@ -310,6 +310,22 @@ describe("screenshot session editor wiring", () => {
       }
     }
     vi.stubGlobal("Image", FakeImage);
+    const onResize = new Set<() => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        private readonly measure: () => void;
+        constructor(measure: () => void) {
+          this.measure = measure;
+        }
+        observe(element: Element) {
+          if (element instanceof HTMLCanvasElement) onResize.add(this.measure);
+        }
+        disconnect() {
+          onResize.delete(this.measure);
+        }
+      },
+    );
 
     const actions = createActions();
     const { unmount } = render(
@@ -352,6 +368,17 @@ describe("screenshot session editor wiring", () => {
     );
     try {
       fireEvent.click(screen.getByRole("button", { name: "选择" }));
+      await waitFor(() =>
+        expect(
+          document.querySelector(".editor-selectable-text"),
+        ).not.toBeNull(),
+      );
+      // 已解码但尚无布局的画布不能在错误位置显示或接受选择。
+      expect(document.querySelector(".image-text-layer")).toBeNull();
+      const canvas = screen.getByLabelText("图片检查画布");
+      vi.spyOn(canvas, "clientWidth", "get").mockReturnValue(900);
+      vi.spyOn(canvas, "clientHeight", "get").mockReturnValue(600);
+      act(() => onResize.forEach((measure) => measure()));
       await waitFor(() =>
         expect(document.querySelector(".image-text-layer")).not.toBeNull(),
       );

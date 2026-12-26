@@ -13,6 +13,8 @@
 }
 
 .image-text-line {
+  /* 读序或行框变化会复用节点，不能让新文字在旧位置参与首帧命中。 */
+  transition-property: none;
   position: absolute;
   overflow: hidden;
   pointer-events: auto;

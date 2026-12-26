@@ -2862,7 +2862,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     if (viewModel.Result is null)
       throw new PinnedTextPreparationException(viewModel.ModelPreparationFailure ?? "钉图取字未完成，请重试。");
     IReadOnlyList<RecognitionTextLayerLine>? lines =
-      ProjectTextLayerLines(viewModel.Result.RawBlocks, out string? lineError);
+      ProjectTextLayerLines(viewModel.Result.RawBlocks, out string? lineError, out _);
     if (lines is null)
       throw new PinnedTextPreparationException(lineError == "textlayer.tooLarge"
         ? "文字内容过大，无法安全显示为钉图文字层。"
@@ -2946,7 +2946,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         return;
       }
       IReadOnlyList<RecognitionTextLayerLine>? lines =
-        ProjectTextLayerLines(viewModel.Result.RawBlocks, out string? lineError);
+        ProjectTextLayerLines(viewModel.Result.RawBlocks, out string? lineError, out var historyLines);
       if (lines is null)
       {
         PublishTextLayerState(channel,
@@ -3002,7 +3002,7 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
         return;
       }
       channel.TextLayer = ready;
-      EnrichHistoryText(channel, string.Join("\n", lines.Select(line => line.Text)));
+      EnrichHistoryText(channel, string.Join("\n", historyLines.Select(line => line.Text)));
       ScreenshotTextLayerChanged?.Invoke(channel.TextLayer);
       operations.PublishTerminal(SessionState(channel, false, SessionStatusCode(channel)));
     }
@@ -3138,9 +3138,10 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
   private const int MaximumTextLayerCharacters = 100_000;
 
   /// <summary>把 OCR text_blocks 投影为行级几何；越界/退化框整行丢弃。</summary>
-  private static IReadOnlyList<RecognitionTextLayerLine>? ProjectTextLayerLines(
-    JsonElement[]? blocks, out string? error)
+  internal static IReadOnlyList<RecognitionTextLayerLine>? ProjectTextLayerLines(
+    JsonElement[]? blocks, out string? error, out IReadOnlyList<RecognitionTextLayerLine> historyLines)
   {
+    historyLines = [];
     error = null;
     if (blocks is null || blocks.Length == 0)
     {
@@ -3215,9 +3216,297 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
     }
     if (lines.Count == 0) return null;
     bool ordered = lines.All(line => line.Order is not null);
-    return ordered
-      ? (RecognitionTextLayerLine[])[.. lines.OrderBy(line => line.Order).ThenBy(line => line.Y1).ThenBy(line => line.X1)]
-      : (RecognitionTextLayerLine[])[.. lines.OrderBy(line => line.Y1).ThenBy(line => line.X1)];
+    RecognitionTextLayerLine[] original = ordered
+      ? [.. lines.OrderBy(line => line.Order).ThenBy(line => line.Y1).ThenBy(line => line.X1)]
+      : [.. lines.OrderBy(line => line.Y1).ThenBy(line => line.X1)];
+    // 历史首次落盘的摘要和搜索文本沿用原顺序。只对取字表面调整同排字段。
+    historyLines = original;
+    return ordered ? original : OrderTextRows(original);
+  }
+
+  private static RecognitionTextLayerLine[] OrderTextRows(RecognitionTextLayerLine[] original)
+  {
+    // 引擎未提供完整读序时，先按上沿找出可能同排的字段。与编号、金额
+    // 同时起始的跨排框也要一起判断，不能任由它把本排拆成两组。
+    RecognitionTextLayerLine[] result = [.. original];
+    RecognitionTextLayerLine[]? above = null;
+    for (int start = 0, end; start < result.Length; start = end)
+    {
+      double top = result[start].Y1;
+      List<RecognitionTextLayerLine>? following = null;
+      var parallel = above is null ? null : ParallelRow(result, start, above, out following);
+      above = null;
+      end = start + 1;
+      double shortest = result[start].Y2 - top;
+      if (parallel is not null)
+      {
+        end = start + parallel.Length;
+        shortest = parallel.Min(line => line.Y2 - line.Y1);
+      }
+      else
+      {
+        for (; end < result.Length; end++)
+        {
+          var candidate = result[end];
+          double height = candidate.Y2 - candidate.Y1;
+          // 初选以当前排已知的行高为界。较晚出现的短框也可能跨到
+          // 下一排，先交由下方的跨排判定，再决定能否横向重排。
+          if (candidate.Y1 - top > shortest / 2) break;
+          shortest = Math.Min(shortest, height);
+        }
+      }
+      if (end - start < 2) continue;
+      var row = parallel ?? result[start..end];
+      // 上排只提供列位，不保证本排不存在跨行框。每一排都用剩余的行框
+      // 核对，确认后才把顺序写回，避免前一排改变本排的跨行判断。
+      var below = parallel is not null && following is { Count: > 0 }
+        ? following.Concat(result.Skip(end + following.Count))
+        : result.Skip(end);
+      var boundary = NextRowBoundary(below, row);
+      bool Spanning(RecognitionTextLayerLine line) =>
+        line.Y2 >= boundary.Center && line.Y2 - line.Y1 > Math.Min(shortest, boundary.Height) &&
+        !HasSeparateCellBelow(below, line, boundary, row, top);
+
+      double bottom = row.Max(line => line.Y2);
+      bool level = bottom - row.Min(line => line.Y2) <= shortest / 2 && bottom - top < shortest * 2;
+      var fields = parallel ?? SeparateColumns(row);
+      // 同一排可能有不同字号。遇到下沿明显不齐或碰到下一排的高框，
+      // 先核对每列的实际行间距，再决定是否把某一格单独提到排首。
+      bool paired = fields is not null && parallel is null && (!level || double.IsFinite(boundary.Center)) &&
+        ParallelRow(result, end, fields, out _, verifyGaps: true) is not null;
+      if (!paired && row.Any(Spanning))
+      {
+        if (parallel is not null)
+        {
+          // 放弃沿用列位，从未改写的原始顺序重新分离高框。
+          end = start;
+          continue;
+        }
+        // 跨行字段独立于各行，放在该组之前。保留它们之间的原始顺序。
+        int offset = start;
+        foreach (var field in row)
+          if (Spanning(field)) result[offset++] = field;
+        end = offset;
+        foreach (var field in row)
+          if (!Spanning(field)) result[offset++] = field;
+        continue;
+      }
+
+      above = paired || level || parallel is not null ? fields : null;
+      above?.CopyTo(result, start);
+      if (parallel is not null) following?.CopyTo(result, end);
+    }
+    return result;
+  }
+
+  private static bool SameColumn(RecognitionTextLayerLine left, RecognitionTextLayerLine right) =>
+    Math.Min(left.X2, right.X2) - Math.Max(left.X1, right.X1) >=
+      Math.Min(left.X2 - left.X1, right.X2 - right.X1) / 2;
+
+  private static RecognitionTextLayerLine[]? SeparateColumns(RecognitionTextLayerLine[] row)
+  {
+    var fields = row.OrderBy(field => field.X1).ToArray();
+    for (int i = 1; i < fields.Length; i++)
+      if (SameColumn(fields[i - 1], fields[i])) return null;
+    return fields;
+  }
+
+  // 斜拍时，小字下排两端的高度差可能超过半行。按上一排的列位各取
+  // 一格，核对行距再沿用其方向。缺格、跨排或无法定位新栏时保守回退。
+  private static RecognitionTextLayerLine[]? ParallelRow(RecognitionTextLayerLine[] lines, int start,
+    RecognitionTextLayerLine[] above, out List<RecognitionTextLayerLine>? following,
+    bool verifyGaps = false)
+  {
+    following = null;
+    if (start + above.Length > lines.Length) return null;
+    var row = new RecognitionTextLayerLine[above.Length];
+    double top = lines[start].Y1;
+    double bottom = lines[start].Y2;
+    double height = bottom - top;
+    List<RecognitionTextLayerLine>? extra = null;
+    double first = double.PositiveInfinity, last = double.NegativeInfinity;
+    double near = double.PositiveInfinity, far = double.NegativeInfinity;
+    for (int i = start; i < lines.Length && lines[i].Y1 < bottom; i++)
+    {
+      var field = lines[i];
+      int column = Array.FindIndex(above, upper => SameColumn(upper, field));
+      if (column < 0)
+      {
+        // 已凑齐与上排对齐的一整排，且新栏已在这排上沿半行以外。
+        // 后续小计不属于本排，也不应妨碍两端金额与编号配对。
+        if (field.Y1 - top > height / 2 && row.All(cell => cell is not null && field.Y1 > cell.Y1)) break;
+        if (field.X1 <= above[0].X1 || field.X1 >= above[^1].X1) return null;
+        (extra ??= []).Add(field);
+        continue;
+      }
+      if (row[column] is { } previous)
+      {
+        // 紧排时，下一排左端可能早于本排右端。只留下同列上下分明的
+        // 后续格，保持它们之间的原始顺序，不能吞掉第三栏。
+        if (!SameColumn(previous, field) || !SeparateRows(previous, field)) return null;
+        (following ??= []).Add(field);
+        continue;
+      }
+      var upper = above[column];
+      if (!SeparateRows(upper, field)) return null;
+      row[column] = field;
+      height = Math.Min(height, field.Y2 - field.Y1);
+      bottom = Math.Min(bottom, field.Y2);
+      // 不同字号的相邻格上沿未必等距，但实际行间空隙可以一致。
+      double spacing = field.Y1 - upper.Y1;
+      first = Math.Min(first, spacing);
+      last = Math.Max(last, spacing);
+      double gap = field.Y1 - upper.Y2;
+      near = Math.Min(near, gap);
+      far = Math.Max(far, gap);
+    }
+    if (row.Any(field => field is null)) return null;
+    double spread = Math.Min(last - first, far - near);
+    double shared = bottom - row.Max(cell => cell.Y1);
+    if (spread > height / 2 ||
+        (spread >= shared && row.Any(field => field.Y2 - field.Y1 - height > height / 2))) return null;
+    for (int i = 1; i < row.Length; i++)
+      if (SameColumn(row[i - 1], row[i])) return null;
+    if (verifyGaps)
+    {
+      // 行间距的变化量必须小于下排实际共用的高度，否则更靠下的一格
+      // 可能是合并栏之后的小计，不能把它算进原本空缺的这一排。
+      if (extra is not null || far - near >= shared) return null;
+      if (shared < height / 2 && FollowsNextRow(lines, start, row, top, height)) return null;
+      return row;
+    }
+    if (extra is not null)
+    {
+      // 跨行标题结束后，中间可以重新有一格。其上沿必须位于已经确认的
+      // 两端之间，且字号、列位也与它们兼容。
+      double min = row.Min(cell => cell.Y1), max = row.Max(cell => cell.Y1);
+      if (extra.Any(cell => cell.Y1 < min || cell.Y1 > max ||
+          Math.Abs(cell.Y2 - cell.Y1 - height) > height / 2)) return null;
+      var complete = SeparateColumns([.. row, .. extra]);
+      if (complete is null) return null;
+      row = complete;
+    }
+    if (row.Max(field => field.Y1) - top >= height / 2)
+    {
+      // 留白拖选也要遵守同一次判断。只为不能靠半行交叠判定的斜排
+      // 附加当批位置，保留引擎 Order 与历史原值。
+      for (int i = 0; i < row.Length; i++) row[i] = row[i] with { ParallelRow = start };
+    }
+    return row;
+  }
+
+  // 高框下的第一格可能是再下一排的小计，也可能只是同排另一端的细字。
+  // 仅在两列轻微交叠时，沿各自的列向下核对。若它和下一排行框对齐且
+  // 直到最后都少了一格，不能用小计补齐上排。完整斜排仍按原列位配对。
+  private static bool FollowsNextRow(RecognitionTextLayerLine[] lines, int start,
+    RecognitionTextLayerLine[] row, double top, double height)
+  {
+    RecognitionTextLayerLine? Next(RecognitionTextLayerLine cell, ref int index)
+    {
+      while (index < lines.Length && lines[index].Y1 < cell.Y2 + height)
+      {
+        var field = lines[index++];
+        if (SameColumn(cell, field) && SeparateRows(cell, field)) return field;
+      }
+      return null;
+    }
+
+    foreach (var late in row)
+    {
+      if (late.Y1 - top <= height / 2) continue;
+      foreach (var early in row)
+      {
+        if (!SeparateRows(early, late)) continue;
+        int left = start, right = start;
+        var cell = late;
+        var other = early;
+        while (Next(other, ref left) is { } next &&
+            !SeparateRows(next, cell) && !SeparateRows(cell, next))
+        {
+          if (Next(cell, ref right) is not { } below) return true;
+          // 与上一组同样，只有轻微交叠时要验证两列仍按同样的步长延伸。
+          // 只在边缘相擦、字号却突变的独立合计不能补齐上面的空缺。
+          double overlap = Math.Min(next.Y2, below.Y2) - Math.Max(next.Y1, below.Y1);
+          if (Math.Abs(next.Y1 - other.Y1 - (below.Y1 - cell.Y1)) >= overlap ||
+              Math.Abs(next.Y2 - other.Y2 - (below.Y2 - cell.Y2)) >= overlap) return true;
+          other = next;
+          cell = below;
+        }
+      }
+    }
+    return false;
+  }
+
+  private static bool SeparateRows(RecognitionTextLayerLine upper, RecognitionTextLayerLine lower) =>
+    upper.Y2 - lower.Y1 < Math.Min(upper.Y2 - upper.Y1, lower.Y2 - lower.Y1) / 2;
+
+  // 照片中两列可能一起倾斜。金额抵达下一排编号的中线，但若同列的
+  // 下一格与它上下分明，则不能把它当成跨排标题移到本排编号之前。
+  private static bool HasSeparateCellBelow(IEnumerable<RecognitionTextLayerLine> lines,
+    RecognitionTextLayerLine field, (double Center, double Height) nextRow,
+    RecognitionTextLayerLine[] row, double top)
+  {
+    // 对中间栏，取左右紧邻列各自第一格的实际中心。若这一格的下沿
+    // 已覆盖两侧下排中心，则不能用更晚的一行支持本排倾斜。
+    double offset = field.Y1 - top;
+    if (offset > 0 && row.Length >= 3)
+    {
+      RecognitionTextLayerLine? left = null, right = null;
+      foreach (var n in row)
+      {
+        if (SameColumn(n, field)) continue;
+        if (n.X1 < field.X1 && (left is null || n.X1 > left.X1)) left = n;
+        if (n.X1 > field.X1 && (right is null || n.X1 < right.X1)) right = n;
+      }
+      if (left is not null && right is not null)
+      {
+        double CenterBelow(RecognitionTextLayerLine above)
+        {
+          foreach (var n in lines)
+          {
+            if (n.Y1 >= nextRow.Center + nextRow.Height / 2) break;
+            if (SameColumn(above, n) && SeparateRows(above, n)) return (n.Y1 + n.Y2) / 2;
+          }
+          return nextRow.Center;
+        }
+        double last = Math.Max(CenterBelow(left), CenterBelow(right));
+        offset = field.Y2 >= last ? 0 : Math.Min(offset, last - nextRow.Center);
+      }
+    }
+    foreach (var next in lines)
+    {
+      // 字号不同时，下一格不一定覆盖按上沿差推算的单个点。核对实际
+      // 下排中线到斜排预期中线之间的区间，并仍要求同列上下分明。
+      // 已越过下排行框的同列文字属于更后面的行，不能参与本排判断。
+      if (next.Y1 >= nextRow.Center + nextRow.Height / 2 || next.Y1 > nextRow.Center + offset) break;
+      if (next.Y2 < nextRow.Center || !SeparateRows(field, next)) continue;
+      if (SameColumn(next, field)) return true;
+    }
+    return false;
+  }
+
+  // 若本排有字段和下排纵向分明，覆盖下排中心的高框不参与横排排序。
+  // 与两排中的较小字号比较。等高的斜排不因此切开，小字号下排也不被穿插。
+  private static (double Center, double Height) NextRowBoundary(IEnumerable<RecognitionTextLayerLine> remaining,
+    RecognitionTextLayerLine[] row)
+  {
+    double bottom = row.Max(line => line.Y2);
+    double boundary = double.PositiveInfinity;
+    double height = double.PositiveInfinity;
+    foreach (var next in remaining)
+    {
+      if (next.Y1 >= bottom) break;
+      double center = (next.Y1 + next.Y2) / 2;
+      if (center > bottom || center >= boundary) continue;
+      foreach (var field in row)
+      {
+        if (!SeparateRows(field, next)) continue;
+        boundary = center;
+        height = next.Y2 - next.Y1;
+        break;
+      }
+    }
+    return (boundary, height);
   }
 
   private void ClearScreenshotSession(ImageSessionChannel channel, bool notifyDetached = true)
