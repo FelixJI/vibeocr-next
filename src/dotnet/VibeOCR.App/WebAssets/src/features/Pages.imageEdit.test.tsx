@@ -519,3 +519,341 @@ describe("Windows document commands (Ctrl+O / Ctrl+C)", () => {
     view.unmount();
   });
 });
+
+describe("empty workspace Ctrl+V reads the clipboard image", () => {
+  // jsdom 默认无焦点：文档命令前置需要 hasFocus() 为真。
+  function focusDocument(focused: boolean) {
+    Object.defineProperty(document, "hasFocus", {
+      configurable: true,
+      value: () => focused,
+    });
+  }
+  // 真实焦点在 body（初始焦点）或其他非输入控件上时按键；返回事件以核对
+  // 是否已被文档命令消费。
+  function paste(init: Record<string, unknown> = {}, target = document.body) {
+    const event = new KeyboardEvent("keydown", {
+      key: "v",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    });
+    target.dispatchEvent(event);
+    return event;
+  }
+  const emptyRecognition = { isBusy: false, statusCode: "recognition.ready" };
+  const emptyImageEdit = { isBusy: false, statusCode: "recognition.ready" };
+  const pageActions = () => ({
+    run: vi.fn().mockResolvedValue(true),
+    navigate: vi.fn(),
+    setTheme: vi.fn(),
+  });
+  afterEach(() => {
+    delete (document as { hasFocus?: () => boolean }).hasFocus;
+  });
+
+  it.each(["recognition", "imageEdit"] as const)(
+    "%s sends the button's command once from the empty stage, without locating the button",
+    (featureName) => {
+      focusDocument(true);
+      window.location.hash = `#/${featureName}`;
+      const actions = pageActions();
+      const Page =
+        featureName === "imageEdit" ? ImageEditPage : RecognitionPage;
+      const view = render(
+        <Page
+          actions={actions}
+          viewState={viewState(
+            {
+              [featureName]:
+                featureName === "imageEdit" ? emptyImageEdit : emptyRecognition,
+            },
+            editorCapabilities,
+          )}
+        />,
+      );
+      expect(screen.getByText("等待图片")).toBeInTheDocument();
+      // 一次 Ctrl+V 即与“从剪贴板”/“粘贴图片”按钮同一命令；按键被消费。
+      expect(paste().defaultPrevented).toBe(true);
+      expect(actions.run).toHaveBeenCalledTimes(1);
+      expect(actions.run).toHaveBeenCalledWith({
+        type: `${featureName}.readClipboard`,
+      });
+      // 按住不放的自动重复不再发第二条读取。
+      expect(paste({ repeat: true }).defaultPrevented).toBe(false);
+      expect(actions.run).toHaveBeenCalledTimes(1);
+      // 原有 Ctrl+O 打开入口保持。
+      fireEvent.keyDown(document.body, { key: "o", ctrlKey: true });
+      expect(actions.run).toHaveBeenLastCalledWith({
+        type: `${featureName}.selectImage`,
+      });
+      view.unmount();
+    },
+  );
+
+  it("skips the capture scene and pin windows even when their stage is empty", () => {
+    focusDocument(true);
+    window.location.hash = "#/imageEdit?scene=1";
+    const sceneActions = pageActions();
+    const scene = render(
+      <ImageEditPage
+        actions={sceneActions}
+        viewState={viewState(
+          { recognition: emptyRecognition },
+          editorCapabilities,
+        )}
+      />,
+    );
+    expect(screen.getByText("等待图片")).toBeInTheDocument();
+    expect(paste().defaultPrevented).toBe(false);
+    expect(sceneActions.run).not.toHaveBeenCalled();
+    scene.unmount();
+
+    // 钉图提交后编辑器卸载同样显示空舞台，但钉图窗没有读取图片入口。
+    window.location.hash = "#/imageEdit?pin=1";
+    const pinActions = pageActions();
+    const pin = render(
+      <ImageEditPage
+        actions={pinActions}
+        viewState={viewState(
+          {
+            pinEdit: {
+              isBusy: false,
+              statusCode: "pinEdit.applied",
+              input: null,
+            },
+          },
+          ["recognition.annotation", "recognition.screenshotSession"],
+        )}
+      />,
+    );
+    expect(screen.getByText("等待图片")).toBeInTheDocument();
+    expect(paste().defaultPrevented).toBe(false);
+    expect(pinActions.run).not.toHaveBeenCalled();
+    pin.unmount();
+  });
+
+  it("keeps existing content: loaded images, canvas objects and results are never replaced implicitly", () => {
+    focusDocument(true);
+    const run = vi.fn().mockResolvedValue(true);
+    const actions = { run, navigate: vi.fn(), setTheme: vi.fn() };
+    window.location.hash = "#/imageEdit";
+    const edit = render(
+      <ImageEditPage
+        actions={actions}
+        viewState={viewState(
+          { imageEdit: imageEditWithInput },
+          editorCapabilities,
+        )}
+      />,
+    );
+    // 已载入图片、焦点不在画布：不隐式换图。
+    expect(paste().defaultPrevented).toBe(false);
+    // 画布持有焦点：编辑器自己的对象粘贴先消费 Ctrl+V（#232 保留）。
+    const canvas = screen.getByLabelText("图片检查画布");
+    expect(paste({}, canvas).defaultPrevented).toBe(true);
+    edit.unmount();
+
+    const recognition = render(
+      <RecognitionPage
+        actions={actions}
+        viewState={viewState({ recognition: recognitionWithResult }, [
+          ...editorCapabilities,
+          "recognition.results",
+        ])}
+      />,
+    );
+    expect(paste().defaultPrevented).toBe(false);
+    recognition.unmount();
+
+    // 截图现场正在另一窗口编辑：主窗舞台不是空白入口。
+    const sceneEditing = render(
+      <RecognitionPage
+        actions={actions}
+        viewState={viewState(
+          {
+            recognition: {
+              isBusy: false,
+              statusCode: "recognition.session",
+              screenshotSession: {
+                sessionId: "session-a",
+                revision: 0,
+                textSelectionRequested: false,
+                sceneEditing: true,
+              },
+            },
+          },
+          editorCapabilities,
+        )}
+      />,
+    );
+    expect(screen.getByText("正在截图现场编辑")).toBeInTheDocument();
+    expect(paste().defaultPrevented).toBe(false);
+    expect(run).not.toHaveBeenCalled();
+    sceneEditing.unmount();
+  });
+
+  it("yields to text inputs, open menus and other shortcut variants", () => {
+    focusDocument(true);
+    const actions = pageActions();
+    const view = render(
+      <RecognitionPage
+        actions={actions}
+        viewState={viewState(
+          { recognition: emptyRecognition },
+          editorCapabilities,
+        )}
+      />,
+    );
+    // Alt/AltGr、Shift 组合与其他按键不是本命令。
+    for (const init of [
+      { altKey: true },
+      { shiftKey: true },
+      { ctrlKey: false },
+      { ctrlKey: false, metaKey: true },
+      { metaKey: true },
+      { key: "b" },
+    ]) {
+      expect(paste(init).defaultPrevented).toBe(false);
+    }
+    // 文字粘贴：输入控件保留原生 Ctrl+V。
+    const input = document.createElement("input");
+    const textarea = document.createElement("textarea");
+    document.body.append(input, textarea);
+    for (const target of [input, textarea]) {
+      expect(paste({}, target).defaultPrevented).toBe(false);
+    }
+    input.remove();
+    textarea.remove();
+    expect(actions.run).not.toHaveBeenCalled();
+    // 弹出菜单打开时焦点在菜单项：键盘交给菜单，不读取图片。
+    fireEvent.click(screen.getByRole("button", { name: "编辑导入" }));
+    const item = screen.getByRole("menuitem", { name: "粘贴编辑" });
+    expect(paste({}, item).defaultPrevented).toBe(false);
+    expect(actions.run).not.toHaveBeenCalled();
+    fireEvent.click(item);
+    expect(actions.run).toHaveBeenCalledTimes(1);
+    expect(actions.run).toHaveBeenLastCalledWith({
+      type: "recognition.pasteImageForEdit",
+    });
+    view.unmount();
+  });
+
+  const guards: [
+    string,
+    Partial<AppViewState>,
+    (state: ReturnType<typeof viewState>) => ReturnType<typeof viewState>,
+    (event: Record<string, unknown>) => void,
+  ][] = [
+    ["disconnected", { connected: false }, (state) => state, () => undefined],
+    [
+      "without the clipboard capability",
+      {},
+      (state) => ({ ...state, capabilities: ["recognition.file"] }),
+      () => undefined,
+    ],
+    [
+      "busy",
+      {},
+      (state) => ({
+        ...state,
+        features: { recognition: { ...emptyRecognition, isBusy: true } },
+      }),
+      () => undefined,
+    ],
+    ["unfocused", {}, (state) => state, () => focusDocument(false)],
+    [
+      "hidden",
+      {},
+      (state) => state,
+      () =>
+        Object.defineProperty(document, "hidden", {
+          configurable: true,
+          value: true,
+        }),
+    ],
+    [
+      "in IME composition",
+      {},
+      (state) => state,
+      (init) => Object.assign(init, { isComposing: true }),
+    ],
+    [
+      "with the IME keyCode 229",
+      {},
+      (state) => state,
+      (init) => Object.assign(init, { keyCode: 229 }),
+    ],
+    [
+      "for an auto-repeated key",
+      {},
+      (state) => state,
+      (init) => Object.assign(init, { repeat: true }),
+    ],
+  ];
+
+  it.each(guards)("sends nothing while %s", (_name, patch, adjust, prepare) => {
+    focusDocument(true);
+    const actions = pageActions();
+    const view = render(
+      <RecognitionPage
+        actions={actions}
+        viewState={{
+          ...adjust(
+            viewState({ recognition: emptyRecognition }, editorCapabilities),
+          ),
+          ...patch,
+        }}
+      />,
+    );
+    const init: Record<string, unknown> = {};
+    prepare(init);
+    expect(paste(init).defaultPrevented).toBe(false);
+    expect(actions.run).not.toHaveBeenCalled();
+    view.unmount();
+    delete (document as { hidden?: boolean }).hidden;
+  });
+
+  it("leaves an already consumed event to its consumer", () => {
+    focusDocument(true);
+    const actions = pageActions();
+    const view = render(
+      <RecognitionPage
+        actions={actions}
+        viewState={viewState(
+          { recognition: emptyRecognition },
+          editorCapabilities,
+        )}
+      />,
+    );
+    // 其他处理（如画布对象粘贴）已消费的事件不再触发读取。
+    const consumed = new KeyboardEvent("keydown", {
+      key: "v",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    consumed.preventDefault();
+    document.body.dispatchEvent(consumed);
+    expect(actions.run).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("lets the user retry after the host rejects or fails the read", async () => {
+    focusDocument(true);
+    const run = vi.fn().mockResolvedValue(false);
+    const view = render(
+      <ImageEditPage
+        actions={{ run, navigate: vi.fn(), setTheme: vi.fn() }}
+        viewState={viewState({ imageEdit: emptyImageEdit }, editorCapabilities)}
+      />,
+    );
+    paste();
+    await waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    // 原生读取失败（剪贴板无图片等）后空舞台仍在，再次按键照常重试。
+    paste();
+    await waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+    expect(run).toHaveBeenLastCalledWith({ type: "imageEdit.readClipboard" });
+    view.unmount();
+  });
+});
