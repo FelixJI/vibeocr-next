@@ -1105,6 +1105,26 @@ async function checkSpanningLabel(page: Page, ordered: boolean) {
     await page.mouse.click(right + 4, start.y);
     // 引擎按列给出读序。选区跨到右上角必须保留 DOM 中间的左下角。
     const columns = [rows[1]!, rows[3]!, rows[2]!, rows[4]!];
+    // 编号甲排到首位，框的位置应保持不变。在文字被替换的同一帧
+    // 取点，避免等到下一次绘制才测量，漏掉沿用旧位置的过渡。
+    const before = await point("编号甲", false);
+    const firstFrame = await page
+      .locator(".editor-selectable-text")
+      .evaluateHandle((root) => ({
+        left: new Promise<number>((resolve) => {
+          const observer = new MutationObserver(() => {
+            const first = root.querySelector(".image-text-glyphs");
+            if (first?.textContent !== "编号甲") return;
+            observer.disconnect();
+            resolve(first.getBoundingClientRect().left);
+          });
+          observer.observe(root, {
+            subtree: true,
+            childList: true,
+            characterData: true,
+          });
+        }),
+      }));
     await sendState(
       page,
       "recognition",
@@ -1114,6 +1134,11 @@ async function checkSpanningLabel(page: Page, ordered: boolean) {
       ),
     );
     await expect(page.getByText("跨两行", { exact: true })).toHaveCount(0);
+    expect(await firstFrame.evaluate((frame) => frame.left)).toBeCloseTo(
+      before.x - 1,
+      1,
+    );
+    await firstFrame.dispose();
     const end = await point("金额甲", true);
     await dragText(
       page,
