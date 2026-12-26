@@ -582,6 +582,191 @@ for (const viewport of [
   { width: 1366, height: 660 },
   { width: 640, height: 768 },
 ]) {
+  test(`PDF 本页低置信文字块逐项核对 ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const targets = new Map([
+      [2, "售计328.50"],
+      [46, "订单 K88I"],
+      [78, "合计 278.S0"],
+    ]);
+    const blocks = Array.from({ length: 80 }, (_, i) => {
+      const x = 25 + (i % 2) * 487;
+      const y = 8 + Math.floor(i / 2) * 24;
+      return {
+        index: 100 + i,
+        text: targets.get(i) ?? `明细 ${i + 1}`,
+        score:
+          i === 29
+            ? 0
+            : i === 15
+              ? 0.56
+              : i === 34
+                ? 0.8
+                : targets.has(i)
+                  ? 0.79
+                  : 0.995,
+        score_unknown: i === 29,
+        is_manually_edited: i === 15,
+        bbox: [x, y, x + 429, y + 20],
+      };
+    });
+    const inject = (updated: boolean) => ({
+      page: 0,
+      ocr_blocks: blocks.map((b, i) =>
+        updated && i === 78
+          ? { ...b, text: "合计 278.50", is_manually_edited: true }
+          : b,
+      ),
+      native_lines: [{ text_preview: "已有文字层", bbox: [25, 968, 415, 992] }],
+    });
+    await page.route("**/proof*.json", (route) =>
+      route.fulfill({
+        json: inject(route.request().url().endsWith("proof-edited.json")),
+      }),
+    );
+    await page.route("**/proof.svg", (route) =>
+      route.fulfill({
+        contentType: "image/svg+xml",
+        body:
+          '<svg xmlns="http://www.w3.org/2000/svg" width="1830" height="2410"><rect width="100%" height="100%" fill="white"/>' +
+          blocks
+            .map(
+              (b) =>
+                `<text x="${b.bbox[0]! * 1.83}" y="${(b.bbox[3]! - 3) * 2.41}" font-size="36">${b.text.replace("售", "合").replace("8.S", "8.5").replace("K88I", "K881")}</text>`,
+            )
+            .join("") +
+          "</svg>",
+      }),
+    );
+    const pdf = {
+      documentId: "abcdef0123456789abcdef0123456789",
+      sessionId: "scan-session",
+      revision: 9,
+      pageCount: 120,
+      selectedPage: 0,
+      selectedPages: [0],
+      canInspectPage: true,
+      canCorrectText: true,
+      canDemandPages: true,
+      pageInspectStatusCode: "pdf.inspect.ready",
+      pagePreview: {
+        url: "/proof.svg",
+        mediaType: "image/png",
+        byteLength: 100,
+      },
+      pageInspect: {
+        url: "/proof.json",
+        mediaType: "application/json",
+        byteLength: 300,
+      },
+      pages: Array.from({ length: 120 }, (_, index) => ({
+        index,
+        statusCode: "pdf.page.done",
+        detected: true,
+        hasTextLayer: true,
+        width: 1830,
+        height: 2410,
+        contentGeneration: 1,
+      })),
+    };
+    await mountHost(page, { ...snapshot, route: "pdf", features: { pdf } });
+    await openPdfDetail(page, 0);
+    await expect(page.getByAltText("当前第 1 页高清预览")).toBeVisible();
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    const next = button("下一个低置信文字块");
+    const previous = button("上一个低置信文字块");
+    const editor = page.getByLabel("校正文字");
+    const selected = page.locator(".pdf-text-box.selected");
+    await expect(page.getByText(/本页未修订低置信 3 块/)).toBeInViewport({
+      ratio: 0.95,
+    });
+    await expect(next).toBeInViewport();
+    const check = async (i: number) => {
+      await expect(editor).toHaveValue(targets.get(i)!);
+      await expect(selected).toHaveAttribute(
+        "data-block-index",
+        String(100 + i),
+      );
+      await expect(selected).toBeInViewport();
+      await expect(button("校正此块")).toBeInViewport();
+    };
+    await next.focus();
+    for (const i of targets.keys()) {
+      await page.keyboard.press("Enter");
+      await check(i);
+      await expect(next).toBeFocused();
+    }
+    await page.keyboard.press("Escape");
+    await expect(editor).toHaveCount(0);
+    await previous.click();
+    await check(78);
+    await button("文字层信息").click();
+    const active = page.locator('.pdf-layer-item[aria-current="true"]');
+    await expect(active).toContainText("合计 278.S0");
+    await button("100%").click();
+    await check(78);
+    await next.click();
+    await check(2);
+    await expect(active).toContainText("售计328.50");
+    await previous.click();
+    await check(78);
+    await expect(active).toContainText("合计 278.S0");
+    await expect
+      .poll(() =>
+        active.evaluate((node) => {
+          const bounds = node.getBoundingClientRect();
+          const list = node.closest("ol")!.getBoundingClientRect();
+          return bounds.top >= list.top - 1 && bounds.bottom <= list.bottom + 1;
+        }),
+      )
+      .toBe(true);
+    await button("校正此块").click();
+    await expect(editor).toBeFocused();
+    await expect(editor).toBeInViewport();
+    await editor.fill("合计 278.50");
+    await next.click();
+    await expect(page.getByText(/草稿已保留/)).toBeInViewport();
+    await expect(editor).toHaveValue("合计 278.50");
+    expect(
+      (await hostCommands(page)).filter(
+        ({ action }) => action === "updateBlockText",
+      ),
+    ).toHaveLength(0);
+    await button("提交校正").click();
+    await expectCommand(page, {
+      scope: "pdf",
+      action: "updateBlockText",
+      arguments: {
+        documentId: pdf.documentId,
+        documentRevision: 9,
+        sessionId: pdf.sessionId,
+        revision: 9,
+        page: 0,
+        blockIndex: 178,
+        expectedOldText: "合计 278.S0",
+        newText: "合计 278.50",
+      },
+    });
+    await sendState(page, "pdf", {
+      ...pdf,
+      revision: 10,
+      pageInspect: { ...pdf.pageInspect, url: "/proof-edited.json" },
+      pages: pdf.pages.map((p) =>
+        p.index === 0 ? { ...p, contentGeneration: 2 } : p,
+      ),
+    });
+    await expect(page.getByText(/本页未修订低置信 2 块/)).toBeVisible();
+    await expect(selected).toHaveCount(0);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth > innerWidth,
+      ),
+    ).toBe(false);
+  });
+
   test(`PDF 详情展开列表后原图仍可用且同页切块保护草稿 ${viewport.width}x${viewport.height}`, async ({
     page,
   }) => {

@@ -521,6 +521,27 @@
   flex-basis: 100%;
   color: var(--colorNeutralForeground1);
 }
+/* 缩放后立即按新几何定位。减少动态效果时全局仍有极短过渡，首帧可能读到缩放前的尺寸。 */
+.pdf-inspection-sheet,
+.pdf-text-box {
+  transition-property: none;
+}
+.pdf-page .pdf-inspection-hint,
+.pdf-block-review {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.pdf-block-review {
+  gap: 4px;
+  color: var(--colorNeutralForeground1);
+  font-weight: 600;
+}
+.pdf-block-review .fui-Button {
+  min-width: 28px;
+}
+
 .pdf-layer-info {
   padding: 6px 8px;
   border: 1px solid var(--colorNeutralStroke2);

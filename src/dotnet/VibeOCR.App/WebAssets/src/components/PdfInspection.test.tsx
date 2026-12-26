@@ -233,6 +233,211 @@ describe("PDF HD inspection", () => {
   });
 });
 
+describe("PDF 当前页低置信核对", () => {
+  const low = { ...ocr, score_unknown: false, is_manually_edited: false };
+  const first = { ...low, index: 71, score: 0.7999 };
+  const next = "下一个低置信文字块";
+  const previous = "上一个低置信文字块";
+  const button = (name: string) => screen.getByRole("button", { name });
+  const active = () => document.querySelector(".pdf-text-box.selected");
+
+  it("按已加载顺序循环，手选为锚点，重复文本按宿主编号校正", async () => {
+    resource({
+      page: 0,
+      ocr_blocks: [
+        first,
+        { ...low, index: 4, score: 0.8, text: "阈值" },
+        { ...low, index: 8, score_unknown: true },
+        { ...low, index: 1, score_unknown: undefined },
+        { ...low, index: 6, is_manually_edited: true },
+        low,
+      ],
+      native_lines: [
+        {
+          text_preview: "原文",
+          bbox: low.bbox,
+          score: 0,
+          score_unknown: false,
+        },
+      ],
+    });
+    const value = props();
+    render(<PdfInspection {...value} />);
+    await screen.findByText(/本页未修订低置信 2 块/);
+    fireEvent.click(button(previous));
+    expect(active()).toHaveAttribute("data-block-index", "2");
+    fireEvent.click(button(next));
+    expect(active()).toHaveAttribute("data-block-index", "71");
+    fireEvent.click(screen.getByRole("button", { name: /阈值/ }));
+    fireEvent.click(button(previous));
+    expect(active()).toHaveAttribute("data-block-index", "71");
+    fireEvent.click(button(previous));
+    expect(active()).toHaveAttribute("data-block-index", "2");
+    fireEvent.change(screen.getByLabelText("校正文字"), {
+      target: { value: "更正" },
+    });
+    fireEvent.click(button("提交校正"));
+    await waitFor(() => expect(active()).toBeNull());
+    expect(value.actions.run).toHaveBeenCalledWith({
+      type: "pdf.updateBlockText",
+      sessionId: "doc-7",
+      revision: 7,
+      page: 0,
+      blockIndex: 2,
+      expectedOldText: "原文",
+      newText: "更正",
+    });
+  });
+
+  it("刷新后不将旧目标带入复用编号的新块，截断文字只能核对", async () => {
+    const value = props();
+    resource({ page: 0, ocr_blocks: [low] });
+    const view = render(
+      <PdfInspection {...value} position={{ showBoxes: false }} />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: next }));
+    expect(active()).toHaveAttribute("data-block-index", "2");
+    resource({
+      page: 0,
+      ocr_blocks: [{ ...low, text: "新文本", text_truncated: true }],
+    });
+    view.rerender(<PdfInspection {...value} inspect={{ url: "/new.json" }} />);
+    await screen.findByText(/本页已加载.*低置信 1 块/);
+    expect(active()).toBeNull();
+    fireEvent.click(button(next));
+    expect(screen.getByText(/不能用预览提交校正/)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "校正此块" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("校正文字")).not.toBeInTheDocument();
+  });
+
+  it("同页刷新复用块编号时保留草稿与原文，禁止用旧稿覆盖新块", async () => {
+    const value = props();
+    resource({ page: 0, ocr_blocks: [low] });
+    const view = render(<PdfInspection {...value} />);
+    fireEvent.click(await screen.findByRole("button", { name: next }));
+    fireEvent.change(screen.getByLabelText("校正文字"), {
+      target: { value: "未提交的旧稿" },
+    });
+    view.rerender(<PdfInspection {...value} inspect={undefined} />);
+    await waitFor(() =>
+      expect(value.actions.run).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: "pdf.setPreviewPosition",
+          position: expect.objectContaining({
+            block: 2,
+            originalText: "原文",
+            draft: "未提交的旧稿",
+          }),
+        }),
+      ),
+    );
+    resource({ page: 0, ocr_blocks: [{ ...low, text: "同编号新块" }, first] });
+    view.rerender(<PdfInspection {...value} inspect={{ url: "/new.json" }} />);
+    await screen.findByText(/本页未修订低置信 2 块/);
+    expect(active()).toBeNull();
+    fireEvent.click(button(next));
+    expect(screen.getByLabelText("校正文字")).toHaveValue("未提交的旧稿");
+    expect(
+      screen.queryByRole("button", { name: "提交校正" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(/无法确认原文字块/)).toBeInTheDocument();
+    expect(
+      value.actions.run.mock.calls.every(
+        ([a]) => a.type === "pdf.setPreviewPosition",
+      ),
+    ).toBe(true);
+    fireEvent.click(button("取消校正"));
+    fireEvent.click(button(next));
+    expect(screen.getByLabelText("校正文字")).toHaveValue("同编号新块");
+  });
+
+  it("不跨过已清空、提交中或被拒绝的草稿", async () => {
+    resource({ page: 0, ocr_blocks: [first, low] });
+    const value = props();
+    let finish!: (ok: boolean) => void;
+    value.actions.run.mockImplementation((action: PdfActionIntent) =>
+      action.type === "pdf.updateBlockText"
+        ? new Promise<boolean>((resolve) => {
+            finish = resolve;
+          })
+        : Promise.resolve(true),
+    );
+    render(<PdfInspection {...value} />);
+    fireEvent.click(await screen.findByRole("button", { name: next }));
+    const draft = screen.getByLabelText("校正文字");
+    fireEvent.change(draft, { target: { value: "" } });
+    fireEvent.click(button(next));
+    expect(draft).toHaveValue("");
+    expect(screen.getByText(/草稿已保留/)).toBeInTheDocument();
+    fireEvent.change(draft, { target: { value: "更正" } });
+    fireEvent.click(button("提交校正"));
+    expect(button(previous)).toBeDisabled();
+    expect(active()).toHaveAttribute("data-block-index", "71");
+    await act(async () => finish(false));
+    fireEvent.click(button(previous));
+    expect(screen.getByText(/校正未确认/)).toBeInTheDocument();
+    expect(active()).toHaveAttribute("data-block-index", "71");
+    expect(draft).toHaveValue("更正");
+    expect(
+      value.actions.run.mock.calls.filter(
+        ([a]) => a.type === "pdf.updateBlockText",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("区分资源未就绪、截断和无目标，保留只读边界并忽略被替换的响应", async () => {
+    const value = { ...props(), canEdit: false };
+    let finish!: (response: unknown) => void;
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finish = resolve;
+            }),
+        )
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ page: 0, truncated: true, ocr_blocks: [low] }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ page: 0, ocr_blocks: [] }),
+        }),
+    );
+    const view = render(<PdfInspection {...value} />);
+    expect(screen.queryByText(/低置信 0 块/)).not.toBeInTheDocument();
+    view.rerender(<PdfInspection {...value} inspect={{ url: "/new.json" }} />);
+    await screen.findByText(/本页已加载.*低置信 1 块/);
+    fireEvent.click(button(next));
+    expect(active()).toHaveAttribute("data-block-index", "2");
+    expect(screen.queryByLabelText("校正文字")).not.toBeInTheDocument();
+    expect(screen.getByText(/仅检查/)).toBeInTheDocument();
+    view.rerender(<PdfInspection {...value} inspect={undefined} />);
+    expect(
+      screen.queryByRole("button", { name: next }),
+    ).not.toBeInTheDocument();
+    view.rerender(
+      <PdfInspection {...value} inspect={{ url: "/empty.json" }} />,
+    );
+    await screen.findByText(/本页无可检查的 OCR 文字块/);
+    await act(async () =>
+      finish({
+        ok: true,
+        json: async () => ({ page: 0, ocr_blocks: [first] }),
+      }),
+    );
+    expect(
+      screen.queryByRole("button", { name: next }),
+    ).not.toBeInTheDocument();
+    expect(active()).toBeNull();
+  });
+});
+
 describe("preview position update scheduling", () => {
   function deferredActions() {
     const actions: PdfPageActions & { run: ReturnType<typeof vi.fn> } = {
