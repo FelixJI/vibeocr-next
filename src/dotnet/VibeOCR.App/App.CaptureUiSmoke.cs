@@ -977,11 +977,14 @@ public sealed partial class App
   [DllImport("user32.dll")]
   private static extern int GetSystemMetrics(int index);
 
+  internal static int[] HeldSmokeInput() =>
+    [.. new[] { 0x01, 0x02, 0x04, 0x05, 0x06, 0x10, 0x11, 0x12 }.Where(key => (GetAsyncKeyState(key) & 0x8000) != 0)];
+
   /// <summary>
   /// 点击本测试窗口取得真实前台，避免后台 testhost 依赖 Windows 的抢焦点许可。
   /// 点击前后验证命中归属，离开后恢复置顶与光标；前台断言仍按真实 HWND 判断。
   /// </summary>
-  private static async Task ActivateAndWaitForegroundAsync(Window window, nint handle)
+  internal static async Task ActivateAndWaitForegroundAsync(Window window, nint handle)
   {
     window.Activate();
     Check(WinRT.Interop.WindowNative.GetWindowHandle(window) == handle,
@@ -999,16 +1002,16 @@ public sealed partial class App
           ?? throw new InvalidOperationException("Smoke activation requires a visible client area.");
       target = new PointL { X = client.X + client.Width / 2, Y = client.Y + client.Height / 2 };
       nint HitRoot() => GetAncestor(WindowFromPoint(target), 2);
-      int[] HeldKeys() => [.. new[] { 0x01, 0x02, 0x04, 0x05, 0x06, 0x10, 0x11, 0x12 }.Where(key => (GetAsyncKeyState(key) & 0x8000) != 0)];
       // 新窗口呈现后才会参与命中测试；只等待就绪，不重复发送点击。
       await WaitForCaptureUiAsync(() => HitRoot() == handle);
-      Check(HeldKeys().Length == 0, $"User input is held during smoke activation: {string.Join(',', HeldKeys())}.");
+      int[] held = HeldSmokeInput();
+      Check(held.Length == 0, $"User input is held during smoke activation: {string.Join(',', held)}.");
       // Activate() may already have handed the foreground to this window.
       if (ScreenTargetQuery.GetForegroundWindowHandle() == handle) return;
       Check(SetCursorPos(target.X, target.Y), "Cannot position the cursor for smoke activation.");
       moved = true;
       nint hit = HitRoot();
-      int[] held = HeldKeys();
+      held = HeldSmokeInput();
       bool cursorRead = GetCursorPos(out PointL positioned);
       if (!(hit == handle && held.Length == 0 && cursorRead && positioned.X == target.X && positioned.Y == target.Y))
       {
@@ -1065,6 +1068,8 @@ public sealed partial class App
 
   private static string GetWindowTextDiagnostics(nint window)
   {
+    MainWindow.PaddleSmokeNative.GetWindowThreadProcessId(window, out uint owner);
+    if (owner != Environment.ProcessId) return "<outside smoke process>";
     var buffer = new System.Text.StringBuilder(256);
     return GetWindowTextW(window, buffer, buffer.Capacity) > 0 ? buffer.ToString() : "<no title>";
   }
