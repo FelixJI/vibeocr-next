@@ -416,8 +416,17 @@ public static class WorkbenchBridgeCodec
         return new SavePresetImageCommand(ReadAnnotationResourceUri(arguments), arguments.GetProperty("presetId").GetString() ?? "", "pinEdit",
           ParseGuidArgument(arguments, "sessionId"), ParseContentRevision(arguments), ReadPresetBinding(arguments));
       case ("imageConversion", "start"):
-        EnsureObjectWithFields(arguments, new HashSet<string>((string[])["batchId", "itemCount", "presetBinding"]), "command arguments");
-        return new StartImageConversionCommand(ParseGuidArgument(arguments, "batchId"), arguments.GetProperty("itemCount").GetInt32(), ReadPresetBinding(arguments));
+        HashSet<string> startFields = ["batchId", "itemCount", "presetBinding"];
+        long? queueRevision = null;
+        if (arguments.TryGetProperty("queueRevision", out var revisionValue))
+        {
+          startFields.Add("queueRevision");
+          queueRevision = revisionValue.GetInt64();
+          if (queueRevision < 0) throw new WorkbenchBridgeProtocolException("Invalid conversion queue revision.");
+        }
+        EnsureObjectWithFields(arguments, startFields, "command arguments");
+        return new StartImageConversionCommand(ParseGuidArgument(arguments, "batchId"),
+          arguments.GetProperty("itemCount").GetInt32(), ReadPresetBinding(arguments), queueRevision);
       case ("imageConversion", "cancel"):
         EnsureObjectWithFields(arguments, new HashSet<string>((string[])["batchId"]), "command arguments");
         return new CancelImageConversionCommand(ParseGuidArgument(arguments, "batchId"));
@@ -1975,7 +1984,10 @@ public static class WorkbenchBridgeCodec
       import = recognition.Import is null ? null : SerializeImportState(recognition.Import),
       importError = recognition.ImportError,
     },
-    ImageConversionWorkbenchState conversion => new { conversion.ItemCount, conversion.Items, conversion.WindowStart, conversion.WindowSize, conversion.BatchId },
+    ImageConversionWorkbenchState conversion => new
+    {
+      conversion.ItemCount, conversion.Items, conversion.WindowStart, conversion.WindowSize, conversion.BatchId, conversion.QueueRevision,
+    },
     BatchWorkbenchState batch => new
     {
       batch.IsRunning,

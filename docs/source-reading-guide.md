@@ -22,7 +22,7 @@
 | 桌面工作流、应用权威状态与更新 | C#（`src/dotnet/VibeOCR.App/Features`、ViewModels） | ViewModel → Platform typed client；更新走 Velopack feed | 权威状态单点，UI 不复制协议/进程细节 |
 | Workbench 展示与局部编辑 | React/TypeScript（`WebAssets/src` 的 `features`/`components`） | WebView2 消息桥：`WebAssets/src/bridge` ↔ `App/Web` codec ↔ `App/Workbench` handler | 富交互迭代快；浏览器内容无直接系统/Runtime 权限 |
 | 批量识别 | C# `BatchViewModel` 持有文件、页级进度与结果，`WorkbenchBatchOwner` 管理操作与预览 | `BatchPage` 保留页码草稿，收到宿主保存回执后再启动任务 | 只与图像转换共享文件描述 `QueuedFile` 和队列控件 `QueueControls`，两者的授权与结果相互独立 |
-| 图像转换（独立文件队列） | C# `WorkbenchImageConversionOwner` 持有输入授权与队列，WIC 定向解码、缩放并编码；React `ImageConversionExport` 负责预设和进度 | `imageConversion` 命令只传批次、条目与预设，宿主校验授权并提交文件 | 与批量 OCR 队列隔离，不启动识别运行环境；复用既有输出预设与不覆盖原图的保存规则 |
+| 图像转换（独立文件队列） | C# `WorkbenchImageConversionOwner` 持有输入授权与队列，WIC 定向解码、缩放并编码。React `useImageConversion` 结算回执，`ImageConversionExport` 展示进度和重试入口 | `imageConversion.start` 绑定队列修订、总数和输出预设，宿主冻结队列并按原序号提交文件 | 与批量 OCR 队列隔离，无需启动识别运行环境。原图和已有文件不覆盖 |
 | 二维码/条码生成、本地解码与 PNG/JPEG 保存 | C#（`VibeOCR.App/Features/QrCode`、`VibeOCR.App/Inference/LocalQrCodeClient`） | WebView 命令 → 本地 ZXing.Net 与 Windows 图片编码/BitmapDecoder（≤4096 有界缩放，有界趟次）；不等待 Supervisor | 无需识别运行环境即可生成与解码，文件授权留在宿主 |
 | OCR/MinerU 推理、PDF/表格/导出、二维码兼容生成/解码 route | Python/CPython（`runtime/recognition`、`documents`、`codes`） | Desktop↔Runtime 唯一 v2 内部 HTTP wire（`contracts/runtime` + `VibeOCR.Runtime.Client`）；桌面已不消费解码 route | 直接消费 OCR/PDF 生态；worker 隔离与引擎生命周期同源；保留的兼容 wire 面不构成桌面依赖；本地 MinerU 4 无 language 上行通道，OCR 恒用内置 ch 模型（覆盖中英） |
 | 任务调度与共享子进程 | Python（`runtime/jobs`、`processes`） | 入口是 host 暴露的 v2 内部 HTTP 路由；Paddle/MinerU/PDF worker 是 Runtime 内部管理的子进程，不经桌面直接调用 | 跨 job 状态与进程复用集中在 Runtime |
@@ -126,6 +126,13 @@ WebAssets 不直接连接 Backend；bridge 是浏览器内容与桌面权限之�
 应用生命周期、状态发布和既有后台操作追踪。阅读某功能时沿它的 owner 进入 ViewModel，不经整个 facade 读取其他功能字段。
 
 批量识别按宿主返回的 `windowStart`、`windowSize` 和 `previousWindowStart` 翻组。每组容纳 40 个普通文件或 20 份 PDF，混排时每份 PDF 占两个位置。追加文件不改变已有分组的起点。图像转换每组最多 50 项。
+
+图像转换完成后可按队列序号定位失败项，跨组时先切到对应组，再把焦点移到文件行。修复原文件后，“仅重试失败项”使用已保存的预设和当前输出目录，沿用原序号展开 `{index}`。只有明确失败的项可补做。等待确认、结果未确认和停止时尚未处理的项均不参加重试，未确认时先核对输出目录。“开始转换”始终处理整个队列。
+
+增删或重排文件会改变 `queueRevision`，旧结果随之失效，翻组不改变修订。桌面端在冻结新批次前校验修订，防止同样数量的文件重排后重试错项。旧宿主没有队列修订时保留整批转换，不开放按原序号重试。
+
+切换工作台页面时，`ConversionReportContext` 保留已结算文件的序号和结果，不持久化或复制输入文件。从第一张图片提交起，离开页面会把仍在等待回执的项标记为未确认，丢弃迟到的回执。新批次提交首张图片前保留原报告，启动被拒绝时可修复输出目录后继续补做。完整重新同步后按 `recoveryGeneration` 作废旧的重试范围，即使队列修订相同也不会沿用旧序号。
+
 工作台只为批量队列的可见组保留结构化结果和长文本预览的资源引用。长文本首次读取时才写入，切换分组时释放移出视图的资源。重新读取可从已有结果恢复失败或过期的预览。
 单次识别在首次查看原文时才编码并写入对应文本。支持 `recognition.renewText` 的宿主可从当前识别与校对结果恢复过期或被清理的文本预览，同时保留结构化结果的地址与校对历史。
 

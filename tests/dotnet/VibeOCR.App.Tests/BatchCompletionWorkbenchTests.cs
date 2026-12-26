@@ -1022,14 +1022,76 @@ public sealed class BatchCompletionWorkbenchTests
     async Task<ImageConversionWorkbenchState> Send(WorkbenchCommand command) =>
       Assert.IsType<ImageConversionWorkbenchState>(Assert.Single((await harness.Handler.ExecuteAsync(command, ct)).States));
 
-    await Send(new AddDroppedImageConversionFilesCommand(paths));
+    var added = await Send(new AddDroppedImageConversionFilesCommand(paths));
     var last = await Send(new SetImageConversionWindowCommand(50));
+    Assert.Equal(added.QueueRevision, last.QueueRevision);
     Assert.Equal(50, last.WindowStart);
     var removed = await Send(new RemoveImageConversionItemCommand(Assert.Single(last.Items).Id));
+    Assert.NotEqual(last.QueueRevision, removed.QueueRevision);
     Assert.Equal(0, removed.WindowStart);
     Assert.Equal(50, removed.Items.Count);
     Assert.Equal("p-0.png", removed.Items[0].Name);
     Assert.Equal("p-49.png", removed.Items[^1].Name);
+  }
+
+  [Fact]
+  public async Task NativeImageConversionRetriesRepairedFileInItsOriginalSlot()
+  {
+    await using var harness = await CompletionHarness.CreateAsync(new BatchRunClient(), outputPreset: true);
+    CancellationToken token = TestContext.Current.CancellationToken;
+    string PathInRoot(string name) => Path.Combine(harness.Root, name);
+    Task<WorkbenchCommandReceipt> Send(WorkbenchCommand command) => harness.ConversionCommandAsync(command, token);
+    string[] files = [PathInRoot("a.png"), PathInRoot("b.png"), PathInRoot("c.png")];
+    byte[] a = await WriteConversionPngAsync(files[0], 4, 3, token);
+    byte[] b = await WriteConversionPngAsync(files[1], 6, 2, token);
+    byte[] c = await WriteConversionPngAsync(files[2], 8, 5, token);
+    byte[] corrupt = [1, 2, 3, 4];
+    File.WriteAllBytes(files[1], corrupt);
+    Assert.True((await Send(new SetEditorPreferencesCommand(
+      EditorPreferences.Default with { Output = new(NameTemplate: "result-{index}") }))).Ok);
+    Assert.True((await Send(new AddDroppedImageConversionFilesCommand(files))).Ok);
+    var queue = await harness.ConversionStateAsync(token);
+    Guid batch = Guid.NewGuid();
+    Assert.True((await Send(new StartImageConversionCommand(batch, 3, harness.Binding, queue.QueueRevision))).Ok);
+    Assert.True((await Send(new ConvertImageItemCommand(batch, Guid.NewGuid(), 0))).Ok);
+    Assert.Equal("image_conversion_decode_unavailable",
+      (await Send(new ConvertImageItemCommand(batch, Guid.NewGuid(), 1))).Error?.Code);
+    Assert.True((await Send(new ConvertImageItemCommand(batch, Guid.NewGuid(), 2))).Ok);
+    Assert.True((await Send(new CancelImageConversionCommand(batch))).Ok);
+    Assert.Equal(corrupt, File.ReadAllBytes(files[1]));
+    Assert.False(File.Exists(PathInRoot("result-2.png")));
+    byte[] firstOutput = File.ReadAllBytes(PathInRoot("result-1.png"));
+    byte[] lastOutput = File.ReadAllBytes(PathInRoot("result-3.png"));
+
+    File.WriteAllBytes(files[1], b);
+    Guid retry = Guid.NewGuid();
+    Assert.True((await Send(new StartImageConversionCommand(retry, 3, harness.Binding, queue.QueueRevision))).Ok);
+    Assert.True((await Send(new ConvertImageItemCommand(retry, Guid.NewGuid(), 1))).Ok);
+    Assert.True((await Send(new CancelImageConversionCommand(retry))).Ok);
+    Assert.Equal(new[] { "result-1.png", "result-2.png", "result-3.png" },
+      Directory.GetFiles(harness.Root, "result-*").Select(Path.GetFileName).Order());
+    Assert.Equal((6u, 2u), (await ReadConversionImageAsync(PathInRoot("result-2.png"), token)).Size);
+    Assert.Equal(firstOutput, File.ReadAllBytes(PathInRoot("result-1.png")));
+    Assert.Equal(lastOutput, File.ReadAllBytes(PathInRoot("result-3.png")));
+    Assert.Equal(a, File.ReadAllBytes(files[0]));
+    Assert.Equal(b, File.ReadAllBytes(files[1]));
+    Assert.Equal(c, File.ReadAllBytes(files[2]));
+    Assert.Empty(Directory.GetFiles(harness.Root, ".vibeocr-*.tmp"));
+  }
+
+  [Fact]
+  public async Task NativeImageConversionRejectsReorderedRetryWithoutRetiringCurrentBatch()
+  {
+    await using var harness = await CompletionHarness.CreateAsync(new BatchRunClient(), outputPreset: true);
+    CancellationToken token = TestContext.Current.CancellationToken;
+    Task<WorkbenchCommandReceipt> Send(WorkbenchCommand command) => harness.ConversionCommandAsync(command, token);
+    string[] files = [Path.Combine(harness.Root, "a.png"), Path.Combine(harness.Root, "b.png")];
+    Assert.True((await Send(new AddDroppedImageConversionFilesCommand(files))).Ok);
+    var original = await harness.ConversionStateAsync(token);
+    Assert.True((await Send(new MoveImageConversionItemCommand(original.Items[0].Id, 1))).Ok);
+    Guid current = await harness.BeginConversionAsync(2, token);
+    Assert.False((await Send(new StartImageConversionCommand(Guid.NewGuid(), 2, harness.Binding, original.QueueRevision))).Ok);
+    Assert.Equal(current, (await harness.ConversionStateAsync(token)).BatchId);
   }
 
   [Fact]

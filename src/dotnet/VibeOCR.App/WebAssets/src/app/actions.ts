@@ -213,7 +213,11 @@ type NonDocumentAction =
   | Action<`${"batch" | "imageConversion"}.${"addFiles" | "clear"}`>
   | Action<
       "imageConversion.start",
-      PresetBinding & { batchId: string; itemCount: number }
+      PresetBinding & {
+        batchId: string;
+        itemCount: number;
+        queueRevision?: number;
+      }
     >
   | Action<"imageConversion.cancel", { batchId: string }>
   | Action<

@@ -30,6 +30,10 @@ import {
   BatchSelectionContext,
   type BatchSelection,
 } from "../features/batchSelection";
+import {
+  ConversionReportContext,
+  type ConversionReport,
+} from "../features/imageConversionReport";
 import { AppShell } from "../layout/AppShell";
 import { vibeDarkTheme, vibeLightTheme } from "../theme/theme";
 import type { AppActions, AppViewState } from "./types";
@@ -324,6 +328,7 @@ export function App({
   readonly viewState: AppViewState;
 }) {
   const batchSelection = useState<BatchSelection>({});
+  const conversionReport = useState<ConversionReport>();
   const [systemDark, setSystemDark] = useState(
     () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false,
   );
@@ -395,11 +400,13 @@ export function App({
             <Route
               path="imageConversion"
               element={
-                <FeatureRoute
-                  page="ImageConversionPage"
-                  actions={actions}
-                  viewState={viewState}
-                />
+                <ConversionReportContext.Provider value={conversionReport}>
+                  <FeatureRoute
+                    page="ImageConversionPage"
+                    actions={actions}
+                    viewState={viewState}
+                  />
+                </ConversionReportContext.Provider>
               }
             />
             <Route

@@ -28,6 +28,8 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
   private readonly HashSet<ConversionRequest> inFlight = [];
   private readonly List<QueuedFile> items = [];
   private Batch? batch;
+  // 失败项按冻结队列中的原序号定位。只在成员或顺序变化时让旧序号失效。
+  private long queueRevision;
   private int windowStart;
   private bool routeActive;
   private int routeGeneration;
@@ -57,13 +59,14 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
           break;
         case ClearImageConversionCommand:
           RetireBatch();
+          if (items.Count > 0) queueRevision++;
           items.Clear();
           windowStart = 0;
           break;
         case RemoveImageConversionItemCommand remove:
           if (batch?.Items.Any(item => item.Id == remove.ItemId) == true)
             RetireBatch();
-          items.RemoveAll(item => item.Id == remove.ItemId);
+          if (items.RemoveAll(item => item.Id == remove.ItemId) > 0) queueRevision++;
           break;
         case MoveImageConversionItemCommand move:
           int index = items.FindIndex(item => item.Id == move.ItemId);
@@ -71,13 +74,15 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
           if (move.Delta is not (-1 or 1) || index < 0 || target < 0 || target >= items.Count)
             throw new InvalidOperationException("图片移动位置无效。");
           (items[index], items[target]) = (items[target], items[index]);
+          queueRevision++;
           break;
         case SetImageConversionWindowCommand window:
           windowStart = Math.Max(0, window.Start);
           break;
         case StartImageConversionCommand start:
           if (!routeActive) throw new RetiredException();
-          if (start.BatchId == Guid.Empty || start.ItemCount <= 0 || start.ItemCount != items.Count || batch?.Id == start.BatchId)
+          if (start.BatchId == Guid.Empty || start.ItemCount <= 0 || start.ItemCount != items.Count ||
+            batch?.Id == start.BatchId || (start.QueueRevision is { } revision && revision != queueRevision))
             throw new InvalidDataException("批量图片项已变化。");
           if (start.Binding is not { Preset: { } preset }) throw new InvalidDataException("缺少输出预设。");
           settingsOwner.ValidatePresetBinding(preset.Id, start.Binding);
@@ -144,6 +149,7 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
     if (inputs.Any(file => file.Kind != QueuedFileKind.Image))
       throw new InvalidDataException("图像转换仅接受图片，请将文档添加到批量识别。");
     items.AddRange(inputs);
+    if (inputs.Length > 0) queueRevision++;
   }
 
   internal ImageConversionWorkbenchState CurrentState()
@@ -156,7 +162,7 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
     windowStart = DesktopWorkbenchCommandHandler.ClampWindowStart(windowStart, items.Count, WindowSize);
     return new ImageConversionWorkbenchState(items.Count, items.Skip(windowStart).Take(WindowSize)
       .Select(item => new ImageConversionItem(item.Id, QueuedFile.DisplayName(item.Name, 120)))
-      .ToArray(), windowStart) { BatchId = batch?.Id, WindowSize = WindowSize };
+      .ToArray(), windowStart) { QueueRevision = queueRevision, BatchId = batch?.Id, WindowSize = WindowSize };
   }
 
   private void RetireBatch()

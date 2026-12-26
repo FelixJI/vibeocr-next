@@ -91,6 +91,10 @@ public sealed class CaptureUiSmokeTests : IDisposable
   }
 
   [Fact]
+  public Task ImageConversionRetriesOnlyFailedOutput() =>
+      RunUiSmokeAsync(nameof(ImageConversionRetriesOnlyFailedOutput));
+
+  [Fact]
   public Task WebResourceResponseStopsAfterWebViewCloses() =>
       RunUiSmokeAsync(nameof(WebResourceResponseStopsAfterWebViewCloses));
 

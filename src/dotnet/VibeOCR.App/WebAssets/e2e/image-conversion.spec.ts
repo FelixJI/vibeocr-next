@@ -5,6 +5,7 @@ import {
   deferCommand,
   expectCommand,
   mountHost,
+  readCommands,
   releaseCommand,
   sendState,
   snapshot,
@@ -71,7 +72,11 @@ test("image conversion is a separate workspace without OCR or toolbar settings",
 
 const directory = "C:/authorized-output";
 
-async function mountConversion(page: Page, itemCount: number) {
+async function mountConversion(
+  page: Page,
+  itemCount: number,
+  queue: Record<string, unknown> = {},
+) {
   const preset = {
     ...DEFAULT_EDITOR_PREFERENCES.output,
     format: "image/jpeg",
@@ -83,7 +88,7 @@ async function mountConversion(page: Page, itemCount: number) {
     route: "imageConversion",
     capabilities: ["imageConversion.convert"],
     features: {
-      imageConversion: { itemCount, batchId: null, items: [] },
+      imageConversion: { itemCount, batchId: null, items: [], ...queue },
       settings: {
         editorPreferences: { ...DEFAULT_EDITOR_PREFERENCES, output: preset },
         imageOutputDirectory: directory,
@@ -207,5 +212,386 @@ test("离开图像转换再启动后晚到回执不改变新批次进度", async
   await expect(status).toContainText("输出完成：成功 1，失败/非图片 0。");
   await releaseCommand(page, false, "image_conversion_decode_unavailable");
   await expect(status).toContainText("输出完成：成功 1，失败/非图片 0。");
+  await expect(status).not.toContainText("格式解码不可用");
+});
+
+function queueFrame(itemCount: number, windowStart = 0, queueRevision = 7) {
+  const items = Array.from(
+    { length: Math.min(itemCount - windowStart, 50) },
+    (_, offset) => {
+      const index = windowStart + offset;
+      return {
+        id: `file-${index}`,
+        name: index % 50 === 0 ? "扫描.png" : `照片-${index + 1}.png`,
+      };
+    },
+  );
+  return {
+    itemCount,
+    items,
+    windowStart,
+    windowSize: 50,
+    queueRevision,
+    batchId: null,
+  };
+}
+
+async function submittedIndexes(page: Page) {
+  return (await readCommands(page))
+    .filter(
+      (command) =>
+        command.scope === "imageConversion" && command.action === "convertItem",
+    )
+    .map((command) => command.arguments.index);
+}
+
+test("三张图片只补做解码失败的第二项，保留全队列与原始序号", async ({
+  page,
+}) => {
+  const { start, status, preset } = await mountConversion(
+    page,
+    3,
+    queueFrame(3),
+  );
+  await deferCommand(page, "convertItem");
+  await start.click();
+  const first = await conversionItem(page, 0, 0);
+  await deferCommand(page, "convertItem");
+  await releaseCommand(page);
+  await conversionItem(page, 1, 1);
+  await releaseCommand(page, false, "image_conversion_decode_unavailable");
+  await expect(status).toContainText("成功 2，失败/非图片 1");
+  const rows = page
+    .getByRole("list", { name: "图像转换队列" })
+    .getByRole("listitem");
+  await expect(rows.nth(0)).toContainText("已输出");
+  await expect(rows.nth(2)).toContainText("已输出");
+  await page.getByRole("button", { name: "定位失败项 #2" }).click();
+  await expect(rows.nth(1)).toBeFocused();
+  await expect(rows.nth(1)).toContainText("照片-2.png");
+  await expect(rows.nth(1)).toContainText("解码失败");
+
+  await sendState(page, "shell", { route: "settings" });
+  await expect(start).toHaveCount(0);
+  const saved = {
+    ...preset,
+    format: "image/png",
+    nameTemplate: "固定-{index}",
+  };
+  const newDirectory = "C:/second-authorized-output";
+  await sendState(page, "settings", {
+    editorPreferences: { ...DEFAULT_EDITOR_PREFERENCES, output: saved },
+    imageOutputDirectory: newDirectory,
+  });
+  await sendState(page, "shell", { route: "imageConversion" });
+  await expect(status).toContainText("成功 2，失败/非图片 1");
+  await expect(rows.nth(1)).toContainText("解码失败");
+  await page.getByText("输出预设", { exact: true }).click();
+  await expect(page.getByLabel("预设文件名模板")).toHaveValue("固定-{index}");
+  await deferCommand(page, "convertItem");
+  const retry = page.getByRole("button", { name: /仅重试失败项/ });
+  await retry.click();
+  const second = await conversionItem(page, 3, 1);
+  expect(second.batchId).not.toEqual(first.batchId);
+  await expectCommand(page, {
+    scope: "imageConversion",
+    action: "start",
+    arguments: {
+      batchId: second.batchId,
+      itemCount: 3,
+      queueRevision: 7,
+      presetBinding: { preset: saved, directory: newDirectory },
+    },
+  });
+  await expect(start).toBeDisabled();
+  await releaseCommand(page);
+  await expect(status).toContainText("重试完成（累计）：成功 3，失败/非图片 0");
+  expect(await submittedIndexes(page)).toEqual([0, 1, 2, 1]);
+  await expect(retry).toHaveCount(0);
+  await expect(rows.nth(1)).toContainText("已输出");
+  await start.click();
+  await expect(status).toContainText("输出完成：成功 3");
+  expect(await submittedIndexes(page)).toEqual([0, 1, 2, 1, 0, 1, 2]);
+});
+
+test("启动被拒绝时保留已有结果，修复输出目录后仍可补做", async ({ page }) => {
+  const { start, status, preset } = await mountConversion(
+    page,
+    3,
+    queueFrame(3),
+  );
+  const retry = page.getByRole("button", { name: /仅重试失败项/ });
+  const rows = page
+    .getByRole("list", { name: "图像转换队列" })
+    .getByRole("listitem");
+  await deferCommand(page, "convertItem");
+  await start.click();
+  await conversionItem(page, 0, 0);
+  await deferCommand(page, "convertItem");
+  await releaseCommand(page);
+  await conversionItem(page, 1, 1);
+  await releaseCommand(page, false, "image_conversion_decode_unavailable");
+  await expect(status).toContainText("成功 2，失败/非图片 1");
+  for (const button of [retry, start]) {
+    await deferCommand(page, "start");
+    await button.click();
+    await expect(start).toBeDisabled();
+    await releaseCommand(page, false, "image_output_refused");
+    await expect(status).toContainText("无法开始转换");
+    await expect(rows.nth(0)).toContainText("已输出");
+    await expect(rows.nth(1)).toContainText("解码失败");
+    expect(await submittedIndexes(page)).toEqual([0, 1, 2]);
+    await sendState(page, "shell", { route: "settings" });
+    await expect(start).toHaveCount(0);
+    await sendState(page, "settings", {
+      editorPreferences: { ...DEFAULT_EDITOR_PREFERENCES, output: preset },
+      imageOutputDirectory: button === retry ? "C:/moved" : "C:/restored",
+    });
+    await sendState(page, "shell", { route: "imageConversion" });
+    await expect(status).toContainText("成功 2，失败/非图片 1");
+    await expect(retry).toBeEnabled();
+  }
+  await page.getByRole("button", { name: "定位失败项 #2" }).click();
+  await expect(rows.nth(1)).toBeFocused();
+  await retry.click();
+  await expect(status).toContainText("成功 3");
+  expect(await submittedIndexes(page)).toEqual([0, 1, 2, 1]);
+});
+
+for (const stopFirst of [true, false]) {
+  test(`混合批次${stopFirst ? "停止后" : "直接"}离页只保留明确失败作为重试范围`, async ({
+    page,
+  }) => {
+    const { start, stop, status } = await mountConversion(
+      page,
+      4,
+      queueFrame(4),
+    );
+    await deferCommand(page, "convertItem");
+    await start.click();
+    await conversionItem(page, 0, 0);
+    await deferCommand(page, "convertItem");
+    await releaseCommand(page);
+    await conversionItem(page, 1, 1);
+    await deferCommand(page, "convertItem");
+    await releaseCommand(page, false, "image_conversion_decode_unavailable");
+    await conversionItem(page, 2, 2);
+    if (stopFirst) {
+      await stop.click();
+      await expect(status).toContainText("等待宿主确认");
+    }
+    await sendState(page, "shell", { route: "settings" });
+    await expect(start).toHaveCount(0);
+    await sendState(page, "shell", { route: "imageConversion" });
+    await expect(status).toContainText(
+      "成功 1，失败/非图片 1。1 项输出结果未确认",
+    );
+    const rows = page
+      .getByRole("list", { name: "图像转换队列" })
+      .getByRole("listitem");
+    await expect(rows.nth(0)).toContainText("已输出");
+    await expect(rows.nth(1)).toContainText("解码失败");
+    await expect(rows.nth(2)).toContainText("结果未确认");
+    await expect(rows.nth(3)).toContainText("尚未处理");
+    await page.getByRole("button", { name: "仅重试失败项（1）" }).click();
+    await expect(status).toContainText(
+      "成功 2，失败/非图片 0。1 项输出结果未确认",
+    );
+    await releaseCommand(page, false, "image_conversion_decode_unavailable");
+    await expect(rows.nth(2)).toContainText("结果未确认");
+    await expect(
+      page.getByRole("button", { name: /仅重试失败项/ }),
+    ).toHaveCount(0);
+    expect(await submittedIndexes(page)).toEqual([0, 1, 2, 1]);
+  });
+}
+
+test("同名图片跨组定位后只重试第 1 项，重排和清空立即作废旧结果", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 640, height: 768 });
+  const { start, status } = await mountConversion(page, 51, queueFrame(51, 50));
+  await deferCommand(page, "convertItem");
+  await start.click();
+  await conversionItem(page, 0, 0);
+  await releaseCommand(page, false);
+  await expect(status).toContainText("成功 50，失败/非图片 1");
+  const rows = page
+    .getByRole("list", { name: "图像转换队列" })
+    .getByRole("listitem");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("扫描.png");
+  await expect(rows.first()).toContainText("已输出");
+  const locate = page.getByRole("button", {
+    name: "定位失败项 #1",
+    exact: true,
+  });
+  await locate.click();
+  await expectCommand(page, {
+    scope: "imageConversion",
+    action: "setWindow",
+    arguments: { start: 0 },
+  });
+  const firstGroup = queueFrame(51);
+  await sendState(page, "imageConversion", firstGroup);
+  await expect(rows.first()).toBeFocused();
+  await expect(rows.first()).toBeInViewport();
+  await expect(rows.first()).toContainText("扫描.png");
+  await expect(rows.first()).toContainText("转换失败");
+  await expect(start).toBeInViewport();
+  const retry = page.getByRole("button", { name: /仅重试失败项/ });
+  await deferCommand(page, "convertItem");
+  await retry.click();
+  await conversionItem(page, 51, 0);
+  await releaseCommand(page, false);
+  await expect(status).toContainText(
+    "重试完成（累计）：成功 50，失败/非图片 1",
+  );
+  expect(await submittedIndexes(page)).toEqual([
+    ...Array.from({ length: 51 }, (_, i) => i),
+    0,
+  ]);
+
+  await rows.first().getByRole("button", { name: "下移 扫描.png" }).click();
+  await expectCommand(page, {
+    scope: "imageConversion",
+    action: "moveItem",
+    arguments: { itemId: "file-0", delta: 1 },
+  });
+  const changed = queueFrame(51, 0, 8);
+  [changed.items[0], changed.items[1]] = [changed.items[1]!, changed.items[0]!];
+  await sendState(page, "imageConversion", changed);
+  await expect(retry).toHaveCount(0);
+  await expect(locate).toHaveCount(0);
+  await expect(status).toContainText("队列已更改");
+  await expect(rows.nth(0)).not.toContainText("转换失败");
+  await page.getByRole("button", { name: "清空队列" }).click();
+  await sendState(page, "imageConversion", queueFrame(0, 0, 9));
+  await expect(status).toHaveCount(0);
+  await expect(start).toBeDisabled();
+});
+
+test("只补做两项明确拒绝的输出，未识别的回执保留为未确认", async ({ page }) => {
+  const { start, status } = await mountConversion(page, 3, queueFrame(3));
+  await deferCommand(page, "convertItem");
+  await start.click();
+  await conversionItem(page, 0, 0);
+  await deferCommand(page, "convertItem");
+  await releaseCommand(page, false, "image_output_refused");
+  await conversionItem(page, 1, 1);
+  await deferCommand(page, "convertItem");
+  await releaseCommand(page, false, "desktop_command_failed");
+  await conversionItem(page, 2, 2);
+  await releaseCommand(page, false, "unknown_output_status");
+  await expect(status).toContainText("失败/非图片 2。1 项输出结果未确认");
+  await page.getByRole("button", { name: "定位失败项 #1" }).click();
+  await page.getByRole("button", { name: "定位失败项 #2" }).click();
+  await expect(
+    page.getByRole("listitem").filter({ hasText: "照片-2.png" }),
+  ).toBeFocused();
+  await page.getByRole("button", { name: "仅重试失败项（2）" }).click();
+  await expect(status).toContainText(
+    "成功 2，失败/非图片 0。1 项输出结果未确认",
+  );
+  await page.getByRole("button", { name: "定位未确认项 #3" }).click();
+  await expect(
+    page.getByRole("listitem").filter({ hasText: "照片-3.png" }),
+  ).toBeFocused();
+  await expect(page.getByRole("button", { name: /仅重试失败项/ })).toHaveCount(
+    0,
+  );
+  expect(await submittedIndexes(page)).toEqual([0, 1, 2, 0, 1]);
+});
+
+test("停止后等在途文件确认，退休和未确认的输出不进入重试", async ({ page }) => {
+  const { start, stop, status } = await mountConversion(page, 3, queueFrame(3));
+  await deferCommand(page, "convertItem");
+  await start.click();
+  await conversionItem(page, 0, 0);
+  await deferCommand(page, "convertItem");
+  await releaseCommand(page, false, "image_conversion_decode_unavailable");
+  await conversionItem(page, 1, 1);
+  await stop.click();
+  await expect(status).toContainText("1 项输出等待宿主确认");
+  const rows = page
+    .getByRole("list", { name: "图像转换队列" })
+    .getByRole("listitem");
+  await expect(rows.nth(1)).toContainText("等待宿主确认");
+  await expect(rows.nth(2)).toContainText("尚未处理");
+  const retry = page.getByRole("button", { name: /仅重试失败项/ });
+  await expect(retry).toBeDisabled();
+  await releaseCommand(page, false, "image_conversion_retired");
+  await expect(status).toContainText("1 项输出结果未确认");
+  await expect(retry).toBeEnabled();
+  await retry.click();
+  await expect(status).toContainText("重试完成（累计）：成功 1，失败/非图片 0");
+  await expect(status).toContainText("1 项输出结果未确认");
+  await expect(status).toContainText("1 项尚未处理");
+  expect(await submittedIndexes(page)).toEqual([0, 1, 0]);
+  await expect(retry).toHaveCount(0);
+  await expect(rows.nth(1)).toContainText("结果未确认");
+  await expect(rows.nth(2)).toContainText("尚未处理");
+});
+
+for (const { count, stopFirst, lateSuccess } of [
+  { count: 1, stopFirst: true, lateSuccess: false },
+  { count: 2, stopFirst: true, lateSuccess: true },
+  { count: 2, stopFirst: false, lateSuccess: false },
+]) {
+  test(`${count} 张首项在途时${stopFirst ? "停止后" : "直接"}离页，返回可定位且旧回执不再结算`, async ({
+    page,
+  }) => {
+    const { start, stop, status } = await mountConversion(
+      page,
+      count,
+      queueFrame(count),
+    );
+    await deferCommand(page, "convertItem");
+    await start.click();
+    await conversionItem(page, 0, 0);
+    if (stopFirst) {
+      await stop.click();
+      await expect(status).toContainText("等待宿主确认");
+    }
+    await sendState(page, "shell", { route: "settings" });
+    await expect(start).toHaveCount(0);
+    await sendState(page, "shell", { route: "imageConversion" });
+    await expect(start).toBeEnabled();
+    await expect(status).toContainText("1 项输出结果未确认");
+    const rows = page
+      .getByRole("list", { name: "图像转换队列" })
+      .getByRole("listitem");
+    await page.getByRole("button", { name: "定位未确认项 #1" }).click();
+    await expect(rows.first()).toBeFocused();
+    if (count > 1) await expect(rows.nth(1)).toContainText("尚未处理");
+    if (lateSuccess) await releaseCommand(page);
+    else
+      await releaseCommand(page, false, "image_conversion_decode_unavailable");
+    await expect(rows.first()).toContainText("结果未确认");
+    await expect(
+      page.getByRole("button", { name: /仅重试失败项/ }),
+    ).toHaveCount(0);
+    expect(await submittedIndexes(page)).toEqual([0]);
+  });
+}
+
+test("同页重新开始后，旧批次晚到的失败不会给新结果添加重试入口", async ({
+  page,
+}) => {
+  const { start, stop, status } = await mountConversion(page, 1, queueFrame(1));
+  await deferCommand(page, "convertItem");
+  await start.click();
+  await conversionItem(page, 0, 0);
+  await stop.click();
+  await expect(status).toContainText("等待宿主确认");
+  await start.click();
+  await expect(status).toContainText("输出完成：成功 1");
+  await releaseCommand(page, false, "image_conversion_decode_unavailable");
+  await expect(page.getByRole("button", { name: /仅重试失败项/ })).toHaveCount(
+    0,
+  );
+  await expect(page.getByRole("list", { name: "图像转换队列" })).toContainText(
+    "已输出",
+  );
   await expect(status).not.toContainText("格式解码不可用");
 });

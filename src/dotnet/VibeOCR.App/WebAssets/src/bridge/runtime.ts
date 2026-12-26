@@ -538,15 +538,17 @@ export class WorkbenchWebRuntime {
       const receipt = await this.bridge.execute(command);
       if (generation !== this.startGeneration) return "unconfirmed";
       if (!receipt.ok) {
-        if (
-          type === "imageConversion.convertItem" &&
-          receipt.problem?.code === "image_conversion_decode_unavailable"
-        )
-          return "decodeUnavailable";
-        if (
-          !reportGlobally ||
-          receipt.problem?.code === "image_conversion_retired"
-        )
+        if (type === "imageConversion.convertItem") {
+          const code = receipt.problem?.code;
+          if (code === "image_conversion_decode_unavailable")
+            return "decodeUnavailable";
+          // 退休、会话切换或未知回执都不能证明该项没有落盘。
+          return code === "image_output_refused" ||
+            code === "desktop_command_failed"
+            ? "rejected"
+            : "unconfirmed";
+        }
+        if (receipt.problem?.code === "image_conversion_retired")
           return "rejected";
         const messageKey = receipt.problem?.messageKey;
         this.reportCommandProblem(

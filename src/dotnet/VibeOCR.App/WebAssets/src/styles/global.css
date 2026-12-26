@@ -296,6 +296,46 @@ input {
   grid-template-columns: minmax(240px, 0.55fr) minmax(0, 1fr);
   gap: 14px;
 }
+.image-conversion-workspace .batch-queue {
+  max-height: max(220px, calc(100vh - 235px));
+  scroll-padding-block: 4px;
+}
+.image-conversion-workspace .batch-item:focus {
+  outline: 2px solid var(--colorBrandStroke1);
+  outline-offset: -2px;
+}
+.conversion-output {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.conversion-output p {
+  margin: 0;
+  line-height: 1.6;
+}
+.conversion-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.conversion-count,
+.conversion-hint,
+.conversion-result {
+  color: var(--colorNeutralForeground2);
+  font-size: 12px;
+}
+.batch-item[data-outcome="succeeded"] .conversion-result {
+  color: var(--colorStatusSuccessForeground1);
+}
+.batch-item[data-outcome="decodeUnavailable"] .conversion-result,
+.batch-item[data-outcome="rejected"] .conversion-result {
+  color: var(--colorStatusDangerForeground1);
+}
+.batch-item[data-outcome="unconfirmed"] .conversion-result,
+.batch-item[data-outcome="pending"] .conversion-result {
+  color: var(--colorStatusWarningForeground1);
+}
 .collection-workspace {
   display: grid;
   min-height: 0;
@@ -1173,6 +1213,9 @@ select {
 @media (max-width: 880px) {
   .image-conversion-workspace {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .image-conversion-workspace .batch-queue {
+    max-height: clamp(110px, 28vh, 260px);
   }
 }
 @media (max-width: 900px) {
