@@ -980,11 +980,59 @@ public sealed partial class App
   internal static int[] HeldSmokeInput() =>
     [.. new[] { 0x01, 0x02, 0x04, 0x05, 0x06, 0x10, 0x11, 0x12 }.Where(key => (GetAsyncKeyState(key) & 0x8000) != 0)];
 
+  // 同一串输入只取一次起点。移动被拒时仍按上一次成功的位置还原，用户接管则不再移动。
+  internal sealed class SmokePointer : IDisposable
+  {
+    private readonly Func<(int X, int Y)?> read;
+    private readonly Action<int, int> restore;
+    private readonly (int X, int Y) original;
+    private (int X, int Y) expected;
+    private bool released;
+
+    internal SmokePointer(Func<(int X, int Y)?> read, Action<int, int> restore)
+    {
+      this.read = read;
+      this.restore = restore;
+      expected = original = read() ?? throw new InvalidOperationException("Cannot acquire an idle smoke pointer.");
+    }
+
+    internal void Verify()
+    {
+      if (!released && read() == expected) return;
+      released = true;
+      throw new InvalidOperationException("Pointer input changed during the smoke sequence.");
+    }
+
+    internal void MoveTo(int x, int y, Action<int, int> move)
+    {
+      Verify();
+      move(x, y);
+      expected = (x, y);
+    }
+
+    public void Dispose()
+    {
+      if (released) return;
+      released = true;
+      if (expected != original && read() == expected) restore(original.X, original.Y);
+    }
+  }
+
+  internal static SmokePointer CaptureSmokePointer() => new(
+    () => HeldSmokeInput().Length == 0 && GetCursorPos(out PointL point) ? (point.X, point.Y) : null,
+    (x, y) => Check(SetCursorPos(x, y), "Cannot restore the smoke pointer."));
+
+  private static async Task ActivateAndWaitForegroundAsync(Window window, nint handle)
+  {
+    using var pointer = CaptureSmokePointer();
+    await ActivateAndWaitForegroundAsync(window, handle, pointer);
+  }
+
   /// <summary>
   /// 点击本测试窗口取得真实前台，避免后台 testhost 依赖 Windows 的抢焦点许可。
   /// 点击前后验证命中归属，离开后恢复置顶与光标；前台断言仍按真实 HWND 判断。
   /// </summary>
-  internal static async Task ActivateAndWaitForegroundAsync(Window window, nint handle)
+  internal static async Task ActivateAndWaitForegroundAsync(Window window, nint handle, SmokePointer pointer)
   {
     window.Activate();
     Check(WinRT.Interop.WindowNative.GetWindowHandle(window) == handle,
@@ -992,26 +1040,25 @@ public sealed partial class App
     var presenter = window.AppWindow.Presenter as OverlappedPresenter
         ?? throw new InvalidOperationException("Smoke window requires an overlapped presenter.");
     bool wasTopmost = presenter.IsAlwaysOnTop;
-    Check(GetCursorPos(out PointL original), "Cannot read the cursor before smoke activation.");
-    PointL target = original;
-    bool moved = false;
     try
     {
       presenter.IsAlwaysOnTop = true;
       PhysicalRectangle client = ScreenTargetQuery.TryGetClientBounds(handle)
           ?? throw new InvalidOperationException("Smoke activation requires a visible client area.");
-      target = new PointL { X = client.X + client.Width / 2, Y = client.Y + client.Height / 2 };
+      var target = new PointL { X = client.X + client.Width / 2, Y = client.Y + client.Height / 2 };
       nint HitRoot() => GetAncestor(WindowFromPoint(target), 2);
       // 新窗口呈现后才会参与命中测试；只等待就绪，不重复发送点击。
       await WaitForCaptureUiAsync(() => HitRoot() == handle);
-      int[] held = HeldSmokeInput();
-      Check(held.Length == 0, $"User input is held during smoke activation: {string.Join(',', held)}.");
+      pointer.Verify();
       // Activate() may already have handed the foreground to this window.
       if (ScreenTargetQuery.GetForegroundWindowHandle() == handle) return;
-      Check(SetCursorPos(target.X, target.Y), "Cannot position the cursor for smoke activation.");
-      moved = true;
+      pointer.MoveTo(target.X, target.Y, (x, y) =>
+      {
+        Check(HitRoot() == handle, "The smoke activation target is obscured.");
+        Check(SetCursorPos(x, y), "Cannot position the cursor for smoke activation.");
+      });
       nint hit = HitRoot();
-      held = HeldSmokeInput();
+      int[] held = HeldSmokeInput();
       bool cursorRead = GetCursorPos(out PointL positioned);
       if (!(hit == handle && held.Length == 0 && cursorRead && positioned.X == target.X && positioned.Y == target.Y))
       {
@@ -1036,6 +1083,7 @@ public sealed partial class App
       }
       for (int poll = 0; poll < 40; poll++)
       {
+        pointer.Verify();
         if (ScreenTargetQuery.GetForegroundWindowHandle() == handle) return;
         await Task.Delay(25);
       }
@@ -1043,8 +1091,6 @@ public sealed partial class App
     finally
     {
       presenter.IsAlwaysOnTop = wasTopmost;
-      if (moved && GetCursorPos(out PointL currentCursor) && currentCursor.X == target.X && currentCursor.Y == target.Y)
-        SetCursorPos(original.X, original.Y);
     }
 
     nint current = ScreenTargetQuery.GetForegroundWindowHandle();

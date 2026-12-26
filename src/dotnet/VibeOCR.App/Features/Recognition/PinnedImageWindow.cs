@@ -368,34 +368,34 @@ internal sealed class PinnedImageWindow : IDisposable
   /// <summary>smoke 注入：选区已读回、尚未校验/建窗之间的挂起点（一次性）。</summary>
   internal Func<Task>? SmokeSelectionReadStep { get; set; }
   // 在拖选前完成激活，之后再用激活点击会清除 WebView2 选区。
-  internal async Task SmokeActivateForSelectionAsync()
+  internal async Task<string> SmokeSelectAndPinAsync(Func<PinnedImageWindow, Task<string>> select)
   {
+    using var pointer = App.CaptureSmokePointer();
     bool wasForeground = GetForegroundWindow() == Handle;
-    await App.ActivateAndWaitForegroundAsync(window, Handle);
+    await App.ActivateAndWaitForegroundAsync(window, Handle, pointer);
     if (GetForegroundWindow() != Handle) throw new InvalidOperationException("The selection pin lost foreground.");
     CaptureUiSmokeTrace.Stage($"pins.selection-foreground ready=true, alreadyActive={wasForeground}");
-  }
+    string selected = await select(this);
 
-  internal async Task SmokeClickMoreAsync()
-  {
     var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     void OnOpened(object? sender, object args) => opened.TrySetResult();
     actionsFlyout.Opened += OnOpened;
     try
     {
-      await SmokeClickSelectionActionAsync(moreButton);
+      await SmokeClickSelectionActionAsync(moreButton, pointer);
       await opened.Task.WaitAsync(TimeSpan.FromSeconds(2));
+      pointer.Verify();
       if (!actionsFlyout.IsOpen || moreButton.Opacity != 1)
         throw new InvalidOperationException("More click did not leave the actions menu visible.");
       WatchSmokeActionsClosed();
     }
     finally { actionsFlyout.Opened -= OnOpened; }
+    await SmokeClickSelectionActionAsync(pinSelectionButton, pointer);
+    return selected;
   }
 
-  internal Task SmokeClickPinSelectionAsync() => SmokeClickSelectionActionAsync(pinSelectionButton);
-
   // 窄钉图的菜单可超出窗口。先核对弹层命中与屏幕边界，再在按下前复核 HWND 和光标。
-  private async Task SmokeClickSelectionActionAsync(Button button)
+  private async Task SmokeClickSelectionActionAsync(Button button, App.SmokePointer pointer)
   {
     bool inFlyout = button == pinSelectionButton;
     string action = inFlyout ? "pin" : "more";
@@ -423,22 +423,21 @@ internal sealed class PinnedImageWindow : IDisposable
     if (!onScreen || hitRoot == 0 || owner != Environment.ProcessId || (!inFlyout && hitRoot != Handle) || !Ready())
       throw new InvalidOperationException($"Selection action {action} is not hittable: dip={dip}, " +
         $"point=({target.X},{target.Y}), onScreen={onScreen}, ownWindow={owner == Environment.ProcessId}.");
-    if (!GetCursorPos(out PointL original)) throw new Win32Exception(Marshal.GetLastWin32Error());
     // 窗口外的弹层有独立的命中树。光标可能已经在中心，先从按钮内另一点移入。
-    int pointerX = target.X - (int)(dip.Width * scale / 4);
+    int entryX = target.X - (int)(dip.Width * scale / 4);
+    void Move(int x, int y) => App.SmokeMovePointer(hitRoot, x, y);
     bool clicked = false;
     void OnClicked(object sender, RoutedEventArgs args) => clicked = true;
     button.Click += OnClicked;
     try
     {
-      App.SmokeMovePointer(hitRoot, pointerX, target.Y);
+      pointer.MoveTo(entryX, target.Y, Move);
       // 用两次独立的鼠标移动模拟滑向按钮中心。同一帧提交两次时，弹层可能收不到移入。
       await Task.Delay(60);
-      if (!Ready() || !GetCursorPos(out PointL here) || here.X != pointerX || here.Y != target.Y ||
+      if (!Ready() || !GetCursorPos(out PointL here) || here.X != entryX || here.Y != target.Y ||
           GetAncestor(WindowFromPoint(here), GaRoot) != hitRoot)
         throw new InvalidOperationException($"Selection action {action} lost its hover target.");
-      pointerX = target.X;
-      App.SmokeMovePointer(hitRoot, pointerX, target.Y);
+      pointer.MoveTo(target.X, target.Y, Move);
       for (int i = 0; i < 40 && !button.IsPointerOver; i++) await Task.Delay(25);
       if (!Ready() || !button.IsPointerOver ||
           !GetCursorPos(out PointL actual) || actual.X != target.X || actual.Y != target.Y ||
@@ -450,15 +449,10 @@ internal sealed class PinnedImageWindow : IDisposable
       finally { MouseEvent(MouseEventFLeftUp, 0, 0, 0, 0); }
       for (int i = 0; i < 40 && !clicked; i++) await Task.Delay(25);
       if (!clicked) throw new InvalidOperationException($"Selection action {action} did not receive the click.");
+      pointer.Verify();
       CaptureUiSmokeTrace.Stage($"pins.selection-mouse-{action} clicked=true, scale={scale}");
     }
-    finally
-    {
-      button.Click -= OnClicked;
-      if (GetCursorPos(out PointL current) && current.Y == target.Y && current.X == pointerX &&
-          App.HeldSmokeInput().Length == 0)
-        SetCursorPos(original.X, original.Y);
-    }
+    finally { button.Click -= OnClicked; }
   }
 
   [DllImport("user32.dll")]

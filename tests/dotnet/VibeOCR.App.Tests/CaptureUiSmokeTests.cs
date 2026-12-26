@@ -35,6 +35,39 @@ public sealed class CaptureUiSmokeTests : IDisposable
   public Task PinsSelectionCreatesEditableTextPin() =>
       RunUiSmokeAsync(nameof(PinsSelectionCreatesEditableTextPin));
 
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public void SmokePointerStopsWhenUserMovesBeforeActivationOrBetweenClicks(bool menuOpened)
+  {
+    (int X, int Y) cursor = (10, 20);
+    int moves = 0;
+    void Move(int x, int y) { moves++; cursor = (x, y); }
+    using (var pointer = new App.SmokePointer(() => cursor, Move))
+    {
+      if (menuOpened) pointer.MoveTo(70, 40, Move);
+      cursor = (115, 135);
+      Assert.Throws<InvalidOperationException>(() => pointer.MoveTo(85, 65, Move));
+    }
+    Assert.Equal(menuOpened ? 1 : 0, moves);
+    Assert.Equal((115, 135), cursor);
+  }
+
+  [Fact]
+  public void SmokePointerRestoresFromEntryWhenButtonCenterIsObscured()
+  {
+    (int X, int Y) cursor = (10, 20);
+    void Move(int x, int y) => cursor = (x, y);
+    using (var pointer = new App.SmokePointer(() => cursor, Move))
+    {
+      pointer.MoveTo(70, 40, Move);
+      Assert.Throws<InvalidOperationException>(() =>
+        pointer.MoveTo(85, 40, (_, _) => throw new InvalidOperationException("Center obscured.")));
+      Assert.Equal((70, 40), cursor);
+    }
+    Assert.Equal((10, 20), cursor);
+  }
+
   [Fact]
   public Task WebResourceResponseStopsAfterWebViewCloses() =>
       RunUiSmokeAsync(nameof(WebResourceResponseStopsAfterWebViewCloses));

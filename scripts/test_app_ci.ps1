@@ -77,4 +77,13 @@ if ($PSBoundParameters.ContainsKey('ExpectedPassed') -and
     )
 }
 
+# CI 不保留成功用例的 TRX。仅输出两次真实点击及实测缩放，避免公开完整的桌面诊断。
+foreach ($result in $trx.TestRun.Results.UnitTestResult) {
+    if ($result.testName -like '*.PinsSelectionCreatesEditableTextPin') {
+        $clickPattern = 'pins\.selection-mouse-(?:more|pin) clicked=true, scale=\d+(?:[.,]\d+)?'
+        foreach ($stage in [regex]::Matches([string]$result.Output.StdOut, $clickPattern)) {
+            Write-Host $stage.Value
+        }
+    }
+}
 Write-Host "App test result verified: $($counters.passed)/$($counters.total) passed with Completed outcome."
