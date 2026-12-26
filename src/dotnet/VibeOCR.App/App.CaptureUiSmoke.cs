@@ -980,18 +980,33 @@ public sealed partial class App
   internal static int[] HeldSmokeInput() =>
     [.. new[] { 0x01, 0x02, 0x04, 0x05, 0x06, 0x10, 0x11, 0x12 }.Where(key => (GetAsyncKeyState(key) & 0x8000) != 0)];
 
+  [StructLayout(LayoutKind.Sequential)]
+  internal struct SmokeCursorBounds
+  {
+    public int Left, Top, Right, Bottom;
+
+    internal readonly bool Contains(int x, int y) =>
+      x >= Left && x < Right && y >= Top && y < Bottom;
+  }
+
+  [DllImport("user32.dll")]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  private static extern bool GetClipCursor(out SmokeCursorBounds bounds);
+
   // 同一串输入只取一次起点。移动被拒时仍按上一次成功的位置还原，用户接管则不再移动。
   internal sealed class SmokePointer : IDisposable
   {
     private readonly Func<(int X, int Y)?> read;
+    private readonly Func<SmokeCursorBounds?> readBounds;
     private readonly Action<int, int> restore;
     private readonly (int X, int Y) original;
     private (int X, int Y) expected;
     private bool released;
 
-    internal SmokePointer(Func<(int X, int Y)?> read, Action<int, int> restore)
+    internal SmokePointer(Func<(int X, int Y)?> read, Func<SmokeCursorBounds?> readBounds, Action<int, int> restore)
     {
       this.read = read;
+      this.readBounds = readBounds;
       this.restore = restore;
       expected = original = read() ?? throw new InvalidOperationException("Cannot acquire an idle smoke pointer.");
     }
@@ -1005,6 +1020,9 @@ public sealed partial class App
 
     internal void MoveTo(int x, int y, Action<int, int> move)
     {
+      // SetCursorPos 即使返回成功，也可能只到达系统限制区的边缘。绝不解除其他应用的限制。
+      Check(readBounds() is { } bounds && bounds.Contains(x, y) && bounds.Contains(original.X, original.Y),
+        "Smoke pointer target or return position is outside the available cursor area.");
       Verify();
       move(x, y);
       expected = (x, y);
@@ -1014,12 +1032,16 @@ public sealed partial class App
     {
       if (released) return;
       released = true;
-      if (expected != original && read() == expected) restore(original.X, original.Y);
+      if (expected == original || read() != expected) return;
+      Check(readBounds()?.Contains(original.X, original.Y) == true,
+        "Cannot safely return the smoke pointer to the original position.");
+      if (read() == expected) restore(original.X, original.Y);
     }
   }
 
   internal static SmokePointer CaptureSmokePointer() => new(
     () => HeldSmokeInput().Length == 0 && GetCursorPos(out PointL point) ? (point.X, point.Y) : null,
+    () => GetClipCursor(out SmokeCursorBounds bounds) ? bounds : null,
     (x, y) => Check(SetCursorPos(x, y), "Cannot restore the smoke pointer."));
 
   private static async Task ActivateAndWaitForegroundAsync(Window window, nint handle)

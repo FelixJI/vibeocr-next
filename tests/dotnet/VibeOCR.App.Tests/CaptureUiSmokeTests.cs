@@ -35,6 +35,28 @@ public sealed class CaptureUiSmokeTests : IDisposable
   public Task PinsSelectionCreatesEditableTextPin() =>
       RunUiSmokeAsync(nameof(PinsSelectionCreatesEditableTextPin));
 
+  private static App.SmokeCursorBounds? SmokeDesktop() => new() { Left = -200, Top = -100, Right = 200, Bottom = 150 };
+
+  [Theory]
+  [InlineData(false, true)]
+  [InlineData(true, true)]
+  [InlineData(false, false)]
+  public void SmokePointerRefusesClippedMoveWithoutReachingTheBoundary(bool moved, bool canReadBounds)
+  {
+    (int X, int Y) cursor = (-60, 10);
+    var moves = new List<(int, int)>();
+    void Move(int x, int y) { cursor = (x, y); moves.Add(cursor); }
+    App.SmokeCursorBounds? Bounds() => canReadBounds ? SmokeDesktop() : null;
+    using (var pointer = new App.SmokePointer(() => cursor, Bounds, Move))
+    {
+      if (moved) pointer.MoveTo(-200, -100, Move);
+      Assert.Throws<InvalidOperationException>(() => pointer.MoveTo(200, 50, Move));
+    }
+    Assert.Equal((-60, 10), cursor);
+    if (moved) Assert.Equal(new[] { (-200, -100), (-60, 10) }, moves);
+    else Assert.Empty(moves);
+  }
+
   [Theory]
   [InlineData(false)]
   [InlineData(true)]
@@ -43,7 +65,7 @@ public sealed class CaptureUiSmokeTests : IDisposable
     (int X, int Y) cursor = (10, 20);
     int moves = 0;
     void Move(int x, int y) { moves++; cursor = (x, y); }
-    using (var pointer = new App.SmokePointer(() => cursor, Move))
+    using (var pointer = new App.SmokePointer(() => cursor, SmokeDesktop, Move))
     {
       if (menuOpened) pointer.MoveTo(70, 40, Move);
       cursor = (115, 135);
@@ -58,7 +80,7 @@ public sealed class CaptureUiSmokeTests : IDisposable
   {
     (int X, int Y) cursor = (10, 20);
     void Move(int x, int y) => cursor = (x, y);
-    using (var pointer = new App.SmokePointer(() => cursor, Move))
+    using (var pointer = new App.SmokePointer(() => cursor, SmokeDesktop, Move))
     {
       pointer.MoveTo(70, 40, Move);
       Assert.Throws<InvalidOperationException>(() =>
