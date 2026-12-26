@@ -785,6 +785,107 @@ test("composition pin snapshot save and reopen keep pixels, geometry, and sessio
   expect(scopes.every((scope) => scope === "pinEdit")).toBe(true);
 });
 
+test("在编辑中用键盘核对截图历史末行并复制完整记录", async ({ page }) => {
+  await pinEditor(page, png, [], undefined, true);
+  const entryId = "3".repeat(32);
+  const original = "出库单 001\r\n" + "货物清单\n".repeat(200) + "SO-2741 😀";
+  const url = "https://app.vibeocr/__resource/" + "4".repeat(32);
+  const history = {
+    enabled: false,
+    canReadText: true,
+    count: 1,
+    totalBytes: 68,
+    maximumEntries: 200,
+    maximumBytes: 268435456,
+    entries: [
+      {
+        entryId,
+        createdAt: "2026-10-19T00:00:00Z",
+        width: 1,
+        height: 1,
+        bytes: 68,
+        recognizedText: "SO-2741 😀",
+      },
+    ],
+  };
+  let reads = 0;
+  await page.route(url, async (route) => {
+    reads++;
+    await route.fulfill({
+      contentType: "text/plain; charset=utf-8",
+      body: original,
+    });
+  });
+  await sendState(page, "pinEdit", { isBusy: false, history });
+  await page.getByLabel("截图历史", { exact: true }).click();
+  const search = page.getByRole("searchbox", { name: "检索截图历史" });
+  await search.fill("so-2741");
+  await search.press("Enter");
+  await expectCommand(page, {
+    scope: "pinEdit",
+    action: "listHistory",
+    arguments: { query: "so-2741" },
+  });
+  await search.fill("未提交");
+  const view = page.getByRole("button", { name: "查看文字" });
+  await view.focus();
+  expect(reads).toBe(0);
+  await page.keyboard.press("Enter");
+  await expectCommand(page, {
+    scope: "pinEdit",
+    action: "previewHistoryText",
+    arguments: { entryId },
+  });
+  const resource = {
+    url,
+    mediaType: "text/plain; charset=utf-8",
+    byteLength: Buffer.byteLength(original),
+  };
+  await sendState(page, "pinEdit", {
+    isBusy: false,
+    history: {
+      ...history,
+      textPreview: { entryId, resource, match: "SO-2741" },
+    },
+  });
+  const dialog = page.getByRole("dialog", { name: "截图文字" });
+  const field = dialog.getByRole("textbox", { name: "已记录的完整文字" });
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue(original.replace("\r\n", "\n"));
+  await expect
+    .poll(() =>
+      field.evaluate((item: HTMLTextAreaElement) => ({
+        selected: item.value.slice(item.selectionStart, item.selectionEnd),
+        lastVisible:
+          item.scrollHeight > item.clientHeight &&
+          item.scrollTop + item.clientHeight >= item.scrollHeight - 1,
+      })),
+    )
+    .toEqual({ selected: "SO-2741", lastVisible: true });
+  await page.keyboard.press("Tab");
+  await expect(
+    dialog.getByRole("button", { name: "复制全部文字" }),
+  ).toBeFocused();
+  await page.keyboard.press("Space");
+  await expectCommand(page, {
+    scope: "pinEdit",
+    action: "copyHistoryText",
+    arguments: { resourceUri: url },
+  });
+  await expect(dialog.getByText("已复制全部文字。")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expectCommand(page, {
+    scope: "pinEdit",
+    action: "previewHistoryText",
+    arguments: { entryId: null },
+  });
+  await sendState(page, "pinEdit", { isBusy: false, history });
+  await expect(view).toBeFocused();
+  await expectToolbarActionEnabled(page, "钉图");
+  expect(reads).toBe(1);
+});
+
 test("history is manageable without a session while recording is off", async ({
   page,
 }) => {

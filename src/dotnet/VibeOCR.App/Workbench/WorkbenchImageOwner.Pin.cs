@@ -59,6 +59,9 @@ internal interface IPinHistoryRecorder
   /// <summary>当前投影（可带检索词过滤名称/日期/已存文本）。</summary>
   PinHistoryState Projection(string? query);
 
+  /// <summary>仅取仍在册、已核验条目的首次记录文本，停用后仍可管理。</summary>
+  string? TryReadRecognizedText(string entryId);
+
   /// <summary>读取条目图像字节与尺寸；缺失/损坏返回 null（可跳过）。</summary>
   PinHistoryImage? TryReadImage(string entryId);
 
@@ -343,10 +346,108 @@ internal sealed partial class WorkbenchImageOwner
 
   // ---- #238 截图历史：开关/检索/重开/删除/清空（无编辑会话时也可用）。 ----
 
+  private sealed record HistoryTextSelection(PinHistoryTextPreview Preview, CancellationTokenSource Lifetime);
+
+  private readonly object historyGate = new();
   private string? pinHistoryQuery;
+  private HistoryTextSelection? historyText;
+
   internal void PublishPinHistory() => operations.Publish(CurrentPinEditState());
-  private PinHistoryState? PinHistoryProjection() =>
-    pinHistory?.Projection(pinHistoryQuery);
+
+  private PinHistoryState? PinHistoryProjection()
+  {
+    if (pinHistory is null) return null;
+    HistoryTextSelection? removed = null;
+    PinHistoryState state;
+    lock (historyGate)
+    {
+      state = pinHistory.Projection(pinHistoryQuery);
+      // 删除、清空及容量淘汰都可能来自当前对话框以外。
+      if (historyText is { } active && !state.Entries.Any(entry => entry.EntryId == active.Preview.EntryId))
+      {
+        removed = active;
+        historyText = null;
+      }
+      state = state with { CanReadText = true, TextPreview = historyText?.Preview };
+    }
+    ReleaseHistoryText(removed);
+    return state;
+  }
+
+  private void ReleaseHistoryText(HistoryTextSelection? removed)
+  {
+    if (removed is null) return;
+    removed.Lifetime.Cancel();
+    removed.Lifetime.Dispose();
+    resources.ReleaseResource(removed.Preview.Resource);
+  }
+
+  private void ClosePinHistoryText(ListPinHistoryCommand? list = null)
+  {
+    HistoryTextSelection? removed;
+    lock (historyGate)
+    {
+      if (list is not null) pinHistoryQuery = list.Query;
+      removed = historyText;
+      historyText = null;
+    }
+    ReleaseHistoryText(removed);
+  }
+
+  private PinEditWorkbenchState PreviewPinHistoryText(string? entryId)
+  {
+    if (entryId is null)
+    {
+      ClosePinHistoryText();
+      return CurrentPinEditState();
+    }
+
+    HistoryTextSelection? previous;
+    lock (historyGate)
+    {
+      if (pinHistory?.TryReadRecognizedText(entryId) is not { } text ||
+        !pinHistory.Projection(pinHistoryQuery).Entries.Any(entry => entry.EntryId == entryId))
+        throw new InvalidOperationException("The history text is no longer available.");
+      previous = historyText;
+      // Anchor the viewer to the accepted search, even if the search box
+      // already contains an unsubmitted edit. Preserve original case.
+      string? needle = pinHistoryQuery?.Trim();
+      int hit = string.IsNullOrEmpty(needle) ? -1 : text.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
+      string? match = hit < 0 ? null : text.Substring(hit, needle!.Length);
+      historyText = new(new(entryId, resources.LeasePreviewText(text), match), new CancellationTokenSource());
+    }
+    ReleaseHistoryText(previous);
+    return CurrentPinEditState();
+  }
+
+  private async Task<WorkbenchState?> CopyPinHistoryTextAsync(string resourceUri, CancellationToken cancellationToken)
+  {
+    string text;
+    CancellationTokenSource copy;
+    lock (historyGate)
+    {
+      // 只接受当前预览的地址。复制从在册条目重取，不能把摘要、网页传入
+      // 的文字或已被另一张截图替代的预览当成要交付的原文。
+      if (historyText is not { } active || active.Preview.Resource.Url != resourceUri ||
+        !resources.IsResourceActive(active.Preview.Resource) ||
+        pinHistory?.TryReadRecognizedText(active.Preview.EntryId) is not { } recorded)
+        throw new InvalidOperationException("The history text preview has changed.");
+      text = recorded;
+      copy = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, active.Lifetime.Token);
+    }
+    using (copy)
+    {
+      try
+      {
+        await structuredClipboard.WriteTextAsync(text, copy.Token);
+      }
+      catch (OperationCanceledException) when (copy.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+      {
+        throw new InvalidOperationException("The history text preview has changed.");
+      }
+    }
+    return null;
+  }
 
   private WorkbenchState SetPinHistoryEnabled(SetPinHistoryEnabledCommand command)
   {
@@ -364,7 +465,7 @@ internal sealed partial class WorkbenchImageOwner
     {
       throw new ImageImportRefusedException("workbench.error.imageImportUnavailable");
     }
-    pinHistoryQuery = command.Query;
+    ClosePinHistoryText(command);
     return PinEditState(false, SessionStatusCode(pinEditChannel));
   }
 

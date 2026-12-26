@@ -377,6 +377,12 @@ public sealed record SetPinHistoryEnabledCommand(bool Enabled) : WorkbenchComman
 /// <summary>检索/列表投影请求：宿主发布最新历史列表到 pinEdit scope。</summary>
 public sealed record ListPinHistoryCommand(string? Query) : WorkbenchCommand;
 
+/// <summary>显式查看单条已记录文字，传 null 关闭当前预览。</summary>
+public sealed record PreviewPinHistoryTextCommand(string? EntryId) : WorkbenchCommand;
+
+/// <summary>仅允许复制当前正在查看的记录，由宿主取回原文。</summary>
+public sealed record CopyPinHistoryTextCommand(string ResourceUri) : WorkbenchCommand;
+
 /// <summary>重开一条历史条目为钉图（回到屏幕，可再进入编辑）。</summary>
 public sealed record ReopenPinHistoryEntryCommand(string EntryId) : WorkbenchCommand;
 
@@ -931,7 +937,9 @@ public sealed record PinHistoryEntryState(
   long Bytes,
   string? RecognizedText = null);
 
-/// <summary>截图历史管理投影：开关/容量/条目列表（仅 enabled 时非空）。</summary>
+public sealed record PinHistoryTextPreview(string EntryId, WorkbenchResourceReference Resource, string? Match);
+
+/// <summary>截图历史管理投影，停用后仍可查看已记录的条目。</summary>
 public sealed record PinHistoryState(
   bool Enabled,
   int Count,
@@ -939,7 +947,9 @@ public sealed record PinHistoryState(
   int MaximumEntries,
   long MaximumBytes,
   IReadOnlyList<PinHistoryEntryState> Entries,
-  string? Error = null);
+  string? Error = null,
+  bool CanReadText = false,
+  PinHistoryTextPreview? TextPreview = null);
 
 /// <summary>
 /// In-place selectable text layer bound to one session revision. The lines

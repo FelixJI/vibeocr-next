@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using VibeOCR.App.Services;
@@ -18,6 +19,7 @@ internal sealed class PinHistoryStore : IPinHistoryRecorder
   public const int MaximumEntries = 200;
   public const long MaximumTotalBytes = 256L << 20;
   public const long MaximumEntryBytes = 64L << 20;
+  private const int MaximumTextLength = 16_384;
   private const string IndexFileName = "index.json";
   private const string ImageFileName = "image.png";
 
@@ -281,7 +283,7 @@ internal sealed class PinHistoryStore : IPinHistoryRecorder
   public void EnrichRecognizedText(string captureKey, string text)
   {
     ArgumentException.ThrowIfNullOrWhiteSpace(captureKey);
-    if (string.IsNullOrWhiteSpace(text) || text.Length > 16_384)
+    if (string.IsNullOrWhiteSpace(text) || text.Length > MaximumTextLength)
     {
       return;
     }
@@ -300,23 +302,75 @@ internal sealed class PinHistoryStore : IPinHistoryRecorder
     }
   }
 
+  private static string? RecordedText(IndexEntry entry) =>
+    entry.RecognizedText is { Length: <= MaximumTextLength } text && !string.IsNullOrWhiteSpace(text)
+      ? text : null;
+
+  public string? TryReadRecognizedText(string entryId)
+  {
+    lock (gate)
+    {
+      if (!Guid.TryParseExact(entryId, "N", out _) || !verified.Contains(entryId)) return null;
+      var entry = entries.FirstOrDefault(item => item.Id == entryId);
+      return entry is null ? null : RecordedText(entry);
+    }
+  }
+
+  // Keep the 200-entry projection below 64 KiB even with escaped CJK. Give the
+  // first hit a little context, moving either edge by whole text elements only.
+  private static string Excerpt(string text, int hit, int length)
+  {
+    const int limit = 12;
+    if (text.Length <= limit) return text;
+    int Next(int index) => index + StringInfo.GetNextTextElementLength(text.AsSpan(index));
+    // Adjacent plain letters, digits or CJK ideographs have a break between
+    // them. Otherwise walk text elements from the line start to preserve
+    // combining marks, emoji sequences and regional indicator pairs.
+    static bool Plain(char c) => c is >= '\u4e00' and <= '\u9fff' or ' ' || char.IsAsciiLetterOrDigit(c);
+    int preferred = Math.Max(0, hit - Math.Clamp(limit - length, 0, 3));
+    int start = hit;
+    while (start > 0 && text[start - 1] is not ('\n' or '\t'))
+    {
+      if (start <= preferred && Plain(text[start - 1]) && Plain(text[start])) break;
+      start--;
+    }
+    while (start < preferred)
+    {
+      int next = Next(start);
+      if (next > hit) break;
+      start = next;
+    }
+    int end = start;
+    while (end < text.Length)
+    {
+      if (length > 0 && end >= hit + length && text[end] is '\r' or '\n' or '\t') break;
+      int next = Next(end);
+      // The final matched character may have trailing combining marks.
+      while (next - start > limit && end < hit + length && start < hit && Next(start) <= hit)
+        start = Next(start);
+      if (next - start > limit) break;
+      end = next;
+    }
+    return start < end ? text[start..end] : "…";
+  }
+
   public PinHistoryState Projection(string? query)
   {
     lock (gate)
     {
       IndexEntry[] available = [.. entries.Where(entry => verified.Contains(entry.Id))];
-      IEnumerable<IndexEntry> filtered = available.OrderByDescending(entry => entry.CreatedAt);
-      if (!string.IsNullOrWhiteSpace(query))
+      string? needle = string.IsNullOrWhiteSpace(query) ? null : query.Trim();
+      List<PinHistoryEntryState> list = [];
+      foreach (var entry in available.OrderByDescending(item => item.CreatedAt))
       {
-        string needle = query.Trim();
-        filtered = filtered.Where(entry =>
-          EntryName(entry.CreatedAt).Contains(needle, StringComparison.OrdinalIgnoreCase) ||
-          (entry.RecognizedText?.Contains(needle, StringComparison.OrdinalIgnoreCase) ?? false));
+        string? text = RecordedText(entry);
+        int hit = needle is null ? -1 : text?.IndexOf(needle, StringComparison.OrdinalIgnoreCase) ?? -1;
+        if (needle is not null && hit < 0 && !EntryName(entry.CreatedAt).Contains(needle, StringComparison.OrdinalIgnoreCase))
+          continue;
+        list.Add(new PinHistoryEntryState(
+          entry.Id, entry.CreatedAt, entry.Width, entry.Height, entry.Bytes,
+          text is null ? null : Excerpt(text, Math.Max(0, hit), hit < 0 ? 0 : needle!.Length)));
       }
-      // Keep the 200-entry bridge projection below 64KiB, including escaped CJK.
-      IEnumerable<PinHistoryEntryState> list = filtered.Select(entry => new PinHistoryEntryState(
-        entry.Id, entry.CreatedAt, entry.Width, entry.Height, entry.Bytes,
-        entry.RecognizedText is { } text ? text[..Math.Min(12, text.Length)] : null));
       return new PinHistoryState(
         enabled,
         available.Length + pendingCleanup.Count,

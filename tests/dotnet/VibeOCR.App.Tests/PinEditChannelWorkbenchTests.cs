@@ -176,6 +176,28 @@ public sealed class PinEditChannelWorkbenchTests
     public Task CopyTextAsync(string text, CancellationToken token) => Task.CompletedTask;
   }
 
+  private sealed class HistoryClock : TimeProvider
+  {
+    public DateTimeOffset Now { get; set; } = DateTimeOffset.UtcNow;
+    public override DateTimeOffset GetUtcNow() => Now;
+  }
+
+  private sealed class HistoryClipboard : IStructuredClipboardPlatform
+  {
+    public List<string> Written { get; } = [];
+    public Task? Delay { get; init; }
+
+    public Task WriteTableAsync(string tsv, string html, CancellationToken cancellationToken) =>
+      throw new NotSupportedException();
+
+    public async Task WriteTextAsync(string text, CancellationToken cancellationToken)
+    {
+      if (Delay is not null) await Delay.WaitAsync(cancellationToken);
+      cancellationToken.ThrowIfCancellationRequested();
+      Written.Add(text);
+    }
+  }
+
   private sealed class Harness : IAsyncDisposable
   {
     public readonly string Root = Path.Combine(
@@ -191,10 +213,11 @@ public sealed class PinEditChannelWorkbenchTests
     public readonly List<Guid> Closed = [];
 
     public Harness(Func<CancellationToken, Task<string?>>? savePicker = null,
-      VibeOCR.Platform.Bootstrap.PortableLayout? optionsLayout = null)
+      VibeOCR.Platform.Bootstrap.PortableLayout? optionsLayout = null,
+      IStructuredClipboardPlatform? historyClipboard = null, TimeProvider? clock = null)
     {
       Directory.CreateDirectory(Root);
-      Broker = new WorkbenchResourceBroker(Root);
+      Broker = new WorkbenchResourceBroker(Root, clock);
       Annotations = new WorkbenchAnnotationStore(Root);
       Projects = new WorkbenchProjectStore();
       History = new PinHistoryStore(Root);
@@ -218,6 +241,7 @@ public sealed class PinEditChannelWorkbenchTests
         projectSavePicker: savePicker,
         pinSnapshotWriter: Writer,
         pinHistory: History,
+        structuredClipboard: historyClipboard,
         optionsLayout: optionsLayout);
       Handler.StateChanged += state => States.Add(state);
       Handler.PinSnapshotApplied += (session, revision, pin) => Applied.Add((session, revision, pin));
@@ -400,6 +424,93 @@ public sealed class PinEditChannelWorkbenchTests
     Assert.NotNull(stale.Error);
     Assert.Empty(harness.Writer.Order);
     Assert.Empty(harness.Applied);
+  }
+
+  private static PinHistoryTextPreview ViewHistoryText(Harness harness, string id)
+  {
+    var outcome = harness.Execute(new PreviewPinHistoryTextCommand(id));
+    Assert.Null(outcome.Error);
+    var state = Assert.IsType<PinEditWorkbenchState>(Assert.Single(outcome.States));
+    Assert.True(state.History!.CanReadText);
+    var selected = Assert.IsType<PinHistoryTextPreview>(state.History.TextPreview);
+    Assert.Equal(id, selected.EntryId);
+    return selected;
+  }
+
+  [Fact]
+  public async Task ViewingAndCopyingHistoryUsesOneAuthorizedRecordWithoutReopeningTheImage()
+  {
+    var clipboard = new HistoryClipboard();
+    var clock = new HistoryClock();
+    await using var harness = new Harness(historyClipboard: clipboard, clock: clock);
+    var history = harness.History;
+    history.SetEnabled(true);
+    string original = new string('账', 16364) + "  SO-2741\r\n金额 12😀  ";
+    Assert.Equal(16_384, original.Length);
+    foreach (string key in new[] { "a", "b", "empty" }) history.RecordSuccessfulCapture(key, Png);
+    history.EnrichRecognizedText("a", original);
+    history.EnrichRecognizedText("b", "账目 SO-2742");
+    history.SetEnabled(false);
+    var a = Assert.Single(history.Projection("2741").Entries);
+    var b = Assert.Single(history.Projection("2742").Entries);
+    string empty = history.Projection(null).Entries.Single(e => e.RecognizedText is null).EntryId;
+    Assert.NotNull(harness.Execute(new PreviewPinHistoryTextCommand(empty)).Error);
+    int baseline = harness.Broker.ActiveResourceCount;
+    harness.Execute(new ListPinHistoryCommand(" so-2741 "));
+    Assert.NotNull(harness.Execute(new PreviewPinHistoryTextCommand(b.EntryId)).Error);
+    var first = ViewHistoryText(harness, a.EntryId);
+    Assert.Equal("SO-2741", first.Match);
+    var copy = new CopyPinHistoryTextCommand(first.Resource.Url);
+    await using (var response = await harness.Broker.OpenAsync(new Uri(first.Resource.Url), TestContext.Current.CancellationToken))
+    using (var reader = new StreamReader(response.Content))
+      Assert.Equal(original, await reader.ReadToEndAsync(TestContext.Current.CancellationToken));
+    Assert.Null(harness.Execute(copy).Error);
+    Assert.Equal([original], clipboard.Written);
+
+    clock.Now += TimeSpan.FromHours(2);
+    Assert.NotNull(harness.Execute(copy).Error);
+    var renewed = ViewHistoryText(harness, a.EntryId);
+    Assert.NotEqual(first.Resource.Url, renewed.Resource.Url);
+    harness.Execute(new ListPinHistoryCommand(null));
+    Assert.False(harness.Broker.IsActive(new Uri(renewed.Resource.Url)));
+    for (int i = 0; i < 20; i++)
+    {
+      ViewHistoryText(harness, i % 2 == 0 ? a.EntryId : b.EntryId);
+      Assert.Equal(baseline + 1, harness.Broker.ActiveResourceCount);
+    }
+    Assert.NotNull(harness.Execute(new CopyPinHistoryTextCommand(renewed.Resource.Url)).Error);
+    var close = ViewHistoryText(harness, b.EntryId);
+    Assert.Null(close.Match);
+    Assert.Null(harness.Execute(new PreviewPinHistoryTextCommand(null)).Error);
+    Assert.NotNull(harness.Execute(new CopyPinHistoryTextCommand(close.Resource.Url)).Error);
+    var deleted = ViewHistoryText(harness, a.EntryId);
+    harness.Execute(new DeletePinHistoryEntryCommand(a.EntryId));
+    Assert.False(harness.Broker.IsActive(new Uri(deleted.Resource.Url)));
+    Assert.NotNull(harness.Execute(new CopyPinHistoryTextCommand(deleted.Resource.Url)).Error);
+    var cleared = ViewHistoryText(harness, b.EntryId);
+    harness.Execute(new ClearPinHistoryCommand());
+    Assert.NotNull(harness.Execute(new CopyPinHistoryTextCommand(cleared.Resource.Url)).Error);
+    Assert.Equal([original], clipboard.Written);
+    Assert.Equal(baseline, harness.Broker.ActiveResourceCount);
+  }
+
+  [Fact]
+  public async Task ChangingTheHistoryFilterCancelsAPendingClipboardRetry()
+  {
+    var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var clipboard = new HistoryClipboard { Delay = waiting.Task };
+    await using var harness = new Harness(historyClipboard: clipboard);
+    harness.History.SetEnabled(true);
+    harness.History.RecordSuccessfulCapture("a", Png);
+    harness.History.EnrichRecognizedText("a", "原记录金额 2100.00");
+    var preview = ViewHistoryText(harness, Assert.Single(harness.History.Projection(null).Entries).EntryId);
+    var pending = harness.Handler.ExecuteAsync(
+      new CopyPinHistoryTextCommand(preview.Resource.Url), TestContext.Current.CancellationToken);
+    Assert.False(pending.IsCompleted);
+    harness.Execute(new ListPinHistoryCommand("另一张"));
+    waiting.SetResult();
+    Assert.NotNull((await pending).Error);
+    Assert.Empty(clipboard.Written);
   }
 
   [Fact]

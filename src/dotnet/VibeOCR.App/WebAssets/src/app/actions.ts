@@ -159,6 +159,8 @@ type NonDocumentAction =
   | Action<"pinEdit.showManager" | "pinEdit.clearHistory">
   | Action<"pinEdit.setHistoryEnabled", { enabled: boolean }>
   | Action<"pinEdit.listHistory", { query: string | null }>
+  | Action<"pinEdit.previewHistoryText", { entryId: string | null }>
+  | Action<"pinEdit.copyHistoryText", Resource>
   | Action<
       "pinEdit.reopenHistoryEntry" | "pinEdit.deleteHistoryEntry",
       { entryId: string }
