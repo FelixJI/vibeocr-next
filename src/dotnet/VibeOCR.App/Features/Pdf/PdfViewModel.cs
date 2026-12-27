@@ -1026,6 +1026,8 @@ public sealed class PdfViewModel(
     PdfProcessingSettings saveSettings = settings ?? ProcessingSettings;
     long revision = Revision;
     path = Path.GetFullPath(path);
+    // 选页的结果由 PageCopyNotice 统一显示，页脚不能沿用上一次保存的结论。
+    if (pageCopy is not null) Summary = "";
     CancelActiveRun();
     long generation = Volatile.Read(ref _generation);
     var run = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -1061,10 +1063,8 @@ public sealed class PdfViewModel(
       if (string.IsNullOrWhiteSpace(saved) || !string.Equals(Path.GetFullPath(saved), path, StringComparison.OrdinalIgnoreCase)
         || SessionId != session || Revision != revision)
         throw new InvalidOperationException("保存结果未确认");
-      if (!copy) { IsModified = false; if (rebind) FilePath = path; }
-      if (UsesDemand && !copy && saveSettings.CleanOnSave) InvalidateContent(Enumerable.Range(0, Pages.Count));
-      Summary = copy ? "副本已导出，当前文档修改状态保留" : "当前修订已保存";
-      Status = $"已保存到 {saved}"; Changed();
+      RecordSave(saved, copy ? "副本已导出，当前文档修改状态保留" : "当前修订已保存", usable: true);
+      Changed();
       return new(PdfSaveDisposition.Saved, saved);
     }
     catch (OperationCanceledException) when (!submitted)
@@ -1075,21 +1075,19 @@ public sealed class PdfViewModel(
       _requiresReopen = !usable;
       if (committed)
       {
-        if (!copy) { IsModified = false; if (rebind) FilePath = path; }
-        if (UsesDemand && !copy && saveSettings.CleanOnSave) InvalidateContent(Enumerable.Range(0, Pages.Count));
-        Summary = copy ? "副本已写入磁盘，当前修改状态保留" : "当前修订已写入磁盘";
-        if (!usable) Summary += "，请重开已保存文档";
-        Status = $"已保存到 {path}";
+        RecordSave(path, copy ? "副本已写入磁盘，当前修改状态保留" : "当前修订已写入磁盘", usable);
         return new(PdfSaveDisposition.Saved, path, Summary);
       }
       TerminalIssue = PdfIssueKind.Failed;
       Status = "保存未提交，保留修改与目标";
       Summary = usable ? "可重试或另存到其他路径" : "会话不可用，请从恢复位置恢复修改";
-      if (recovery is not null)
+      if (recovery is not null && pageCopy is null)
       {
         if (usable) Summary = "目标存在未完成保存，请先打开目标恢复，或另存到其他路径";
         Summary += $"；恢复位置：{recovery}";
       }
+      else if (recovery is not null && usable)
+        Summary = $"目标“{Path.GetFileName(path)}”存在未完成保存，请先恢复该文件，或换一个目录导出";
       return new(PdfSaveDisposition.Failed, path, Status);
     }
     catch (InferenceClientException e) when (e.Code is HttpV2ErrorCode.ValidationError or HttpV2ErrorCode.Unauthorized or HttpV2ErrorCode.ForbiddenLoopback or HttpV2ErrorCode.ResourceNotFound or HttpV2ErrorCode.RuntimeCapabilityUnavailable or HttpV2ErrorCode.RuntimeOperationNotFound)
@@ -1105,6 +1103,15 @@ public sealed class PdfViewModel(
     {
       if (lease is not null) await lease.DisposeAsync();
       await FinishRunAsync(generation, run);
+    }
+
+    void RecordSave(string destination, string message, bool usable)
+    {
+      if (!copy) { IsModified = false; if (rebind) FilePath = path; }
+      if (UsesDemand && !copy && saveSettings.CleanOnSave) InvalidateContent(Enumerable.Range(0, Pages.Count));
+      Status = $"已保存到 {destination}";
+      if (pageCopy is not null) Summary = usable ? "" : "请重新打开原文档";
+      else Summary = usable ? message : $"{message}，请重开已保存文档";
     }
   }
 

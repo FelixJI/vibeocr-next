@@ -376,10 +376,50 @@ public sealed class PdfWorkspaceTests
     var shown = Assert.IsType<PdfWorkbenchState>(Assert.Single(cancelled.States));
     Assert.Contains("已取消", shown.PageCopyNotice);
     Assert.DoesNotContain("已导出", shown.PageCopyNotice);
+    Assert.DoesNotContain("已导出", shown.Summary);
     if (lost) Assert.Contains("source_选页.pdf", shown.PageCopyNotice);
     Assert.Equal(shown.PageCopyNotice, entry.PageCopyNotice);
     Assert.Single(fixture.Client.PageCopies);
     Assert.Empty(fixture.Client.Saves);
+  }
+
+  [Fact]
+  public async Task PageCopyRecoveryRefusalKeepsPrivateDirectoryOutOfWebState()
+  {
+    using var fixture = new Fixture(4);
+    var ct = TestContext.Current.CancellationToken;
+    await using var handler = fixture.Handler(() => Task.FromResult<string?>(fixture.Root));
+    await handler.ExecuteAsync(new OpenDroppedPdfCommand(Path.Combine(fixture.Root, "source.pdf")), ct);
+    var entry = Assert.Single(handler.PdfDocuments);
+    entry.Model.SetInspectionCapabilities((string[])["pdf.copy-export.v1", "pdf.page-copy.v1"]);
+    int[] pages = [0, 2];
+    await handler.ExecuteAsync(new SelectPdfPagesCommand(pages), ct);
+    string target = Path.Combine(fixture.Root, "source_选页.pdf");
+    fixture.Client.SaveError = new InferenceClientException(HttpV2ErrorCode.InternalError, "pending save", false,
+      new Dictionary<string, JsonElement>
+      {
+        ["reason_code"] = JsonSerializer.SerializeToElement("pdf_save_outcome"),
+        ["committed"] = JsonSerializer.SerializeToElement(false),
+        ["session_usable"] = JsonSerializer.SerializeToElement(true),
+        ["path"] = JsonSerializer.SerializeToElement(target),
+        ["recovery_path"] = JsonSerializer.SerializeToElement(target + ".vibeocr-incremental"),
+      });
+    var done = new TaskCompletionSource<PdfWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+    handler.StateChanged += state =>
+    {
+      if (state is PdfWorkbenchState { IsBusy: false, ExportingPages: false, PageCopyNotice: not null } pdf)
+        done.TrySetResult(pdf);
+    };
+    var request = new PdfBoundCommand(entry.Id, new ExportPdfPagesCommand(pages), entry.Model.Revision);
+    Assert.Null((await handler.ExecuteAsync(request, ct)).Error);
+    var shown = await done.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    string json = WorkbenchBridgeCodec.SerializeState(Guid.NewGuid(),
+      new WorkbenchStateEnvelope(1, "pdf", WorkbenchStateChange.Replace, shown));
+    Assert.Equal(target, Assert.Single(fixture.Client.PageCopies).Path);
+    Assert.Contains("未提交", shown.PageCopyNotice);
+    Assert.Contains("恢复", shown.Summary);
+    Assert.DoesNotContain(Path.GetFileName(fixture.Root), json);
+    Assert.DoesNotContain(".vibeocr-incremental", json);
   }
 
   [Fact]
@@ -460,11 +500,13 @@ public sealed class PdfWorkspaceTests
     await entry.Model.OpenPathAsync(source, CancellationToken.None);
     entry.Model.SetInspectionCapabilities((string[])["pdf.copy-export.v1", "pdf.page-copy.v1"]);
     entry.SelectedPages.Add(1);
+    var plan = workspace.CreatePageCopyPlan(entry, (int[])[1]);
+    Assert.Equal(PdfSaveDisposition.Saved, (await workspace.ExportPagesAsync(fixture.Root, plan, CancellationToken.None)).Disposition);
     fixture.Client.SaveError = lost ? new IOException("lost after submit") :
       new InferenceClientException(HttpV2ErrorCode.ValidationError, "target already exists", false);
-    var plan = workspace.CreatePageCopyPlan(entry, (int[])[1]);
     var result = await workspace.ExportPagesAsync(fixture.Root, plan, CancellationToken.None);
     Assert.Equal(lost ? PdfSaveDisposition.Unconfirmed : PdfSaveDisposition.Failed, result.Disposition);
+    Assert.DoesNotContain("已导出", entry.Model.Summary);
     if (lost) Assert.Contains("请先核对输出目录中的 source_选页.pdf", entry.PageCopyNotice);
     else Assert.DoesNotContain("结果未确认", entry.PageCopyNotice);
     Assert.False(entry.Model.IsSettling);
@@ -472,7 +514,7 @@ public sealed class PdfWorkspaceTests
     Assert.Equal(source, entry.Model.FilePath);
     Assert.Empty(workspace.CreateExportPlan(false, true));
     Assert.Empty(fixture.Client.Saves);
-    Assert.Single(fixture.Client.PageCopies);
+    Assert.Equal(2, fixture.Client.PageCopies.Count);
   }
 
   [Fact]
