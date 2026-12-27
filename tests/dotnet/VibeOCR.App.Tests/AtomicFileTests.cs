@@ -7,6 +7,28 @@ namespace VibeOCR.App.Tests;
 public sealed class AtomicFileTests
 {
   [Fact]
+  public void NewExportDoesNotReplaceAFileCreatedBeforeCommit()
+  {
+    string directory = Directory.CreateTempSubdirectory("atomic-").FullName;
+    string target = Path.Combine(directory, "note.txt");
+    try
+    {
+      Assert.Throws<IOException>(() => AtomicFile.Write(target, stream =>
+      {
+        stream.Write("new note"u8);
+        File.WriteAllText(target, "created by another save");
+      }, TestContext.Current.CancellationToken, overwrite: false));
+      Assert.Equal("created by another save", File.ReadAllText(target));
+      Assert.Equal([target], Directory.GetFiles(directory));
+    }
+    finally
+    {
+      File.Delete(target);
+      Directory.Delete(directory);
+    }
+  }
+
+  [Fact]
   public void CancellationAfterWriteBeforeCommitPreservesTargetAndCleansTemporaryFile()
   {
     string directory = Path.Combine(Path.GetTempPath(), $"atomic-{Guid.NewGuid():N}");

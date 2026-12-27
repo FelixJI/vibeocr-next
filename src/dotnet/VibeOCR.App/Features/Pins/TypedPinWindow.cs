@@ -15,7 +15,7 @@ namespace VibeOCR.App.Features.Pins;
 /// 文本；未知格式明确拒绝）。内容类型显式建模，与任何截图 OCR 绑定无关。
 /// 原生轻量承载（与钉图同为原生窗口 chrome），不引新 bridge/依赖。
 /// </summary>
-internal sealed class TypedPinWindow : IDisposable
+internal sealed partial class TypedPinWindow : IDisposable
 {
   public enum ContentKind
   {
@@ -109,7 +109,10 @@ internal sealed class TypedPinWindow : IDisposable
       window.AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
     window.AppWindow.MoveAndResize(new RectInt32(
       work.X + 120, work.Y + 120, kind == ContentKind.Formula ? 640 : 360, kind == ContentKind.Formula ? 400 : 200));
-    window.AppWindow.Closing += (_, args) => { if (exitFrozen) args.Cancel = true; };
+    window.AppWindow.Closing += (_, args) =>
+    {
+      if (!closingWithDecision && HoldCloseForText()) args.Cancel = true;
+    };
     window.Closed += (_, _) => Dispose();
   }
 
@@ -210,6 +213,15 @@ internal sealed class TypedPinWindow : IDisposable
       HorizontalAlignment = HorizontalAlignment.Right,
       VerticalAlignment = VerticalAlignment.Center,
     };
+    if (kind == ContentKind.Text)
+    {
+      saveTextButton = AddBandButton(buttons, "另存为", () => SaveTextAsync(closeAfterSave: false));
+      ToolTipService.SetToolTip(saveTextButton, "另存为 UTF-8 文本文件");
+      // TextChanged 异步到达，不能清掉同一次修改后刚给出的另存结果。
+      editor.TextChanging += (_, _) => textSaveStatusCurrent = false;
+      editor.TextChanged += (_, _) => UpdateTextSaveState();
+      UpdateTextSaveState();
+    }
     AddBandButton(buttons, "关闭", () =>
     {
       Close();
@@ -264,17 +276,27 @@ internal sealed class TypedPinWindow : IDisposable
   {
     if (exitFrozen) return;
     editor.Text = text;
+    // 首次显示前设置的选区或恢复文本不一定会收到 TextChanged。
+    UpdateTextSaveState();
   }
   internal Func<Task>? SmokeBeforeFileTextApply { get; set; }
   internal void SmokeInputText(string text) => editor.Text = text;
   internal bool SmokeNativeEnabled => IsWindowEnabled(WinRT.Interop.WindowNative.GetWindowHandle(window));
   internal void SmokeSetNativeEnabled(bool enabled) => EnableWindow(WinRT.Interop.WindowNative.GetWindowHandle(window), enabled);
-  public void Close() { if (!exitFrozen) window.Close(); }
+  public void Close()
+  {
+    if (!disposed && !HoldCloseForText()) CloseWithDecision();
+  }
   internal void SetExitFrozen(bool frozen)
   {
     if (disposed || exitFrozen == frozen) return;
     nint handle = WinRT.Interop.WindowNative.GetWindowHandle(window);
-    if (frozen) { previousHitTestVisible = root.IsHitTestVisible; previousWindowEnabled = IsWindowEnabled(handle); }
+    if (frozen)
+    {
+      previousHitTestVisible = root.IsHitTestVisible;
+      previousWindowEnabled = IsWindowEnabled(handle);
+      DismissTextDecision();
+    }
     exitFrozen = frozen;
     root.IsHitTestVisible = frozen ? false : previousHitTestVisible;
     EnableWindow(handle, frozen ? false : previousWindowEnabled);
@@ -420,7 +442,7 @@ internal sealed class TypedPinWindow : IDisposable
   {
     if (exitFrozen) return;
     restoringFormula = true;
-    try { editor.Text = recovery.Content; }
+    try { SetText(recovery.Content); }
     finally { restoringFormula = false; }
     // 拓扑变更后保存的绝对坐标可能落在当前虚拟桌面外：约束到当前工作区
     // 并保留至少顶部可拖 band 可见，已有合法坐标（含负值/跨屏）不乱挪。
@@ -458,9 +480,9 @@ internal sealed class TypedPinWindow : IDisposable
     Closed?.Invoke(this);
   }
 
-  public void ForceClose() { SetExitFrozen(false); window.Close(); }
+  public void ForceClose() { SetExitFrozen(false); CloseWithDecision(); }
 
-  private void AddBandButton(Panel bar, string label, Func<Task> action)
+  private Button AddBandButton(Panel bar, string label, Func<Task> action)
   {
     var button = new Button
     {
@@ -479,6 +501,7 @@ internal sealed class TypedPinWindow : IDisposable
       }
     };
     bar.Children.Add(button);
+    return button;
   }
 
   [DllImport("user32.dll", SetLastError = true)]

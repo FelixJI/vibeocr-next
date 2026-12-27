@@ -35,6 +35,10 @@ public sealed class CaptureUiSmokeTests : IDisposable
   public Task PinsSelectionCreatesEditableTextPin() =>
       RunUiSmokeAsync(nameof(PinsSelectionCreatesEditableTextPin));
 
+  [Fact]
+  public Task PinsTextSaveProtectsChangesOnClose() =>
+      RunUiSmokeAsync(nameof(PinsTextSaveProtectsChangesOnClose));
+
   private static App.SmokeCursorBounds? SmokeDesktop() => new() { Left = -200, Top = -100, Right = 200, Bottom = 150 };
 
   [Theory]

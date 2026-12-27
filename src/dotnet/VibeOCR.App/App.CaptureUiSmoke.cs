@@ -61,6 +61,9 @@ public sealed partial class App
         case "PinsSelectionCreatesEditableTextPin":
           await VerifyPinsUiAsync(layout, lifecycle: false, selection: true);
           break;
+        case "PinsTextSaveProtectsChangesOnClose":
+          await VerifyTextPinUiAsync(layout);
+          break;
         case "ImageConversionRetriesOnlyFailedOutput":
           await VerifyImageConversionRetryUiAsync(layout);
           break;
