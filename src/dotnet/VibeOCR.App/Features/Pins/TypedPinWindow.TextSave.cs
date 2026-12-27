@@ -50,9 +50,42 @@ internal sealed partial class TypedPinWindow
     return (await picker.PickSaveFileAsync())?.Path;
   }
 
+  private async Task<bool> ConfirmTextReplacementAsync(string path)
+  {
+    var panel = new StackPanel { Spacing = 6, MaxWidth = 320 };
+    panel.Children.Add(new TextBlock { Text = "文件已存在，是否替换？" });
+    panel.Children.Add(new TextBlock { Text = path, TextWrapping = TextWrapping.Wrap });
+    var prompt = new Flyout { Content = panel, ShouldConstrainToRootBounds = false };
+    var choice = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+    AddChoice("保留原文件", false);
+    AddChoice("替换文件", true);
+    prompt.Closed += (_, _) => choice.TrySetResult(false);
+    textDecision = prompt;
+    try
+    {
+      prompt.ShowAt(band);
+      return await choice.Task;
+    }
+    finally
+    {
+      if (textDecision == prompt) DismissTextDecision();
+    }
+
+    void AddChoice(string label, bool replace)
+    {
+      Button button = AddBandButton(panel, label, () =>
+      {
+        if (!disposed && !exitFrozen && textDecision == prompt) choice.TrySetResult(replace);
+        return Task.CompletedTask;
+      });
+      button.HorizontalAlignment = HorizontalAlignment.Stretch;
+    }
+  }
+
   private async Task SaveTextAsync(bool closeAfterSave)
   {
-    if (disposed || exitFrozen || savingText || kind != ContentKind.Text || string.IsNullOrWhiteSpace(editor.Text)) return;
+    if (disposed || exitFrozen || savingText || textDecision is not null ||
+        kind != ContentKind.Text || string.IsNullOrWhiteSpace(editor.Text)) return;
     string text = editor.Text;
     savingText = true;
     UpdateTextSaveState();
@@ -77,8 +110,24 @@ internal sealed partial class TypedPinWindow
         return;
       }
 
-      // 系统选择器负责已有文件的替换确认。选取新文件后出现的同名目标不能覆盖。
-      bool replace = File.Exists(path);
+      // 选择器只返回路径。文件也可能刚被其他操作创建，必须单独取得替换许可。
+      bool replace = false;
+      if (File.Exists(path))
+      {
+        status.Text = "请确认是否替换文件";
+        replace = await ConfirmTextReplacementAsync(path);
+        if (disposed || exitFrozen) return;
+        if (!replace)
+        {
+          status.Text = "已取消另存";
+          return;
+        }
+        if (editor.Text != text)
+        {
+          status.Text = "文字有变动，请重新另存";
+          return;
+        }
+      }
       status.Text = "正在保存…";
       await Task.Run(() => AtomicFile.Write(path, stream =>
       {

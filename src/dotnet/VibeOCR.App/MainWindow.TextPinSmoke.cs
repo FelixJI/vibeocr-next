@@ -38,10 +38,13 @@ public sealed partial class MainWindow
     return Find(root, label) ?? throw new InvalidOperationException($"Missing text pin action: {label}");
   }
 
+  private static bool TextPinActionReady(Button button) =>
+      button.IsEnabled && button.IsLoaded && button.ActualWidth > 0 && button.ActualHeight > 0;
+
   private static void InvokeTextPinAction(DependencyObject root, string label)
   {
     Button button = TextPinButton(root, label);
-    if (!button.IsEnabled || !button.IsLoaded || button.ActualWidth <= 0 || button.ActualHeight <= 0)
+    if (!TextPinActionReady(button))
       throw new InvalidOperationException($"Text pin action unavailable: {label}");
     var peer = new ButtonAutomationPeer(button);
     ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
@@ -53,7 +56,8 @@ public sealed partial class MainWindow
   private static async Task ChooseTextCloseAsync(TypedPinWindow pin, string choice)
   {
     await WaitForTextPinAsync(() => pin.SmokeTextDecision is
-        { IsOpen: true, Content: FrameworkElement { IsLoaded: true, ActualHeight: > 0 } }, "show close options");
+        { IsOpen: true, Content: FrameworkElement { IsLoaded: true, ActualHeight: > 0 } panel } &&
+        TextPinActionReady(TextPinButton(panel, choice)), $"enable {choice}");
     var decision = pin.SmokeTextDecision!;
     InvokeTextPinAction((DependencyObject)decision.Content, choice);
     await WaitForTextPinAsync(() => pin.Disposed || !decision.IsOpen, $"accept {choice}");
@@ -100,12 +104,32 @@ public sealed partial class MainWindow
       await ChooseTextCloseAsync(pin, "另存并关闭");
       await WaitForTextPinAsync(() => pin.StatusText.Contains("已取消") && !pin.Disposed, "retain the cancelled note");
 
-      await File.WriteAllTextAsync(guard, "keep");
+      // 选择时目标不存在；选择器返回后、UI 续体执行前，另一个保存操作占用了同名文件。
+      var competing = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+      bool choosing = false;
+      pin.SmokePickTextPath = () => { choosing = true; return competing.Task; };
+      pin.Close();
+      await ChooseTextCloseAsync(pin, "另存并关闭");
+      await WaitForTextPinAsync(() => choosing, "start choosing a new file");
+      competing.SetResult(guard);
+      File.WriteAllText(guard, "keep");
+      await WaitForTextPinAsync(() => pin.Disposed || pin.SmokeTextDecision?.IsOpen == true, "ask before replacing a late file");
+      string existing = await File.ReadAllTextAsync(guard);
+      if (pin.Disposed || existing != "keep" || pin.RecoveryState().Content.ReplaceLineEndings("\n") != edited ||
+          !pinSnapshotStore.LoadRecovery().Any(item => item.Id == pin.PinId))
+        throw new InvalidOperationException($"Late file overwritten or draft discarded: disposed={pin.Disposed}, retained={existing == "keep"}.");
+      await ChooseTextCloseAsync(pin, "保留原文件");
+      await WaitForTextPinAsync(() => pin.StatusText.Contains("已取消") && !pin.Disposed, "retain both the note and the late file");
+      if (await File.ReadAllTextAsync(guard) != "keep" || Directory.EnumerateFiles(folder, "*.tmp").Any())
+        throw new InvalidOperationException("Declining a replacement must not commit anything.");
+      CaptureUiSmokeTrace.Stage("pins.text-race retained draft, recovery and competing file");
+
       using (File.Open(guard, FileMode.Open, FileAccess.Read, FileShare.None))
       {
         pin.SmokePickTextPath = () => Task.FromResult<string?>(guard);
         InvokeTextPinAction(pin.SmokeRoot, "关闭");
         await ChooseTextCloseAsync(pin, "另存并关闭");
+        await ChooseTextCloseAsync(pin, "替换文件");
         await WaitForTextPinAsync(() => pin.StatusText.Contains("另存失败"), "report the locked file");
       }
       if (await File.ReadAllTextAsync(guard) != "keep" || Directory.EnumerateFiles(folder, "*.tmp").Any() ||
@@ -170,6 +194,20 @@ public sealed partial class MainWindow
       InvokeTextPinAction(clean.SmokeRoot, "另存为");
       await WaitForTextPinAsync(() => clean.StatusText.StartsWith("已另存为", StringComparison.Ordinal), "save clean text");
       clean.SmokeInputText("中间修订");
+      clean.SmokePickTextPath = () => Task.FromResult<string?>(guard);
+      InvokeTextPinAction(clean.SmokeRoot, "另存为");
+      await WaitForTextPinAsync(() => clean.SmokeTextDecision?.IsOpen == true, "confirm replacement");
+      clean.SmokeInputText("原文");
+      await ChooseTextCloseAsync(clean, "替换文件");
+      await WaitForTextPinAsync(() => clean.StatusText.Contains("变动"), "refuse stale replacement");
+      if (await File.ReadAllTextAsync(guard) != "keep")
+        throw new InvalidOperationException("A late replacement wrote stale text.");
+      InvokeTextPinAction(clean.SmokeRoot, "另存为");
+      await ChooseTextCloseAsync(clean, "替换文件");
+      await WaitForTextPinAsync(() => clean.StatusText.StartsWith("已另存为", StringComparison.Ordinal), "replace on request");
+      if (await File.ReadAllTextAsync(guard) != "原文")
+        throw new InvalidOperationException("Explicit replacement did not save the current text.");
+      clean.SmokeInputText("已另存之后再修改");
       clean.SmokeInputText("原文");
       clean.Close();
       if (!clean.Disposed || await File.ReadAllTextAsync(Path.Combine(folder, "clean.txt")) != "原文")
