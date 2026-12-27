@@ -88,6 +88,9 @@ internal sealed class ScrollCaptureState(CancellationToken external, Func<long>?
   internal bool CanPresentCaptureProgress => _review is null && !FinishRequested;
   internal bool CanFinish => IsActive && Stitcher is not null && !FinishRequested && !OverlapMissing &&
       _review is not { Pending: not null } and not { Segment: not null };
+  // 与 EndNoProgress 共用最后一次进展。缺帧、没有首帧和暂停复核都不会直接交付。
+  internal long? AutoFinishAtElapsedMs => CanFinish && _review is null
+      ? _lastProgress - _startedAt + NoProgressTimeoutMs : null;
   internal bool NoProgressExpired
   {
     get

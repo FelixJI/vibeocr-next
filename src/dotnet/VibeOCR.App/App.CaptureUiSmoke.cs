@@ -554,6 +554,25 @@ public sealed partial class App
       bool success = scenario == "ScrollCaptureStartsWithoutDirectionAndSwitchesToAutomatic";
       var confirm = Button("scroll-capture-confirm");
       var finish = Button("scroll-capture-finish");
+      var time = FindScrollSmokeControl<Microsoft.UI.Xaml.Controls.TextBlock>(root, "scroll-capture-time");
+      void CheckTime(string phase)
+      {
+        var viewport = (FrameworkElement)root;
+        foreach (FrameworkElement element in new FrameworkElement[] { time, finish, Button("scroll-capture-settings") })
+        {
+          var rect = element.TransformToVisual(viewport).TransformBounds(
+              new Windows.Foundation.Rect(0, 0, element.ActualWidth, element.ActualHeight));
+          Check(element.Visibility == Visibility.Visible && rect.Width > 0 && rect.Height > 0 &&
+              rect.X >= 0 && rect.Y >= 0 && rect.Right <= viewport.ActualWidth + 1 && rect.Bottom <= viewport.ActualHeight + 1,
+              $"Scroll {phase} {element.GetType().Name} outside toolbar: {rect} in {viewport.ActualWidth}x{viewport.ActualHeight}.");
+        }
+        CaptureUiSmokeTrace.Stage($"scroll.time {phase} scale={viewport.XamlRoot.RasterizationScale}, value={time.Text}");
+      }
+      Check(time.Text.Contains("3 分钟", StringComparison.Ordinal), "The total time limit must be visible before capture.");
+      var controlArea = (Microsoft.UI.Xaml.Controls.ScrollViewer)root;
+      await WaitForScrollUiAsync(() => time.IsLoaded && controlArea.ExtentHeight > 0 &&
+          controlArea.ExtentHeight <= controlArea.ViewportHeight + 1, cancellation.Token);
+      CheckTime("ready");
       async Task WaitForFirstFrameAsync()
       {
         try
@@ -561,6 +580,8 @@ public sealed partial class App
           await WaitForScrollUiAsync(() => finish.IsEnabled || capture.IsCompleted, cancellation.Token);
           if (capture.IsCompleted) await capture;
           Check(finish.IsEnabled, "Capture ended before the first frame became finishable.");
+          Check(time.Text.StartsWith("剩余 ", StringComparison.Ordinal), "The first frame must not hide remaining time.");
+          CheckTime("manual");
         }
         catch (Exception error)
         {
@@ -607,6 +628,8 @@ public sealed partial class App
         }
         Check(wheelEvents > 0, "Automatic scrolling must enter the real XAML pointer wheel input pipeline.");
         await Task.Delay(1400, cancellation.Token);
+        Check(time.Text.StartsWith("剩余 02:", StringComparison.Ordinal), "Automatic capture must keep counting down.");
+        CheckTime("automatic");
         Invoke("scroll-capture-finish");
         CapturedFrame? output = await capture;
         Check(output is not null && output.Width == bounds.Width && output.Height > bounds.Height,
