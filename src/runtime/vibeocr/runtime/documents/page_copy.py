@@ -39,17 +39,12 @@ def require_page_copy(
         raise ValueError("Invalid page copy selection")
 
 
-def _has_cross_range_links(source: fitz.Document, pages: list[int]) -> bool:
+def _has_selected_links(source: fitz.Document, pages: list[int]) -> bool:
     import pymupdf as fitz
 
-    if pages[-1] - pages[0] + 1 == len(pages):
-        return False
-    # 连续区间内，各页在副本中的下标与原下标的差相等。
-    shift = {page: index - page for index, page in enumerate(pages)}
+    selected = set(pages)
     return any(
-        link["kind"] == fitz.LINK_GOTO
-        and link["page"] in shift
-        and shift[link["page"]] != shift[page]
+        link["kind"] == fitz.LINK_GOTO and link["page"] in selected
         for page in pages
         for link in source[page].get_links()
     )
@@ -64,12 +59,13 @@ def selected_page_copy(
 
     # 重排后表单目录可能消失，但页面仍有控件。只在私有副本上固定可见值，
     # 避免默认 insert_pdf 修补活动表单，或携带未选中页的字段。
-    # insert_pdf 会丢弃指向区间外的链接，跨段互链需要一次性重映射页码。
     has_forms = any(source[index].first_widget is not None for index in pages)
     # insert_pdf 会从输入批注和副本移除 /P 和 /Popup。直接保存私有快照
     # 的选页结果，保留原件和副本中批注的所属页与弹注。
     has_annotations = any(source[index].first_annot is not None for index in pages)
-    if has_forms or has_annotations or _has_cross_range_links(source, pages):
+    # insert_pdf 会漏掉跨段跳转，还可能按起始页而非目标页的尺寸换算落点。
+    # 选区内部的直接跳转交给 select 重映射页码，保留原来的目标坐标。
+    if has_forms or has_annotations or _has_selected_links(source, pages):
         # 和 _save_full 相同，MuPDF 序列化后不能再依赖旧的增量记录。
         source._vibeocr_incremental_unsafe = True
         with fitz.open(

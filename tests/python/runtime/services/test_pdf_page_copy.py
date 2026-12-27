@@ -165,6 +165,37 @@ def test_cross_group_copy_keeps_only_selected_page_text(tmp_path):
         ]
 
 
+def test_contiguous_pages_keep_link_destination_on_a_taller_page(tmp_path):
+    original, target = tmp_path / "manual.pdf", tmp_path / "excerpt.pdf"
+    with fitz.open() as seed:
+        for height in (300, 1200, 450):
+            seed.new_page(width=480, height=height)
+        seed[0].insert_link(
+            {
+                "kind": fitz.LINK_GOTO,
+                "from": fitz.Rect(20, 20, 200, 50),
+                "page": 1,
+                "to": fitz.Point(10, 100),
+            }
+        )
+        seed.save(original)
+
+    def check_jump(document):
+        (link,) = document[0].get_links()
+        assert link["page"] == 1
+        assert link["from"] == fitz.Rect(20, 20, 200, 50)
+        assert link["to"] == fitz.Point(10, 100)
+
+    doc, model = PdfService.open_doc(str(original))
+    with doc:
+        check_jump(doc)
+        _copy(doc, model, target, [0, 1])
+        check_jump(doc)
+    with fitz.open(target) as copied:
+        assert len(copied) == 2
+        check_jump(copied)
+
+
 def test_page_copy_remaps_links_between_disjoint_ranges_without_mutating_source(
     tmp_path,
 ):
