@@ -4,6 +4,7 @@ from pathlib import Path
 import pymupdf as fitz
 import pytest
 from PIL import Image, ImageDraw
+from PIL.TiffImagePlugin import TiffImageFile
 from vibeocr.runtime.documents.image_pdf import build_image_pdf
 from vibeocr.runtime.documents.wire_schemas import ImagePdfError
 
@@ -154,6 +155,7 @@ def test_image_after_first_queue_window_is_not_ignored(tmp_path: Path):
     [
         ("missing", "image_pdf_missing"),
         ("broken", "image_pdf_decode"),
+        ("truncated_tiff", "image_pdf_decode"),
         ("animated", "image_pdf_frames"),
         ("large", "image_pdf_limit"),
     ],
@@ -166,6 +168,17 @@ def test_image_error_identifies_queue_position_without_leaking_paths(
     Image.new("RGB", (10, 10), "green").save(first)
     if case == "broken":
         other.write_bytes(b"not an image")
+    if case == "truncated_tiff":
+        other = other.with_suffix(".tiff")
+        Image.new("RGB", (8, 8), "red").save(
+            other, save_all=True, append_images=[Image.new("RGB", (8, 8), "blue")]
+        )
+        # 第一页仍完整并指向第二页，但第二页的图像目录已丢失。
+        with Image.open(other) as scan:
+            assert isinstance(scan, TiffImageFile)
+            second_ifd = scan.tag_v2.next
+        with other.open("r+b") as stream:
+            stream.truncate(second_ifd)
     if case == "animated":
         Image.new("RGBA", (8, 8), "red").save(
             other, save_all=True, append_images=[Image.new("RGBA", (8, 8), "blue")]

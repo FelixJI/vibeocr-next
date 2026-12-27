@@ -54,10 +54,10 @@ def _encode_image(
                 raise ImagePdfError("image_pdf_limit")
             if pixels > remaining:
                 raise ImagePdfError("image_pdf_pixels")
-            # GIF 首帧可能完整，读取后续帧数时才发现描述符截断。
+            # GIF 或 TIFF 首帧可能完整，统计帧数时才会发现后续帧描述符或图像目录损坏。
             try:
                 frames = getattr(source, "n_frames", 1)
-            except (struct.error, IndexError) as error:
+            except (struct.error, IndexError, TypeError) as error:
                 raise ImagePdfError("image_pdf_decode") from error
             if frames != 1:
                 raise ImagePdfError("image_pdf_frames")
