@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     import pymupdf as fitz
 
 
@@ -52,17 +55,21 @@ def _has_cross_range_links(source: fitz.Document, pages: list[int]) -> bool:
     )
 
 
-def insert_copy_pages(
-    target: fitz.Document, source: fitz.Document, pages: list[int]
-) -> None:
-    """从活动文档按页序复制到空文档，调用者已校验并排序。"""
+@contextmanager
+def selected_page_copy(
+    source: fitz.Document, pages: list[int]
+) -> Iterator[fitz.Document]:
+    """只在此上下文中使用独立选页文档，调用者已校验并排序。"""
     import pymupdf as fitz
 
     # 重排后表单目录可能消失，但页面仍有控件。只在私有副本上固定可见值，
     # 避免默认 insert_pdf 修补活动表单，或携带未选中页的字段。
     # insert_pdf 会丢弃指向区间外的链接，跨段互链需要一次性重映射页码。
     has_forms = any(source[index].first_widget is not None for index in pages)
-    if has_forms or _has_cross_range_links(source, pages):
+    # insert_pdf 会从输入批注和副本移除 /P 和 /Popup。直接保存私有快照
+    # 的选页结果，保留原件和副本中批注的所属页与弹注。
+    has_annotations = any(source[index].first_annot is not None for index in pages)
+    if has_forms or has_annotations or _has_cross_range_links(source, pages):
         # 和 _save_full 相同，MuPDF 序列化后不能再依赖旧的增量记录。
         source._vibeocr_incremental_unsafe = True
         with fitz.open(
@@ -71,17 +78,19 @@ def insert_copy_pages(
             private.select(pages)
             if has_forms:
                 private.bake(annots=False, widgets=True)
-            target.insert_pdf(private, widgets=False)
+            yield private
         return
 
     # 普通文档只复制选中的连续区间，跨区间共享资源，避免逐段扫描全书表单。
-    first = pages[0]
-    for offset, last in enumerate(pages):
-        final = offset == len(pages) - 1
-        if not final and pages[offset + 1] == last + 1:
-            continue
-        target.insert_pdf(
-            source, from_page=first, to_page=last, widgets=False, final=final
-        )
-        if not final:
-            first = pages[offset + 1]
+    with fitz.open() as target:
+        first = pages[0]
+        for offset, last in enumerate(pages):
+            final = offset == len(pages) - 1
+            if not final and pages[offset + 1] == last + 1:
+                continue
+            target.insert_pdf(
+                source, from_page=first, to_page=last, widgets=False, final=final
+            )
+            if not final:
+                first = pages[offset + 1]
+        yield target

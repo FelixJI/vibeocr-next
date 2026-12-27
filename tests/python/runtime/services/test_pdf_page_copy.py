@@ -87,6 +87,68 @@ def test_selected_copy_keeps_edits_and_original_save_target(tmp_path, form):
             doc.close()
 
 
+def test_page_copy_does_not_detach_source_annotations_before_later_save(tmp_path):
+    source, target = tmp_path / "notes.pdf", tmp_path / "selected.pdf"
+    with fitz.open() as seed:
+        for number in range(1, 4):
+            page = seed.new_page()
+            page.add_text_annot((30, 40), f"NOTE-{number}")
+        seed.save(source)
+
+    def check_note(page):
+        note = page.first_annot
+        assert note.info["content"] == "NOTE-1"
+        assert page.parent.xref_get_key(note.xref, "P") == ("xref", f"{page.xref} 0 R")
+        assert page.parent.xref_get_key(note.xref, "Popup")[0] == "xref"
+
+    doc, model = PdfService.open_doc(str(source))
+    try:
+        check_note(doc[0])
+        doc[0].insert_text((110, 170), "BEFORE")
+        PdfService.rotate_pages(doc, model, [2], 90)
+        _copy(doc, model, target, [0, 2])
+        check_note(doc[0])
+        with fitz.open(target) as copied:
+            check_note(copied[0])
+            assert [p.first_annot.info["content"] for p in copied] == [
+                "NOTE-1",
+                "NOTE-3",
+            ]
+        doc[1].insert_text((110, 170), "AFTER")
+        saved = PdfService.save_with_rewrite(
+            doc,
+            model,
+            pdf_settings=SimpleNamespace(compress_on_save=False),
+            rewrite_text_layers=False,
+        )
+        if saved.new_doc is not None:
+            saved.new_doc.close()
+        with fitz.open(source) as disk:
+            check_note(disk[0])
+            assert "BEFORE" in disk[0].get_text()
+            assert "AFTER" in disk[1].get_text()
+    finally:
+        if not doc.is_closed:
+            doc.close()
+
+
+def test_page_copy_rejects_target_with_pending_recovery(tmp_path):
+    source, target = tmp_path / "source.pdf", tmp_path / "source_选页.pdf"
+    with fitz.open() as seed:
+        seed.new_page()
+        seed.save(source)
+    marker = tmp_path / "source_选页.pdf.vibeocr-incremental"
+    marker.write_bytes(b"pending")
+    doc, model = PdfService.open_doc(str(source))
+    with doc:
+        with pytest.raises(PdfSaveError) as error:
+            _copy(doc, model, target, [0])
+        assert not error.value.committed and error.value.new_doc is doc
+        assert error.value.recovery_path == str(marker)
+        assert not target.exists() and marker.read_bytes() == b"pending"
+        assert not list(tmp_path.glob(".*.tmp"))
+
+
 def test_cross_group_copy_keeps_only_selected_page_text(tmp_path):
     original, target = tmp_path / "manual.pdf", tmp_path / "chapter.pdf"
     with fitz.open() as seed:

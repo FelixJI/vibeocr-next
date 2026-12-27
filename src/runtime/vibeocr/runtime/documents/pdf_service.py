@@ -23,7 +23,7 @@ from vibeocr.runtime.documents.models.pdf_document import (
     PdfPageInfo,
     TextLayerInfo,
 )
-from vibeocr.runtime.documents.page_copy import insert_copy_pages, require_page_copy
+from vibeocr.runtime.documents.page_copy import require_page_copy, selected_page_copy
 from vibeocr.runtime.documents.pdf_resource_graft import PageResourceGraft
 from vibeocr.runtime.documents.text_layer_policy import require_line_geometry
 from vibeocr.runtime.documents.utils.cjk_font_resolver import _CJK_RESOLVER
@@ -408,8 +408,7 @@ class PdfService:
                             doc, temporary, compress=compress, clean=clean
                         )
                     else:
-                        with fitz.open() as subset:
-                            insert_copy_pages(subset, doc, copy_pages)
+                        with selected_page_copy(doc, copy_pages) as subset:
                             if subset.page_count != len(copy_pages):
                                 raise RuntimeError("Incomplete page copy")
                             PdfService._save_full(
