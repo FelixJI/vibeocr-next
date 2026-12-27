@@ -1,0 +1,124 @@
+"""在独立 PDF 进程中按图像队列顺序生成一份新文档，不负责选择或写入用户目录。"""
+
+from __future__ import annotations
+
+import io
+import os
+import zlib
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+
+import pymupdf as fitz
+from PIL import Image, ImageOps
+from vibeocr.runtime.documents.wire_schemas import ImagePdfError
+
+# 单张限制与 WorkbenchImageConversionCodec 一致，整份文档另限总像素和返回体积。
+MAX_IMAGES = 512
+MAX_PDF_BYTES = 128 * 1024 * 1024
+_MAX_IMAGE_BYTES = 64 * 1024 * 1024
+_MAX_IMAGE_SIDE = 32768
+_MAX_IMAGE_PIXELS = 64_000_000
+_MAX_TOTAL_PIXELS = 128_000_000
+_FORMATS = ("PNG", "JPEG", "BMP", "WEBP", "GIF", "TIFF", "JPEG2000")
+
+
+def _on_white(image: Image.Image) -> Image.Image:
+    if not image.has_transparency_data:
+        return image if image.mode == "RGB" else image.convert("RGB")
+    rgba = image if image.mode == "RGBA" else image.convert("RGBA")
+    result = Image.new("RGB", image.size, "white")
+    result.paste(rgba, mask=rgba.getchannel("A"))
+    return result
+
+
+def _encode_image(
+    path: str, remaining: int, budget: int
+) -> tuple[int, int, str, bytes]:
+    with open(path, "rb") as stream:
+        if os.fstat(stream.fileno()).st_size > _MAX_IMAGE_BYTES:
+            raise ImagePdfError("image_pdf_limit")
+        with Image.open(stream, formats=_FORMATS) as source:
+            pixels = source.width * source.height
+            if max(source.size) > _MAX_IMAGE_SIDE or pixels > _MAX_IMAGE_PIXELS:
+                raise ImagePdfError("image_pdf_limit")
+            if pixels > remaining:
+                raise ImagePdfError("image_pdf_pixels")
+            if getattr(source, "n_frames", 1) != 1:
+                raise ImagePdfError("image_pdf_frames")
+            ImageOps.exif_transpose(source, in_place=True)
+            image = _on_white(source)
+            # 只携带校正后的 RGB 画面。解码、合成和压缩不占 PDF 原生锁。
+            image.info.clear()
+            with io.BytesIO() as data:
+                if source.format == "JPEG":
+                    image.save(data, "JPEG", quality=95, subsampling=0)
+                    codec = "/DCTDecode"
+                else:
+                    # 逐条带压缩，避免大截图为 tobytes 再分配一整张 RGB 缓冲。
+                    codec = "/FlateDecode"
+                    encoder = zlib.compressobj(level=3)
+                    rows = max(1, (4 * 1024 * 1024) // (3 * image.width))
+                    for y in range(0, image.height, rows):
+                        with image.crop(
+                            (0, y, image.width, min(y + rows, image.height))
+                        ) as band:
+                            data.write(encoder.compress(band.tobytes()))
+                        if data.tell() > budget:
+                            raise ImagePdfError("image_pdf_size")
+                    data.write(encoder.flush())
+                if data.tell() > budget:
+                    raise ImagePdfError("image_pdf_size")
+                return image.width, image.height, codec, data.getvalue()
+
+
+def build_image_pdf(
+    paths: list[str], *, native: Callable[[], AbstractContextManager[None]]
+) -> bytes:
+    """整组成功才返回 PDF，任一输入失败则释放文档，不产生部分文件。"""
+    if not 1 <= len(paths) <= MAX_IMAGES:
+        raise ImagePdfError("image_pdf_count")
+    remaining = _MAX_TOTAL_PIXELS
+    budget = MAX_PDF_BYTES
+    with native():
+        doc = fitz.open()
+    try:
+        for position, path in enumerate(paths, start=1):
+            try:
+                # 文件读写和 Pillow 编解码保持在原生锁外，让出入场机会给预览等操作。
+                width, height, codec, data = _encode_image(path, remaining, budget)
+                budget -= len(data)
+                remaining -= width * height
+                # 96 DPI。长截图仅缩小页面物理尺寸，嵌入图保留所有像素。
+                scale = min(72 / 96, 14400 / max(width, height))
+                with native():
+                    page = doc.new_page(
+                        width=max(1, width * scale),
+                        height=max(1, height * scale),
+                    )
+                    # 直接复用锁外压缩的图像流，写入各自的尺寸，不按裸像素复用。
+                    xref = doc.get_new_xref()
+                    doc.update_object(
+                        xref,
+                        f"<< /Type /XObject /Subtype /Image /Width {width} /Height {height} "
+                        "/ColorSpace /DeviceRGB /BitsPerComponent 8 >>",
+                    )
+                    doc.update_stream(xref, data, compress=False)
+                    doc.xref_set_key(xref, "Filter", codec)
+                    page.insert_image(page.rect, xref=xref)
+                del data
+            except ImagePdfError as error:
+                raise ImagePdfError(error.reason_code, position) from error
+            except FileNotFoundError as error:
+                raise ImagePdfError("image_pdf_missing", position) from error
+            except Image.DecompressionBombError as error:
+                raise ImagePdfError("image_pdf_limit", position) from error
+            except (OSError, ValueError, SyntaxError) as error:
+                raise ImagePdfError("image_pdf_decode", position) from error
+        with native():
+            result = doc.tobytes()
+    finally:
+        with native():
+            doc.close()
+    if len(result) > MAX_PDF_BYTES:
+        raise ImagePdfError("image_pdf_size")
+    return result

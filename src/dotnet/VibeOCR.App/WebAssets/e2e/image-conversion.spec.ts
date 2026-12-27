@@ -72,6 +72,126 @@ test("image conversion is a separate workspace without OCR or toolbar settings",
 
 const directory = "C:/authorized-output";
 
+const pdfQueue = {
+  itemCount: 51,
+  windowStart: 50,
+  windowSize: 50,
+  queueRevision: 3,
+  items: [{ id: "last", name: "背面.png" }],
+  pdfExport: { generation: 0, phase: "idle" },
+};
+async function mountPdfQueue(page: Page) {
+  await mountHost(page, {
+    ...snapshot,
+    route: "imageConversion",
+    capabilities: ["imageConversion.convert", "imageConversion.createPdf"],
+    features: {
+      imageConversion: pdfQueue,
+      settings: { imageOutputDirectory: directory },
+    },
+  });
+  return page.getByRole("button", { name: "合并为 PDF", exact: true });
+}
+
+test("image PDF includes the whole queue without forwarding preset, content or file paths", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 640, height: 520 });
+  const open = await mountPdfQueue(page);
+  await open.press("Enter");
+  const submit = page.getByRole("button", { name: "选择目录并合并 51 页" });
+  await expect(submit).toBeInViewport({ ratio: 1 });
+  await expect(page.getByText(/不使用转换预设/)).toBeVisible();
+  await submit.press("Escape");
+  await expect(submit).not.toBeVisible();
+  await deferCommand(page, "createPdf");
+  await open.click();
+  await submit.click();
+  await expectCommand(page, {
+    scope: "imageConversion",
+    action: "createPdf",
+    arguments: { queueRevision: 3, itemCount: 51, generation: 0 },
+  });
+  await releaseCommand(page);
+  await expect(open).toBeDisabled();
+  await sendState(page, "imageConversion", {
+    ...pdfQueue,
+    pdfExport: {
+      generation: 1,
+      phase: "running",
+      message: "正在准备合并 51 张图片。",
+    },
+  });
+  await expect(
+    page.getByRole("button", { name: "开始转换", exact: true }),
+  ).toBeDisabled();
+  await expect(page.getByRole("button", { name: "清空队列" })).toBeDisabled();
+  await page.getByRole("button", { name: "取消合并" }).click();
+  await expectCommand(page, {
+    scope: "imageConversion",
+    action: "cancelPdf",
+    arguments: { generation: 1 },
+  });
+  // 取消晚于实际提交时，只有桌面知道最终结果。
+  await sendState(page, "imageConversion", {
+    ...pdfQueue,
+    pdfExport: {
+      generation: 1,
+      phase: "saved",
+      message: "已将 51 张图片合并为 合并图片_1.pdf。",
+    },
+  });
+  await expect(
+    page.getByText("已将 51 张图片合并为 合并图片_1.pdf。"),
+  ).toBeVisible();
+  await expect(open).toBeEnabled();
+  expect(
+    (await readCommands(page))
+      .filter((c) => c.scope === "imageConversion")
+      .map((c) => c.action),
+  ).toEqual(["createPdf", "cancelPdf"]);
+});
+
+test("image PDF invalidates a stale confirmation, reports rejection and hides on old hosts", async ({
+  page,
+}) => {
+  const open = await mountPdfQueue(page);
+  await open.click();
+  const submit = page.getByRole("button", { name: "选择目录并合并 51 页" });
+  await expect(submit).toBeVisible();
+  await sendState(page, "imageConversion", { ...pdfQueue, queueRevision: 4 });
+  await expect(submit).not.toBeVisible();
+  await deferCommand(page, "createPdf");
+  await open.click();
+  await submit.click();
+  await expectCommand(page, {
+    scope: "imageConversion",
+    action: "createPdf",
+    arguments: { queueRevision: 4, itemCount: 51, generation: 0 },
+  });
+  await releaseCommand(page, false);
+  await expect(page.getByText(/未开始合并/)).toBeVisible();
+  await expect(open).toBeEnabled();
+  await sendState(page, "imageConversion", {
+    ...pdfQueue,
+    itemCount: 513,
+    queueRevision: 5,
+  });
+  await expect(open).toBeDisabled();
+  await expect(page.getByText(/最多 512 张/)).toBeVisible();
+  await sendState(page, "imageConversion", {
+    ...pdfQueue,
+    pdfExport: undefined,
+  });
+  await expect(open).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "开始转换", exact: true }),
+  ).toBeEnabled();
+  expect(
+    (await readCommands(page)).filter((c) => c.action === "createPdf"),
+  ).toHaveLength(1);
+});
+
 async function mountConversion(
   page: Page,
   itemCount: number,

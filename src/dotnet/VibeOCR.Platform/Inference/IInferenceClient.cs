@@ -102,6 +102,10 @@ public interface IInferenceClient : IAsyncDisposable
         string jobId, string itemId, string assetId, CancellationToken cancellationToken) =>
         Task.FromException<byte[]>(new NotSupportedException("Result assets are unavailable."));
 
+    /// <summary>Send the ordered local queue to a capable runtime. Only the caller owns the destination.</summary>
+    Task WriteImagePdfAsync(IReadOnlyList<string> paths, Stream output, CancellationToken ct) =>
+        Task.FromException(new NotSupportedException("Image PDF export is unavailable."));
+
     // PDF session operations (v2 — proxied through supervisor)
     Task<PdfSessionOpenResult> OpenPdfSessionAsync(string path, string? password, CancellationToken ct);
     Task<byte[]> RenderPdfPageAsync(string sessionId, int page, int size, CancellationToken ct);

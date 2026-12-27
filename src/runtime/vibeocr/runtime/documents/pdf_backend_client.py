@@ -36,6 +36,8 @@ from vibeocr.runtime.documents.wire_schemas import (
     DetectTextLayersRequest,
     DetectTextLayersResponse,
     HealthResponse,
+    ImagePdfError,
+    ImagePdfRequest,
     InsertBlankRequest,
     InsertFromRequest,
     MovePageRequest,
@@ -417,6 +419,30 @@ class PdfBackendClient:
                 detail = resp.json().get("detail", detail)
             except Exception:
                 pass
+            if (
+                path == "/from_images"
+                and resp.status_code == 422
+                and isinstance(detail, dict)
+            ):
+                code = detail.get("reason_code")
+                position = detail.get("position")
+                if (
+                    isinstance(code, str)
+                    and code
+                    in {
+                        "image_pdf_decode",
+                        "image_pdf_frames",
+                        "image_pdf_missing",
+                        "image_pdf_limit",
+                        "image_pdf_pixels",
+                        "image_pdf_size",
+                    }
+                    and (
+                        position is None
+                        or (type(position) is int and 1 <= position <= 512)
+                    )
+                ):
+                    raise ImagePdfError(code, position)
             raise PdfBackendError(
                 f"后端错误 {path} ({resp.status_code}): {detail}",
                 status=resp.status_code,
@@ -456,6 +482,16 @@ class PdfBackendClient:
 
     def health(self) -> HealthResponse:
         return self._parse(self._get("/health"), HealthResponse)
+
+    def create_image_pdf(self, paths: list[str]) -> bytes:
+        response = self._post(
+            "/from_images",
+            ImagePdfRequest(paths=paths).model_dump(),
+            timeout=_HTTP_LONG_TIMEOUT,
+        )
+        if response.headers.get("content-type") != "application/pdf":
+            raise PdfBackendError("Expected an image PDF response")
+        return response.content
 
     def open_session(self, path: str) -> OpenResponse:
         return self._parse(

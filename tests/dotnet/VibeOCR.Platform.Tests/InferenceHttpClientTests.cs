@@ -687,6 +687,54 @@ public sealed class InferenceHttpClientTests
     }
 
     [Fact]
+    public async Task ImagePdfSendsOnlyOrderedPathsAndStreamsToTheProvidedOutput()
+    {
+        string payload = "%PDF-1.7\n" + new string('X', 70_000) + "\n%%EOF\n";
+        var handler = new FakeHandler(payload, mediaType: "application/pdf");
+        await using var client = new InferenceHttpClient(Base, "tok", handler);
+        using var output = new MemoryStream();
+        string[] files = ["C:/背面.png", "C:/front.jpg"];
+        await client.WriteImagePdfAsync(files, output, TestContext.Current.CancellationToken);
+        Assert.Equal("/v2/pdf/from_images", handler.LastPath);
+        using var body = JsonDocument.Parse(handler.LastBody!);
+        var field = Assert.Single(body.RootElement.EnumerateObject());
+        Assert.Equal("paths", field.Name);
+        Assert.Equal(files, field.Value.Deserialize<string[]>());
+        Assert.Equal(payload, System.Text.Encoding.UTF8.GetString(output.ToArray()));
+    }
+
+    [Theory]
+    [InlineData("image/png", 64)]
+    [InlineData("application/pdf", (128L << 20) + 1)]
+    public async Task ImagePdfRejectsInvalidResponseHeadersBeforeReading(string mediaType, long length)
+    {
+        var body = new ResultAssetBody();
+        var content = new StreamContent(body);
+        content.Headers.ContentType = new(mediaType);
+        content.Headers.ContentLength = length;
+        await using var client = new InferenceHttpClient(Base, "tok", new ResultAssetHandler(content));
+        using var output = new MemoryStream();
+        await Assert.ThrowsAsync<InvalidDataException>(() => client.WriteImagePdfAsync(
+            new[] { "one.jpg" }, output, TestContext.Current.CancellationToken));
+        Assert.False(body.ReadStarted.Task.IsCompleted);
+        Assert.True(body.IsDisposed);
+        Assert.Equal(0, output.Length);
+    }
+
+    [Fact]
+    public async Task ImagePdfTruncatedResponseNeverCompletesSuccessfully()
+    {
+        var content = new ByteArrayContent("%PDF-1.7\n"u8.ToArray());
+        content.Headers.ContentType = new("application/pdf");
+        content.Headers.ContentLength = 23;
+        await using var client = new InferenceHttpClient(Base, "tok", new ResultAssetHandler(content));
+        using var output = new MemoryStream();
+        await Assert.ThrowsAsync<EndOfStreamException>(() => client.WriteImagePdfAsync(
+            new[] { "one.jpg" }, output, TestContext.Current.CancellationToken));
+        Assert.Equal(0, output.Length);
+    }
+
+    [Fact]
     public async Task ResultAssetUsesAuthorizedJobBoundRoute()
     {
         var handler = new FakeHandler("PNG", mediaType: "image/png");

@@ -1034,6 +1034,173 @@ public sealed class BatchCompletionWorkbenchTests
     Assert.Equal("p-49.png", removed.Items[^1].Name);
   }
 
+  [Theory]
+  [InlineData(true)]
+  [InlineData(false)]
+  public async Task ImageConversionPdfHonorsRuntimeCapabilityAndDoesNotReissueCommands(bool supported)
+  {
+    var client = new ImagePdfWriterProbe
+    {
+      Health = ModeHealth() with { Capabilities = supported ? new[] { "pdf.image-merge.v1" } : Array.Empty<string>() },
+    };
+    await using var harness = await CompletionHarness.CreateAsync(client, outputPreset: true);
+    CancellationToken token = TestContext.Current.CancellationToken;
+    string path = Path.Combine(harness.Root, "input.png");
+    Assert.True((await harness.ConversionCommandAsync(new AddDroppedImageConversionFilesCommand((string[])[path]), token)).Ok);
+    var queue = await harness.ConversionStateAsync(token);
+    var command = new CreateImagePdfCommand(queue.PdfExport!.Generation, queue.QueueRevision, queue.ItemCount);
+    Assert.True((await harness.ConversionCommandAsync(command, token)).Ok);
+    var result = await harness.ConversionStateAsync(token);
+    Assert.Equal(supported ? "saved" : "failed", result.PdfExport!.Phase);
+    if (!supported) Assert.Contains("不支持", result.PdfExport.Message);
+    Assert.Null(result.BatchId);
+    Assert.False((await harness.ConversionCommandAsync(command, token)).Ok);
+    Assert.Equal(supported ? 1 : 0, client.Requests);
+    Assert.Equal(supported, File.Exists(Path.Combine(harness.Root, "合并图片.pdf")));
+    Assert.Empty(Directory.GetFiles(harness.Root, "*.tmp"));
+  }
+
+  private sealed class ImagePdfWriterProbe : BatchRunClient
+  {
+    internal int Requests { get; private set; }
+    public override async Task WriteImagePdfAsync(IReadOnlyList<string> paths, Stream output, CancellationToken ct)
+    {
+      Requests++;
+      Assert.Equal("input.png", Path.GetFileName(Assert.Single(paths)));
+      await output.WriteAsync("%PDF-1.7\n%%EOF\n"u8.ToArray(), ct);
+    }
+  }
+
+  [Fact]
+  public async Task ImageConversionPdfUsesAllReorderedFilesAndNeverOverwritesExistingOutput()
+  {
+    await using var harness = await CompletionHarness.CreateAsync(new BatchRunClient(), outputPreset: true);
+    CancellationToken token = TestContext.Current.CancellationToken;
+    var owner = harness.Handler.ImageConversion;
+    string[] files = Enumerable.Range(1, 51).Select(index => Path.Combine(harness.Root, $"{index}.png")).ToArray();
+    await owner.ExecuteAsync(new AddDroppedImageConversionFilesCommand(files), token);
+    await owner.ExecuteAsync(new MoveImageConversionItemCommand(owner.Items[49].Id, 1), token);
+    var queue = owner.CurrentState();
+    string original = Path.Combine(harness.Root, "合并图片.pdf");
+    string target = Path.Combine(harness.Root, "合并图片_1.pdf");
+    byte[] pageData = [1, 2, 3];
+    int calls = 0;
+    async Task Write(IReadOnlyList<string> paths, Stream output, CancellationToken ct)
+    {
+      calls++;
+      Assert.Equal(files.Take(49).Append(files[50]).Append(files[49]), paths);
+      await output.WriteAsync(pageData, ct);
+    }
+    Task Create() => owner.CreatePdfAsync(0, queue.QueueRevision, 51, () => Task.FromResult<string?>(harness.Root), Write, token);
+    owner.BeforeExportCommit = _ =>
+    {
+      owner.BeforeExportCommit = null;
+      File.WriteAllText(original, "existing");
+      return Task.CompletedTask;
+    };
+    await Create();
+    Assert.Equal("saved", owner.PdfExport.Phase);
+    Assert.Contains("51", owner.PdfExport.Message);
+    Assert.Contains("合并图片_1.pdf", owner.PdfExport.Message);
+    Assert.Equal("existing", File.ReadAllText(original));
+    Assert.Equal(pageData, File.ReadAllBytes(target));
+    await Assert.ThrowsAsync<WorkbenchImageConversionOwner.RetiredException>(Create);
+    Assert.Equal(1, calls);
+    Assert.Empty(Directory.GetFiles(harness.Root, "*.tmp"));
+  }
+
+  [Fact]
+  public async Task ImageConversionPdfRejectsReorderedQueueWhileFolderDialogIsOpen()
+  {
+    await using var harness = await CompletionHarness.CreateAsync(new BatchRunClient(), outputPreset: true);
+    CancellationToken token = TestContext.Current.CancellationToken;
+    var owner = harness.Handler.ImageConversion;
+    string[] paths = [Path.Combine(harness.Root, "a.png"), Path.Combine(harness.Root, "b.png")];
+    await owner.ExecuteAsync(new AddDroppedImageConversionFilesCommand(paths), token);
+    var queue = owner.CurrentState();
+    var picker = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    int calls = 0;
+    Task Create(long generation) => owner.CreatePdfAsync(generation, queue.QueueRevision, 2, () => picker.Task,
+      (_, _, _) => { calls++; return Task.CompletedTask; }, token);
+    Task pending = Create(0);
+    await Assert.ThrowsAsync<WorkbenchImageConversionOwner.RetiredException>(() => Create(1));
+    await owner.ExecuteAsync(new MoveImageConversionItemCommand(owner.Items[0].Id, 1), token);
+    picker.SetResult(harness.Root);
+    await pending;
+    Assert.Equal("cancelled", owner.PdfExport.Phase);
+    await Assert.ThrowsAsync<WorkbenchImageConversionOwner.RetiredException>(() => Create(1));
+    Assert.Equal(0, calls);
+    Assert.Equal(paths.Reverse(), owner.Items.Select(item => item.Path));
+    Assert.Empty(Directory.GetFiles(harness.Root, "*.pdf"));
+    Assert.Empty(Directory.GetFiles(harness.Root, "*.tmp"));
+  }
+
+  [Theory]
+  [InlineData("cancel")]
+  [InlineData("leave")]
+  [InlineData("clear")]
+  public async Task ImageConversionPdfRetiresBeforeCommitWithoutLeavingPartialFiles(string cause)
+  {
+    await using var harness = await CompletionHarness.CreateAsync(new BatchRunClient(), outputPreset: true);
+    CancellationToken token = TestContext.Current.CancellationToken;
+    var owner = harness.Handler.ImageConversion;
+    await owner.ExecuteAsync(new AddDroppedImageConversionFilesCommand((string[])[Path.Combine(harness.Root, "a.png")]), token);
+    var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    owner.BeforeExportCommit = _ => { ready.SetResult(); return resume.Task; };
+    Task pending = owner.CreatePdfAsync(0, owner.CurrentState().QueueRevision, 1, () => Task.FromResult<string?>(harness.Root),
+      async (_, output, ct) => await output.WriteAsync(new byte[] { 1, 2, 3 }, ct), token);
+    try
+    {
+      await ready.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+      Assert.Single(Directory.GetFiles(harness.Root, "*.tmp"));
+      owner.CancelPdfExport(0);
+      Assert.Equal("running", owner.PdfExport.Phase);
+      if (cause == "leave")
+        await harness.ConversionCommandAsync(new NavigateWorkbenchCommand(WorkbenchRoute.Settings), token);
+      else if (cause == "clear")
+        await owner.ExecuteAsync(new ClearImageConversionCommand(), token);
+      else
+        owner.CancelPdfExport(1);
+    }
+    finally { resume.SetResult(); }
+    await pending;
+    Assert.Equal("cancelled", owner.PdfExport.Phase);
+    Assert.Empty(Directory.GetFiles(harness.Root, "*.pdf"));
+    Assert.Empty(Directory.GetFiles(harness.Root, "*.tmp"));
+  }
+
+  [Fact]
+  public async Task ImageConversionPdfFailureOnlyNamesTheQueuePositionAndAllowsExplicitRetry()
+  {
+    await using var harness = await CompletionHarness.CreateAsync(new BatchRunClient(), outputPreset: true);
+    CancellationToken token = TestContext.Current.CancellationToken;
+    var owner = harness.Handler.ImageConversion;
+    string[] paths = [Path.Combine(harness.Root, "first.png"), Path.Combine(harness.Root, "private.gif")];
+    await owner.ExecuteAsync(new AddDroppedImageConversionFilesCommand(paths), token);
+    var queue = owner.CurrentState();
+    await owner.CreatePdfAsync(0, queue.QueueRevision, 2, () => Task.FromResult<string?>(harness.Root),
+      async (_, output, ct) =>
+      {
+        await output.WriteAsync(new byte[] { 1 }, ct);
+        throw new InferenceClientException(HttpV2ErrorCode.ValidationError, paths[1], false, new Dictionary<string, JsonElement>
+        {
+          ["reason_code"] = JsonSerializer.SerializeToElement("image_pdf_frames"),
+          ["position"] = JsonSerializer.SerializeToElement(2),
+        });
+      }, token);
+    Assert.Equal("failed", owner.PdfExport.Phase);
+    Assert.Contains("第 2 张", owner.PdfExport.Message);
+    Assert.Contains("多帧", owner.PdfExport.Message);
+    Assert.DoesNotContain("private", owner.PdfExport.Message);
+    await owner.CreatePdfAsync(1, queue.QueueRevision, 2, () => Task.FromResult<string?>(null),
+      (_, _, _) => throw new InvalidOperationException(), token);
+    Assert.Equal("cancelled", owner.PdfExport.Phase);
+    Assert.Equal(paths, owner.Items.Select(item => item.Path));
+    Assert.Empty(Directory.GetFiles(harness.Root, "*.pdf"));
+    Assert.Empty(Directory.GetFiles(harness.Root, "*.tmp"));
+  }
+
   [Fact]
   public async Task NativeImageConversionRetriesRepairedFileInItsOriginalSlot()
   {
@@ -1518,7 +1685,7 @@ public sealed class BatchCompletionWorkbenchTests
         () => new RecognitionViewModel(client, new FixedInputService()),
         () => batch,
         static () => throw new InvalidOperationException(),
-        static () => throw new InvalidOperationException(),
+        () => new VibeOCR.App.Features.Pdf.PdfViewModel(client, new VibeOCR.App.Features.Pdf.PdfFileSource(static () => 0)),
         () => new SettingsViewModel(client),
         () => new ShellViewModel(new StubHotkeyRegistrar(), new StubStartupRegistrar()),
         static () => throw new InvalidOperationException(),

@@ -5,7 +5,9 @@ using Windows.Storage.Pickers;
 
 namespace VibeOCR.App.Workbench;
 
-internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, WorkbenchSettingsOwner settingsOwner)
+internal sealed partial class WorkbenchImageConversionOwner(Func<nint> windowHandle, WorkbenchSettingsOwner settingsOwner,
+  Func<Task<string?>> pickExportFolder, Func<VibeOCR.Platform.Inference.IInferenceClient> pdfClient,
+  Func<CancellationToken, Task>? ensureRuntimeReady, WorkbenchOperations operations)
 {
   internal sealed class RetiredException : InvalidOperationException;
 
@@ -37,7 +39,7 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
   internal IReadOnlyList<QueuedFile> Items { get { lock (gate) return items.ToArray(); } }
   internal Func<string, Task>? BeforeExportCommit { get; set; }
 
-  internal bool Handles(WorkbenchCommand command) => command is AddImageConversionFilesCommand or AddDroppedImageConversionFilesCommand or ClearImageConversionCommand or RemoveImageConversionItemCommand or MoveImageConversionItemCommand or SetImageConversionWindowCommand or StartImageConversionCommand or CancelImageConversionCommand or ConvertImageItemCommand;
+  internal bool Handles(WorkbenchCommand command) => command is AddImageConversionFilesCommand or AddDroppedImageConversionFilesCommand or ClearImageConversionCommand or RemoveImageConversionItemCommand or MoveImageConversionItemCommand or SetImageConversionWindowCommand or StartImageConversionCommand or CancelImageConversionCommand or ConvertImageItemCommand or CreateImagePdfCommand or CancelImagePdfCommand;
 
   internal async ValueTask<WorkbenchState?> ExecuteAsync(WorkbenchCommand command, CancellationToken token)
   {
@@ -45,6 +47,11 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
     {
       case AddImageConversionFilesCommand:
         return await PickFilesAsync(token);
+      case CreateImagePdfCommand create:
+        return await ExportPdfAsync(create, token);
+      case CancelImagePdfCommand cancelPdf:
+        CancelPdfExport(cancelPdf.Generation);
+        return CurrentState();
       case ConvertImageItemCommand convert:
         await ConvertImageAsync(convert, token);
         return null;
@@ -59,14 +66,14 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
           break;
         case ClearImageConversionCommand:
           RetireBatch();
-          if (items.Count > 0) queueRevision++;
+          if (items.Count > 0) QueueChanged();
           items.Clear();
           windowStart = 0;
           break;
         case RemoveImageConversionItemCommand remove:
           if (batch?.Items.Any(item => item.Id == remove.ItemId) == true)
             RetireBatch();
-          if (items.RemoveAll(item => item.Id == remove.ItemId) > 0) queueRevision++;
+          if (items.RemoveAll(item => item.Id == remove.ItemId) > 0) QueueChanged();
           break;
         case MoveImageConversionItemCommand move:
           int index = items.FindIndex(item => item.Id == move.ItemId);
@@ -74,13 +81,13 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
           if (move.Delta is not (-1 or 1) || index < 0 || target < 0 || target >= items.Count)
             throw new InvalidOperationException("图片移动位置无效。");
           (items[index], items[target]) = (items[target], items[index]);
-          queueRevision++;
+          QueueChanged();
           break;
         case SetImageConversionWindowCommand window:
           windowStart = Math.Max(0, window.Start);
           break;
         case StartImageConversionCommand start:
-          if (!routeActive) throw new RetiredException();
+          if (!routeActive || pdfRequest is not null) throw new RetiredException();
           if (start.BatchId == Guid.Empty || start.ItemCount <= 0 || start.ItemCount != items.Count ||
             batch?.Id == start.BatchId || (start.QueueRevision is { } revision && revision != queueRevision))
             throw new InvalidDataException("批量图片项已变化。");
@@ -107,7 +114,11 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
       if (routeActive == active) return;
       routeActive = active;
       routeGeneration++;
-      if (!active) RetireBatch();
+      if (!active)
+      {
+        RetireBatch();
+        CancelPdf();
+      }
     }
   }
 
@@ -116,8 +127,9 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
     lock (gate)
     {
       routeGeneration++;
-      if (batch is null) return null;
+      if (batch is null && pdfRequest is null) return null;
       RetireBatch();
+      CancelPdf();
       return ProjectState();
     }
   }
@@ -149,7 +161,16 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
     if (inputs.Any(file => file.Kind != QueuedFileKind.Image))
       throw new InvalidDataException("图像转换仅接受图片，请将文档添加到批量识别。");
     items.AddRange(inputs);
-    if (inputs.Length > 0) queueRevision++;
+    if (inputs.Length > 0) QueueChanged();
+  }
+
+  private void QueueChanged()
+  {
+    queueRevision++;
+    // 取消可能同步结束正在等待目录的请求，保留本次取消提示。
+    if (pdfRequest is not null) CancelPdf();
+    else if (pdfExport.Phase is "failed" or "cancelled")
+      pdfExport = new(pdfExport.Generation, "idle");
   }
 
   internal ImageConversionWorkbenchState CurrentState()
@@ -162,7 +183,7 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
     windowStart = DesktopWorkbenchCommandHandler.ClampWindowStart(windowStart, items.Count, WindowSize);
     return new ImageConversionWorkbenchState(items.Count, items.Skip(windowStart).Take(WindowSize)
       .Select(item => new ImageConversionItem(item.Id, QueuedFile.DisplayName(item.Name, 120)))
-      .ToArray(), windowStart) { QueueRevision = queueRevision, BatchId = batch?.Id, WindowSize = WindowSize };
+      .ToArray(), windowStart) { QueueRevision = queueRevision, BatchId = batch?.Id, WindowSize = WindowSize, PdfExport = pdfExport };
   }
 
   private void RetireBatch()
@@ -177,7 +198,8 @@ internal sealed class WorkbenchImageConversionOwner(Func<nint> windowHandle, Wor
     lock (gate)
     {
       SetRouteActive(false);
-      return Task.WhenAll(inFlight.Select(request => request.Finished.Task));
+      return Task.WhenAll(inFlight.Select(request => request.Finished.Task)
+        .Append(pdfRequest?.Finished.Task ?? Task.CompletedTask));
     }
   }
 

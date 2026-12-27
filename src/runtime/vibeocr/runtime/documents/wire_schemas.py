@@ -199,6 +199,21 @@ class ProgressEvent(BaseModel):
 # ---- 请求体 ------------------------------------------------------------
 
 
+class ImagePdfRequest(BaseModel, extra="forbid"):
+    paths: list[Annotated[str, Field(min_length=1, max_length=32767)]] = Field(
+        min_length=1, max_length=512
+    )
+
+
+class ImagePdfError(ValueError):
+    """把失败限定为原因码和可选的队列位置，进程间不传路径或下层异常。"""
+
+    def __init__(self, reason_code: str, position: int | None = None) -> None:
+        super().__init__(reason_code)
+        self.reason_code = reason_code
+        self.position = position
+
+
 class OpenRequest(BaseModel):
     path: str
 

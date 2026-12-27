@@ -20,6 +20,7 @@ PDF_PAGE_INSPECT_V1 = "pdf.page-inspect.v1"
 PDF_BLOCK_EDIT_V1 = "pdf.block-edit.v1"
 PDF_COPY_EXPORT_V1 = "pdf.copy-export.v1"
 PDF_PAGE_COPY_V1 = "pdf.page-copy.v1"
+PDF_IMAGE_MERGE_V1 = "pdf.image-merge.v1"
 PDF_DEMAND_V1 = "pdf.demand.v1"
 PDF_PREFETCH_PRESENCE_V1 = "pdf.prefetch-presence.v1"
 OCR_TABLE_CELL_EDIT_V1 = "ocr.table-cell-edit.v1"
@@ -48,6 +49,7 @@ ALL_CAPABILITIES: tuple[str, ...] = (
     'pdf.block-edit.v1',
     'pdf.copy-export.v1',
     'pdf.page-copy.v1',
+    'pdf.image-merge.v1',
     'pdf.demand.v1',
     'pdf.prefetch-presence.v1',
     'ocr.table-cell-edit.v1',

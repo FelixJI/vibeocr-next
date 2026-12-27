@@ -33,6 +33,7 @@ import pymupdf as fitz
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response, StreamingResponse
+from vibeocr.runtime.documents.image_pdf import build_image_pdf
 from vibeocr.runtime.documents.models.pdf_document import (
     PdfDocument,
     PdfPageInfo,
@@ -56,6 +57,8 @@ from vibeocr.runtime.documents.wire_schemas import (
     DetectTextLayersResponse,
     EmptyOk,
     HealthResponse,
+    ImagePdfError,
+    ImagePdfRequest,
     InsertBlankRequest,
     InsertFromRequest,
     ModelDiff,
@@ -574,6 +577,32 @@ def health() -> HealthResponse:
     return HealthResponse(
         status="ok", sessions=_get_registry().count(), pid=os.getpid()
     )
+
+
+# 合成文档在内存中生成，同一 worker 至多驻留一个任务。原生锁只按页持有。
+_IMAGE_PDF_SLOT = threading.Lock()
+
+
+@contextmanager
+def _image_pdf_native() -> Iterator[None]:
+    with _NATIVE_GATE.foreground(), _FITZ_LOCK:
+        yield
+
+
+@app.post("/from_images")
+def create_image_pdf(req: ImagePdfRequest) -> Response:
+    if not _IMAGE_PDF_SLOT.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="image_pdf_busy")
+    try:
+        data = build_image_pdf(req.paths, native=_image_pdf_native)
+        return Response(content=data, media_type="application/pdf")
+    except ImagePdfError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"reason_code": exc.reason_code, "position": exc.position},
+        ) from exc
+    finally:
+        _IMAGE_PDF_SLOT.release()
 
 
 @app.post("/session/open", response_model=OpenResponse)

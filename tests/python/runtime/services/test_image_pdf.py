@@ -1,0 +1,134 @@
+from contextlib import nullcontext
+from pathlib import Path
+
+import pymupdf as fitz
+import pytest
+from PIL import Image, ImageDraw
+from vibeocr.runtime.documents.image_pdf import build_image_pdf
+from vibeocr.runtime.documents.wire_schemas import ImagePdfError
+
+
+def test_book_keeps_queue_order_exif_alpha_and_long_screenshot(tmp_path: Path):
+    photo = tmp_path / "照片.jpg"
+    camera = Image.new("RGB", (80, 160), (20, 20, 220))
+    ImageDraw.Draw(camera).rectangle((0, 0, 79, 79), fill=(220, 20, 20))
+    exif = camera.getexif()
+    exif[274] = 6
+    exif[270] = "CAMERA-COMMENT-TEST"
+    camera.save(photo, quality=95, exif=exif)
+
+    overlay = tmp_path / "透明图.png"
+    source = Image.new("RGBA", (180, 100), (255, 0, 0, 0))
+    ImageDraw.Draw(source).rectangle((100, 0, 179, 99), fill=(12, 224, 16, 255))
+    source.save(overlay)
+
+    strip = tmp_path / "长图.png"
+    source = Image.new("RGB", (140, 26000), "white")
+    draw = ImageDraw.Draw(source)
+    draw.rectangle((0, 0, 139, 150), fill="#cd2371")
+    draw.rectangle((0, 25850, 139, 25999), fill="#126ac2")
+    source.save(strip)
+
+    data = build_image_pdf(
+        [str(path) for path in (overlay, photo, strip, overlay)], native=nullcontext
+    )
+    with fitz.open(stream=data, filetype="pdf") as book:
+        assert len(book) == 4
+        assert [page.get_images()[0][2:4] for page in book] == [
+            (180, 100),
+            (160, 80),
+            (140, 26000),
+            (180, 100),
+        ]
+        for number in (0, 3):
+            bitmap = book[number].get_pixmap()
+            assert bitmap.pixel(12, 10) == (255, 255, 255)
+            assert bitmap.pixel(bitmap.width - 12, 10) == (12, 224, 16)
+        rotated = book[1].get_pixmap()
+        assert rotated.width == 2 * rotated.height
+        left, right = rotated.pixel(12, 10), rotated.pixel(rotated.width - 12, 10)
+        assert left[2] > 200 and left[0] < 40
+        assert right[0] > 200 and right[2] < 40
+        image = book.extract_image(book[1].get_images()[0][0])
+        assert b"CAMERA-COMMENT-TEST" not in image["image"]
+        long_page = book[2].get_pixmap()
+        assert long_page.height <= 14400
+        assert long_page.pixel(12, 15) == (205, 35, 113)
+        assert long_page.pixel(12, long_page.height - 15) == (18, 106, 194)
+    with Image.open(photo) as original:
+        assert original.size == (80, 160) and original.getexif()[274] == 6
+
+
+def test_equal_pixel_sequences_keep_distinct_row_widths(tmp_path: Path):
+    wide = tmp_path / "wide.png"
+    narrow = tmp_path / "narrow.png"
+    stripes = Image.new("RGB", (120, 40), "white")
+    ImageDraw.Draw(stripes).rectangle((0, 0, 39, 39), fill="red")
+    stripes.save(wide)
+    Image.frombytes("RGB", (40, 120), stripes.tobytes()).save(narrow)
+    with fitz.open(
+        stream=build_image_pdf([str(wide), str(narrow)], native=nullcontext),
+        filetype="pdf",
+    ) as book:
+        # 第一页是左侧红色竖条，同一串像素按 40 像素断行后应为水平条纹。
+        assert book[0].get_pixmap(dpi=96).pixel(60, 0) == (255, 255, 255)
+        assert book[1].get_pixmap(dpi=96).pixel(20, 0) == (255, 0, 0)
+        assert book[1].get_pixmap(dpi=96).pixel(20, 1) == (255, 255, 255)
+
+
+def test_image_pdf_respects_whole_document_limits(tmp_path: Path, monkeypatch):
+    source = tmp_path / "one.png"
+    Image.new("RGB", (20, 20), "blue").save(source)
+    paths = [str(source)]
+    with pytest.raises(ImagePdfError, match="image_pdf_count"):
+        build_image_pdf(paths * 513, native=nullcontext)
+    monkeypatch.setattr("vibeocr.runtime.documents.image_pdf._MAX_TOTAL_PIXELS", 600)
+    with pytest.raises(ImagePdfError, match="image_pdf_pixels") as pixels:
+        build_image_pdf(paths * 2, native=nullcontext)
+    assert pixels.value.position == 2
+    monkeypatch.setattr("vibeocr.runtime.documents.image_pdf.MAX_PDF_BYTES", 20)
+    with pytest.raises(ImagePdfError, match="image_pdf_size"):
+        build_image_pdf(paths, native=nullcontext)
+
+
+def test_image_after_first_queue_window_is_not_ignored(tmp_path: Path):
+    regular = tmp_path / "start.png"
+    last = tmp_path / "end.png"
+    Image.new("RGB", (24, 20), "black").save(regular)
+    Image.new("RGB", (36, 20), "green").save(last)
+    data = build_image_pdf([str(regular)] * 70 + [str(last)], native=nullcontext)
+    with fitz.open(stream=data, filetype="pdf") as book:
+        assert len(book) == 71
+        assert book[69].get_pixmap().pixel(2, 2) == (0, 0, 0)
+        assert book[70].get_pixmap().pixel(2, 2) == (0, 128, 0)
+
+
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    [
+        ("missing", "image_pdf_missing"),
+        ("broken", "image_pdf_decode"),
+        ("animated", "image_pdf_frames"),
+        ("large", "image_pdf_limit"),
+    ],
+)
+def test_image_error_identifies_queue_position_without_leaking_paths(
+    tmp_path, case, reason
+):
+    first = tmp_path / "first.png"
+    other = tmp_path / "personal-note.png"
+    Image.new("RGB", (10, 10), "green").save(first)
+    if case == "broken":
+        other.write_bytes(b"not an image")
+    if case == "animated":
+        Image.new("RGBA", (8, 8), "red").save(
+            other, save_all=True, append_images=[Image.new("RGBA", (8, 8), "blue")]
+        )
+    if case == "large":
+        Image.new("RGB", (1, 32769), "white").save(other)
+    with pytest.raises(ImagePdfError) as error:
+        build_image_pdf([str(first), str(other), str(first)], native=nullcontext)
+    assert error.value.position == 2 and error.value.reason_code == reason
+    assert str(tmp_path) not in str(error.value)
+    assert "personal-note" not in str(error.value)
+    assert not list(tmp_path.glob("*.pdf"))

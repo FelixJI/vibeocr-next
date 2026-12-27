@@ -24,6 +24,7 @@ public static class RuntimeProtocol
     public const string PDF_BLOCK_EDIT_V1 = "pdf.block-edit.v1";
     public const string PDF_COPY_EXPORT_V1 = "pdf.copy-export.v1";
     public const string PDF_PAGE_COPY_V1 = "pdf.page-copy.v1";
+    public const string PDF_IMAGE_MERGE_V1 = "pdf.image-merge.v1";
     public const string PDF_DEMAND_V1 = "pdf.demand.v1";
     public const string PDF_PREFETCH_PRESENCE_V1 = "pdf.prefetch-presence.v1";
     public const string OCR_TABLE_CELL_EDIT_V1 = "ocr.table-cell-edit.v1";
@@ -56,6 +57,7 @@ public static class RuntimeProtocol
         "pdf.block-edit.v1",
         "pdf.copy-export.v1",
         "pdf.page-copy.v1",
+        "pdf.image-merge.v1",
         "pdf.demand.v1",
         "pdf.prefetch-presence.v1",
         "ocr.table-cell-edit.v1",
@@ -79,6 +81,7 @@ public static class RuntimeProtocol
         new("POST", "/v2/jobs/command", "commandJob"),
         new("POST", "/v2/ocr/table-cell", "editOcrTableCell"),
         new("POST", "/v2/ocr/table-cells", "editOcrTableCells"),
+        new("POST", "/v2/pdf/from_images", "createImagePdf"),
         new("POST", "/v2/pdf/sessions/open", "openPdfSession"),
         new("POST", "/v2/pdf/sessions/{session_id}/add_text_layer", "addPdfTextLayer"),
         new("POST", "/v2/pdf/sessions/{session_id}/add_text_layer_batch", "addPdfTextLayerBatch"),
@@ -126,6 +129,7 @@ public static class RuntimeOperationPaths
     public const string CommandJob = "/v2/jobs/command";
     public const string EditOcrTableCell = "/v2/ocr/table-cell";
     public const string EditOcrTableCells = "/v2/ocr/table-cells";
+    public const string CreateImagePdf = "/v2/pdf/from_images";
     public const string OpenPdfSession = "/v2/pdf/sessions/open";
     public const string AddPdfTextLayer = "/v2/pdf/sessions/{session_id}/add_text_layer";
     public const string AddPdfTextLayerBatch = "/v2/pdf/sessions/{session_id}/add_text_layer_batch";

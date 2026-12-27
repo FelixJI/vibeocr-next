@@ -139,6 +139,10 @@ class Health(TypedDict, total=False):
     capability_descriptors: NotRequired[list[CapabilityDescriptor]]
 
 
+class ImagePdfRequest(TypedDict, total=False):
+    paths: Required[list[str]]
+
+
 class InsertBlankRequest(TypedDict, total=False):
     after_index: Required[int]
     width: NotRequired[float]

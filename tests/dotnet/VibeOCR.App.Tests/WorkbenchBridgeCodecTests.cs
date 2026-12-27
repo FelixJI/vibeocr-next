@@ -77,6 +77,31 @@ public sealed class WorkbenchBridgeCodecTests
   }
 
   [Fact]
+  public void ImageConversionPdfUsesQueueAndGenerationWithoutWebProvidedPaths()
+  {
+    Guid session = Guid.NewGuid();
+    WorkbenchCommand Parse(string action, object values) =>
+      ParseForTest(CommandJson(session, "imageConversion", action, JsonSerializer.Serialize(values)), session).Command;
+    var queue = new ImageConversionWorkbenchState(51, []) { QueueRevision = 7, PdfExport = new(3, "running") };
+    using var frame = JsonDocument.Parse(WorkbenchBridgeCodec.SerializeState(session,
+      new WorkbenchStateEnvelope(12, queue.Scope, WorkbenchStateChange.Replace, queue)));
+    var export = frame.RootElement.GetProperty("payload").GetProperty("state").GetProperty("pdfExport");
+    Assert.Equal(3, export.GetProperty("generation").GetInt64());
+    Assert.Equal("running", export.GetProperty("phase").GetString());
+    Assert.Equal(new CreateImagePdfCommand(2, 7, 51), Parse("createPdf", new { generation = 2, queueRevision = 7, itemCount = 51 }));
+    Assert.Equal(new CancelImagePdfCommand(3), Parse("cancelPdf", new { generation = 3 }));
+    foreach (object invalid in new object[]
+    {
+      new { generation = 2, queueRevision = 7, itemCount = 51, paths = new[] { "C:/input.png" } },
+      new { generation = 2, queueRevision = 7, itemCount = 51, directory = "C:/output" },
+      new { generation = 2, itemCount = 51 },
+      new { generation = 2, queueRevision = -1, itemCount = 2 },
+      new { generation = 2, queueRevision = 7, itemCount = 513 },
+    })
+      Assert.Throws<WorkbenchBridgeProtocolException>(() => Parse("createPdf", invalid));
+  }
+
+  [Fact]
   public void ImageConversionHasItsOwnRouteAndCommandsWithoutWebFilePaths()
   {
     Guid session = Guid.NewGuid();
