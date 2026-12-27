@@ -355,7 +355,8 @@ internal static partial class ScrollCaptureSession
 
     internal static async Task VerifyPreviewPlacementSelfCheckAsync()
     {
-      await VerifyToolbarViewportAsync(mismatchedDpi: true);
+      await VerifyToolbarViewportAsync(ToolbarCheck.DifferentDpi);
+      await VerifyToolbarViewportAsync(ToolbarCheck.SideSpace);
       PhysicalRectangle work = GetWorkArea(DesktopScreenQuery.GetPrimaryMonitor());
       byte[] pixels = new byte[48 * 96 * 4];
       for (int y = 0; y < 96; y++) pixels[y * 48 * 4] = (byte)y;
@@ -433,8 +434,10 @@ internal static partial class ScrollCaptureSession
       }
     }
 
+    private enum ToolbarCheck { DifferentDpi, SideSpace, IdleWarning }
+
     // 不替窗口手动 Measure/Arrange。检查真实客户区能否容纳模板与计时器产生的新行。
-    private static async Task VerifyToolbarViewportAsync(bool mismatchedDpi)
+    private static async Task VerifyToolbarViewportAsync(ToolbarCheck check)
     {
       Session session = CreateSelfCheckSession();
       try
@@ -444,20 +447,42 @@ internal static partial class ScrollCaptureSession
         ConfigureOverlayWindow(session._window);
         session._controlHandle = WinRT.Interop.WindowNative.GetWindowHandle(session._window);
         uint dpi = ScrollCaptureDriver.GetDpiForWindow(session._controlHandle);
-        uint sourceDpi = mismatchedDpi ? (dpi == 96 ? 168u : 96u) : dpi;
+        uint sourceDpi = check == ToolbarCheck.DifferentDpi ? (dpi == 96 ? 168u : 96u) : dpi;
+        double scale = dpi / 96.0;
+        int initialHeight = 120;
+        if (check == ToolbarCheck.SideSpace)
+        {
+          // 上下只能放下套用模板前的工具栏，左右各留出约 425 DIP 给工具栏和预览。
+          int side = (int)Math.Ceiling(425 * scale) + PlacementGapPx;
+          int vertical = (int)Math.Ceiling(55 * scale) + PlacementGapPx;
+          int left = Math.Min(side, work.Width - side - 96);
+          session._bounds = new PhysicalRectangle(work.X + left, work.Y + vertical,
+              work.Width - left - side, work.Height - 2 * vertical);
+          initialHeight = (int)Math.Ceiling(51 * scale);
+        }
         session._source = session._source with { Dpi = sourceDpi };
         StackPanel toolbar = session.CreateToolbar(WindowLogicalWidth);
         session._toolbarContent = toolbar;
         var viewport = new ScrollViewer { Content = toolbar, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         toolbar.Loaded += session.OnToolbarLoaded;
-        if (!session.PlaceWindow((int)Math.Ceiling(WindowLogicalWidth * sourceDpi / 96.0), 120))
+        if (!session.PlaceWindow((int)Math.Ceiling(WindowLogicalWidth * sourceDpi / 96.0), initialHeight))
           throw new InvalidOperationException("No room for the test toolbar.");
+        if (check == ToolbarCheck.SideSpace)
+        {
+          session._window.Content = null;
+          session._previewWindow = new Window { Content = session._previewImage };
+          ConfigureOverlayWindow(session._previewWindow);
+          session._previewHandle = WinRT.Interop.WindowNative.GetWindowHandle(session._previewWindow);
+          if (!session.PositionPreview(session._bounds.Width, session._bounds.Height))
+            throw new InvalidOperationException("No room for the initial preview.");
+        }
         session._window.Content = viewport;
         async Task CheckViewportAsync(string stage, double width, double previousHeight = 0)
         {
           long start = Environment.TickCount64;
           while (!toolbar.IsLoaded || toolbar.ActualHeight <= previousHeight ||
-              Math.Abs(viewport.ViewportWidth - width) > 1 || Math.Abs(toolbar.ActualWidth - width) > 1 ||
+              Math.Abs(toolbar.ActualWidth - viewport.ViewportWidth) > 1 ||
+              (check == ToolbarCheck.SideSpace ? viewport.ViewportWidth is < 399 or > 426 : Math.Abs(viewport.ViewportWidth - width) > 1) ||
               viewport.ViewportHeight + 1 < toolbar.ActualHeight || viewport.ExtentHeight > viewport.ViewportHeight + 1)
           {
             if (Environment.TickCount64 - start > 5000)
@@ -466,10 +491,26 @@ internal static partial class ScrollCaptureSession
           }
           CaptureUiSmokeTrace.Stage($"scroll.viewport {stage} source={sourceDpi}, dpi={dpi}, toolbar={toolbar.ActualWidth}x{toolbar.ActualHeight}, viewport={viewport.ViewportWidth}x{viewport.ViewportHeight}");
         }
-        double scale = dpi / 96.0;
         int border = session._window.AppWindow.Size.Width - session._window.AppWindow.ClientSize.Width;
-        await CheckViewportAsync("loaded", Math.Min(WindowLogicalWidth, (work.Width - border) / scale));
-        if (mismatchedDpi) return;
+        await CheckViewportAsync(check.ToString(), Math.Min(WindowLogicalWidth, (work.Width - border) / scale));
+        if (check == ToolbarCheck.SideSpace)
+        {
+          PhysicalRectangle control = ScrollCaptureDriver.ReadControlBounds(session._controlHandle, session._bounds);
+          PhysicalRectangle preview = ScrollCaptureDriver.ReadControlBounds(session._previewHandle, session._bounds);
+          if (!IsWindowVisible(session._previewHandle) || !ContainsRect(work, control) || !ContainsRect(work, preview) ||
+              SmartScreenCandidates.Intersect(control, preview) is not null ||
+              SmartScreenCandidates.Intersect(control, session._bounds) is not null ||
+              SmartScreenCandidates.Intersect(preview, session._bounds) is not null)
+            throw new InvalidOperationException("The toolbar and preview must fit on opposite sides of the capture.");
+          foreach (FrameworkElement element in new FrameworkElement[] { session._settingsButton, session._timeText })
+          {
+            var rect = element.TransformToVisual(viewport).TransformBounds(
+                new Windows.Foundation.Rect(0, 0, element.ActualWidth, element.ActualHeight));
+            if (rect.Width <= 0 || rect.Height <= 0 || rect.Right > viewport.ViewportWidth + 1 || rect.Bottom > viewport.ViewportHeight + 1)
+              throw new InvalidOperationException($"A toolbar action or the time is clipped: {rect}.");
+          }
+        }
+        if (check != ToolbarCheck.IdleWarning) return;
 
         var frame = new CapturedFrame(new byte[48 * 96 * 4], 48, 96, 48 * 4, "BGRA8");
         for (int y = 0; y < frame.Height; y++) frame.Pixels[y * frame.Stride] = (byte)y;
@@ -497,6 +538,7 @@ internal static partial class ScrollCaptureSession
         session.StopCountdown();
         if (session._toolbarContent is not null) session._toolbarContent.SizeChanged -= session.OnToolbarSizeChanged;
         session._state.Stop();
+        session._previewWindow?.Close();
         session._window.Close();
         session._state.Dispose();
       }
@@ -505,7 +547,7 @@ internal static partial class ScrollCaptureSession
     // 回归：30 秒无新增不再把已收合法选段连同错误一起丢弃（原报错“30 秒没有新增有效内容…未生成长图”）。
     internal static async Task VerifyNoProgressBoundarySelfCheckAsync()
     {
-      await VerifyToolbarViewportAsync(mismatchedDpi: false);
+      await VerifyToolbarViewportAsync(ToolbarCheck.IdleWarning);
       static CapturedFrame Frame(int top)
       {
         byte[] pixels = new byte[48 * 96 * 4];

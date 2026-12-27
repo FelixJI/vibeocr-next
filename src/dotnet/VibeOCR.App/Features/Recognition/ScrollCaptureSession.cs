@@ -48,6 +48,7 @@ internal static partial class ScrollCaptureSession
     private const int MinSelectionSidePx = 32; // 方向尚未选择时，两边采用同一最小值；开始时另验滚动轴至少 64px。
     private const int PlacementGapPx = 16; // 控制窗与选区间距（physical px）。
     private const int WindowLogicalWidth = 500; // 紧凑工具栏逻辑宽度。
+    private const int NarrowToolbarWidth = 400; // 保留一行操作按钮的最小窄窗宽度（DIP）。
     private const int PreviewMaxLogicalPx = 220; // 预览框逻辑尺寸上限。
     private const int PreviewMaxDecodePx = PreviewMaxLogicalPx * 2; // 按小尺寸解码，避免保留全帧位图。
     private const uint MonitorDefaultToNearest = 2;
@@ -308,9 +309,7 @@ internal static partial class ScrollCaptureSession
     {
       _window = _selectionWindow ?? new Window();
       _controlHandle = WinRT.Interop.WindowNative.GetWindowHandle(_window);
-      double scale = ControlScale;
-      int width = Math.Min(GetWorkArea(_bounds).Width, (int)Math.Ceiling(WindowLogicalWidth * scale));
-      StackPanel root = CreateToolbar(Math.Min(WindowLogicalWidth, width / scale));
+      StackPanel root = CreateToolbar(WindowLogicalWidth);
       _toolbarContent = root;
       // 首次 Measure 可能尚未应用按钮模板，Loaded 后按实际行高重新避让选区。
       root.Loaded += OnToolbarLoaded;
@@ -322,8 +321,7 @@ internal static partial class ScrollCaptureSession
         HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
       };
       ConfigureOverlayWindow(_window);
-      root.Measure(new Windows.Foundation.Size(root.Width, double.PositiveInfinity));
-      if (!PlaceWindow(width, (int)Math.Ceiling(root.DesiredSize.Height * scale)))
+      if (!FitToolbar(resetWidth: true))
       {
         throw new InvalidOperationException("选区旁没有工具栏空间，请缩小选区后重试。");
       }
@@ -497,28 +495,43 @@ internal static partial class ScrollCaptureSession
       if (!_closed && _state.IsActive && args.NewSize.Height != args.PreviousSize.Height) FitToolbar();
     }
 
-    private void FitToolbar(bool resetWidth = false)
+    private bool FitToolbar(bool resetWidth = false)
     {
-      if (_toolbarContent is null) return;
+      if (_toolbarContent is not { } toolbar) return true;
       double scale = ControlScale;
       SizeInt32 current = _window.AppWindow.Size;
       SizeInt32 client = _window.AppWindow.ClientSize;
       // 无标题栏的窗口仍可能有非客户区。按客户区排版，按外框尺寸避让选区。
-      if (client.Width <= 0 || client.Height <= 0) return;
-      int border = Math.Max(0, current.Width - client.Width);
-      int width = resetWidth
-          ? Math.Min(GetWorkArea(_bounds).Width, (int)Math.Ceiling(WindowLogicalWidth * scale) + border)
-          : current.Width;
-      _toolbarContent.Width = Math.Min(WindowLogicalWidth, (width - border) / scale);
-      _toolbarContent.Measure(new Windows.Foundation.Size(_toolbarContent.Width, double.PositiveInfinity));
-      int height = (int)Math.Ceiling(_toolbarContent.DesiredSize.Height * scale) + Math.Max(0, current.Height - client.Height);
-      if ((width != current.Width || height != current.Height) && !PlaceWindow(width, height) && width != current.Width)
+      int border = client.Width > 0 ? Math.Max(0, current.Width - client.Width) : 0;
+      int verticalBorder = client.Height > 0 ? Math.Max(0, current.Height - client.Height) : 0;
+      bool TryWidth(int width)
       {
-        // 工作区只能容纳原来的窄窗时，按实际可用宽度重新测量换行高度。
-        FitToolbar();
-        return;
+        if (width <= border) return false;
+        toolbar.Width = Math.Min(WindowLogicalWidth, (width - border) / scale);
+        toolbar.Measure(new Windows.Foundation.Size(toolbar.Width, double.PositiveInfinity));
+        int height = (int)Math.Ceiling(toolbar.DesiredSize.Height * scale) + verticalBorder;
+        if (!resetWidth && width == current.Width && height == current.Height) return true;
+        return PlaceWindow(width, height);
+      }
+
+      PhysicalRectangle work = GetWorkArea(_bounds);
+      int preferred = resetWidth
+          ? Math.Min(work.Width, (int)Math.Ceiling(WindowLogicalWidth * scale) + border)
+          : current.Width;
+      bool placed = TryWidth(preferred);
+      if (!placed)
+      {
+        // 模板或预警增加行高后，上下可能不再容纳工具栏。用侧边实际余宽重测换行。
+        int side = Math.Max(work.Right - _bounds.Right, _bounds.X - work.X) - PlacementGapPx;
+        int minimum = (int)Math.Ceiling(NarrowToolbarWidth * scale) + border;
+        if (side < preferred && side >= minimum)
+          placed = TryWidth(side);
+        if (!placed && current.Width != side && current.Width < preferred && current.Width >= minimum)
+          placed = TryWidth(current.Width);
+        if (!placed && client.Width > 0) toolbar.Width = Math.Min(WindowLogicalWidth, client.Width / scale);
       }
       if (_acceptedPreviewWidth > 0 && _state.IsActive) EnsurePreviewVisible();
+      return placed;
     }
 
     /// <summary>围绕 anchor 四边（下/右/左/上，居中对齐）的候选；仅居中轴被
