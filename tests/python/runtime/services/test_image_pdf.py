@@ -1,9 +1,12 @@
+import struct
+import zlib
 from contextlib import nullcontext
 from pathlib import Path
 
 import pymupdf as fitz
 import pytest
 from PIL import Image, ImageDraw
+from PIL.PngImagePlugin import putchunk
 from PIL.TiffImagePlugin import TiffImageFile
 from vibeocr.runtime.documents.image_pdf import build_image_pdf
 from vibeocr.runtime.documents.wire_schemas import ImagePdfError
@@ -83,6 +86,39 @@ def test_scanned_page_preserves_16_bit_gray_levels_on_white(tmp_path, name):
         assert bitmap.pixel(100, 24) == (128, 128, 128)
         last = 255 if name == "transparent.png" else 32
         assert bitmap.pixel(140, 24) == (last, last, last)
+
+
+@pytest.mark.parametrize(("depth", "shade"), [(16, 32), (4, 34), (2, 170)])
+def test_png_color_key_keeps_black_ink_and_opaque_neighbor(tmp_path, depth, shade):
+    # 依次写入透明背景、黑字和非透明灰色。16 位 RGB 的 8192 和 8193
+    # 缩为 8 位后都是 32，只有原值 8192 应当变成白色。
+    path = tmp_path / "透明色.png"
+    if depth == 16:
+        color_type = 2
+        key = struct.pack(">3H", 8192, 8192, 8192)
+        row = b"".join(struct.pack(">3H", n, n, n) * 32 for n in (8192, 0, 8193))
+    else:
+        color_type = 0
+        key = struct.pack(">H", 1)
+        # 灰度 PNG 的 2/4 位采样按高位在前打包，每段 32 个像素。
+        unit = 0x55 if depth == 2 else 0x11
+        row = b"".join(bytes([n * unit]) * (4 * depth) for n in (1, 0, 2))
+    with path.open("wb") as out:
+        out.write(b"\x89PNG\r\n\x1a\n")
+        putchunk(
+            out, b"IHDR", struct.pack(">IIBBBBB", 96, 32, depth, color_type, 0, 0, 0)
+        )
+        putchunk(out, b"tRNS", key)
+        putchunk(out, b"IDAT", zlib.compress((b"\0" + row) * 32))
+        putchunk(out, b"IEND")
+    data = build_image_pdf([str(path)], native=nullcontext)
+    with fitz.open(stream=data, filetype="pdf") as book:
+        bitmap = book[0].get_pixmap(dpi=96)
+        assert [bitmap.pixel(x, 16) for x in (16, 48, 80)] == [
+            (255, 255, 255),
+            (0, 0, 0),
+            (shade, shade, shade),
+        ]
 
 
 def test_equal_pixel_sequences_keep_distinct_row_widths(tmp_path: Path):

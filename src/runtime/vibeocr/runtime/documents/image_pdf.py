@@ -42,13 +42,49 @@ def _on_white(image: Image.Image) -> Image.Image:
     return result
 
 
+def _apply_png_color_key(
+    image: Image.Image,
+    data: bytes,
+    native: Callable[[], AbstractContextManager[None]],
+) -> None:
+    # Pillow 会展开 2/4 位灰度、截取 16 位 RGB 的高字节，却保留原始
+    # tRNS。只取原始精度下匹配出的二值遮罩，转正前填白以对齐源像素。
+    image.load()
+    with native():
+        try:
+            alpha = fitz.Pixmap(None, fitz.Pixmap(data)).samples
+        except (fitz.mupdf.FzErrorBase, RuntimeError) as error:
+            raise ImagePdfError("image_pdf_decode") from error
+    mask = Image.frombytes("L", image.size, alpha)
+    image.paste("white", mask=ImageOps.invert(mask))
+    image.info.pop("transparency", None)
+
+
 def _encode_image(
-    path: str, remaining: int, budget: int
+    path: str,
+    remaining: int,
+    budget: int,
+    native: Callable[[], AbstractContextManager[None]],
 ) -> tuple[int, int, str, bytes]:
     with open(path, "rb") as stream:
         if os.fstat(stream.fileno()).st_size > _MAX_IMAGE_BYTES:
             raise ImagePdfError("image_pdf_limit")
-        with Image.open(stream, formats=_FORMATS) as source:
+        # PNG 的 IHDR 在偏移 24、25 记录位深和颜色类型。只有会改变
+        # 透明色采样精度的组合需要让画面和遮罩共用一份有界的输入。
+        header = stream.read(26)
+        stream.seek(0)
+        png = None
+        if header.startswith(b"\x89PNG\r\n\x1a\n") and tuple(header[24:26]) in (
+            (2, 0),
+            (4, 0),
+            (16, 2),
+        ):
+            png = stream.read(_MAX_IMAGE_BYTES + 1)
+            if len(png) > _MAX_IMAGE_BYTES:
+                raise ImagePdfError("image_pdf_limit")
+        with Image.open(
+            io.BytesIO(png) if png is not None else stream, formats=_FORMATS
+        ) as source:
             pixels = source.width * source.height
             if max(source.size) > _MAX_IMAGE_SIDE or pixels > _MAX_IMAGE_PIXELS:
                 raise ImagePdfError("image_pdf_limit")
@@ -61,9 +97,11 @@ def _encode_image(
                 raise ImagePdfError("image_pdf_decode") from error
             if frames != 1:
                 raise ImagePdfError("image_pdf_frames")
+            if png is not None and "transparency" in source.info:
+                _apply_png_color_key(source, png, native)
             ImageOps.exif_transpose(source, in_place=True)
             image = _on_white(source)
-            # 只携带校正后的 RGB 画面。解码、合成和压缩不占 PDF 原生锁。
+            # 只携带校正后的 RGB 画面。合成和压缩不占 PDF 原生锁。
             image.info.clear()
             with io.BytesIO() as data:
                 if source.format == "JPEG":
@@ -101,7 +139,9 @@ def build_image_pdf(
         for position, path in enumerate(paths, start=1):
             try:
                 # 文件读写和 Pillow 编解码保持在原生锁外，让出入场机会给预览等操作。
-                width, height, codec, data = _encode_image(path, remaining, budget)
+                width, height, codec, data = _encode_image(
+                    path, remaining, budget, native
+                )
                 budget -= len(data)
                 remaining -= width * height
                 # 96 DPI。长截图仅缩小页面物理尺寸，嵌入图保留所有像素。
