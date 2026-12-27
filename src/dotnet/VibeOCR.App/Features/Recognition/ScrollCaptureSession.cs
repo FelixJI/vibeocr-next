@@ -163,6 +163,7 @@ internal static partial class ScrollCaptureSession
       finally
       {
         StopCountdown();
+        if (_toolbarContent is not null) _toolbarContent.SizeChanged -= OnToolbarSizeChanged;
         _state.Stop();
         _registration.Dispose();
         Task? loop = _loop;
@@ -292,16 +293,27 @@ internal static partial class ScrollCaptureSession
       return root;
     }
 
+    // 来源可能不感知 DPI。工具栏与预览都在控制窗所在工作区，按本应用的缩放布局。
+    private double ControlScale
+    {
+      get
+      {
+        uint dpi = GetDpiForWindow(_controlHandle);
+        return dpi > 0 ? dpi / 96.0 : 1;
+      }
+    }
+
     /// <summary>构建原生 WinUI 控制窗，按选区四边在工作区内找空位。</summary>
     private void CreateWindow()
     {
-      double scale = _source.Dpi > 0 ? _source.Dpi / 96.0 : 1.0;
+      _window = _selectionWindow ?? new Window();
+      _controlHandle = WinRT.Interop.WindowNative.GetWindowHandle(_window);
+      double scale = ControlScale;
       int width = Math.Min(GetWorkArea(_bounds).Width, (int)Math.Ceiling(WindowLogicalWidth * scale));
       StackPanel root = CreateToolbar(Math.Min(WindowLogicalWidth, width / scale));
       _toolbarContent = root;
       // 首次 Measure 可能尚未应用按钮模板，Loaded 后按实际行高重新避让选区。
       root.Loaded += OnToolbarLoaded;
-      _window = _selectionWindow ?? new Window();
       _window.Title = "VibeOCR 长截图";
       _window.Content = new ScrollViewer
       {
@@ -310,7 +322,6 @@ internal static partial class ScrollCaptureSession
         HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
       };
       ConfigureOverlayWindow(_window);
-      _controlHandle = WinRT.Interop.WindowNative.GetWindowHandle(_window);
       root.Measure(new Windows.Foundation.Size(root.Width, double.PositiveInfinity));
       if (!PlaceWindow(width, (int)Math.Ceiling(root.DesiredSize.Height * scale)))
       {
@@ -362,7 +373,7 @@ internal static partial class ScrollCaptureSession
       if (_previewWindow is null) return true; // 自检的内嵌预览由宿主控件布局。
       _acceptedPreviewWidth = width;
       _acceptedPreviewHeight = height;
-      double dpiScale = _source.Dpi > 0 ? _source.Dpi / 96.0 : 1;
+      double dpiScale = ControlScale;
       PhysicalRectangle work = GetWorkArea(_bounds);
       int sideSpace = Math.Max(work.Right - _bounds.Right, _bounds.X - work.X) - PlacementGapPx - 6;
       bool horizontal = _state.Direction == ScrollCaptureDirection.Auto
@@ -473,22 +484,40 @@ internal static partial class ScrollCaptureSession
 
     private void OnToolbarLoaded(object sender, RoutedEventArgs args)
     {
-      ((StackPanel)sender).Loaded -= OnToolbarLoaded;
-      if (!_closed && _state.IsActive) FitToolbar();
+      var toolbar = (StackPanel)sender;
+      toolbar.Loaded -= OnToolbarLoaded;
+      if (_closed || !_state.IsActive) return;
+      toolbar.SizeChanged += OnToolbarSizeChanged;
+      FitToolbar(resetWidth: true);
     }
 
-    private void FitToolbar()
+    private void OnToolbarSizeChanged(object sender, SizeChangedEventArgs args)
+    {
+      // 静止画面没有新的采集事件。预警导致换行时按实际内容重排，不随每秒读数移动窗口。
+      if (!_closed && _state.IsActive && args.NewSize.Height != args.PreviousSize.Height) FitToolbar();
+    }
+
+    private void FitToolbar(bool resetWidth = false)
     {
       if (_toolbarContent is null) return;
-      double scale = _source.Dpi > 0 ? _source.Dpi / 96.0 : 1;
+      double scale = ControlScale;
       SizeInt32 current = _window.AppWindow.Size;
       SizeInt32 client = _window.AppWindow.ClientSize;
       // 无标题栏的窗口仍可能有非客户区。按客户区排版，按外框尺寸避让选区。
       if (client.Width <= 0 || client.Height <= 0) return;
-      _toolbarContent.Width = Math.Min(WindowLogicalWidth, client.Width / scale);
+      int border = Math.Max(0, current.Width - client.Width);
+      int width = resetWidth
+          ? Math.Min(GetWorkArea(_bounds).Width, (int)Math.Ceiling(WindowLogicalWidth * scale) + border)
+          : current.Width;
+      _toolbarContent.Width = Math.Min(WindowLogicalWidth, (width - border) / scale);
       _toolbarContent.Measure(new Windows.Foundation.Size(_toolbarContent.Width, double.PositiveInfinity));
       int height = (int)Math.Ceiling(_toolbarContent.DesiredSize.Height * scale) + Math.Max(0, current.Height - client.Height);
-      if (height != current.Height) PlaceWindow(current.Width, height);
+      if ((width != current.Width || height != current.Height) && !PlaceWindow(width, height) && width != current.Width)
+      {
+        // 工作区只能容纳原来的窄窗时，按实际可用宽度重新测量换行高度。
+        FitToolbar();
+        return;
+      }
       if (_acceptedPreviewWidth > 0 && _state.IsActive) EnsurePreviewVisible();
     }
 

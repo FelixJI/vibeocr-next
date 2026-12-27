@@ -75,7 +75,6 @@ internal static partial class ScrollCaptureSession
 
     private string DeadlineHint()
     {
-      if (_state.FinishRequested) return "正在收尾";
       if (_state.Review is { } review)
       {
         if (_state.HasCorrection) return "正在校验";
@@ -85,6 +84,8 @@ internal static partial class ScrollCaptureSession
         return "请核对预览";
       }
       if (_state.OverlapMissing) return "请向回滚动";
+      // 收尾采样仍可能进入复核或遇到缺帧，优先告知用户当前需要的操作。
+      if (_state.FinishRequested) return "正在收尾";
       return _state.CanFinish && _finishButton.IsEnabled ? "请尽快完成" : "即将超时";
     }
 

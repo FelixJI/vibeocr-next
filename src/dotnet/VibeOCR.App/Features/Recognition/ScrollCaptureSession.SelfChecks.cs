@@ -355,6 +355,7 @@ internal static partial class ScrollCaptureSession
 
     internal static async Task VerifyPreviewPlacementSelfCheckAsync()
     {
+      await VerifyToolbarViewportAsync(mismatchedDpi: true);
       PhysicalRectangle work = GetWorkArea(DesktopScreenQuery.GetPrimaryMonitor());
       byte[] pixels = new byte[48 * 96 * 4];
       for (int y = 0; y < 96; y++) pixels[y * 48 * 4] = (byte)y;
@@ -432,9 +433,79 @@ internal static partial class ScrollCaptureSession
       }
     }
 
+    // 不替窗口手动 Measure/Arrange。检查真实客户区能否容纳模板与计时器产生的新行。
+    private static async Task VerifyToolbarViewportAsync(bool mismatchedDpi)
+    {
+      Session session = CreateSelfCheckSession();
+      try
+      {
+        PhysicalRectangle work = GetWorkArea(DesktopScreenQuery.GetPrimaryMonitor());
+        session._bounds = new PhysicalRectangle(work.X + 30, work.Y + 30, 48, 96);
+        ConfigureOverlayWindow(session._window);
+        session._controlHandle = WinRT.Interop.WindowNative.GetWindowHandle(session._window);
+        uint dpi = ScrollCaptureDriver.GetDpiForWindow(session._controlHandle);
+        uint sourceDpi = mismatchedDpi ? (dpi == 96 ? 168u : 96u) : dpi;
+        session._source = session._source with { Dpi = sourceDpi };
+        StackPanel toolbar = session.CreateToolbar(WindowLogicalWidth);
+        session._toolbarContent = toolbar;
+        var viewport = new ScrollViewer { Content = toolbar, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        toolbar.Loaded += session.OnToolbarLoaded;
+        if (!session.PlaceWindow((int)Math.Ceiling(WindowLogicalWidth * sourceDpi / 96.0), 120))
+          throw new InvalidOperationException("No room for the test toolbar.");
+        session._window.Content = viewport;
+        async Task CheckViewportAsync(string stage, double width, double previousHeight = 0)
+        {
+          long start = Environment.TickCount64;
+          while (!toolbar.IsLoaded || toolbar.ActualHeight <= previousHeight ||
+              Math.Abs(viewport.ViewportWidth - width) > 1 || Math.Abs(toolbar.ActualWidth - width) > 1 ||
+              viewport.ViewportHeight + 1 < toolbar.ActualHeight || viewport.ExtentHeight > viewport.ViewportHeight + 1)
+          {
+            if (Environment.TickCount64 - start > 5000)
+              throw new InvalidOperationException($"Toolbar {stage}: source={sourceDpi}, dpi={dpi}, toolbar={toolbar.ActualWidth}x{toolbar.ActualHeight}, viewport={viewport.ViewportWidth}x{viewport.ViewportHeight}, previous={previousHeight}.");
+            await Task.Delay(20);
+          }
+          CaptureUiSmokeTrace.Stage($"scroll.viewport {stage} source={sourceDpi}, dpi={dpi}, toolbar={toolbar.ActualWidth}x{toolbar.ActualHeight}, viewport={viewport.ViewportWidth}x{viewport.ViewportHeight}");
+        }
+        double scale = dpi / 96.0;
+        int border = session._window.AppWindow.Size.Width - session._window.AppWindow.ClientSize.Width;
+        await CheckViewportAsync("loaded", Math.Min(WindowLogicalWidth, (work.Width - border) / scale));
+        if (mismatchedDpi) return;
+
+        var frame = new CapturedFrame(new byte[48 * 96 * 4], 48, 96, 48 * 4, "BGRA8");
+        for (int y = 0; y < frame.Height; y++) frame.Pixels[y * frame.Stride] = (byte)y;
+        session._state.Start(ScrollCaptureDirection.Down, false, 0, 0);
+        session._state.ObserveFrame(frame);
+        session._state.ObserveFrame(frame);
+        session._statusText.Text = "请滚动源窗口 · 点击完成结束采集";
+        // 只放大状态文字，让静止预警在窄窗中确实触发换行。
+        session._statusText.FontSize = 16;
+        session.StartCountdown();
+        if (!session.PlaceWindow((int)Math.Ceiling(400 * scale) + border, session._window.AppWindow.Size.Height))
+          throw new InvalidOperationException("No room for the narrow test toolbar.");
+        session.FitToolbar();
+        await session.WaitForCountdownTickAsync();
+        await CheckViewportAsync("before", 400);
+        double before = toolbar.ActualHeight;
+        session.AdvanceSelfCheckClock(ScrollCaptureState.NoProgressTimeoutMs - 10_000);
+        await session.WaitForCountdownTickAsync();
+        if (!session._timeText.Text.Contains("10 秒后自动完成", StringComparison.Ordinal))
+          throw new InvalidOperationException("Stationary warning did not appear.");
+        await CheckViewportAsync("warning", 400, before);
+      }
+      finally
+      {
+        session.StopCountdown();
+        if (session._toolbarContent is not null) session._toolbarContent.SizeChanged -= session.OnToolbarSizeChanged;
+        session._state.Stop();
+        session._window.Close();
+        session._state.Dispose();
+      }
+    }
+
     // 回归：30 秒无新增不再把已收合法选段连同错误一起丢弃（原报错“30 秒没有新增有效内容…未生成长图”）。
     internal static async Task VerifyNoProgressBoundarySelfCheckAsync()
     {
+      await VerifyToolbarViewportAsync(mismatchedDpi: false);
       static CapturedFrame Frame(int top)
       {
         byte[] pixels = new byte[48 * 96 * 4];
@@ -884,7 +955,7 @@ internal static partial class ScrollCaptureSession
         await drained.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await session._previewTask;
       }
-      var sessions = new[] { CreateSelfCheckSession(), CreateSelfCheckSession(), CreateSelfCheckSession() };
+      var sessions = new[] { CreateSelfCheckSession(), CreateSelfCheckSession(), CreateSelfCheckSession(), CreateSelfCheckSession() };
       Session session = sessions[0];
       var claimed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
       var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -940,14 +1011,35 @@ internal static partial class ScrollCaptureSession
         for (int index = 1; index < sessions.Length; index++)
         {
           session = sessions[index];
+          bool finishing = index == 3;
           await session.ObserveFrameAsync(Periodic(96, 0));
           await session.ObserveFrameAsync(Periodic(96, 0));
           await session._previewTask;
+          if (finishing)
+          {
+            session.CreateProgressRow();
+            var pause = session._state.OpenReview(ScrollCaptureUpdate.AutomaticReview);
+            session.AdvanceSelfCheckClock(ScrollCaptureState.TotalTimeoutMs - 25_000);
+            if (!session._state.ResumeReview(pause.Review!))
+              throw new InvalidOperationException("Could not resume after reviewing the accepted frame.");
+            session.StartCountdown();
+            session.OnFinish(session, new RoutedEventArgs());
+            if (!session._state.BeginFinishSampling() || !session._timeText.Text.Contains("正在收尾", StringComparison.Ordinal))
+              throw new InvalidOperationException("Finish must start final sampling.");
+          }
           await session.ObserveFrameAsync(Periodic(96, 2));
           await session.ObserveFrameAsync(Periodic(96, 2));
           await session._previewTask;
+          if (finishing)
+          {
+            await session.WaitForCountdownTickAsync();
+            if (!session._confirmButton.IsEnabled || !session._timeText.Text.Contains("请核对位移", StringComparison.Ordinal))
+              throw new InvalidOperationException($"Final sampling needs an offset: {session._timeText.Text}.");
+          }
           session._offsetBox.Value = 10;
           session.OnConfirm(session, new RoutedEventArgs());
+          if (finishing && !session._timeText.Text.Contains("正在校验", StringComparison.Ordinal))
+            throw new InvalidOperationException("The final offset is being validated.");
           claimed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
           release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
           worker = Task.Run(() => session.ApplyConfirmedOffset(afterMatchForTest: () =>
