@@ -59,7 +59,7 @@ public sealed class PdfViewModel(
   private long _generation;
   private long _resultCacheGeneration;
   private bool _isBusy;
-  private bool _cancelDuringCommit;
+  private string? _cancellationProgress;
   private int _inflight;
   private TaskCompletionSource? _settlement;
   public Task WaitForSettlementAsync() => _settlement?.Task ?? Task.CompletedTask;
@@ -69,7 +69,7 @@ public sealed class PdfViewModel(
   {
     if (--_inflight != 0) return;
     Phase = "idle";
-    _cancelDuringCommit = false;
+    _cancellationProgress = null;
     _settlement?.TrySetResult();
   }
   private bool _modelAvailable;
@@ -105,8 +105,8 @@ public sealed class PdfViewModel(
   {
     get
     {
-      // 不可取消的保存仍在等待回执。临时提示不能覆盖恢复建议或留到终态。
-      string summary = _cancelDuringCommit ? "保存已进入不可取消的提交阶段，等待实际结果" : Summary;
+      // 等待写许可和提交回执时的提示只在操作期间有效，不能覆盖最终结果。
+      string summary = _cancellationProgress ?? Summary;
       return _unconfirmedRecognition is { } issue && !summary.Contains(issue.Message, StringComparison.Ordinal)
         ? $"{summary}。{issue.Message}" : summary;
     }
@@ -1160,7 +1160,12 @@ public sealed class PdfViewModel(
   {
     // 空闲读取不属于可取消任务；保留预览代次及已收尾的未确认写入状态。
     if (_inflight == 0 && _activeRun is null) return;
-    if (Phase == "save") { _cancelDuringCommit = true; Changed(); return; }
+    if (Phase == "save")
+    {
+      _cancellationProgress = "保存已进入不可取消的提交阶段，等待实际结果";
+      Changed();
+      return;
+    }
     if (HasRecognitionRun)
     {
       if (_activeRun is not { IsCancellationRequested: false } run) return;
@@ -1172,7 +1177,8 @@ public sealed class PdfViewModel(
       return;
     }
     CancelActiveRun(); TerminalIssue = PdfIssueKind.Cancelled;
-    Summary = IsSettling ? "已请求取消，等待后台实际收尾；已完成写入保留" : "已取消";
+    Summary = "已取消";
+    if (_inflight > 0) _cancellationProgress ??= "已请求取消，等待后台实际收尾；已完成写入保留";
     Status = "已取消"; Changed();
   }
   public void CloseSession() { RuntimePreparationIncomplete = false; CancelActiveRun(); SessionId = null; FilePath = null; PageCount = 0; Pages.Clear(); _detectedCount = _textLayerCount = _addedCount = 0; _requiresReopen = false; _unconfirmedRecognition = null; _modelAvailable = false; IsModified = false; Summary = ""; SelectedPage = -1; TerminalIssue = null; Status = "请选择 PDF"; }
@@ -1665,7 +1671,15 @@ public sealed class PdfViewModel(
   private async Task SignalCancelAsync(string session, long generation)
   {
     try { await inference.CancelPdfAsync(session, CancellationToken.None); }
-    catch (Exception) { if (SessionId == session && generation == Volatile.Read(ref _generation) && _unconfirmedRecognition is null) { Summary = "取消请求未确认，等待后台实际收尾"; Changed(); } }
+    catch (Exception)
+    {
+      if (SessionId == session && generation == Volatile.Read(ref _generation) &&
+          _unconfirmedRecognition is null && _inflight > 0)
+      {
+        _cancellationProgress = "取消请求未确认，等待后台实际收尾";
+        Changed();
+      }
+    }
   }
   private async Task RefreshModelAsync(CancellationToken ct)
   {
