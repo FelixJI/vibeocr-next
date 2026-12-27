@@ -496,12 +496,23 @@ internal static partial class ScrollCaptureSession
         if (check == ToolbarCheck.SideSpace)
         {
           PhysicalRectangle control = ScrollCaptureDriver.ReadControlBounds(session._controlHandle, session._bounds);
-          PhysicalRectangle preview = ScrollCaptureDriver.ReadControlBounds(session._previewHandle, session._bounds);
-          if (!IsWindowVisible(session._previewHandle) || !ContainsRect(work, control) || !ContainsRect(work, preview) ||
-              SmartScreenCandidates.Intersect(control, preview) is not null ||
-              SmartScreenCandidates.Intersect(control, session._bounds) is not null ||
-              SmartScreenCandidates.Intersect(preview, session._bounds) is not null)
-            throw new InvalidOperationException("The toolbar and preview must fit on opposite sides of the capture.");
+          void CheckPreview()
+          {
+            PhysicalRectangle preview = ScrollCaptureDriver.ReadControlBounds(session._previewHandle, session._bounds);
+            bool visible = IsWindowVisible(session._previewHandle);
+            CaptureUiSmokeTrace.Stage($"scroll.viewport work={work}, bounds={session._bounds}, control={control}, preview={preview}, visible={visible}");
+            if (session._state.Failure is not null || !visible || !ContainsRect(work, control) || !ContainsRect(work, preview) ||
+                SmartScreenCandidates.Intersect(control, preview) is not null ||
+                SmartScreenCandidates.Intersect(control, session._bounds) is not null ||
+                SmartScreenCandidates.Intersect(preview, session._bounds) is not null)
+              throw new InvalidOperationException("The toolbar and preview must fit on opposite sides of the capture.", session._state.Failure);
+          }
+          CheckPreview();
+          // 拼接高度增加后，缩略图的宽度可能小于实际窗口允许的宽度。
+          session._acceptedPreviewWidth = 48;
+          session._acceptedPreviewHeight = 2160;
+          session.EnsurePreviewVisible();
+          CheckPreview();
           foreach (FrameworkElement element in new FrameworkElement[] { session._settingsButton, session._timeText })
           {
             var rect = element.TransformToVisual(viewport).TransformBounds(

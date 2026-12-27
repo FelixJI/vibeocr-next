@@ -391,20 +391,44 @@ internal static partial class ScrollCaptureSession
       }
       int physicalWidth = (int)Math.Ceiling((Math.Max(_previewImage.Width, pending ? _pendingImage.Width : 0) + 6) * dpiScale);
       int physicalHeight = (int)Math.Ceiling((_previewImage.Height + (pending ? _pendingImage.Height + 4 : 0) + 6) * dpiScale);
-      foreach (RectInt32 candidate in PreviewPlacementCandidates(
-          work, _bounds, ReadControlBounds(_controlHandle, _bounds), physicalWidth, physicalHeight))
+      bool ClearOfCapture(PhysicalRectangle rect) =>
+          ContainsRect(work, rect) && SmartScreenCandidates.Intersect(rect, _bounds) is null &&
+          SmartScreenCandidates.Intersect(rect, ReadControlBounds(_controlHandle, _bounds)) is null;
+
+      bool TryPlace(int targetWidth, int targetHeight, out SizeInt32 expanded)
       {
-        var rect = new PhysicalRectangle(candidate.X, candidate.Y, candidate.Width, candidate.Height);
-        if (!ContainsRect(work, rect) || SmartScreenCandidates.Intersect(rect, _bounds) is not null ||
-            SmartScreenCandidates.Intersect(rect, ReadControlBounds(_controlHandle, _bounds)) is not null) continue;
-        _previewWindow.AppWindow.MoveAndResize(candidate);
-        if (!GetWindowRect(_previewHandle, out RectL actual)) continue;
-        var actualRect = new PhysicalRectangle(actual.Left, actual.Top, actual.Right - actual.Left, actual.Bottom - actual.Top);
-        if (!ContainsRect(work, actualRect) || SmartScreenCandidates.Intersect(actualRect, _bounds) is not null ||
-            SmartScreenCandidates.Intersect(actualRect, ReadControlBounds(_controlHandle, _bounds)) is not null) continue;
-        ShowWindow(_previewHandle, 8);
-        if (SetWindowPos(_previewHandle, -1, 0, 0, 0, 0, 0x0013) && IsWindowVisible(_previewHandle)) return true;
+        expanded = default;
+        foreach (RectInt32 candidate in PreviewPlacementCandidates(
+            work, _bounds, ReadControlBounds(_controlHandle, _bounds), targetWidth, targetHeight))
+        {
+          var rect = new PhysicalRectangle(candidate.X, candidate.Y, candidate.Width, candidate.Height);
+          if (!ClearOfCapture(rect)) continue;
+          _previewWindow.AppWindow.MoveAndResize(candidate);
+          if (!GetWindowRect(_previewHandle, out RectL actual)) continue;
+          var measured = new PhysicalRectangle(actual.Left, actual.Top, actual.Right - actual.Left, actual.Bottom - actual.Top);
+          if (ClearOfCapture(measured))
+          {
+            ShowWindow(_previewHandle, 8);
+            if (SetWindowPos(_previewHandle, -1, 0, 0, 0, 0, 0x0013) && IsWindowVisible(_previewHandle))
+            {
+              measured = ReadControlBounds(_previewHandle, _bounds);
+              if (ClearOfCapture(measured)) return true;
+            }
+          }
+
+          // 系统最小窗宽会把窄长预览的右边缘推入选区。按实测外框重新生成四边候选。
+          _previewWindow.AppWindow.Hide();
+          if (measured != _bounds && (measured.Width > targetWidth || measured.Height > targetHeight))
+          {
+            expanded = new SizeInt32(Math.Max(targetWidth, measured.Width), Math.Max(targetHeight, measured.Height));
+            return false;
+          }
+        }
+        return false;
       }
+
+      if (TryPlace(physicalWidth, physicalHeight, out SizeInt32 larger) ||
+          (larger.Width > 0 && TryPlace(larger.Width, larger.Height, out _))) return true;
       _previewWindow.AppWindow.Hide();
       return false;
     }
