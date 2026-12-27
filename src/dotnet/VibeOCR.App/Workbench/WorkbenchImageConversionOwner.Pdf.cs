@@ -130,15 +130,17 @@ internal sealed partial class WorkbenchImageConversionOwner
   {
     // 只投影已知错误和经过校验的页号，避免把路径或底层异常送到 Web。
     const string failed = "未能合并图片，请检查文件和本地 PDF 服务。";
-    if (error.ReasonCode == "image_pdf_size") return "生成的 PDF 超过 128 MiB，请分批合并。";
+    if (error.ReasonCode == "image_pdf_busy") return "上一份 PDF 仍在处理中，请稍后再合并。";
     if (!error.Detail.TryGetValue("position", out JsonElement item) || item.ValueKind != JsonValueKind.Number ||
-      !item.TryGetInt32(out int number) || number < 1 || number > count) return failed;
+      !item.TryGetInt32(out int number) || number < 1 || number > count)
+      return error.ReasonCode == "image_pdf_size" ? "生成的 PDF 超过 128 MiB，请分批合并。" : failed;
     return error.ReasonCode switch
     {
       "image_pdf_missing" => $"找不到第 {number} 张图片，请重新添加。",
       "image_pdf_frames" => $"第 {number} 张图片包含多帧，请换用静态图片。",
       "image_pdf_limit" => $"第 {number} 张图片超过单张限制，请先缩小或压缩图片。",
       "image_pdf_pixels" => $"合并到第 {number} 张时超过 1.28 亿像素，请分批合并。",
+      "image_pdf_size" => $"合并到第 {number} 张时超过 128 MiB，请分批合并。",
       "image_pdf_decode" => $"第 {number} 张图片无法读取，请检查格式或文件是否损坏。",
       _ => failed,
     };

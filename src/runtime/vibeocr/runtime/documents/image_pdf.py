@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import os
+import struct
 import zlib
 from collections.abc import Callable
 from contextlib import AbstractContextManager
@@ -43,7 +44,12 @@ def _encode_image(
                 raise ImagePdfError("image_pdf_limit")
             if pixels > remaining:
                 raise ImagePdfError("image_pdf_pixels")
-            if getattr(source, "n_frames", 1) != 1:
+            # GIF 首帧可能完整，读取后续帧数时才发现描述符截断。
+            try:
+                frames = getattr(source, "n_frames", 1)
+            except (struct.error, IndexError) as error:
+                raise ImagePdfError("image_pdf_decode") from error
+            if frames != 1:
                 raise ImagePdfError("image_pdf_frames")
             ImageOps.exif_transpose(source, in_place=True)
             image = _on_white(source)

@@ -86,9 +86,30 @@ def test_image_pdf_respects_whole_document_limits(tmp_path: Path, monkeypatch):
     with pytest.raises(ImagePdfError, match="image_pdf_pixels") as pixels:
         build_image_pdf(paths * 2, native=nullcontext)
     assert pixels.value.position == 2
-    monkeypatch.setattr("vibeocr.runtime.documents.image_pdf.MAX_PDF_BYTES", 20)
-    with pytest.raises(ImagePdfError, match="image_pdf_size"):
+    other = tmp_path / "striped.png"
+    Image.frombytes("RGB", (10, 10), bytes(range(100)) * 3).save(other)
+    monkeypatch.setattr("vibeocr.runtime.documents.image_pdf.MAX_PDF_BYTES", 64)
+    with pytest.raises(ImagePdfError, match="image_pdf_size") as cumulative:
+        build_image_pdf([str(source), str(other)], native=nullcontext)
+    assert cumulative.value.position == 2
+    with pytest.raises(ImagePdfError, match="image_pdf_size") as final:
         build_image_pdf(paths, native=nullcontext)
+    assert final.value.position is None
+
+
+@pytest.mark.parametrize("descriptor_bytes", [1, 8])
+def test_truncated_second_gif_frame_identifies_the_input(tmp_path, descriptor_bytes):
+    first = tmp_path / "first.png"
+    partial = tmp_path / "partial.gif"
+    Image.new("RGB", (8, 8), "red").save(first)
+    Image.new("RGB", (8, 8), "blue").save(partial)
+    # 保留完整首帧，在第二帧描述符的尺寸或标志位前截断。
+    frame = partial.read_bytes().removesuffix(b";")
+    partial.write_bytes(frame + b"," + bytes(descriptor_bytes))
+    with pytest.raises(ImagePdfError, match="image_pdf_decode") as error:
+        build_image_pdf([str(first), str(partial)], native=nullcontext)
+    assert error.value.position == 2
+    assert str(tmp_path) not in str(error.value)
 
 
 def test_image_after_first_queue_window_is_not_ignored(tmp_path: Path):

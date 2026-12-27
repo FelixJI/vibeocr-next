@@ -1170,8 +1170,13 @@ public sealed class BatchCompletionWorkbenchTests
     Assert.Empty(Directory.GetFiles(harness.Root, "*.tmp"));
   }
 
-  [Fact]
-  public async Task ImageConversionPdfFailureOnlyNamesTheQueuePositionAndAllowsExplicitRetry()
+  [Theory]
+  [InlineData("image_pdf_frames", 2, "第 2 张图片包含多帧")]
+  [InlineData("image_pdf_size", 2, "合并到第 2 张时超过 128 MiB")]
+  [InlineData("image_pdf_size", null, "生成的 PDF 超过 128 MiB")]
+  [InlineData("image_pdf_busy", null, "上一份 PDF 仍在处理中")]
+  public async Task ImageConversionPdfFailureKeepsSafeDetailsAndAllowsExplicitRetry(
+    string reason, int? position, string expected)
   {
     await using var harness = await CompletionHarness.CreateAsync(new BatchRunClient(), outputPreset: true);
     CancellationToken token = TestContext.Current.CancellationToken;
@@ -1179,19 +1184,21 @@ public sealed class BatchCompletionWorkbenchTests
     string[] paths = [Path.Combine(harness.Root, "first.png"), Path.Combine(harness.Root, "private.gif")];
     await owner.ExecuteAsync(new AddDroppedImageConversionFilesCommand(paths), token);
     var queue = owner.CurrentState();
+    int attempts = 0;
     await owner.CreatePdfAsync(0, queue.QueueRevision, 2, () => Task.FromResult<string?>(harness.Root),
       async (_, output, ct) =>
       {
+        attempts++;
         await output.WriteAsync(new byte[] { 1 }, ct);
-        throw new InferenceClientException(HttpV2ErrorCode.ValidationError, paths[1], false, new Dictionary<string, JsonElement>
-        {
-          ["reason_code"] = JsonSerializer.SerializeToElement("image_pdf_frames"),
-          ["position"] = JsonSerializer.SerializeToElement(2),
-        });
+        var detail = new Dictionary<string, JsonElement> { ["reason_code"] = JsonSerializer.SerializeToElement(reason) };
+        if (position.HasValue) detail["position"] = JsonSerializer.SerializeToElement(position.Value);
+        bool busy = reason == "image_pdf_busy";
+        throw new InferenceClientException(busy ? HttpV2ErrorCode.RuntimeBusy : HttpV2ErrorCode.ValidationError,
+          paths[1], busy, detail);
       }, token);
+    Assert.Equal(1, attempts);
     Assert.Equal("failed", owner.PdfExport.Phase);
-    Assert.Contains("第 2 张", owner.PdfExport.Message);
-    Assert.Contains("多帧", owner.PdfExport.Message);
+    Assert.Contains(expected, owner.PdfExport.Message);
     Assert.DoesNotContain("private", owner.PdfExport.Message);
     await owner.CreatePdfAsync(1, queue.QueueRevision, 2, () => Task.FromResult<string?>(null),
       (_, _, _) => throw new InvalidOperationException(), token);

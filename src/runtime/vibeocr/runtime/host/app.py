@@ -1099,6 +1099,12 @@ def create_app(
         except _PdfBadRequest:
             return _error_response(ErrorCode.VALIDATION_ERROR, instance_id)
         except ImagePdfError as exc:
+            if exc.reason_code == "image_pdf_busy":
+                return _error_response(
+                    ErrorCode.RUNTIME_BUSY,
+                    instance_id,
+                    detail={"reason_code": exc.reason_code},
+                )
             return _error_response(
                 ErrorCode.VALIDATION_ERROR,
                 instance_id,

@@ -421,6 +421,12 @@ class PdfBackendClient:
                 pass
             if (
                 path == "/from_images"
+                and resp.status_code == 409
+                and detail == "image_pdf_busy"
+            ):
+                raise ImagePdfError("image_pdf_busy")
+            if (
+                path == "/from_images"
                 and resp.status_code == 422
                 and isinstance(detail, dict)
             ):

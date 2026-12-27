@@ -10208,6 +10208,7 @@ ROUTE_CONTRACTS: dict[tuple[str, str], dict[str, Any]] = {('GET', '/v2/health'):
                                                  '400': {'$ref': '#/components/responses/Error'},
                                                  '401': {'$ref': '#/components/responses/Error'},
                                                  '403': {'$ref': '#/components/responses/Error'},
+                                                 '423': {'$ref': '#/components/responses/Error'},
                                                  '500': {'$ref': '#/components/responses/Error'}}},
  ('POST', '/v2/pdf/sessions/open'): {'requestBody': {'content': {'application/json': {'schema': {'$ref': '#/components/schemas/OpenRequest'}}},
                                                      'required': True},
