@@ -59,12 +59,19 @@ public sealed class PdfViewModel(
   private long _generation;
   private long _resultCacheGeneration;
   private bool _isBusy;
+  private bool _cancelDuringCommit;
   private int _inflight;
   private TaskCompletionSource? _settlement;
   public Task WaitForSettlementAsync() => _settlement?.Task ?? Task.CompletedTask;
   public async Task CancelAndSettleAsync() { Cancel(); await WaitForSettlementAsync(); await _cancelSignal; }
   private void BeginRun() { if (_inflight++ == 0) { ProgressCurrent = 0; ProgressTotal = 0; _settlement = new(TaskCreationOptions.RunContinuationsAsynchronously); } }
-  private void EndRun() { if (--_inflight == 0) { Phase = "idle"; _settlement?.TrySetResult(); } }
+  private void EndRun()
+  {
+    if (--_inflight != 0) return;
+    Phase = "idle";
+    _cancelDuringCommit = false;
+    _settlement?.TrySetResult();
+  }
   private bool _modelAvailable;
   private bool _requiresReopen;
   private RecognitionJobOwnershipException? _unconfirmedRecognition;
@@ -94,9 +101,16 @@ public sealed class PdfViewModel(
   public int TextLayerCount => UsesDemand ? _textLayerCount : Pages.Count(page => page.Detected && page.HasTextLayer);
   public int AddedCount => UsesDemand ? _addedCount : Pages.Count(page => page.AddedThisSession);
   public string Summary { get; private set; } = "";
-  internal string SummaryWithRecognitionOwnership =>
-    _unconfirmedRecognition is { } issue && !Summary.Contains(issue.Message, StringComparison.Ordinal)
-      ? $"{Summary}。{issue.Message}" : Summary;
+  internal string SummaryWithRecognitionOwnership
+  {
+    get
+    {
+      // 不可取消的保存仍在等待回执。临时提示不能覆盖恢复建议或留到终态。
+      string summary = _cancelDuringCommit ? "保存已进入不可取消的提交阶段，等待实际结果" : Summary;
+      return _unconfirmedRecognition is { } issue && !summary.Contains(issue.Message, StringComparison.Ordinal)
+        ? $"{summary}。{issue.Message}" : summary;
+    }
+  }
   public PdfProcessingSettings ProcessingSettings { get; private set; } = new();
   public bool CanInspectPage { get; private set; }
   public bool CanCorrectText { get; private set; }
@@ -1146,7 +1160,7 @@ public sealed class PdfViewModel(
   {
     // 空闲读取不属于可取消任务；保留预览代次及已收尾的未确认写入状态。
     if (_inflight == 0 && _activeRun is null) return;
-    if (Phase == "save") { Summary = "保存已进入不可取消的提交阶段，等待实际结果"; Changed(); return; }
+    if (Phase == "save") { _cancelDuringCommit = true; Changed(); return; }
     if (HasRecognitionRun)
     {
       if (_activeRun is not { IsCancellationRequested: false } run) return;
