@@ -21,7 +21,10 @@ def opened(tmp_path):
     return source, doc, model
 
 
-def test_copy_preserves_model_and_refuses_commit_collision(tmp_path, monkeypatch):
+@pytest.mark.parametrize("pages", [None, [0]])
+def test_copy_preserves_model_and_refuses_commit_collision(
+    tmp_path, monkeypatch, pages
+):
     source, doc, model = opened(tmp_path)
     target = tmp_path / "copy.pdf"
     PdfService.save_with_rewrite(
@@ -31,6 +34,7 @@ def test_copy_preserves_model_and_refuses_commit_collision(tmp_path, monkeypatch
         rewrite_text_layers=False,
         copy_export=True,
         overwrite=False,
+        copy_pages=pages,
     )
     assert model.is_modified and model.has_structural_change
     assert model.file_path == str(source)
@@ -56,6 +60,7 @@ def test_copy_preserves_model_and_refuses_commit_collision(tmp_path, monkeypatch
             rewrite_text_layers=False,
             copy_export=True,
             overwrite=False,
+            copy_pages=pages,
         )
     assert target.read_bytes() == b"competitor"
     assert model.is_modified and model.has_structural_change

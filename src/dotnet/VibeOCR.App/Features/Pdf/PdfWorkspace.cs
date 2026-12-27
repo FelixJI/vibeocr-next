@@ -22,6 +22,19 @@ public sealed class PdfDocumentEntry(PdfViewModel model)
     Preview.Page >= 0 && Preview.Page < Model.PageCount && Preview.OriginalText is { } original && Preview.Draft != original;
 
   public HashSet<int> SelectedPages { get; } = [];
+  private string? unconfirmedPageCopy;
+  public string? PageCopyNotice { get; private set; }
+  internal void ReportPageCopy(string message, bool unconfirmed = false)
+  {
+    PageCopyNotice = message;
+    unconfirmedPageCopy = unconfirmed ? message : null;
+  }
+
+  // 取消选目录没有提交新任务，不能把上次成功当成本次结果，也不能丢失待核对的文件名。
+  internal void CancelPageCopyPicker() => PageCopyNotice = unconfirmedPageCopy is { } warning
+    ? $"已取消本次选页导出。上次导出{warning}"
+    : "已取消本次选页导出，未创建文件。";
+
   public int WindowStart { get; set; }
   public string? TaskEngine { get; set; }
   public string? TaskModelPreset { get; set; }
@@ -32,6 +45,9 @@ public sealed class PdfDocumentEntry(PdfViewModel model)
 }
 public sealed record PdfExportItem(string DocumentId, string Name, long Revision, PdfProcessingSettings Settings,
   string Status = "not_started", string? Output = null, string? Error = null);
+
+internal sealed record PdfPageCopyPlan(PdfDocumentEntry Entry, IReadOnlyList<int> Pages,
+  PdfProcessingSettings Settings, Func<bool> IsCurrent);
 
 /// <summary>PDF 文档归属及逐文件副本导出；不持有第二套 PDF 模型或写入器。</summary>
 public sealed class PdfWorkspace
@@ -44,6 +60,7 @@ public sealed class PdfWorkspace
   public string EmptyDocumentId { get; private set; } = Guid.NewGuid().ToString("N");
   public IReadOnlyList<PdfExportItem> ExportItems { get; private set; } = [];
   public bool Exporting { get; private set; }
+  public bool ExportingPages { get; private set; }
   public long ExportGeneration { get; private set; }
   private bool cancelExport;
   private int nextDisplayOrdinal;
@@ -82,6 +99,60 @@ public sealed class PdfWorkspace
   public void Activate(PdfDocumentEntry entry) { if (!documents.Contains(entry)) throw new InvalidOperationException("文档已关闭"); Active = entry; }
   public void Remove(PdfDocumentEntry entry) { saveAsTargets.Remove(entry); documents.Remove(entry); if (Active == entry) Active = documents.LastOrDefault(); if (documents.Count == 0) EmptyDocumentId = Guid.NewGuid().ToString("N"); }
   public void CancelExport() => cancelExport = true;
+
+  internal PdfPageCopyPlan CreatePageCopyPlan(PdfDocumentEntry entry, IReadOnlyList<int> expectedPages)
+  {
+    PdfViewModel model = entry.Model;
+    if (!model.CanExportPages) throw new InvalidOperationException("当前 Runtime 不支持导出勾选页");
+    if (Exporting || ExportingPages || model.IsSettling || !model.HasSession)
+      throw new InvalidOperationException("请等待当前操作完成后再导出");
+    if (expectedPages.Count is 0 or > 512 || expectedPages.Any(page => page < 0 || page >= model.PageCount || page > 4095))
+      throw new InvalidOperationException("请选择有效的导出页，单次最多 512 页");
+    if (entry.HasUnsubmittedDraft) throw new InvalidOperationException("请先提交或放弃当前文字校正草稿");
+    int[] pages = expectedPages.Order().ToArray();
+    string? session = model.SessionId;
+    long revision = model.Revision;
+    bool IsCurrent() => Active == entry && !entry.Closing && !entry.HasUnsubmittedDraft &&
+      model.SessionId == session && model.Revision == revision && model.CanExportPages &&
+      entry.SelectedPages.Count == pages.Length && entry.SelectedPages.SetEquals(pages);
+    if (!IsCurrent()) throw new InvalidOperationException("文档或勾选页已变化，请重新确认后导出");
+    return new(entry, pages, model.ProcessingSettings, IsCurrent);
+  }
+
+  // 选页导出独立于多文档批次，不能覆盖其失败清单或进入整份文档的重试计划。
+  internal async Task<PdfSaveResult> ExportPagesAsync(string directory, PdfPageCopyPlan plan, CancellationToken ct)
+  {
+    PdfDocumentEntry entry = plan.Entry;
+    if (Exporting || ExportingPages || entry.Model.IsSettling || !plan.IsCurrent())
+      throw new InvalidOperationException("文档或勾选页已变化，请重新确认后导出");
+    string name = $"{Path.GetFileNameWithoutExtension(entry.Model.FilePath ?? "document")}_选页.pdf";
+    string target = AvailableTarget(directory, name);
+    ExportingPages = true;
+    entry.ReportPageCopy($"正在导出勾选的 {plan.Pages.Count} 页");
+    try
+    {
+      PdfSaveResult result = await entry.Model.ExportPagesAsync(target, plan, ct);
+      string filename = Path.GetFileName(target);
+      entry.ReportPageCopy(result.Disposition switch
+      {
+        PdfSaveDisposition.Saved => $"已导出 {plan.Pages.Count} 页到 {filename}",
+        PdfSaveDisposition.Unconfirmed => $"结果未确认，请先核对输出目录中的 {filename}，未自动重试。",
+        PdfSaveDisposition.Cancelled => "已取消选页导出",
+        _ => result.Error ?? "选页导出未完成",
+      }, result.Disposition == PdfSaveDisposition.Unconfirmed);
+      return result;
+    }
+    finally { ExportingPages = false; }
+  }
+
+  private string AvailableTarget(string directory, string name, HashSet<string>? reserved = null)
+  {
+    string target = Path.Combine(directory, name);
+    for (int suffix = 1; File.Exists(target) || Directory.Exists(target) || reserved?.Contains(target) == true || FindTarget(target) is not null; suffix++)
+      target = Path.Combine(directory, $"{Path.GetFileNameWithoutExtension(name)}_{suffix}.pdf");
+    return target;
+  }
+
   /// <summary>仅真正失败/取消/未开始的项可重试；saved 与 unconfirmed（服务端可能已
   /// 提交副本但响应丢失）不重发，避免盲目重试生成重复副本。</summary>
   public PdfExportItem[] CreateExportPlan(bool modifiedOnly, bool retry) => retry
@@ -90,7 +161,7 @@ public sealed class PdfWorkspace
       .Select(entry => new PdfExportItem(entry.Id, Path.GetFileName(entry.Model.FilePath ?? "document.pdf"), entry.Model.Revision, entry.Model.ProcessingSettings)).ToArray();
   public async Task ExportAsync(string directory, bool modifiedOnly, bool retry, Action changed, CancellationToken ct, PdfExportItem[]? snapshot = null, Func<PdfSaveResult, Task>? afterSave = null)
   {
-    if (Exporting) throw new InvalidOperationException("副本导出尚未收尾");
+    if (Exporting || ExportingPages) throw new InvalidOperationException("副本导出尚未收尾");
     var previous = ExportItems;
     var plan = snapshot ?? CreateExportPlan(modifiedOnly, retry);
     var items = retry ? previous.ToList() : plan.ToList();
@@ -106,9 +177,7 @@ public sealed class PdfWorkspace
         PdfDocumentEntry? entry = Find(item.DocumentId);
         if (entry is null || entry.Closing)
         { items[index] = item with { Status = "failed", Error = "文档已关闭" }; changed(); continue; }
-        string target = Path.Combine(directory, item.Name);
-        for (int suffix = 1; File.Exists(target) || Directory.Exists(target) || targets.Contains(target) || FindTarget(target) is not null; suffix++)
-          target = Path.Combine(directory, $"{Path.GetFileNameWithoutExtension(item.Name)}_{suffix}.pdf");
+        string target = AvailableTarget(directory, item.Name, targets);
         targets.Add(target); items[index] = item with { Status = "saving", Output = target }; changed();
         PdfSaveResult result = await entry.Model.ExportCopyAsync(target, item.Revision, item.Settings, CancellationToken.None);
         // 受控取消冒烟 gate：真实保存结果返回后、终态落账前可短暂挂起；正常 null 无新 await。

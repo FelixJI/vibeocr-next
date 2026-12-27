@@ -298,6 +298,258 @@ public sealed class PdfWorkspaceTests
     Assert.Equal(mode == "return-zero" ? 0 : 64, current.WindowStart);
   }
 
+  [Theory]
+  [InlineData("cancel")]
+  [InlineData("change-selection")]
+  [InlineData("switch-document")]
+  public async Task PageCopyFolderChoiceCannotSwitchToAnotherSelectionOrDocument(string action)
+  {
+    using var fixture = new Fixture(4);
+    var pick = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    int pickers = 0;
+    await using var handler = fixture.Handler(() => { pickers++; return pick.Task; });
+    var ct = TestContext.Current.CancellationToken;
+    await handler.ExecuteAsync(new OpenDroppedPdfCommand(Path.Combine(fixture.Root, "source.pdf")), ct);
+    var first = Assert.Single(handler.PdfDocuments);
+    first.Model.SetInspectionCapabilities((string[])["pdf.copy-export.v1", "pdf.page-copy.v1"]);
+    int[] pages = [0, 2];
+    await handler.ExecuteAsync(new SelectPdfPagesCommand(pages), ct);
+    var request = new PdfBoundCommand(first.Id, new ExportPdfPagesCommand(pages), first.Model.Revision);
+    Assert.NotNull((await handler.ExecuteAsync(request with { Revision = first.Model.Revision + 1 }, ct)).Error);
+    Assert.Equal(0, pickers);
+    var original = handler.ExecuteAsync(request, ct).AsTask();
+    try
+    {
+      Assert.Equal(1, pickers);
+      Assert.NotNull((await handler.ExecuteAsync(request, ct)).Error);
+      Assert.NotNull((await handler.ExecuteAsync(new ExportPdfDocumentsCommand(false, false), ct)).Error);
+      Assert.Equal(1, pickers);
+      if (action == "change-selection")
+        Assert.Null((await handler.ExecuteAsync(new SelectPdfPagesCommand((int[])[0, 1]), ct)).Error);
+      if (action == "switch-document")
+        Assert.Null((await handler.ExecuteAsync(new OpenDroppedPdfCommand(Path.Combine(fixture.Root, "other.pdf")), ct)).Error);
+      pick.SetResult(action == "cancel" ? null : fixture.Root);
+      var outcome = await original.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      if (action == "cancel")
+      {
+        Assert.Null(outcome.Error);
+        Assert.Contains("已取消", first.PageCopyNotice);
+      }
+      else
+      {
+        Assert.NotNull(outcome.Error);
+        Assert.All(handler.PdfDocuments, entry => Assert.Null(entry.PageCopyNotice));
+      }
+      Assert.Empty(fixture.Client.PageCopies);
+      Assert.Empty(fixture.Client.Saves);
+    }
+    finally { pick.TrySetResult(null); }
+  }
+
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task PageCopyCancellingANewFolderNeverReportsAnotherSuccess(bool lost)
+  {
+    using var fixture = new Fixture(4);
+    var ct = TestContext.Current.CancellationToken;
+    int picked = 0;
+    await using var handler = fixture.Handler(() => Task.FromResult(++picked == 1 ? fixture.Root : null));
+    await handler.ExecuteAsync(new OpenDroppedPdfCommand(Path.Combine(fixture.Root, "source.pdf")), ct);
+    var entry = Assert.Single(handler.PdfDocuments);
+    entry.Model.SetInspectionCapabilities((string[])["pdf.copy-export.v1", "pdf.page-copy.v1"]);
+    if (lost) fixture.Client.SaveError = new IOException("lost after submit");
+    int[] pages = [0, 2];
+    await handler.ExecuteAsync(new SelectPdfPagesCommand(pages), ct);
+    var request = new PdfBoundCommand(entry.Id, new ExportPdfPagesCommand(pages), entry.Model.Revision);
+    var first = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+    handler.StateChanged += state =>
+    {
+      if (state is PdfWorkbenchState { IsBusy: false, ExportingPages: false, PageCopyNotice: { } notice })
+        first.TrySetResult(notice);
+    };
+    Assert.Null((await handler.ExecuteAsync(request, ct)).Error);
+    Assert.Contains(lost ? "结果未确认" : "已导出 2 页", await first.Task.WaitAsync(TimeSpan.FromSeconds(5), ct));
+
+    var cancelled = await handler.ExecuteAsync(request, ct);
+    Assert.Null(cancelled.Error);
+    var shown = Assert.IsType<PdfWorkbenchState>(Assert.Single(cancelled.States));
+    Assert.Contains("已取消", shown.PageCopyNotice);
+    Assert.DoesNotContain("已导出", shown.PageCopyNotice);
+    Assert.DoesNotContain("已导出", shown.Summary);
+    if (lost)
+    {
+      Assert.Contains("source_选页.pdf", shown.PageCopyNotice);
+      Assert.Equal("pdf.pageCopyUnconfirmed", shown.StatusCode);
+    }
+    Assert.Equal(shown.PageCopyNotice, entry.PageCopyNotice);
+    Assert.Single(fixture.Client.PageCopies);
+    Assert.Empty(fixture.Client.Saves);
+  }
+
+  [Theory]
+  [InlineData("recovery")]
+  [InlineData("rejected")]
+  [InlineData("lost")]
+  public async Task PageCopyCancelDuringCommitShowsOnlyFinalOutcomeWithoutPrivateDirectory(string outcome)
+  {
+    using var fixture = new Fixture(4);
+    var ct = TestContext.Current.CancellationToken;
+    await using var handler = fixture.Handler(() => Task.FromResult<string?>(fixture.Root));
+    await handler.ExecuteAsync(new OpenDroppedPdfCommand(Path.Combine(fixture.Root, "source.pdf")), ct);
+    var entry = Assert.Single(handler.PdfDocuments);
+    entry.Model.SetInspectionCapabilities((string[])["pdf.copy-export.v1", "pdf.page-copy.v1"]);
+    int[] pages = [0, 2];
+    await handler.ExecuteAsync(new SelectPdfPagesCommand(pages), ct);
+    string target = Path.Combine(fixture.Root, "source_选页.pdf");
+    fixture.Client.PendingSave = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    var recovery = new InferenceClientException(HttpV2ErrorCode.InternalError, "pending save", false,
+      new Dictionary<string, JsonElement>
+      {
+        ["reason_code"] = JsonSerializer.SerializeToElement("pdf_save_outcome"),
+        ["committed"] = JsonSerializer.SerializeToElement(false),
+        ["session_usable"] = JsonSerializer.SerializeToElement(true),
+        ["path"] = JsonSerializer.SerializeToElement(target),
+        ["recovery_path"] = JsonSerializer.SerializeToElement(target + ".vibeocr-incremental"),
+      });
+    var done = new TaskCompletionSource<PdfWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+    handler.StateChanged += state =>
+    {
+      if (state is PdfWorkbenchState { IsBusy: false, ExportingPages: false, PageCopyNotice: not null } pdf)
+        done.TrySetResult(pdf);
+    };
+    var request = new PdfBoundCommand(entry.Id, new ExportPdfPagesCommand(pages), entry.Model.Revision);
+    Assert.Null((await handler.ExecuteAsync(request, ct)).Error);
+    try
+    {
+      await fixture.Client.SaveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      var cancel = await handler.ExecuteAsync(new PdfBoundCommand(entry.Id, new CancelPdfCommand()), ct);
+      var waiting = Assert.IsType<PdfWorkbenchState>(Assert.Single(cancel.States));
+      Assert.True(waiting.ExportingPages);
+      Assert.Contains("等待实际结果", waiting.Summary);
+    }
+    finally
+    {
+      Exception error = outcome switch
+      {
+        "lost" => new IOException("lost receipt"),
+        "rejected" => new InferenceClientException(HttpV2ErrorCode.ValidationError, "target already exists", false),
+        _ => recovery,
+      };
+      fixture.Client.PendingSave.SetException(error);
+    }
+    var shown = await done.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    string json = WorkbenchBridgeCodec.SerializeState(Guid.NewGuid(),
+      new WorkbenchStateEnvelope(1, "pdf", WorkbenchStateChange.Replace, shown));
+    Assert.Equal(target, Assert.Single(fixture.Client.PageCopies).Path);
+    Assert.DoesNotContain("等待", shown.Summary);
+    Assert.Equal(outcome == "lost" ? "pdf.pageCopyUnconfirmed" : "pdf.failed", shown.StatusCode);
+    if (outcome == "recovery")
+    {
+      Assert.Contains("未提交", shown.PageCopyNotice);
+      Assert.Contains("恢复", shown.Summary);
+    }
+    else if (outcome == "lost") Assert.Contains("请先核对输出目录中的 source_选页.pdf", shown.PageCopyNotice);
+    else Assert.DoesNotContain("结果未确认", shown.PageCopyNotice);
+    Assert.DoesNotContain(Path.GetFileName(fixture.Root), json);
+    Assert.DoesNotContain(".vibeocr-incremental", json);
+  }
+
+  [Fact]
+  public async Task PageCopyReservesItsOwnNameAndLeavesBatchRetryAndBothDocumentsAlone()
+  {
+    using var fixture = new Fixture(129);
+    var workspace = new PdfWorkspace();
+    var other = workspace.Add(Model(fixture.Client));
+    await other.Model.OpenPathAsync(Path.Combine(fixture.Root, "other.pdf"), CancellationToken.None);
+    var entry = workspace.Add(Model(fixture.Client));
+    string source = Path.Combine(fixture.Root, "manual.pdf");
+    await entry.Model.OpenPathAsync(source, CancellationToken.None);
+    entry.Model.SetInspectionCapabilities((string[])["pdf.copy-export.v1", "pdf.page-copy.v1"]);
+    entry.SelectedPages.UnionWith((int[])[0, 2, 128]);
+    fixture.Client.FailCopy = other.Model.SessionId;
+    await workspace.ExportAsync(fixture.Root, false, false, () => { }, CancellationToken.None);
+    var previous = workspace.ExportItems.ToArray();
+    fixture.Client.Saves.Clear();
+
+    workspace.ReserveSaveAsTarget(other, Path.Combine(fixture.Root, "manual_选页.pdf"));
+    var plan = workspace.CreatePageCopyPlan(entry, (int[])[128, 0, 2]);
+    // 等待选目录时调整的设置不改变已确认的导出计划。
+    entry.Model.SetProcessingSettings(entry.Model.ProcessingSettings with { CompressOnSave = false });
+    PdfSaveResult result = await workspace.ExportPagesAsync(fixture.Root, plan, CancellationToken.None);
+
+    Assert.Equal(PdfSaveDisposition.Saved, result.Disposition);
+    var sent = Assert.Single(fixture.Client.PageCopies);
+    Assert.Equal(entry.Model.SessionId, sent.Session);
+    Assert.Equal((int[])[0, 2, 128], sent.Pages);
+    Assert.True(sent.Compress);
+    Assert.Equal(Path.Combine(fixture.Root, "manual_选页_1.pdf"), sent.Path);
+    Assert.Contains("已导出 3 页到 manual_选页_1.pdf", entry.PageCopyNotice);
+    Assert.DoesNotContain(fixture.Root, entry.PageCopyNotice);
+    Assert.Empty(fixture.Client.Saves);
+    Assert.False(workspace.ExportingPages);
+    Assert.Equal(previous, workspace.ExportItems);
+    Assert.Equal(other.Id, Assert.Single(workspace.CreateExportPlan(false, true)).DocumentId);
+    Assert.Equal(source, entry.Model.FilePath);
+    Assert.All(workspace.Documents, document => Assert.True(document.Model.IsModified));
+    Assert.True(entry.SelectedPages.SetEquals((int[])[0, 2, 128]));
+  }
+
+  [Fact]
+  public async Task PageCopyRequiresCapabilityAndTheSameActiveDocumentAndSelection()
+  {
+    using var fixture = new Fixture(4);
+    var workspace = new PdfWorkspace();
+    var entry = workspace.Add(Model(fixture.Client));
+    await entry.Model.OpenPathAsync(Path.Combine(fixture.Root, "a.pdf"), CancellationToken.None);
+    entry.SelectedPages.UnionWith((int[])[0, 2]);
+    Assert.Throws<InvalidOperationException>(() => workspace.CreatePageCopyPlan(entry, (int[])[0, 2]));
+    entry.Model.SetInspectionCapabilities((string[])["pdf.copy-export.v1", "pdf.page-copy.v1"]);
+    Assert.Throws<InvalidOperationException>(() => workspace.CreatePageCopyPlan(entry, (int[])[]));
+    Assert.Throws<InvalidOperationException>(() => workspace.CreatePageCopyPlan(entry, (int[])[0, 1]));
+    var plan = workspace.CreatePageCopyPlan(entry, (int[])[0, 2]);
+    var other = workspace.Add(Model(fixture.Client));
+    await Assert.ThrowsAsync<InvalidOperationException>(() => workspace.ExportPagesAsync(fixture.Root, plan, CancellationToken.None));
+    workspace.Activate(entry);
+    entry.SelectedPages.Remove(2);
+    await Assert.ThrowsAsync<InvalidOperationException>(() => workspace.ExportPagesAsync(fixture.Root, plan, CancellationToken.None));
+    entry.SelectedPages.Add(2);
+    await entry.Model.RotateAsync((int[])[0], 90, CancellationToken.None);
+    await Assert.ThrowsAsync<InvalidOperationException>(() => workspace.ExportPagesAsync(fixture.Root, plan, CancellationToken.None));
+    Assert.Empty(fixture.Client.PageCopies);
+    Assert.Empty(fixture.Client.Saves);
+    Assert.Null(other.PageCopyNotice);
+  }
+
+  [Theory]
+  [InlineData(true)]
+  [InlineData(false)]
+  public async Task PageCopyDistinguishesLostReceiptFromRefusalAndNeverRetriesAsWholeDocument(bool lost)
+  {
+    using var fixture = new Fixture(4);
+    var workspace = new PdfWorkspace();
+    var entry = workspace.Add(Model(fixture.Client));
+    string source = Path.Combine(fixture.Root, "source.pdf");
+    await entry.Model.OpenPathAsync(source, CancellationToken.None);
+    entry.Model.SetInspectionCapabilities((string[])["pdf.copy-export.v1", "pdf.page-copy.v1"]);
+    entry.SelectedPages.Add(1);
+    var plan = workspace.CreatePageCopyPlan(entry, (int[])[1]);
+    Assert.Equal(PdfSaveDisposition.Saved, (await workspace.ExportPagesAsync(fixture.Root, plan, CancellationToken.None)).Disposition);
+    fixture.Client.SaveError = lost ? new IOException("lost after submit") :
+      new InferenceClientException(HttpV2ErrorCode.ValidationError, "target already exists", false);
+    var result = await workspace.ExportPagesAsync(fixture.Root, plan, CancellationToken.None);
+    Assert.Equal(lost ? PdfSaveDisposition.Unconfirmed : PdfSaveDisposition.Failed, result.Disposition);
+    Assert.DoesNotContain("已导出", entry.Model.Summary);
+    if (lost) Assert.Contains("请先核对输出目录中的 source_选页.pdf", entry.PageCopyNotice);
+    else Assert.DoesNotContain("结果未确认", entry.PageCopyNotice);
+    Assert.False(entry.Model.IsSettling);
+    Assert.True(entry.Model.IsModified);
+    Assert.Equal(source, entry.Model.FilePath);
+    Assert.Empty(workspace.CreateExportPlan(false, true));
+    Assert.Empty(fixture.Client.Saves);
+    Assert.Equal(2, fixture.Client.PageCopies.Count);
+  }
+
   [Fact]
   public async Task CopyBatchRecordsPartialFailureRetryAndCancellationWithoutClearingDirty()
   {
@@ -1058,6 +1310,7 @@ public sealed class PdfWorkspaceTests
   private sealed class Client(int pageCount = 2) : InferenceClientStub
   {
     public List<(string Session, string Path)> Saves { get; } = [];
+    public List<(string Session, string Path, int[] Pages, bool Compress)> PageCopies { get; } = [];
     public List<string> Closed { get; } = [];
     public List<string> Cancelled { get; } = [];
     public TaskCompletionSource<PdfMutateResult>? PendingRotate { get; set; }
@@ -1091,6 +1344,14 @@ public sealed class PdfWorkspaceTests
     public override Task<JobRef> SubmitAsync(
       SubmitRequest request, IReadOnlyDictionary<string, SubmitUpload> uploads, CancellationToken ct) =>
       SubmitRecognition?.Invoke(request, ct) ?? base.SubmitAsync(request, uploads, ct);
+    public override Task<string> ExportPdfPagesAsync(string sessionId, string path, IReadOnlyDictionary<string, JsonElement> settings, IReadOnlyList<int> pages, CancellationToken ct)
+    {
+      PageCopies.Add((sessionId, path, pages.ToArray(), settings["compress_on_save"].GetBoolean()));
+      SaveEntered.TrySetResult();
+      if (SaveError is { } error) throw error;
+      return PendingSave?.Task ?? Task.FromResult(path);
+    }
+
     public override Task<string> SavePdfOperationAsync(string sessionId, string path, IReadOnlyDictionary<string, JsonElement> settings, bool copyExport, bool rebindTarget, bool overwrite, CancellationToken ct)
     {
       Saves.Add((sessionId, path)); SaveEntered.TrySetResult();

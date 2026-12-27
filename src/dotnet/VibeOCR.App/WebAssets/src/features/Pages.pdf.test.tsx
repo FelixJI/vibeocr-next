@@ -133,6 +133,101 @@ it.each([
   );
 });
 
+describe("PDF selected page copy", () => {
+  const ready = {
+    canCopyExport: true,
+    canExportPages: true,
+    selectedPages: [0, 59, 60, 61, 69],
+    documents: [{ documentId: pdfBinding.documentId, name: "讲义.pdf" }],
+  };
+  const open = () => screen.getByRole("button", { name: "导出勾选页" });
+
+  it("previews only the current document and sends the approved indexes once", async () => {
+    const actions = setup(ready);
+    fireEvent.click(open());
+    expect(await screen.findByText("第 1、60–62、70 页")).toBeVisible();
+    expect(screen.getByText(/表单.*不可编辑/)).toBeVisible();
+    const submit = screen.getByRole("button", { name: "选择目录并导出 5 页" });
+    expect(actions.run).not.toHaveBeenCalled();
+    let finish!: (ok: boolean) => void;
+    actions.run.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+    expect(actions.run).toHaveBeenCalledExactlyOnceWith({
+      ...pdfBinding,
+      type: "pdf.exportPages",
+      pages: ready.selectedPages,
+    });
+    await act(async () => finish(true));
+    actions.updatePdf({ pageCopyNotice: "已导出 5 页到 讲义_选页.pdf" });
+    expect(screen.getByText("已导出 5 页到 讲义_选页.pdf")).toBeVisible();
+  });
+
+  it("asks to check the output instead of retrying when the copy receipt is lost", () => {
+    const notice =
+      "结果未确认，请先核对输出目录中的 讲义_选页.pdf，未自动重试。";
+    const actions = setup({
+      ...ready,
+      statusCode: "pdf.pageCopyUnconfirmed",
+      pageCopyNotice: notice,
+    });
+    expect(screen.getByText(notice)).toBeVisible();
+    expect(
+      screen.getByText("选页导出结果未确认，请先核对输出目录"),
+    ).toBeVisible();
+    expect(screen.queryByText(/PDF 操作失败/)).not.toBeInTheDocument();
+    actions.updatePdf({ statusCode: "pdf.failed", pageCopyNotice: "未提交" });
+    expect(screen.getByText(/PDF 操作失败/)).toBeVisible();
+    expect(screen.queryByText(/选页导出结果未确认/)).not.toBeInTheDocument();
+  });
+
+  it("drops the old confirmation if the selected set changes without a revision change", async () => {
+    const actions = setup(ready);
+    fireEvent.click(open());
+    await screen.findByText("第 1、60–62、70 页");
+    actions.updatePdf({ selectedPages: [1, 2, 3, 4, 5] });
+    expect(
+      screen.queryByRole("button", { name: "选择目录并导出 5 页" }),
+    ).not.toBeInTheDocument();
+    expect(actions.run).not.toHaveBeenCalled();
+  });
+
+  it("never falls back to whole document export without support or for an invalid selection", () => {
+    const actions = setup({ canCopyExport: true });
+    expect(
+      screen.queryByRole("button", { name: "导出勾选页" }),
+    ).not.toBeInTheDocument();
+    actions.updatePdf({ ...ready, selectedPages: [] });
+    expect(open()).toBeDisabled();
+    actions.updatePdf({ ...ready, exporting: true });
+    expect(open()).toBeDisabled();
+    for (const selectedPages of [
+      [0, -1, 2],
+      [0, 0, 1],
+      [1, 0],
+      [0, 1.5],
+      [0, 70],
+    ]) {
+      actions.updatePdf({ ...ready, selectedPages });
+      expect(open()).toBeDisabled();
+    }
+    actions.updatePdf({ ...ready, exportingPages: true });
+    expect(open()).toBeDisabled();
+    actions.updatePdf({
+      ...ready,
+      pageCount: 600,
+      selectedPages: Array.from({ length: 513 }, (_, i) => i),
+    });
+    expect(open()).toBeDisabled();
+    expect(screen.getByText(/导出最多 512 页/)).toBeVisible();
+    expect(actions.run).not.toHaveBeenCalled();
+  });
+});
+
 describe("PDF text layer actions", () => {
   it("selects all 129 pages beyond the visible window and clears without mutation", () => {
     const actions = setup({ pageCount: 129 });

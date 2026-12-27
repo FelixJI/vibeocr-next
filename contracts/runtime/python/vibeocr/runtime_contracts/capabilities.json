@@ -19,6 +19,7 @@
     "pdf.page-inspect.v1",
     "pdf.block-edit.v1",
     "pdf.copy-export.v1",
+    "pdf.page-copy.v1",
     "pdf.demand.v1",
     "pdf.prefetch-presence.v1",
     "ocr.table-cell-edit.v1",
@@ -28,6 +29,14 @@
     "export.xlsx-numeric.v1"
   ],
   "definitions": {
+    "pdf.page-copy.v1": {
+      "description": "Export selected pages in current document order to a new PDF without rebinding or overwriting. Visible form values are flattened.",
+      "lifecycle": "active",
+      "introduced_in": "2.17.0",
+      "deprecated_in": null,
+      "sunset_at": null,
+      "replacement": null
+    },
     "export.xlsx-numeric.v1": {
       "description": "Opt-in xlsx_numeric export with original text sheets and companion sheets containing conservative decimal values.",
       "lifecycle": "active",

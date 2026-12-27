@@ -1743,6 +1743,9 @@ public sealed record SaveRequest
 
     [JsonPropertyName("rebind_target")]
     public bool? RebindTarget { get; init; }
+
+    [JsonPropertyName("copy_pages")]
+    public IReadOnlyList<int>? CopyPages { get; init; }
 }
 
 public sealed record SaveResponse

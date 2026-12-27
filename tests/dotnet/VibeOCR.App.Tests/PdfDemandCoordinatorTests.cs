@@ -115,6 +115,70 @@ public sealed class PdfDemandCoordinatorTests
     Assert.False(first.HasSession);
   });
 
+  [Theory]
+  [InlineData("ready", "已导出 2 页")]
+  [InlineData("changed", "勾选页已变化")]
+  [InlineData("denied", "读端尚未确认暂停")]
+  [InlineData("cancelled", "已取消选页导出")]
+  [InlineData("cancel-ack-lost", "已取消选页导出")]
+  public Task PageCopyRechecksSelectionAfterItsOwnReadBarrier(string transition, string expected) => OnDispatcherAsync(async () =>
+  {
+    var client = new Client(4);
+    await using var fixture = new Fixture(client);
+    await fixture.OpenAsync("source.pdf");
+    var entry = Assert.Single(fixture.Handler.PdfDocuments);
+    entry.Model.SetInspectionCapabilities((string[])["pdf.demand.v1", "pdf.copy-export.v1", "pdf.page-copy.v1"]);
+    var selected = await fixture.StateAsync(new SelectPdfPagesCommand((int[])[0, 2]));
+    var sessionId = Guid.NewGuid();
+    string json = JsonSerializer.Serialize(new
+    {
+      version = 2, kind = "request", id = Guid.NewGuid(), type = "app.command",
+      payload = new
+      {
+        sessionId,
+        command = new { scope = "pdf", action = "exportPages",
+          arguments = new { documentId = selected.DocumentId, documentRevision = selected.Revision, pages = selected.SelectedPages } }
+      }
+    });
+    var command = WorkbenchBridgeCodec.ParseCommand(json, sessionId).Command;
+    var entered = NewGate();
+    var release = NewGate();
+    var cancelAck = NewGate();
+    if (transition == "cancel-ack-lost") client.CancelResponse = cancelAck.Task;
+    client.OnAck = (session, request) =>
+    {
+      if (session != "doc-1" || request.Scope != Wire.PdfReadCancelScope.AllReads) return Task.CompletedTask;
+      entered.TrySetResult();
+      return release.Task;
+    };
+    using var terminal = new StateObserver(fixture.Handler, state => !state.IsBusy && !state.ExportingPages &&
+      state.PageCopyNotice?.Contains(expected, StringComparison.Ordinal) == true);
+    try
+    {
+      await fixture.CommandAsync(command);
+      await entered.Task.WaitAsync(Timeout, Ct);
+      Assert.Empty(client.PageCopies);
+      if (transition == "changed") await fixture.StateAsync(new SelectPdfPagesCommand((int[])[1, 3]));
+      if (transition is "cancelled" or "cancel-ack-lost")
+      {
+        var waiting = await fixture.StateAsync(new CancelPdfCommand());
+        Assert.True(waiting.IsBusy);
+        Assert.Contains("等待", waiting.Summary);
+      }
+      if (transition == "denied") release.TrySetException(new IOException("injected failed acknowledgement"));
+      else release.TrySetResult();
+      if (transition == "cancel-ack-lost") cancelAck.TrySetException(new IOException("lost cancellation receipt"));
+      var finished = await terminal.Next.WaitAsync(Timeout, Ct);
+      Assert.True(finished.CanExportPages);
+      Assert.DoesNotContain("等待", finished.Summary);
+      Assert.Equal(selected.DocumentId, finished.DocumentId);
+      Assert.Equal(transition == "changed" ? new[] { 1, 3 } : new[] { 0, 2 }, finished.SelectedPages);
+      if (transition == "ready") Assert.Equal((int[])[0, 2], Assert.Single(client.PageCopies));
+      else Assert.Empty(client.PageCopies);
+    }
+    finally { client.OnAck = null; release.TrySetResult(); cancelAck.TrySetResult(); }
+  });
+
   [Fact]
   public Task SelectedOcrConsumesExplicitPagePresenceAndAppliesEachCommitBeforeReadersResume() => OnDispatcherAsync(async () =>
   {
@@ -1315,7 +1379,8 @@ public sealed class PdfDemandCoordinatorTests
         static () => throw new InvalidOperationException(),
         static () => throw new InvalidOperationException(), static () => throw new InvalidOperationException(),
         new DiagnosticsViewModel("test", new PrerequisiteReport([])), Broker, root, static () => 0, annotations,
-        structuredClipboard: clipboard, confirmPdfClose: confirm ?? (_ => Task.FromResult(PdfCloseDecision.Discard)));
+        structuredClipboard: clipboard, confirmPdfClose: confirm ?? (_ => Task.FromResult(PdfCloseDecision.Discard)),
+        pickExportFolder: () => Task.FromResult<string?>(root));
     }
 
     internal Task<PdfWorkbenchState> OpenAsync(string name) => StateAsync(new OpenDroppedPdfCommand(Path.Combine(root, name)));
@@ -1874,6 +1939,8 @@ public sealed class PdfDemandCoordinatorTests
     internal Func<int, int, Task<byte[]>>? OnPreview;
     internal Func<int, Task<Wire.PageInspectResponse>>? OnInspect;
     internal Func<string, Wire.PdfReadCancelRequest, Task>? OnAck;
+    internal Task? CancelResponse;
+    public override Task CancelPdfAsync(string sessionId, CancellationToken ct) => CancelResponse ?? Task.CompletedTask;
     internal Func<string, Wire.RenderPreviewRequest, Task<byte[]>>? OnDemandPreview;
     internal Func<int[], Task>? BeforeExplicitPresence;
     internal Func<Wire.PdfDemandLoadRequest, Task>? BeforePrefetchPresence;
@@ -2057,6 +2124,13 @@ public sealed class PdfDemandCoordinatorTests
     }
     public override Task<PdfMutateResult> ReorderPdfAsync(string session, int[] newOrder, CancellationToken ct) =>
       Task.FromResult(new PdfMutateResult(pages, new Wire.ModelDiff { ModifiedFlag = true }));
+    internal ConcurrentQueue<int[]> PageCopies { get; } = new();
+    public override Task<string> ExportPdfPagesAsync(string sessionId, string outputPath,
+      IReadOnlyDictionary<string, JsonElement> settings, IReadOnlyList<int> selected, CancellationToken ct)
+    {
+      PageCopies.Enqueue(selected.ToArray());
+      return Task.FromResult(outputPath);
+    }
     public override async Task<string> SavePdfAsync(string session, string outputPath, CancellationToken ct)
     {
       if (OnSave is { } gate) await gate(session);

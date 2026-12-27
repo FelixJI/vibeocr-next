@@ -266,6 +266,29 @@ public sealed class DeferredInferenceClientProbeSeamTests
   }
 
   [Fact]
+  public async Task SelectedPageCopyRecordsOnlyPageCountAndForwardsPageIndexes()
+  {
+    var deferred = new DeferredInferenceClient();
+    var inner = new SeamStubInferenceClient();
+    deferred.Attach(inner);
+    var probe = new PdfSmokeRequestProbe();
+    DeferredInferenceClient.SetPdfSmokeProbe(probe);
+    try
+    {
+      string saved = await deferred.ExportPdfPagesAsync("s1", "pages.pdf", new Dictionary<string, JsonElement>(),
+        (int[])[0, 2, 128], TestContext.Current.CancellationToken);
+      Assert.Equal(SeamStubInferenceClient.SavedPath, saved);
+      Assert.Equal((int[])[0, 2, 128], inner.CopiedPages);
+      Assert.Null(inner.LastSaveFlags);
+      var (events, _, _) = probe.Snapshot();
+      var request = Assert.Single(events);
+      Assert.Equal("export_pages", request.Kind);
+      Assert.Equal(3, request.Param);
+    }
+    finally { DeferredInferenceClient.SetPdfSmokeProbe(null); }
+  }
+
+  [Fact]
   public async Task SaveOperationRecordsFlagBits()
   {
     var deferred = new DeferredInferenceClient();
@@ -402,6 +425,7 @@ public sealed class DeferredInferenceClientProbeSeamTests
     public SubmitRequest? LastSubmitRequest { get; private set; }
     public Wire.BatchAddTextLayerRequest? LastAddTextLayersRequest { get; private set; }
     public (bool Copy, bool Rebind, bool Overwrite)? LastSaveFlags { get; private set; }
+    public int[]? CopiedPages { get; private set; }
 
     public Uri BaseUrl => new("http://127.0.0.1:1");
 
@@ -439,6 +463,13 @@ public sealed class DeferredInferenceClientProbeSeamTests
       return AddLayersFault is null
         ? Task.FromResult(Mutation)
         : Task.FromException<Wire.PdfMutationResponse>(AddLayersFault);
+    }
+
+    public Task<string> ExportPdfPagesAsync(string sessionId, string outputPath, IReadOnlyDictionary<string, JsonElement> settings,
+      IReadOnlyList<int> pages, CancellationToken ct)
+    {
+      CopiedPages = pages.ToArray();
+      return Task.FromResult(SavedPath);
     }
 
     public Task<string> SavePdfOperationAsync(

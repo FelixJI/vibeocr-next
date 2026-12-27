@@ -320,6 +320,60 @@ describe("WorkbenchWebRuntime", () => {
     runtime.stop();
   });
 
+  it("holds selected page export until a retired PDF draft is acknowledged", async () => {
+    const bridge = new FakeHostBridge();
+    const runtime = new WorkbenchWebRuntime(bridge);
+    await runtime.start(() => undefined);
+    const documentId = "11111111111111111111111111111111";
+    const command = {
+      type: "pdf.exportPages",
+      documentId,
+      documentRevision: 8,
+      pages: [0, 2],
+    } as const;
+    let reject = true;
+    const unregister = runtime.actions.registerPdfPreviewFlush!(
+      documentId,
+      async () => {
+        if (reject) throw new Error("draft pending");
+      },
+    );
+    unregister();
+    expect(await runtime.actions.runWithReceipt!(command)).toBe("rejected");
+    expect(bridge.commands).toHaveLength(0);
+    reject = false;
+    expect(await runtime.actions.runWithReceipt!(command)).toBe("succeeded");
+    expect(bridge.commands).toHaveLength(1);
+    expect(bridge.commands[0]?.action).toBe("exportPages");
+    runtime.stop();
+  });
+
+  it("does not submit a selected page export after recovery retires its session", async () => {
+    const bridge = new FakeHostBridge();
+    const runtime = new WorkbenchWebRuntime(bridge);
+    await runtime.start(() => undefined);
+    const documentId = "11111111111111111111111111111111";
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const unregister = runtime.actions.registerPdfPreviewFlush!(
+      documentId,
+      () => pending,
+    );
+    unregister();
+    const submit = runtime.actions.runWithReceipt!({
+      type: "pdf.exportPages",
+      documentId,
+      documentRevision: 8,
+      pages: [0, 2],
+    });
+    runtime.stop();
+    finish();
+    expect(await submit).not.toBe("succeeded");
+    expect(bridge.commands).toHaveLength(0);
+  });
+
   it("failed retiring drain blocks navigation and can retry until authoritative close releases it", async () => {
     const bridge = new FakeHostBridge();
     const runtime = new WorkbenchWebRuntime(bridge);

@@ -533,6 +533,111 @@ async def test_save_forwards_negotiated_workspace_semantics(
     assert kwargs == {"rewrite_text_layers": False, **fields}
 
 
+async def test_selected_page_copy_crosses_host_and_real_worker(
+    pdf_app, pdf_module, supervisor_token, tmp_path
+):
+    import pymupdf as fitz
+    from vibeocr.runtime.documents.adapter import PdfProcessAdapter
+    from vibeocr.runtime.documents.pdf_backend_client import PdfBackendClient
+
+    source, target = tmp_path / "whole.pdf", tmp_path / "pages.pdf"
+    with fitz.open() as seed:
+        for number in range(1, 5):
+            seed.new_page().insert_text((72, 72), f"PAGE-{number}")
+        seed.save(source)
+    child = PdfBackendClient()
+    pdf_module.pdf_adapter = PdfProcessAdapter(lambda: child, _child=child)
+    try:
+        async with _http(supervisor_token, pdf_app) as http:
+            health = (await http.get("/v2/health")).json()
+            assert "pdf.page-copy.v1" in health["capabilities"]
+            opened = await http.post(
+                "/v2/pdf/sessions/open", json={"path": str(source)}
+            )
+            assert opened.status_code == 200, opened.text
+            session = "/v2/pdf/sessions/" + opened.json()["session_id"]
+            rotated = await http.post(
+                f"{session}/rotate", json={"pages": [2], "angle": 90}
+            )
+            assert rotated.status_code == 200, rotated.text
+            payload = {
+                "path": str(target),
+                "rewrite_text_layers": False,
+                "copy_export": True,
+                "overwrite": False,
+                "copy_pages": [2, 0],
+            }
+            url = f"{session}/save"
+            rejected = await http.post(url, json={**payload, "copy_pages": [0, 4]})
+            assert rejected.status_code == 400 and not target.exists()
+            response = await http.post(url, json=payload)
+            assert response.status_code == 200, response.text
+            assert response.json()["path"] == str(target)
+            assert response.json()["diff"]["modified_flag"] is True
+            assert response.json()["diff"]["structural_flag"] is False
+            assert (await http.post(url, json=payload)).status_code == 400
+            with fitz.open(target) as copied:
+                assert [p.get_text().strip() for p in copied] == ["PAGE-1", "PAGE-3"]
+                assert copied[1].rotation == 90
+            with fitz.open(source) as original:
+                assert len(original) == 4 and original[2].rotation == 0
+
+            model = (await http.post(f"{session}/model")).json()
+            assert model["file_path"] == str(source) and model["is_modified"] is True
+            assert len(model["pages"]) == 4
+            rotated = await http.post(
+                f"{session}/rotate", json={"pages": [1], "angle": 180}
+            )
+            assert rotated.status_code == 200, rotated.text
+            saved = await http.post(
+                url,
+                json={
+                    "rewrite_text_layers": False,
+                    "pdf_settings": {"compress_on_save": False},
+                },
+            )
+            assert saved.status_code == 200 and saved.json()["path"] == str(source)
+            assert (await http.post(f"{session}/close")).status_code == 200
+        with fitz.open(source) as edited:
+            assert [p.rotation for p in edited] == [0, 180, 90, 0]
+        assert not list(tmp_path.glob(".*.tmp"))
+    finally:
+        child.stop()
+
+
+async def test_invalid_page_copy_rejected_before_adapter(
+    pdf_app, supervisor_token, fake_pdf_adapter
+):
+    payload = {
+        "path": "pages.pdf",
+        "rewrite_text_layers": False,
+        "copy_export": True,
+        "overwrite": False,
+        "copy_pages": [0],
+    }
+    invalid = [
+        {"copy_pages": pages}
+        for pages in (None, [], [True], ["1"], [0, 0], [-1], [4096], list(range(513)))
+    ]
+    invalid.extend(
+        [
+            {"copy_export": False},
+            {"path": "  "},
+            {"rewrite_text_layers": True},
+            {"rebind_target": True},
+            {"overwrite": True},
+        ]
+    )
+    async with _http(supervisor_token, pdf_app) as http:
+        for patch in invalid:
+            response = await http.post(
+                "/v2/pdf/sessions/real/save", json={**payload, **patch}
+            )
+            assert response.status_code == 400, patch
+            assert response.json()["code"] == "VALIDATION_ERROR"
+    assert not fake_pdf_adapter.calls
+
+
 @pytest.mark.parametrize(
     "mode,phase",
     [

@@ -59,12 +59,19 @@ public sealed class PdfViewModel(
   private long _generation;
   private long _resultCacheGeneration;
   private bool _isBusy;
+  private string? _cancellationProgress;
   private int _inflight;
   private TaskCompletionSource? _settlement;
   public Task WaitForSettlementAsync() => _settlement?.Task ?? Task.CompletedTask;
   public async Task CancelAndSettleAsync() { Cancel(); await WaitForSettlementAsync(); await _cancelSignal; }
   private void BeginRun() { if (_inflight++ == 0) { ProgressCurrent = 0; ProgressTotal = 0; _settlement = new(TaskCreationOptions.RunContinuationsAsynchronously); } }
-  private void EndRun() { if (--_inflight == 0) { Phase = "idle"; _settlement?.TrySetResult(); } }
+  private void EndRun()
+  {
+    if (--_inflight != 0) return;
+    Phase = "idle";
+    _cancellationProgress = null;
+    _settlement?.TrySetResult();
+  }
   private bool _modelAvailable;
   private bool _requiresReopen;
   private RecognitionJobOwnershipException? _unconfirmedRecognition;
@@ -94,19 +101,28 @@ public sealed class PdfViewModel(
   public int TextLayerCount => UsesDemand ? _textLayerCount : Pages.Count(page => page.Detected && page.HasTextLayer);
   public int AddedCount => UsesDemand ? _addedCount : Pages.Count(page => page.AddedThisSession);
   public string Summary { get; private set; } = "";
-  internal string SummaryWithRecognitionOwnership =>
-    _unconfirmedRecognition is { } issue && !Summary.Contains(issue.Message, StringComparison.Ordinal)
-      ? $"{Summary}。{issue.Message}" : Summary;
+  internal string SummaryWithRecognitionOwnership
+  {
+    get
+    {
+      // 等待写许可和提交回执时的提示只在操作期间有效，不能覆盖最终结果。
+      string summary = _cancellationProgress ?? Summary;
+      return _unconfirmedRecognition is { } issue && !summary.Contains(issue.Message, StringComparison.Ordinal)
+        ? $"{summary}。{issue.Message}" : summary;
+    }
+  }
   public PdfProcessingSettings ProcessingSettings { get; private set; } = new();
   public bool CanInspectPage { get; private set; }
   public bool CanCorrectText { get; private set; }
   public bool CanCopyExport { get; private set; }
+  public bool CanExportPages { get; private set; }
   /// <summary>pdf.demand.v1 能力：严格为 true 时启用按需调度新路径；legacy 保持旧路径。</summary>
   public bool CanDemandPages { get; private set; }
   private bool CanPrefetchPresence { get; set; }
   public void SetInspectionCapabilities(IReadOnlyCollection<string> capabilities)
   {
     CanCopyExport = capabilities.Contains(VibeOCR.Runtime.Contracts.Generated.RuntimeProtocol.PDF_COPY_EXPORT_V1);
+    CanExportPages = CanCopyExport && capabilities.Contains(VibeOCR.Runtime.Contracts.Generated.RuntimeProtocol.PDF_PAGE_COPY_V1);
     CanInspectPage = capabilities.Contains(VibeOCR.Runtime.Contracts.Generated.RuntimeProtocol.PDF_PAGE_INSPECT_V1);
     CanCorrectText = CanInspectPage && capabilities.Contains(VibeOCR.Runtime.Contracts.Generated.RuntimeProtocol.PDF_BLOCK_EDIT_V1);
     if (!HasSession) CanDemandPages = capabilities.Contains(VibeOCR.Runtime.Contracts.Generated.RuntimeProtocol.PDF_DEMAND_V1);
@@ -1012,7 +1028,11 @@ public sealed class PdfViewModel(
     if (Revision != revision) return Task.FromResult(new PdfSaveResult(PdfSaveDisposition.Rejected, path, "文档修订已变化"));
     return SaveCoreAsync(path, true, false, ct, settings);
   }
-  private async Task<PdfSaveResult> SaveCoreAsync(string path, bool copy, bool rebind, CancellationToken ct, PdfProcessingSettings? settings = null)
+  internal Task<PdfSaveResult> ExportPagesAsync(string path, PdfPageCopyPlan plan, CancellationToken ct) =>
+    SaveCoreAsync(path, true, false, ct, plan.Settings, plan);
+
+  private async Task<PdfSaveResult> SaveCoreAsync(string path, bool copy, bool rebind, CancellationToken ct,
+    PdfProcessingSettings? settings = null, PdfPageCopyPlan? pageCopy = null)
   {
     if (SessionId is null || IsSettling) { Summary = "后台操作尚未收尾，请等待完成"; Changed(); return new(PdfSaveDisposition.Rejected, path, Summary); }
     if ((copy || rebind) && !CanCopyExport) return new(PdfSaveDisposition.Rejected, path, "当前 Runtime 不支持副本导出和目标切换");
@@ -1020,6 +1040,8 @@ public sealed class PdfViewModel(
     PdfProcessingSettings saveSettings = settings ?? ProcessingSettings;
     long revision = Revision;
     path = Path.GetFullPath(path);
+    // 选页的结果由 PageCopyNotice 统一显示，页脚不能沿用上一次保存的结论。
+    if (pageCopy is not null) Summary = "";
     CancelActiveRun();
     long generation = Volatile.Read(ref _generation);
     var run = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -1041,15 +1063,22 @@ public sealed class PdfViewModel(
       }
       Phase = "save"; Changed();
       run.Token.ThrowIfCancellationRequested();
+      // 等待写许可期间也可能切换文档或勾选页。提交和最后一次校验之间不让出执行权。
+      if (pageCopy is not null && (!CanExportPages || !pageCopy.IsCurrent()))
+      {
+        Summary = "文档或勾选页已变化，请重新确认后导出";
+        Status = "未导出勾选页";
+        return new(PdfSaveDisposition.Rejected, path, Summary);
+      }
       submitted = true;
-      string saved = await inference.SavePdfOperationAsync(session, path, saveSettings.ToWire(), copy, rebind, !copy, CancellationToken.None);
+      string saved = pageCopy is null
+        ? await inference.SavePdfOperationAsync(session, path, saveSettings.ToWire(), copy, rebind, !copy, CancellationToken.None)
+        : await inference.ExportPdfPagesAsync(session, path, saveSettings.ToWire(), pageCopy.Pages, CancellationToken.None);
       if (string.IsNullOrWhiteSpace(saved) || !string.Equals(Path.GetFullPath(saved), path, StringComparison.OrdinalIgnoreCase)
         || SessionId != session || Revision != revision)
         throw new InvalidOperationException("保存结果未确认");
-      if (!copy) { IsModified = false; if (rebind) FilePath = path; }
-      if (UsesDemand && !copy && saveSettings.CleanOnSave) InvalidateContent(Enumerable.Range(0, Pages.Count));
-      Summary = copy ? "副本已导出，当前文档修改状态保留" : "当前修订已保存";
-      Status = $"已保存到 {saved}"; Changed();
+      RecordSave(saved, copy ? "副本已导出，当前文档修改状态保留" : "当前修订已保存", usable: true);
+      Changed();
       return new(PdfSaveDisposition.Saved, saved);
     }
     catch (OperationCanceledException) when (!submitted)
@@ -1060,21 +1089,19 @@ public sealed class PdfViewModel(
       _requiresReopen = !usable;
       if (committed)
       {
-        if (!copy) { IsModified = false; if (rebind) FilePath = path; }
-        if (UsesDemand && !copy && saveSettings.CleanOnSave) InvalidateContent(Enumerable.Range(0, Pages.Count));
-        Summary = copy ? "副本已写入磁盘，当前修改状态保留" : "当前修订已写入磁盘";
-        if (!usable) Summary += "，请重开已保存文档";
-        Status = $"已保存到 {path}";
+        RecordSave(path, copy ? "副本已写入磁盘，当前修改状态保留" : "当前修订已写入磁盘", usable);
         return new(PdfSaveDisposition.Saved, path, Summary);
       }
       TerminalIssue = PdfIssueKind.Failed;
       Status = "保存未提交，保留修改与目标";
       Summary = usable ? "可重试或另存到其他路径" : "会话不可用，请从恢复位置恢复修改";
-      if (recovery is not null)
+      if (recovery is not null && pageCopy is null)
       {
         if (usable) Summary = "目标存在未完成保存，请先打开目标恢复，或另存到其他路径";
         Summary += $"；恢复位置：{recovery}";
       }
+      else if (recovery is not null && usable)
+        Summary = $"目标“{Path.GetFileName(path)}”存在未完成保存，请先恢复该文件，或换一个目录导出";
       return new(PdfSaveDisposition.Failed, path, Status);
     }
     catch (InferenceClientException e) when (e.Code is HttpV2ErrorCode.ValidationError or HttpV2ErrorCode.Unauthorized or HttpV2ErrorCode.ForbiddenLoopback or HttpV2ErrorCode.ResourceNotFound or HttpV2ErrorCode.RuntimeCapabilityUnavailable or HttpV2ErrorCode.RuntimeOperationNotFound)
@@ -1083,13 +1110,23 @@ public sealed class PdfViewModel(
     {
       _requiresReopen = submitted && !copy;
       if (UsesDemand && _requiresReopen) await ReconcileUnconfirmedAsync(Enumerable.Range(0, Pages.Count));
-      TerminalIssue = PdfIssueKind.Failed; Status = submitted ? "保存结果未确认，保留修改与目标" : "保存失败";
+      TerminalIssue = submitted && pageCopy is not null ? PdfIssueKind.PageCopyUnconfirmed : PdfIssueKind.Failed;
+      Status = submitted ? "保存结果未确认，保留修改与目标" : "保存失败";
       return new(submitted ? PdfSaveDisposition.Unconfirmed : PdfSaveDisposition.Failed, path, Status);
     }
     finally
     {
       if (lease is not null) await lease.DisposeAsync();
       await FinishRunAsync(generation, run);
+    }
+
+    void RecordSave(string destination, string message, bool usable)
+    {
+      if (!copy) { IsModified = false; if (rebind) FilePath = path; }
+      if (UsesDemand && !copy && saveSettings.CleanOnSave) InvalidateContent(Enumerable.Range(0, Pages.Count));
+      Status = $"已保存到 {destination}";
+      if (pageCopy is not null) Summary = usable ? "" : "请重新打开原文档";
+      else Summary = usable ? message : $"{message}，请重开已保存文档";
     }
   }
 
@@ -1124,7 +1161,12 @@ public sealed class PdfViewModel(
   {
     // 空闲读取不属于可取消任务；保留预览代次及已收尾的未确认写入状态。
     if (_inflight == 0 && _activeRun is null) return;
-    if (Phase == "save") { Summary = "保存已进入不可取消的提交阶段，等待实际结果"; Changed(); return; }
+    if (Phase == "save")
+    {
+      _cancellationProgress = "保存已进入不可取消的提交阶段，等待实际结果";
+      Changed();
+      return;
+    }
     if (HasRecognitionRun)
     {
       if (_activeRun is not { IsCancellationRequested: false } run) return;
@@ -1136,7 +1178,8 @@ public sealed class PdfViewModel(
       return;
     }
     CancelActiveRun(); TerminalIssue = PdfIssueKind.Cancelled;
-    Summary = IsSettling ? "已请求取消，等待后台实际收尾；已完成写入保留" : "已取消";
+    Summary = "已取消";
+    if (_inflight > 0) _cancellationProgress ??= "已请求取消，等待后台实际收尾；已完成写入保留";
     Status = "已取消"; Changed();
   }
   public void CloseSession() { RuntimePreparationIncomplete = false; CancelActiveRun(); SessionId = null; FilePath = null; PageCount = 0; Pages.Clear(); _detectedCount = _textLayerCount = _addedCount = 0; _requiresReopen = false; _unconfirmedRecognition = null; _modelAvailable = false; IsModified = false; Summary = ""; SelectedPage = -1; TerminalIssue = null; Status = "请选择 PDF"; }
@@ -1629,7 +1672,15 @@ public sealed class PdfViewModel(
   private async Task SignalCancelAsync(string session, long generation)
   {
     try { await inference.CancelPdfAsync(session, CancellationToken.None); }
-    catch (Exception) { if (SessionId == session && generation == Volatile.Read(ref _generation) && _unconfirmedRecognition is null) { Summary = "取消请求未确认，等待后台实际收尾"; Changed(); } }
+    catch (Exception)
+    {
+      if (SessionId == session && generation == Volatile.Read(ref _generation) &&
+          _unconfirmedRecognition is null && _inflight > 0)
+      {
+        _cancellationProgress = "取消请求未确认，等待后台实际收尾";
+        Changed();
+      }
+    }
   }
   private async Task RefreshModelAsync(CancellationToken ct)
   {
@@ -1966,7 +2017,7 @@ public sealed class PdfViewModel(
 }
 
 /// <summary>PDF 操作的原生语义终态问题码；v2 错误映射与 <see cref="PdfViewModel"/> 的 LocalizeV2 一致。</summary>
-public enum PdfIssueKind { Cancelled, Failed, BackendUnavailable, OutOfMemory, OwnershipUnknown }
+public enum PdfIssueKind { Cancelled, Failed, BackendUnavailable, OutOfMemory, OwnershipUnknown, PageCopyUnconfirmed }
 
 /// <summary>单块文字编辑提交结果：applied/noop 二选一，失败携带用户可读原因。</summary>
 public sealed record PdfBlockEditResult(bool Applied, bool Noop, string? Error);

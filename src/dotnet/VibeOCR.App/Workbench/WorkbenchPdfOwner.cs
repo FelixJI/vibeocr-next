@@ -45,7 +45,7 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
   internal void RestoreContext(PdfDocumentEntry? previous) => pdfContext.Value = previous;
   internal WorkbenchState? NormalizeOutcome(WorkbenchState? state) => state is PdfWorkbenchState && ActivePdf is { } active && !ReferenceEquals(pdf, active) ? PdfState(active) : state;
 
-  internal bool Handles(WorkbenchCommand command) => command is SetPdfTaskEngineCommand or SetPdfTaskModelPresetCommand or ActivatePdfDocumentCommand or SavePdfAsCommand or ExportPdfDocumentsCommand or CancelPdfExportCommand or SetPdfPreviewPositionCommand or OpenPdfCommand or OpenDroppedPdfCommand or RotatePdfCommand or OrientPdfCommand or CorrectPdfOrientationCommand or InsertPdfBlankCommand or InsertPdfFromCommand or MovePdfPageCommand or ClosePdfCommand or DeletePdfPagesCommand or OcrPdfPagesCommand or AddPdfTextLayersCommand or DeletePdfTextLayersCommand or CancelPdfCommand or SetPdfProcessingSettingsCommand or SavePdfCommand or SelectPdfPagesCommand or SelectAllPdfPagesCommand or SelectPdfPageCommand or SetCurrentPdfPageCommand or SetPdfDemandCommand or UpdatePdfBlockTextCommand or EditPdfStructureTableCommand or ExportPdfStructureCommand or RetryPdfPageInspectCommand or SetPdfWindowCommand;
+  internal bool Handles(WorkbenchCommand command) => command is SetPdfTaskEngineCommand or SetPdfTaskModelPresetCommand or ActivatePdfDocumentCommand or SavePdfAsCommand or ExportPdfDocumentsCommand or ExportPdfPagesCommand or CancelPdfExportCommand or SetPdfPreviewPositionCommand or OpenPdfCommand or OpenDroppedPdfCommand or RotatePdfCommand or OrientPdfCommand or CorrectPdfOrientationCommand or InsertPdfBlankCommand or InsertPdfFromCommand or MovePdfPageCommand or ClosePdfCommand or DeletePdfPagesCommand or OcrPdfPagesCommand or AddPdfTextLayersCommand or DeletePdfTextLayersCommand or CancelPdfCommand or SetPdfProcessingSettingsCommand or SavePdfCommand or SelectPdfPagesCommand or SelectAllPdfPagesCommand or SelectPdfPageCommand or SetCurrentPdfPageCommand or SetPdfDemandCommand or UpdatePdfBlockTextCommand or EditPdfStructureTableCommand or ExportPdfStructureCommand or RetryPdfPageInspectCommand or SetPdfWindowCommand;
 
   internal async ValueTask<WorkbenchState?> ExecuteAsync(WorkbenchCommand command, CancellationToken cancellationToken) => command switch
   {
@@ -54,6 +54,7 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
     ActivatePdfDocumentCommand => await ActivatePdfAsync(PdfEntry!, cancellationToken),
     SavePdfAsCommand => await SavePdfAsync(cancellationToken, true),
     ExportPdfDocumentsCommand export => await ExportPdfDocumentsAsync(export, cancellationToken),
+    ExportPdfPagesCommand pages => await ExportPdfPagesAsync(pages, cancellationToken),
     CancelPdfExportCommand => CancelPdfExport(),
     SetPdfPreviewPositionCommand position => SetPdfPreviewPosition(position),
     OpenPdfCommand => await OpenPdfAsync(cancellationToken),
@@ -91,6 +92,7 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
 
   private readonly HashSet<Task> pdfBackgroundOperations = [];
   private bool pdfExitReview;
+  private bool pickingExportFolder;
   private PdfDocumentEntry? pdfClosingPreviewDrain;
   // T2 App 全局按需协调器：准入/水位/写栅栏/暖缓存/资源释放观测。
   // transport 为 null（native wire 未接入/能力未广播）时全部直通 legacy 路径。
@@ -375,7 +377,7 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
   }
   private async Task<bool> ClosePdfEntryAsync(PdfDocumentEntry entry, CancellationToken ct)
   {
-    if (pdfWorkspace.Documents.Any(item => item.Closing) || pdfWorkspace.Exporting) return false;
+    if (pdfWorkspace.Documents.Any(item => item.Closing) || pdfWorkspace.Exporting || pdfWorkspace.ExportingPages) return false;
     entry.Closing = true;
     ReconcilePdfResultDemand(entry.Model);
     PdfPreviewPosition? discardedDraft = null;
@@ -644,11 +646,50 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
       if (saveAs && result?.Disposition != PdfSaveDisposition.Unconfirmed) pdfWorkspace.ReleaseSaveAsTarget(entry);
     }
   }
+  private async Task<string?> PickPdfExportFolderAsync(CancellationToken ct)
+  {
+    if (pickingExportFolder || pdfWorkspace.Exporting || pdfWorkspace.ExportingPages)
+      throw new InvalidOperationException("请等待当前副本导出完成");
+    pickingExportFolder = true;
+    try
+    {
+      string? directory = await pickExportFolder();
+      ct.ThrowIfCancellationRequested();
+      if (pdfExitReview || pdfWorkspace.Documents.Any(item => item.Closing))
+        throw new InvalidOperationException("文档正在关闭确认中");
+      return directory;
+    }
+    finally { pickingExportFolder = false; }
+  }
+
+  private async Task<PdfWorkbenchState?> ExportPdfPagesAsync(ExportPdfPagesCommand command, CancellationToken ct)
+  {
+    var entry = PdfEntry ?? throw new InvalidOperationException("请先打开 PDF 文档");
+    var plan = pdfWorkspace.CreatePageCopyPlan(entry, command.Pages);
+    string? directory = await PickPdfExportFolderAsync(ct);
+    if (directory is null)
+    {
+      entry.CancelPageCopyPicker();
+      return ActivePdf is { } current ? PdfState(current) : EmptyPdfState();
+    }
+    if (!plan.IsCurrent() || entry.Model.IsSettling)
+      throw new InvalidOperationException("文档或勾选页已变化，请重新确认后导出");
+    var start = PdfState(entry.Model) with { IsBusy = true, ExportingPages = true, PageCopyNotice = null };
+    return PublishPdfStartThenTrack(start, async () =>
+    {
+      try { await pdfWorkspace.ExportPagesAsync(directory, plan, ct); }
+      finally
+      {
+        if (ActivePdf is { } active) operations.PublishTerminal(PdfState(active));
+      }
+    });
+  }
+
   private async Task<PdfWorkbenchState?> ExportPdfDocumentsAsync(ExportPdfDocumentsCommand command, CancellationToken ct)
   {
     if (pdfWorkspace.Documents.Any(entry => entry.Model.HasSession && !entry.Model.CanCopyExport)) throw new InvalidOperationException("当前 Runtime 不支持副本导出");
     PdfExportItem[] plan = pdfWorkspace.CreateExportPlan(command.ModifiedOnly, command.Retry);
-    string? directory = await pickExportFolder();
+    string? directory = await PickPdfExportFolderAsync(ct);
     if (directory is null || ActivePdf is null) return ActivePdf is { } model ? PdfState(model) : EmptyPdfState();
     PdfExportCancelSmokeProbe? probe = ExportSmokeProbe;
     bool gate = probe is not null && !command.Retry && probe.ExpectedGeneration == pdfWorkspace.ExportGeneration + 1 &&
@@ -779,7 +820,8 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
       viewModel.CanDemandPages,
       viewModel.CanDemandPages && viewModel.SelectedPage >= 0 && viewModel.SelectedPage < viewModel.Pages.Count &&
         (viewModel.SelectedPage < pdfWindowStart || viewModel.SelectedPage >= pdfWindowStart + 64)
-        ? ProjectPage(viewModel, viewModel.SelectedPage, includeResources: false) : null);
+        ? ProjectPage(viewModel, viewModel.SelectedPage, includeResources: false) : null,
+      viewModel.CanExportPages, pdfWorkspace.ExportingPages, PdfEntry?.PageCopyNotice);
   }
 
   private PdfWorkbenchPage ProjectPage(PdfViewModel model, int index, bool includeResources)
@@ -830,6 +872,7 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
       PdfIssueKind.BackendUnavailable => "pdf.backendUnavailable",
       PdfIssueKind.OutOfMemory => "pdf.outOfMemory",
       PdfIssueKind.Cancelled => "pdf.cancelled",
+      PdfIssueKind.PageCopyUnconfirmed => "pdf.pageCopyUnconfirmed",
       PdfIssueKind.Failed => "pdf.failed",
       _ => viewModel.PageCount > 0 ? "pdf.open" : "pdf.empty",
     };

@@ -535,6 +535,15 @@ export class WorkbenchWebRuntime {
         typeof action.documentId === "string"
       )
         await this.drainRetiringPdfPreview(action.documentId);
+      if (type === "pdf.exportPages") {
+        // 从页详情返回时，旧组件仍可能有待确认的校正草稿。确认前不提交导出。
+        try {
+          await this.drainRetiringPdfPreview(action.documentId);
+        } catch {
+          return "rejected";
+        }
+        if (generation !== this.startGeneration) return "rejected";
+      }
       const receipt = await this.bridge.execute(command);
       if (generation !== this.startGeneration) return "unconfirmed";
       if (!receipt.ok) {

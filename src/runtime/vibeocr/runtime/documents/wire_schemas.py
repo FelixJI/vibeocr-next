@@ -16,6 +16,7 @@ from enum import StrEnum
 from typing import Annotated, Any, Self
 
 from pydantic import BaseModel, Field, model_validator
+from vibeocr.runtime.documents.page_copy import require_page_copy
 from vibeocr.runtime.documents.text_layer_policy import require_line_geometry
 
 # ---- pdf.demand.v1 读上下文 --------------------------------------------
@@ -210,6 +211,20 @@ class SaveRequest(BaseModel):
     copy_export: bool = False
     overwrite: bool = True
     rebind_target: bool = False
+    copy_pages: list[Annotated[int, Field(strict=True)]] | None = None
+
+    @model_validator(mode="after")
+    def _validate_page_copy(self) -> Self:
+        if "copy_pages" in self.model_fields_set:
+            require_page_copy(
+                self.copy_pages,
+                path=self.path,
+                copy_export=self.copy_export,
+                overwrite=self.overwrite,
+                rewrite_text_layers=self.rewrite_text_layers,
+                rebind_target=self.rebind_target,
+            )
+        return self
 
 
 class RotateRequest(BaseModel):

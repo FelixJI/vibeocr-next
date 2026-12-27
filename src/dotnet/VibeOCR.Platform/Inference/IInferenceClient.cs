@@ -134,6 +134,9 @@ public interface IInferenceClient : IAsyncDisposable
     Task<string> SavePdfOperationAsync(string sessionId, string outputPath,
         IReadOnlyDictionary<string, System.Text.Json.JsonElement> settings, bool copyExport, bool rebindTarget, bool overwrite, CancellationToken ct)
         => copyExport || rebindTarget || !overwrite ? Task.FromException<string>(new NotSupportedException("PDF copy export unavailable")) : SavePdfWithSettingsAsync(sessionId, outputPath, settings, ct);
+    Task<string> ExportPdfPagesAsync(string sessionId, string outputPath,
+        IReadOnlyDictionary<string, System.Text.Json.JsonElement> settings, IReadOnlyList<int> pages, CancellationToken ct)
+        => Task.FromException<string>(new NotSupportedException("PDF page copy unavailable"));
     Task LoadPdfDemandAsync(string sessionId, Wire.PdfDemandLoadRequest request, Action<System.Text.Json.JsonElement> progress, CancellationToken ct) =>
         Task.FromException(new NotSupportedException("PDF demand reads unavailable."));
     Task<byte[]> RenderPdfThumbnailDemandAsync(string sessionId, Wire.RenderThumbnailRequest request, CancellationToken ct) =>

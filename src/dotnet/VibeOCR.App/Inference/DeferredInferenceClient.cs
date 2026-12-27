@@ -635,6 +635,16 @@ public sealed class DeferredInferenceClient(CancellationToken shutdownToken = de
         probe.CapturePipeline ? saved => new PdfSmokeRequestProbe.ResultFacts(null, Detail: saved) : null);
   }
   public async Task<string> SavePdfWithSettingsAsync(string sessionId, string outputPath, IReadOnlyDictionary<string, System.Text.Json.JsonElement> settings, CancellationToken ct) { await _gate.WaitAsync(ct); return await Current.SavePdfWithSettingsAsync(sessionId, outputPath, settings, ct); }
+  public async Task<string> ExportPdfPagesAsync(string sessionId, string outputPath,
+    IReadOnlyDictionary<string, JsonElement> settings, IReadOnlyList<int> pages, CancellationToken ct)
+  {
+    await _gate.WaitAsync(ct);
+    PdfSmokeRequestProbe? probe = PdfSmokeProbe;
+    if (probe is null) return await Current.ExportPdfPagesAsync(sessionId, outputPath, settings, pages, ct);
+    return await probe.MeasureAsync("export_pages", sessionId, -1, pages.Count,
+      () => Current.ExportPdfPagesAsync(sessionId, outputPath, settings, pages, ct),
+      probe.CapturePipeline ? saved => new PdfSmokeRequestProbe.ResultFacts(null, Detail: saved) : null);
+  }
 
   public async Task ClosePdfSessionAsync(string sessionId, CancellationToken ct)
   {

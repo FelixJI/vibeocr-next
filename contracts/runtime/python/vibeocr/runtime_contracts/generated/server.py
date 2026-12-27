@@ -545,11 +545,24 @@ REQUEST_JSON_SCHEMAS: dict[str, dict[str, Any]] = {'AddTextLayerRequest': {'addi
                            'required': [],
                            'type': 'object'},
  'SaveRequest': {'additionalProperties': False,
+                 'if': {'required': ['copy_pages']},
                  'properties': {'copy_export': {'default': False,
                                                 'description': 'pdf.copy-export.v1: publish a copy '
                                                                'without clearing dirty or changing '
                                                                'the target.',
                                                 'type': 'boolean'},
+                                'copy_pages': {'description': 'pdf.page-copy.v1: copy selected '
+                                                              'zero-based pages in document order. '
+                                                              'Keep the current text layer and '
+                                                              'flatten visible form fields. Omit '
+                                                              'for a whole-document save.',
+                                               'items': {'maximum': 4095,
+                                                         'minimum': 0,
+                                                         'type': 'integer'},
+                                               'maxItems': 512,
+                                               'minItems': 1,
+                                               'type': 'array',
+                                               'uniqueItems': True},
                                 'overwrite': {'default': True,
                                               'description': 'pdf.copy-export.v1: false commits '
                                                              'atomically only when the target does '
@@ -572,6 +585,12 @@ REQUEST_JSON_SCHEMAS: dict[str, dict[str, Any]] = {'AddTextLayerRequest': {'addi
                                 'rewrite_text_layers': {'default': True,
                                                         'title': 'Rewrite Text Layers',
                                                         'type': 'boolean'}},
+                 'then': {'properties': {'copy_export': {'const': True},
+                                         'overwrite': {'const': False},
+                                         'path': {'pattern': '\\S', 'type': 'string'},
+                                         'rebind_target': {'const': False},
+                                         'rewrite_text_layers': {'const': False}},
+                          'required': ['path', 'copy_export', 'overwrite', 'rewrite_text_layers']},
                  'type': 'object'},
  'SettingsSnapshot': {'additionalProperties': False,
                       'description': 'Backend settings snapshot/exchange. download_source_ids '
@@ -2624,7 +2643,8 @@ RESPONSE_JSON_SCHEMAS: dict[str, dict[str, Any]] = {'addPdfTextLayer': {'additio
                                                                                            'ocr.default-recognition-mode.v1',
                                                                                            'pdf.page-inspect.v1',
                                                                                            'pdf.block-edit.v1',
-                                                                                           'pdf.copy-export.v1']},
+                                                                                           'pdf.copy-export.v1',
+                                                                                           'pdf.page-copy.v1']},
                                                       'type': 'array',
                                                       'uniqueItems': True},
                                      'capability_descriptors': {'items': {'additionalProperties': False,
