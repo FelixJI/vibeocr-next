@@ -709,12 +709,15 @@ public sealed record ClearImageConversionCommand : WorkbenchCommand;
 public sealed record RemoveImageConversionItemCommand(Guid ItemId) : WorkbenchCommand;
 public sealed record MoveImageConversionItemCommand(Guid ItemId, int Delta) : WorkbenchCommand;
 public sealed record SetImageConversionWindowCommand(int Start) : WorkbenchCommand;
+public sealed record CreateImagePdfCommand(long Generation, long QueueRevision, int ItemCount) : WorkbenchCommand;
+public sealed record CancelImagePdfCommand(long Generation) : WorkbenchCommand;
 public sealed record ImageConversionItem(Guid Id, string Name);
 public sealed record ImageConversionWorkbenchState(int ItemCount, IReadOnlyList<ImageConversionItem> Items, int WindowStart = 0) : WorkbenchState
 {
   public long QueueRevision { get; init; }
   public int WindowSize { get; init; }
   public override string Scope => "imageConversion";
+  public ImagePdfExportState? PdfExport { get; init; }
   public Guid? BatchId { get; init; }
 }
 public sealed record StartImageConversionCommand(

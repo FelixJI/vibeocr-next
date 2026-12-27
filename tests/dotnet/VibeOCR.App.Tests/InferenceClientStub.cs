@@ -61,6 +61,9 @@ internal abstract class InferenceClientStub : IInferenceClient
         CancellationToken cancellationToken) =>
         throw new NotImplementedException();
 
+    public virtual Task WriteImagePdfAsync(IReadOnlyList<string> paths, Stream output, CancellationToken ct) =>
+        throw new NotSupportedException();
+
     public virtual Task<PdfSessionOpenResult> OpenPdfSessionAsync(
         string path,
         string? password,

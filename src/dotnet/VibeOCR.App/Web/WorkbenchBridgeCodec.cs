@@ -417,6 +417,19 @@ public static class WorkbenchBridgeCodec
         EnsureObjectWithFields(arguments, new HashSet<string>((string[])["resourceUri", "presetId", "presetBinding", "sessionId", "revision"]), "command arguments");
         return new SavePresetImageCommand(ReadAnnotationResourceUri(arguments), arguments.GetProperty("presetId").GetString() ?? "", "pinEdit",
           ParseGuidArgument(arguments, "sessionId"), ParseContentRevision(arguments), ReadPresetBinding(arguments));
+      case ("imageConversion", "createPdf"):
+        EnsureObjectWithFields(arguments, new HashSet<string> { "generation", "queueRevision", "itemCount" }, "command arguments");
+        long generation = arguments.GetProperty("generation").GetInt64();
+        long expectedRevision = arguments.GetProperty("queueRevision").GetInt64();
+        int itemCount = arguments.GetProperty("itemCount").GetInt32();
+        if (generation < 0 || expectedRevision < 0 || itemCount is < 1 or > 512)
+          throw new WorkbenchBridgeProtocolException("Invalid image PDF selection.");
+        return new CreateImagePdfCommand(generation, expectedRevision, itemCount);
+      case ("imageConversion", "cancelPdf"):
+        EnsureObjectWithFields(arguments, new HashSet<string> { "generation" }, "command arguments");
+        long cancelGeneration = arguments.GetProperty("generation").GetInt64();
+        if (cancelGeneration <= 0) throw new WorkbenchBridgeProtocolException("Invalid image PDF generation.");
+        return new CancelImagePdfCommand(cancelGeneration);
       case ("imageConversion", "start"):
         HashSet<string> startFields = ["batchId", "itemCount", "presetBinding"];
         long? queueRevision = null;
@@ -2011,6 +2024,7 @@ public static class WorkbenchBridgeCodec
     },
     ImageConversionWorkbenchState conversion => new
     {
+      conversion.PdfExport,
       conversion.ItemCount, conversion.Items, conversion.WindowStart, conversion.WindowSize, conversion.BatchId, conversion.QueueRevision,
     },
     BatchWorkbenchState batch => new

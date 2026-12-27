@@ -662,6 +662,12 @@ public sealed record Health
     public IReadOnlyList<CapabilityDescriptor>? CapabilityDescriptors { get; init; }
 }
 
+public sealed record ImagePdfRequest
+{
+    [JsonPropertyName("paths")]
+    public required IReadOnlyList<string> Paths { get; init; }
+}
+
 public sealed record InsertBlankRequest
 {
     [JsonPropertyName("after_index")]

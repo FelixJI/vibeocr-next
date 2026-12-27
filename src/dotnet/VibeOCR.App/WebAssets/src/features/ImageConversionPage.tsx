@@ -4,6 +4,7 @@ import { CapabilityGate } from "../components/CapabilityGate";
 import { EmptyStage, Workspace } from "../components/Workspace";
 import { useImageConversion } from "./useImageConversion";
 import { ImageConversionExport } from "./ImageConversionExport";
+import { ImagePdfExport } from "./ImagePdfExport";
 import { Panel } from "./FeaturePanels";
 import type { FeatureProps } from "./FeatureValues";
 import { countValue, queueFiles } from "./fileQueues";
@@ -20,7 +21,9 @@ const outcomeLabels = {
 
 export function ImageConversionPage({ viewState, actions }: FeatureProps) {
   const conversion = useImageConversion({ viewState, actions });
-  const { state, available, count, report, executing: exporting } = conversion;
+  const { state, available, count, report, pdf, pdfBusy, executing } =
+    conversion;
+  const exporting = executing || pdfBusy;
   const windowStart = countValue(state.windowStart);
   const items = queueFiles(state.items);
   const [target, setTarget] = useState<{
@@ -87,10 +90,24 @@ export function ImageConversionPage({ viewState, actions }: FeatureProps) {
           title="转换队列"
           actions={<span className="conversion-count">{count} 张图片</span>}
         >
+          {pdf && (
+            <ImagePdfExport
+              key={`${viewState.recoveryGeneration ?? 0}:${pdf.revision}:${pdf.generation}:${pdf.phase}`}
+              state={pdf}
+              count={count}
+              busy={pdfBusy}
+              disabled={!viewState.connected || executing || !!state.batchId}
+              actions={actions}
+            />
+          )}
           {count === 0 ? (
             <EmptyStage
               title="队列为空"
-              detail="添加或拖入图片，选择输出目录与预设后开始转换。"
+              detail={
+                pdf
+                  ? "添加或拖入图片，按顺序合并为 PDF，或选择预设逐张转换。"
+                  : "添加或拖入图片，选择输出目录与预设后开始转换。"
+              }
             />
           ) : (
             <>

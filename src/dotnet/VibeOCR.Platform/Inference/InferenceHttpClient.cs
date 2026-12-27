@@ -300,6 +300,35 @@ public sealed class InferenceHttpClient : IInferenceClient
             doc.RootElement.TryGetProperty("images_missing", out JsonElement missing) ? missing.GetInt32() : 0);
     }
 
+    public async Task WriteImagePdfAsync(IReadOnlyList<string> paths, Stream output, CancellationToken ct)
+    {
+        using StringContent content = _runtime.CreateJsonContent(new Wire.ImagePdfRequest { Paths = paths });
+        using HttpResponseMessage response = await _runtime.PostStreamAsync(
+            RuntimeOperationPaths.CreateImagePdf, content, ct).ConfigureAwait(false);
+        await EnsureSuccessAsync(response, ct).ConfigureAwait(false);
+        if (response.Content.Headers.ContentType?.MediaType != "application/pdf" ||
+            response.Content.Headers.ContentLength is not long size || size is < 12 or > (128L << 20))
+            throw new InvalidDataException("Expected a bounded PDF response.");
+
+        // ResponseHeadersRead returns before the body arrives. Bound that phase too,
+        // and never promote a partially written file if the connection ends early.
+        using var transfer = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        transfer.CancelAfter(TimeSpan.FromMinutes(2));
+        CancellationToken token = transfer.Token;
+        await using Stream input = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+        byte[] buffer = new byte[64 * 1024];
+        long remaining = size;
+        while (remaining > 0)
+        {
+            int length = (int)Math.Min(remaining, buffer.Length);
+            await input.ReadExactlyAsync(buffer.AsMemory(0, length), token).ConfigureAwait(false);
+            if (remaining == size && !buffer.AsSpan(0, 5).SequenceEqual("%PDF-"u8))
+                throw new InvalidDataException("Invalid PDF response header.");
+            await output.WriteAsync(buffer.AsMemory(0, length), token).ConfigureAwait(false);
+            remaining -= length;
+        }
+    }
+
     public Task<PdfSessionOpenResult> OpenPdfSessionAsync(string path, string? password, CancellationToken ct)
         => _pdf.OpenAsync(path, password, ct);
 

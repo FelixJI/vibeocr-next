@@ -468,6 +468,12 @@ public sealed class DeferredInferenceClient(CancellationToken shutdownToken = de
     return await Current.FetchResultAssetAsync(jobId, itemId, assetId, cancellationToken);
   }
 
+  public async Task WriteImagePdfAsync(IReadOnlyList<string> paths, Stream output, CancellationToken ct)
+  {
+    await _gate.WaitAsync(ct);
+    await Current.WriteImagePdfAsync(paths, output, ct);
+  }
+
   public async Task<PdfSessionOpenResult> OpenPdfSessionAsync(
     string path, string? password, CancellationToken ct)
   {

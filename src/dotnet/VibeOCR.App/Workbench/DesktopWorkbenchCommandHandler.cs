@@ -42,6 +42,7 @@ public sealed class DesktopWorkbenchCommandHandler :
     "recognition.renewResult",
       "recognition.annotation",
       "imageConversion.convert",
+      "imageConversion.createPdf",
       "batch.add",
       "batch.export",
       "batch.run",
@@ -151,7 +152,6 @@ public sealed class DesktopWorkbenchCommandHandler :
     // 工程打开事务终止（取消/超时/替换）经既有状态邮箱发布终态，不触碰 UI 线程。
     Image.ProjectOpenTerminated += Image.OnProjectOpenTerminated;
     Settings.PinnedTextEnvironmentChanged += Image.InvalidateChangedTextEnvironment;
-    ImageConversion = new WorkbenchImageConversionOwner(windowHandle, Settings);
     pickExportFolder ??= async () =>
     {
       var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
@@ -159,6 +159,8 @@ public sealed class DesktopWorkbenchCommandHandler :
       WinRT.Interop.InitializeWithWindow.Initialize(picker, windowHandle());
       return (await picker.PickSingleFolderAsync())?.Path;
     };
+    ImageConversion = new WorkbenchImageConversionOwner(windowHandle, Settings, pickExportFolder,
+      () => pdfFactory().Inference, ensureRuntimeReady, operations);
     Batch = new WorkbenchBatchOwner(batchFactory, pickExportFolder, Settings, Resources, Selection, operations);
     Pdf = new WorkbenchPdfOwner(confirmPdfClose, flushPdfPreview, optionsLayout, pdfFactory, pickExportFolder, pickPdfSavePath, windowHandle, Settings, Resources, Selection, operations, resultActionPlatform);
     QrCode = new WorkbenchQrCodeOwner(annotatedImagePlatform, qrCodeFactory, windowHandle, Resources, operations);

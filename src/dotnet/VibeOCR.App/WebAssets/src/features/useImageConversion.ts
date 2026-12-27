@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import type { AppAction, AppCommandReceipt } from "../app/types";
-import { isCount } from "../app/valueGuards";
+import { isCount, isRecord } from "../app/valueGuards";
 import { editorPreferences } from "../components/editorPreferences";
 import { feature, type FeatureProps } from "./FeatureValues";
 import { countValue } from "./fileQueues";
@@ -113,6 +113,24 @@ export function useImageConversion({ viewState, actions }: FeatureProps) {
   const [transient, setTransient] = useState<ConversionReport>();
   const last = transient ?? settled;
   const executing = !!progress;
+  const book = state.pdfExport;
+  const pdf =
+    viewState.capabilities.includes("imageConversion.createPdf") &&
+    isRecord(book) &&
+    isCount(book.generation) &&
+    typeof book.phase === "string" &&
+    ["idle", "running", "cancelling", "saved", "failed", "cancelled"].includes(
+      book.phase,
+    ) &&
+    revision !== undefined
+      ? {
+          generation: book.generation,
+          phase: book.phase,
+          revision,
+          message: typeof book.message === "string" ? book.message : "",
+        }
+      : undefined;
+  const pdfBusy = pdf?.phase === "running" || pdf?.phase === "cancelling";
   const current =
     last?.count === count &&
     last.revision === revision &&
@@ -122,6 +140,7 @@ export function useImageConversion({ viewState, actions }: FeatureProps) {
     current && !executing && revision !== undefined ? last : undefined;
   const canStart =
     available &&
+    !pdfBusy &&
     !executing &&
     count > 0 &&
     typeof directory === "string" &&
@@ -293,6 +312,8 @@ export function useImageConversion({ viewState, actions }: FeatureProps) {
     preferences,
     report,
     executing,
+    pdf,
+    pdfBusy,
     canStart,
     canRetry,
     status,

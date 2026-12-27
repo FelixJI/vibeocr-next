@@ -47,6 +47,8 @@ class _PdfChildLike(Protocol):
     proxy, not contract enforcement (DTO validation happens in the v2 routes).
     """
 
+    def create_image_pdf(self, paths: list[str]) -> bytes: ...
+
     def open_session(self, path: str) -> Any: ...
 
     def close_session(self, session_id: str) -> None: ...
@@ -212,6 +214,9 @@ class PdfProcessAdapter:
     # ------------------------------------------------------------------
     # Session lifecycle
     # ------------------------------------------------------------------
+
+    def create_image_pdf(self, paths: list[str]) -> bytes:
+        return self.ensure_started().create_image_pdf(paths)
 
     def open_session(self, path: str) -> OpenResponse:
         child = self.ensure_started()

@@ -602,6 +602,49 @@
         }
       }
     },
+    "/v2/pdf/from_images": {
+      "post": {
+        "operationId": "createImagePdf",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImagePdfRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "One PDF page per input image in the supplied order.",
+            "content": {
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "423": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/v2/pdf/sessions/open": {
       "post": {
         "operationId": "openPdfSession",
@@ -3386,6 +3429,25 @@
           "windows",
           "paddleocr"
         ]
+      },
+      "ImagePdfRequest": {
+        "properties": {
+          "paths": {
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32767
+            },
+            "minItems": 1,
+            "maxItems": 512,
+            "type": "array"
+          }
+        },
+        "required": [
+          "paths"
+        ],
+        "type": "object",
+        "additionalProperties": false
       },
       "OpenRequest": {
         "properties": {

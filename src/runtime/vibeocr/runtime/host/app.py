@@ -1086,6 +1086,34 @@ def create_app(
             ErrorCode.INTERNAL_ERROR, instance_id, detail={"error": str(exc)}
         )
 
+    @app.post("/v2/pdf/from_images")
+    async def create_image_pdf(request: Request) -> Response:
+        from vibeocr.runtime.documents.wire_schemas import ImagePdfError
+
+        try:
+            body = await _pdf_body(request, wire.ImagePdfRequest)
+            data = await asyncio.to_thread(
+                _pdf_adapter().create_image_pdf, body["paths"]
+            )
+            return Response(content=data, media_type="application/pdf")
+        except _PdfBadRequest:
+            return _error_response(ErrorCode.VALIDATION_ERROR, instance_id)
+        except ImagePdfError as exc:
+            if exc.reason_code == "image_pdf_busy":
+                return _error_response(
+                    ErrorCode.RUNTIME_BUSY,
+                    instance_id,
+                    detail={"reason_code": exc.reason_code},
+                )
+            return _error_response(
+                ErrorCode.VALIDATION_ERROR,
+                instance_id,
+                detail={"reason_code": exc.reason_code, "position": exc.position},
+            )
+        except Exception:
+            # 不将文件名、输入路径和底层异常发到桌面。
+            return _error_response(ErrorCode.INTERNAL_ERROR, instance_id)
+
     @app.post("/v2/pdf/sessions/open", response_model=wire.PdfOpenResponse)
     async def pdf_open(request: Request) -> JsonResult:
         try:

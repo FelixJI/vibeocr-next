@@ -223,6 +223,11 @@ type NonDocumentAction =
         queueRevision?: number;
       }
     >
+  | Action<
+      "imageConversion.createPdf",
+      { generation: number; queueRevision: number; itemCount: number }
+    >
+  | Action<"imageConversion.cancelPdf", { generation: number }>
   | Action<"imageConversion.cancel", { batchId: string }>
   | Action<
       "imageConversion.convertItem",
