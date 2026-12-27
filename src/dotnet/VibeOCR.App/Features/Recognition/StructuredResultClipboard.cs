@@ -16,10 +16,24 @@ public interface IStructuredClipboardPlatform
   Task WriteTableAsync(string tsv, string html, CancellationToken cancellationToken);
 
   Task WriteTextAsync(string text, CancellationToken cancellationToken);
+
+  // 立即写入的平台可直接委托。存在等待或重试时，必须在每次写入前复核结果。
+  Task WriteCurrentTextAsync(string text, Action ensureCurrent, CancellationToken cancellationToken)
+  {
+    ensureCurrent();
+    return WriteTextAsync(text, cancellationToken);
+  }
 }
 
 public sealed class WindowsStructuredClipboardPlatform : IStructuredClipboardPlatform
 {
+  internal Action<DataPackage> WritePackage { get; init; } = static package =>
+  {
+    Clipboard.SetContent(package);
+    Clipboard.Flush();
+  };
+  internal Func<TimeSpan, CancellationToken, Task> WaitForRetryAsync { get; init; } = Task.Delay;
+
   public async Task WriteTableAsync(
     string tsv,
     string html,
@@ -33,32 +47,36 @@ public sealed class WindowsStructuredClipboardPlatform : IStructuredClipboardPla
     await SetContentWithRetryAsync(package, cancellationToken);
   }
 
-  public Task WriteTextAsync(string text, CancellationToken cancellationToken)
+  public Task WriteTextAsync(string text, CancellationToken cancellationToken) =>
+    WriteCurrentTextAsync(text, null, cancellationToken);
+
+  public Task WriteCurrentTextAsync(string text, Action? ensureCurrent, CancellationToken cancellationToken)
   {
     // 空文本是合法复制结果（如空 raw 模式）：写入空字符串即清空剪贴板
     // 文本；仅 null 拒绝。复用同一 busy 重试/取消边界。
     ArgumentNullException.ThrowIfNull(text);
     var package = new DataPackage { RequestedOperation = DataPackageOperation.Copy };
     package.SetText(text);
-    return SetContentWithRetryAsync(package, cancellationToken);
+    return SetContentWithRetryAsync(package, cancellationToken, ensureCurrent);
   }
 
-  private static async Task SetContentWithRetryAsync(
+  private async Task SetContentWithRetryAsync(
     DataPackage package,
-    CancellationToken cancellationToken)
+    CancellationToken cancellationToken,
+    Action? ensureCurrent = null)
   {
     for (int attempt = 0; ; attempt++)
     {
       cancellationToken.ThrowIfCancellationRequested();
+      ensureCurrent?.Invoke();
       try
       {
-        Clipboard.SetContent(package);
-        Clipboard.Flush();
+        WritePackage(package);
         return;
       }
       catch (COMException) when (attempt < 4)
       {
-        await Task.Delay(TimeSpan.FromMilliseconds(40 * (attempt + 1)), cancellationToken);
+        await WaitForRetryAsync(TimeSpan.FromMilliseconds(40 * (attempt + 1)), cancellationToken);
       }
       catch (COMException error)
       {

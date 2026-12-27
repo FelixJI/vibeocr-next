@@ -4130,8 +4130,8 @@ internal sealed partial class WorkbenchImageOwner(IAnnotatedImagePlatform annota
       command.ResourceUri, cancellationToken);
     string text = RecognitionLinesBlock.MatchingText(document.RootElement, command.LineIndexes)
       ?? throw new InvalidOperationException("The matching lines are no longer available.");
-    EnsureCurrentStructuredResource(command.ResourceUri);
-    await structuredClipboard.WriteTextAsync(text, cancellationToken);
+    await structuredClipboard.WriteCurrentTextAsync(
+      text, () => EnsureCurrentStructuredResource(command.ResourceUri), cancellationToken);
     return null;
   }
 
