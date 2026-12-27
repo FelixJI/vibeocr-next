@@ -377,7 +377,11 @@ public sealed class PdfWorkspaceTests
     Assert.Contains("已取消", shown.PageCopyNotice);
     Assert.DoesNotContain("已导出", shown.PageCopyNotice);
     Assert.DoesNotContain("已导出", shown.Summary);
-    if (lost) Assert.Contains("source_选页.pdf", shown.PageCopyNotice);
+    if (lost)
+    {
+      Assert.Contains("source_选页.pdf", shown.PageCopyNotice);
+      Assert.Equal("pdf.pageCopyUnconfirmed", shown.StatusCode);
+    }
     Assert.Equal(shown.PageCopyNotice, entry.PageCopyNotice);
     Assert.Single(fixture.Client.PageCopies);
     Assert.Empty(fixture.Client.Saves);
@@ -439,6 +443,7 @@ public sealed class PdfWorkspaceTests
       new WorkbenchStateEnvelope(1, "pdf", WorkbenchStateChange.Replace, shown));
     Assert.Equal(target, Assert.Single(fixture.Client.PageCopies).Path);
     Assert.DoesNotContain("等待", shown.Summary);
+    Assert.Equal(outcome == "lost" ? "pdf.pageCopyUnconfirmed" : "pdf.failed", shown.StatusCode);
     if (outcome == "recovery")
     {
       Assert.Contains("未提交", shown.PageCopyNotice);

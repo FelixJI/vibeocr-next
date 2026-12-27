@@ -872,6 +872,7 @@ internal sealed class WorkbenchPdfOwner(Func<PdfDocumentEntry, Task<PdfCloseDeci
       PdfIssueKind.BackendUnavailable => "pdf.backendUnavailable",
       PdfIssueKind.OutOfMemory => "pdf.outOfMemory",
       PdfIssueKind.Cancelled => "pdf.cancelled",
+      PdfIssueKind.PageCopyUnconfirmed => "pdf.pageCopyUnconfirmed",
       PdfIssueKind.Failed => "pdf.failed",
       _ => viewModel.PageCount > 0 ? "pdf.open" : "pdf.empty",
     };

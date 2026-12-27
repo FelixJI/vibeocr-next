@@ -1110,7 +1110,8 @@ public sealed class PdfViewModel(
     {
       _requiresReopen = submitted && !copy;
       if (UsesDemand && _requiresReopen) await ReconcileUnconfirmedAsync(Enumerable.Range(0, Pages.Count));
-      TerminalIssue = PdfIssueKind.Failed; Status = submitted ? "保存结果未确认，保留修改与目标" : "保存失败";
+      TerminalIssue = submitted && pageCopy is not null ? PdfIssueKind.PageCopyUnconfirmed : PdfIssueKind.Failed;
+      Status = submitted ? "保存结果未确认，保留修改与目标" : "保存失败";
       return new(submitted ? PdfSaveDisposition.Unconfirmed : PdfSaveDisposition.Failed, path, Status);
     }
     finally
@@ -2016,7 +2017,7 @@ public sealed class PdfViewModel(
 }
 
 /// <summary>PDF 操作的原生语义终态问题码；v2 错误映射与 <see cref="PdfViewModel"/> 的 LocalizeV2 一致。</summary>
-public enum PdfIssueKind { Cancelled, Failed, BackendUnavailable, OutOfMemory, OwnershipUnknown }
+public enum PdfIssueKind { Cancelled, Failed, BackendUnavailable, OutOfMemory, OwnershipUnknown, PageCopyUnconfirmed }
 
 /// <summary>单块文字编辑提交结果：applied/noop 二选一，失败携带用户可读原因。</summary>
 public sealed record PdfBlockEditResult(bool Applied, bool Noop, string? Error);

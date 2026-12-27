@@ -167,6 +167,24 @@ describe("PDF selected page copy", () => {
     expect(screen.getByText("已导出 5 页到 讲义_选页.pdf")).toBeVisible();
   });
 
+  it("asks to check the output instead of retrying when the copy receipt is lost", () => {
+    const notice =
+      "结果未确认，请先核对输出目录中的 讲义_选页.pdf，未自动重试。";
+    const actions = setup({
+      ...ready,
+      statusCode: "pdf.pageCopyUnconfirmed",
+      pageCopyNotice: notice,
+    });
+    expect(screen.getByText(notice)).toBeVisible();
+    expect(
+      screen.getByText("选页导出结果未确认，请先核对输出目录"),
+    ).toBeVisible();
+    expect(screen.queryByText(/PDF 操作失败/)).not.toBeInTheDocument();
+    actions.updatePdf({ statusCode: "pdf.failed", pageCopyNotice: "未提交" });
+    expect(screen.getByText(/PDF 操作失败/)).toBeVisible();
+    expect(screen.queryByText(/选页导出结果未确认/)).not.toBeInTheDocument();
+  });
+
   it("drops the old confirmation if the selected set changes without a revision change", async () => {
     const actions = setup(ready);
     fireEvent.click(open());

@@ -130,6 +130,7 @@ export function statusLabel(value: unknown, fallback: string): string {
     "pdf.page.failed": "失败",
     "pdf.empty": "尚未建立 PDF 会话",
     "pdf.failed": "PDF 操作失败，请检查文件或重试",
+    "pdf.pageCopyUnconfirmed": "选页导出结果未确认，请先核对输出目录",
     "pdf.backendUnavailable": "识别服务暂不可用，请检查运行时状态后重试",
     "pdf.outOfMemory": "内存或显存不足，请减少页数或关闭其他任务后重试",
     "pdf.cancelled": "PDF 操作已取消",
