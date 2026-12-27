@@ -592,6 +592,15 @@ internal static partial class ScrollCaptureSession
       PresentFailure();
     }
 
+    private void ShowSamplingStatus(string? progress = null)
+    {
+      // 点击完成后仍要收集稳定帧。缺帧、暂停与恢复时，不能沿用上一阶段的指令。
+      if (_state.Review is not null) return;
+      if (_state.OverlapMissing) _statusText.Text = "画面未衔接 · 请回到预览末尾";
+      else if (_state.FinishRequested) _statusText.Text = "请停止滚动，正在收尾…";
+      else if (progress is not null) _statusText.Text = progress;
+    }
+
     private void PresentChange(ScrollCaptureChange change, CapturedFrame? frame)
     {
       switch (change.Update)
@@ -607,7 +616,7 @@ internal static partial class ScrollCaptureSession
           RunOnUi(() =>
           {
             if (!_state.CanPresentCaptureProgress || _state.Stitcher?.FrameCount != 1) return;
-            _statusText.Text = _state.Automatic ? "已收首帧 · 自动滚动中" : "已收首帧 · 请滚动源窗口";
+            ShowSamplingStatus(_state.Automatic ? "已收首帧 · 自动滚动中" : "已收首帧 · 请滚动源窗口");
           });
           break;
         case ScrollCaptureUpdate.Accepted:
@@ -618,6 +627,7 @@ internal static partial class ScrollCaptureSession
           RunOnUi(() =>
           {
             if (_state.Review is not null || _state.OverlapMissing) return;
+            ShowSamplingStatus("已接回预览末尾 · 可继续滚动");
             _errorText.Visibility = Visibility.Collapsed;
             _finishButton.IsEnabled = _state.CanFinish;
           });
@@ -627,6 +637,7 @@ internal static partial class ScrollCaptureSession
           RunOnUi(() =>
           {
             if (_state.Review is not null || !_state.OverlapMissing) return;
+            ShowSamplingStatus();
             _finishButton.IsEnabled = false;
             _errorText.Text = change.Update == ScrollCaptureUpdate.AmbiguousOverlap
                 ? "有多处像素相同，无法确定方向和位移。请向回滚动到上次已收画面，再小幅滚动。"
@@ -636,7 +647,9 @@ internal static partial class ScrollCaptureSession
           break;
         case ScrollCaptureUpdate.ReverseReview:
           PresentReview(change.Review!,
-              "检测到反向滚动：该帧未加入已收选段。请丢弃反向帧后，按所选方向滚回已收边界再继续；也可点击完成直接交付已收选段。",
+              _state.FinishRequested && !_state.OverlapMissing
+                  ? "检测到反向滚动，该帧未加入已收选段。请核对预览，丢弃反向帧后继续收尾。"
+                  : "检测到反向滚动，该帧未加入已收选段。请丢弃反向帧后，按所选方向滚回已收边界再继续。",
               "丢弃反向帧并继续");
           break;
         case ScrollCaptureUpdate.OffsetReview:
@@ -646,7 +659,7 @@ internal static partial class ScrollCaptureSession
           break;
         case ScrollCaptureUpdate.AutomaticReview:
           PresentReview(change.Review!,
-              "自动滚动连续 3 次未前进：无法判断是否到达末尾，当前仅捕获已收选段。可确认后手动继续，或点击完成直接交付已收选段。",
+              "自动滚动连续 3 次未前进，无法判断是否到达末尾，当前仅捕获已收选段。可确认后手动继续。",
               "确认预览并继续");
           break;
         case ScrollCaptureUpdate.SegmentReview:
@@ -696,8 +709,8 @@ internal static partial class ScrollCaptureSession
       string status = $"已收 {stitcher.FrameCount} 帧 · {stitcher.Width} × {stitcher.Height} px";
       RunOnUi(() =>
       {
-        if (!_state.CanPresentCaptureProgress) return;
-        _statusText.Text = status;
+        if (_state.Review is not null) return;
+        ShowSamplingStatus(status);
         _finishButton.IsEnabled = _state.CanFinish;
       });
       QueueAcceptedPreview(stitcher, frame);
@@ -963,12 +976,12 @@ internal static partial class ScrollCaptureSession
       {
         if (!_state.IsCurrentReview(review)) return;
         _statusText.Text = "采集已暂停 · 确认期间仍计时";
-        _errorText.Text = message;
+        _finishButton.IsEnabled = _state.CanFinish;
+        _errorText.Text = _finishButton.IsEnabled ? message + "也可点击完成，开始收尾采样。" : message;
         _errorText.Visibility = Visibility.Visible;
         _confirmButton.Content = confirmLabel;
         _confirmButton.Visibility = Visibility.Visible;
         _confirmButton.IsEnabled = false;
-        _finishButton.IsEnabled = _state.CanFinish;
         _offsetBox.Visibility = pending is null ? Visibility.Collapsed : Visibility.Visible;
         _offsetBox.IsEnabled = true;
         if (pending is not null && _state.Stitcher is { } stitcher)
@@ -1067,7 +1080,7 @@ internal static partial class ScrollCaptureSession
         UpdateModeButtons();
         HideReview();
         _finishButton.IsEnabled = _state.CanFinish;
-        _statusText.Text = "滚动源窗口 · 完成后核对结果";
+        ShowSamplingStatus("滚动源窗口 · 完成后核对结果");
         RefreshCountdown();
       }
       ScrollCaptureDriver.RestoreForeground(_state, _source.Handle);
@@ -1132,7 +1145,7 @@ internal static partial class ScrollCaptureSession
         DisableStartControls();
         HideReview();
         _finishButton.IsEnabled = false;
-        _statusText.Text = "请停止滚动，正在收尾…";
+        ShowSamplingStatus();
         RefreshCountdown();
       }
     }

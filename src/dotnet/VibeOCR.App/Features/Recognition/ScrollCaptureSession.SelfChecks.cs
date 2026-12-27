@@ -702,6 +702,19 @@ internal static partial class ScrollCaptureSession
       }
     }
 
+    private void StartFinishSamplingNearDeadline()
+    {
+      CreateProgressRow();
+      var pause = _state.OpenReview(ScrollCaptureUpdate.AutomaticReview);
+      AdvanceSelfCheckClock(ScrollCaptureState.TotalTimeoutMs - _state.ElapsedMilliseconds - 25_000);
+      if (!_state.ResumeReview(pause.Review!))
+        throw new InvalidOperationException("Could not resume after reviewing the accepted frame.");
+      StartCountdown();
+      OnFinish(this, new RoutedEventArgs());
+      if (!_state.BeginFinishSampling() || !_timeText.Text.Contains("正在收尾", StringComparison.Ordinal))
+        throw new InvalidOperationException("Finish must start final sampling.");
+    }
+
     internal static async Task VerifyReverseRecoverySelfCheckAsync()
     {
       static CapturedFrame Frame(int top)
@@ -727,6 +740,8 @@ internal static partial class ScrollCaptureSession
           throw new InvalidOperationException("A reverse frame must offer explicit discard/continue, never impossible positive correction.");
         if (session._state.Stitcher?.FrameCount != 1 || !session._state.Stitcher.BuildFrame().Pixels.SequenceEqual(Frame(32).Pixels))
           throw new InvalidOperationException("Reverse review must not change the accepted segment.");
+        if (!session._finishButton.IsEnabled || !session._errorText.Text.Contains("点击完成", StringComparison.Ordinal))
+          throw new InvalidOperationException("An ordinary reverse review must retain the available finish action.");
         session.OnConfirm(session, new RoutedEventArgs());
         await session.ObserveFrameAsync(reverse);
         await session.ObserveFrameAsync(reverse);
@@ -737,9 +752,25 @@ internal static partial class ScrollCaptureSession
         await session._previewTask;
         if (session._state.Stitcher.FrameCount != 2 || session._state.Stitcher.Height != 116)
           throw new InvalidOperationException("Forward scrolling after discard must append to the retained accepted segment.");
+
+        session.StartFinishSamplingNearDeadline();
+        await session.ObserveFrameAsync(Frame(32));
+        await session.ObserveFrameAsync(Frame(32));
+        await session._previewTask;
+        await session.WaitForCountdownTickAsync();
+        if (!session._confirmButton.IsEnabled || session._finishButton.IsEnabled ||
+            !session._timeText.Text.Contains("请核对预览", StringComparison.Ordinal) ||
+            !session._errorText.Text.Contains("反向", StringComparison.Ordinal) ||
+            session._errorText.Text.Contains("点击完成", StringComparison.Ordinal))
+          throw new InvalidOperationException($"Final reverse review cannot offer Finish: {session._errorText.Text}");
+        session.OnConfirm(session, new RoutedEventArgs());
+        if (!session._statusText.Text.Contains("收尾", StringComparison.Ordinal) ||
+            !session._timeText.Text.Contains("正在收尾", StringComparison.Ordinal) || session._finishButton.IsEnabled)
+          throw new InvalidOperationException("Discarding the final reverse frame must return to final sampling.");
       }
       finally
       {
+        session.StopCountdown();
         session._state.Stop();
         await session._previewTask;
         session._window.Close();
@@ -827,12 +858,28 @@ internal static partial class ScrollCaptureSession
         if (session._state.Failure is not null || !session._finishButton.IsEnabled ||
             !session._state.Stitcher.BuildFrame().Pixels.SequenceEqual(Frame(0, 376).Pixels))
           throw new InvalidOperationException("Returning to an overlapping frame must safely resume and fill every missing strip.");
+        session.StartFinishSamplingNearDeadline();
+        await session.ObserveFrameAsync(Frame(420));
+        await session.ObserveFrameAsync(Frame(420));
+        await session.WaitForCountdownTickAsync();
+        if (!session._state.OverlapMissing || session._finishButton.IsEnabled ||
+            !session._timeText.Text.Contains("请向回滚动", StringComparison.Ordinal) ||
+            !session._errorText.Text.Contains("回滚", StringComparison.Ordinal) ||
+            session._statusText.Text.Contains("停止滚动", StringComparison.Ordinal))
+          throw new InvalidOperationException($"Conflicting final gap guidance: {session._timeText.Text} / {session._statusText.Text}");
+        await session.ObserveFrameAsync(Frame(280));
+        await session.ObserveFrameAsync(Frame(280));
+        if (session._state.OverlapMissing || session._errorText.Visibility == Visibility.Visible ||
+            !session._statusText.Text.Contains("收尾", StringComparison.Ordinal) || session._finishButton.IsEnabled ||
+            !session._timeText.Text.Contains("正在收尾", StringComparison.Ordinal))
+          throw new InvalidOperationException("Recovering the overlap must remove gap guidance and resume final sampling.");
         session.CancelFromUi();
         if (await session._state.Completion is not null)
           throw new InvalidOperationException("Cancellation must discard recovered output.");
       }
       finally
       {
+        session.StopCountdown();
         session._state.Stop();
         await session._previewTask;
         session._window.Close();
@@ -1015,18 +1062,7 @@ internal static partial class ScrollCaptureSession
           await session.ObserveFrameAsync(Periodic(96, 0));
           await session.ObserveFrameAsync(Periodic(96, 0));
           await session._previewTask;
-          if (finishing)
-          {
-            session.CreateProgressRow();
-            var pause = session._state.OpenReview(ScrollCaptureUpdate.AutomaticReview);
-            session.AdvanceSelfCheckClock(ScrollCaptureState.TotalTimeoutMs - 25_000);
-            if (!session._state.ResumeReview(pause.Review!))
-              throw new InvalidOperationException("Could not resume after reviewing the accepted frame.");
-            session.StartCountdown();
-            session.OnFinish(session, new RoutedEventArgs());
-            if (!session._state.BeginFinishSampling() || !session._timeText.Text.Contains("正在收尾", StringComparison.Ordinal))
-              throw new InvalidOperationException("Finish must start final sampling.");
-          }
+          if (finishing) session.StartFinishSamplingNearDeadline();
           await session.ObserveFrameAsync(Periodic(96, 2));
           await session.ObserveFrameAsync(Periodic(96, 2));
           await session._previewTask;
