@@ -59,6 +59,31 @@ def test_book_keeps_queue_order_exif_alpha_and_long_screenshot(tmp_path: Path):
         assert original.size == (80, 160) and original.getexif()[274] == 6
 
 
+@pytest.mark.parametrize("name", ["scan.png", "transparent.png", "scan.tiff"])
+def test_scanned_page_preserves_16_bit_gray_levels_on_white(tmp_path, name):
+    source = tmp_path / name
+    big_endian = name.endswith(".tiff")
+    row = b"".join(
+        value.to_bytes(2, "big" if big_endian else "little") * 40
+        for value in (65535, 8192, 32768, 8193)
+    )
+    scan = Image.frombytes("I;16B" if big_endian else "I;16", (160, 48), row * 48)
+    if name == "transparent.png":
+        # 8192 和 8193 缩到 8 位后同为 32，透明色只能匹配原始采样值。
+        scan.save(source, transparency=8193)
+    else:
+        scan.save(source)
+    data = build_image_pdf([str(source)], native=nullcontext)
+    with fitz.open(stream=data, filetype="pdf") as book:
+        bitmap = book[0].get_pixmap(dpi=96)
+        assert (bitmap.width, bitmap.height) == (160, 48)
+        assert bitmap.pixel(20, 24) == (255, 255, 255)
+        assert bitmap.pixel(60, 24) == (32, 32, 32)
+        assert bitmap.pixel(100, 24) == (128, 128, 128)
+        last = 255 if name == "transparent.png" else 32
+        assert bitmap.pixel(140, 24) == (last, last, last)
+
+
 def test_equal_pixel_sequences_keep_distinct_row_widths(tmp_path: Path):
     wide = tmp_path / "wide.png"
     narrow = tmp_path / "narrow.png"

@@ -24,6 +24,16 @@ _FORMATS = ("PNG", "JPEG", "BMP", "WEBP", "GIF", "TIFF", "JPEG2000")
 
 
 def _on_white(image: Image.Image) -> Image.Image:
+    if image.mode in ("I;16", "I;16L", "I;16B", "I;16N"):
+        # 直接转 RGB 会把大于 255 的灰度截为白色。先按 16 位原值匹配
+        # 透明色，再将 0–65535 线性映射到 0–255，保留扫描件的明暗。
+        levels = [(value + 128) // 257 for value in range(65536)]
+        transparent = image.info.get("transparency")
+        if isinstance(transparent, int) and 0 <= transparent < len(levels):
+            levels[transparent] = 255
+        gray = image.convert("I").point(levels, "L")
+        gray.info.pop("transparency", None)
+        return gray.convert("RGB")
     if not image.has_transparency_data:
         return image if image.mode == "RGB" else image.convert("RGB")
     rgba = image if image.mode == "RGBA" else image.convert("RGBA")
