@@ -941,6 +941,24 @@ export function RecognitionPage({ viewState, actions }: FeatureProps) {
                 line={review.index === undefined ? undefined : review.index + 1}
                 switchedToLines={review.switchedToLines}
                 disabled={reviewDisabled}
+                copy={
+                  canFind &&
+                  structuredUrl &&
+                  viewState.connected &&
+                  viewState.capabilities.includes("recognition.results") &&
+                  !restoring &&
+                  !booleanValue(state.isBusy)
+                    ? {
+                        resourceUri: structuredUrl,
+                        run: () =>
+                          actions.run({
+                            type: "recognition.copyMatchingLines",
+                            resourceUri: structuredUrl,
+                            lineIndexes: review.matches,
+                          }),
+                      }
+                    : undefined
+                }
                 onChange={review.changeFind}
                 onLocate={locate}
                 onClose={closeFind}

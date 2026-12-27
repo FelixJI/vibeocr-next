@@ -771,6 +771,26 @@ public sealed class WorkbenchBridgeCodecTests
   }
 
   [Fact]
+  public void MatchingLinesRequireOrderedIndexesWithinOneBridgeMessage()
+  {
+    Guid session = Guid.NewGuid();
+    const string resourceUri = "https://app.vibeocr/__resource/0123456789abcdef0123456789abcdef";
+    WorkbenchCommand Parse(object args) => WorkbenchBridgeCodec.ParseCommand(
+      CommandJson(session, "recognition", "copyMatchingLines", JsonSerializer.Serialize(args)), session).Command;
+    var all = Enumerable.Range(0, 10_000).ToArray();
+    var command = Assert.IsType<CopyMatchingRecognitionLinesCommand>(Parse(new { resourceUri, lineIndexes = all }));
+    Assert.Equal(all, command.LineIndexes);
+    foreach (object lineIndexes in new object[]
+    {
+      Array.Empty<int>(), new[] { -1 }, new[] { 10_000 }, new[] { 3, 3 }, new[] { 7, 4 },
+      new[] { 1.5 }, new[] { "2" }, 3, Enumerable.Range(0, 10_001).ToArray(),
+    })
+      Assert.Throws<WorkbenchBridgeProtocolException>(() => Parse(new { resourceUri, lineIndexes }));
+    Assert.Throws<WorkbenchBridgeProtocolException>(() =>
+      Parse(new { resourceUri, lineIndexes = new[] { 1 }, text = "不能用 Web 正文替换原行" }));
+  }
+
+  [Fact]
   public void NumericExcelExportIsBoundToAStructuredResource()
   {
     Guid session = Guid.NewGuid();

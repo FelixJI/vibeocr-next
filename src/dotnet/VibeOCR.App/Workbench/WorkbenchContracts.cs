@@ -498,6 +498,11 @@ public sealed record CopyRecognitionLinesCommand(
   string ResourceUri,
   string Mode) : WorkbenchCommand;
 
+/// <summary>当前纯文字结果中命中的原行，按宿主发布的行序复制。</summary>
+public sealed record CopyMatchingRecognitionLinesCommand(
+  string ResourceUri,
+  IReadOnlyList<int> LineIndexes) : WorkbenchCommand;
+
 /// <summary>表格子范围（含合并单元格裁剪）的原生复制，粘贴 Word/Excel 语义一致。</summary>
 public sealed record CopyStructuredCellsCommand(
   string ResourceUri,

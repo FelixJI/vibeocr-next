@@ -84,6 +84,7 @@ export function useLineReview(
   }
   return {
     query,
+    matches: query ? targets : [],
     changeFind,
     index,
     request,

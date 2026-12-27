@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using VibeOCR.App.Features.Batch;
 using VibeOCR.App.Features.Pdf;
@@ -10,6 +11,7 @@ using VibeOCR.App.Workbench;
 using VibeOCR.Contracts.HttpV2;
 using VibeOCR.Platform.Inference;
 using VibeOCR.Platform.Bootstrap;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
 using Wire = VibeOCR.Runtime.Contracts.Generated.Wire;
@@ -261,6 +263,104 @@ public sealed class StructuredResultWorkbenchTests
     using JsonDocument invalid = JsonDocument.Parse("""{"type":"lines","lines":[]}""");
     Assert.False(StructuredResultClipboard.TryBuildLinesText(
       invalid.RootElement, StructuredResultClipboard.LineModeRaw, out _));
+  }
+
+  [Theory]
+  [InlineData(true)]
+  [InlineData(false)]
+  public async Task MatchingLinesCopyRechecksResourceAfterClipboardBusy(bool undo)
+  {
+    var ct = TestContext.Current.CancellationToken;
+    var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    int attempts = 0;
+    DataPackage? written = null;
+    var clipboard = new WindowsStructuredClipboardPlatform
+    {
+      WritePackage = package =>
+      {
+        if (++attempts == 1) throw new COMException("Clipboard busy");
+        written = package;
+      },
+      WaitForRetryAsync = (_, token) =>
+      {
+        waiting.TrySetResult();
+        return resume.Task.WaitAsync(token);
+      },
+    };
+    await using var fixture = await ResultHandlerFixture.CreateAsync(new PlainLinesInferenceClient(), clipboard: clipboard);
+    var handler = fixture.Handler;
+    var edit = await handler.ExecuteAsync(new UpdateRecognitionLineCommand(
+      fixture.Completed.StructuredResult!.Url, 0, "第一段行一", "已校正 ９"), ct);
+    string updated = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(edit.States)).StructuredResult!.Url;
+    var pending = handler.ExecuteAsync(new CopyMatchingRecognitionLinesCommand(updated, (int[])[0]), ct);
+    try
+    {
+      await waiting.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+      if (undo)
+        Assert.Null((await handler.ExecuteAsync(
+          new UpdateRecognitionLineCommand(updated, 0, "已校正 ９", "第一段行一"), ct)).Error);
+    }
+    finally { resume.TrySetResult(); }
+    var outcome = await pending;
+    if (undo)
+    {
+      Assert.Null(written);
+      Assert.Equal(1, attempts);
+      Assert.NotNull(outcome.Error);
+    }
+    else
+    {
+      Assert.Null(outcome.Error);
+      Assert.Equal(2, attempts);
+      Assert.NotNull(written);
+      Assert.Equal("已校正 ９", await written.GetView().GetTextAsync().AsTask(ct));
+    }
+  }
+
+  [Fact]
+  public async Task MatchingLinesCopyPreservesSourceTextAndRejectsStaleSelections()
+  {
+    const string match = "订单  [AB.０７]";
+    var ct = TestContext.Current.CancellationToken;
+    await using var fixture = await ResultHandlerFixture.CreateAsync(new PlainLinesInferenceClient
+    {
+      Blocks = Enumerable.Range(0, 145).Select(i => JsonSerializer.SerializeToElement(new
+      {
+        text = i is 5 or 70 or 139 ? match : "备注",
+        order = i,
+      })).ToArray(),
+    });
+    string uri = fixture.Completed.StructuredResult!.Url;
+    var clipboard = fixture.Clipboard;
+    ValueTask<WorkbenchCommandOutcome> Copy(string url, params int[] lineIndexes)
+    {
+      Guid session = Guid.NewGuid();
+      string json = JsonSerializer.Serialize(new
+      {
+        version = 2, kind = "request", id = Guid.NewGuid(), type = "app.command",
+        payload = new
+        {
+          sessionId = session,
+          command = new { scope = "recognition", action = "copyMatchingLines", arguments = new { resourceUri = url, lineIndexes } },
+        },
+      });
+      return fixture.Handler.ExecuteAsync(WorkbenchBridgeCodec.ParseCommand(json, session).Command, ct);
+    }
+
+    Assert.Null((await Copy(uri, 5, 70, 139)).Error);
+    Assert.Equal($"{match}\n{match}\n{match}", clipboard.Text);
+    var edit = await fixture.Handler.ExecuteAsync(
+      new UpdateRecognitionLineCommand(uri, 70, match, "校对  ０９"), ct);
+    Assert.Null(edit.Error);
+    string updated = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(edit.States)).StructuredResult!.Url;
+    Assert.NotNull((await Copy(uri, 5, 70, 139)).Error);
+    Assert.NotNull((await Copy(updated, 5, 145)).Error);
+    Assert.Equal(1, clipboard.TextWrites);
+    Assert.Equal($"{match}\n{match}\n{match}", clipboard.Text);
+    Assert.Null((await Copy(updated, 5, 70)).Error);
+    Assert.Equal($"{match}\n校对  ０９", clipboard.Text);
+    Assert.Equal(2, clipboard.TextWrites);
   }
 
   [Fact]
@@ -1945,7 +2045,8 @@ public sealed class StructuredResultWorkbenchTests
     internal DesktopWorkbenchCommandHandler Handler { get; }
     internal RecognitionWorkbenchState Completed { get; private set; } = null!;
 
-    private ResultHandlerFixture(PlainLinesInferenceClient client, bool cancelPicker, SettingsViewModel settings)
+    private ResultHandlerFixture(PlainLinesInferenceClient client, bool cancelPicker, SettingsViewModel settings,
+      IStructuredClipboardPlatform? clipboard)
     {
       Directory.CreateDirectory(root);
       Client = client;
@@ -1958,7 +2059,7 @@ public sealed class StructuredResultWorkbenchTests
         () => settings, () => new ShellViewModel(new StubHotkeyRegistrar(), new StubStartupRegistrar()),
         static () => throw new InvalidOperationException(),
         new DiagnosticsViewModel("test", new PrerequisiteReport([])), broker, root, static () => 0, annotations,
-        structuredClipboard: Clipboard, systemImportReader: Inputs, inferenceAttached: () => true,
+        structuredClipboard: clipboard ?? Clipboard, systemImportReader: Inputs, inferenceAttached: () => true,
         resultActionPlatform: new FixtureResultActionPlatform(() =>
         {
           PickingPath?.Invoke();
@@ -1984,11 +2085,12 @@ public sealed class StructuredResultWorkbenchTests
       return data.RootElement[blockIndex].GetProperty("image").GetProperty("resource").GetProperty("url").GetString()!;
     }
 
-    internal static async Task<ResultHandlerFixture> CreateAsync(PlainLinesInferenceClient client, bool cancelPicker = false)
+    internal static async Task<ResultHandlerFixture> CreateAsync(PlainLinesInferenceClient client,
+      bool cancelPicker = false, IStructuredClipboardPlatform? clipboard = null)
     {
       var settings = new SettingsViewModel(client);
       await settings.LoadSelectionAsync(TestContext.Current.CancellationToken);
-      var fixture = new ResultHandlerFixture(client, cancelPicker, settings);
+      var fixture = new ResultHandlerFixture(client, cancelPicker, settings, clipboard);
       try
       {
         var completed = new TaskCompletionSource<RecognitionWorkbenchState>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2782,6 +2884,7 @@ public sealed class StructuredResultWorkbenchTests
 
   private sealed class RecordingStructuredClipboard : IStructuredClipboardPlatform
   {
+    public int TextWrites { get; private set; }
     public string? Tsv { get; private set; }
     public string? Html { get; private set; }
     public string? Text { get; private set; }
@@ -2795,6 +2898,7 @@ public sealed class StructuredResultWorkbenchTests
 
     public Task WriteTextAsync(string text, CancellationToken cancellationToken)
     {
+      TextWrites++;
       Text = text;
       return Task.CompletedTask;
     }

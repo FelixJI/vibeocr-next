@@ -3,6 +3,7 @@ import {
   deferCommand,
   expectCommand,
   mountHost,
+  readCommands,
   releaseCommand,
   sendState,
   snapshot,
@@ -88,6 +89,76 @@ async function open(page: Page, low = false, loading?: Promise<void>) {
   };
 }
 
+test("复制全部匹配原行，条件改变清除回执，拒绝时保留查找结果", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 640, height: 720 });
+  const { find, input, search } = await open(page);
+  await find.click();
+  const copy = search.getByRole("button", { name: "复制匹配行" });
+  await expect(copy).toBeDisabled();
+  await input.fill("无此订单");
+  await expect(copy).toBeDisabled();
+  await input.fill("[ab.07]");
+  await input.dispatchEvent("compositionstart");
+  await expect(copy).toBeDisabled();
+  await input.dispatchEvent("compositionend");
+  await search.getByRole("checkbox", { name: "含数字行" }).check();
+  await expect(search).toContainText("匹配 3 行");
+  await expect(copy).toBeInViewport();
+  await deferCommand(page, "copyMatchingLines");
+  await copy.click();
+  await expectCommand(page, {
+    scope: "recognition",
+    action: "copyMatchingLines",
+    arguments: { resourceUri: "/invoice.json", lineIndexes: [5, 70, 139] },
+  });
+  await expect(copy).toBeDisabled();
+  await expect(search).not.toContainText("已复制");
+  await releaseCommand(page, true);
+  await expect(search).toContainText("已复制 3 行");
+  await input.fill("金额");
+  await expect(search).not.toContainText("已复制");
+  await deferCommand(page, "copyMatchingLines");
+  await copy.press("Enter");
+  await expectCommand(page, {
+    scope: "recognition",
+    action: "copyMatchingLines",
+    arguments: { resourceUri: "/invoice.json", lineIndexes: [8] },
+  });
+  await releaseCommand(page, false);
+  await expect(search).toContainText("未确认复制");
+  await expect(search).not.toContainText("已复制");
+  await expect(input).toHaveValue("金额");
+  expect(
+    (await readCommands(page)).filter(
+      (command) =>
+        command.scope === "recognition" && command.action.startsWith("copy"),
+    ),
+  ).toHaveLength(2);
+});
+
+test("查找条件已变时旧回执不替新匹配报成功", async ({ page }) => {
+  const { find, input, search } = await open(page);
+  await find.click();
+  await search.getByRole("checkbox", { name: "含数字行" }).check();
+  await expect(search).toContainText("匹配 4 行");
+  const copy = search.getByRole("button", { name: "复制匹配行" });
+  await deferCommand(page, "copyMatchingLines");
+  await copy.click();
+  await expectCommand(page, {
+    scope: "recognition",
+    action: "copyMatchingLines",
+    arguments: { resourceUri: "/invoice.json", lineIndexes: [5, 8, 70, 139] },
+  });
+  await input.fill("订单");
+  await expect(search).toContainText("匹配 3 行");
+  await expect(copy).toBeDisabled();
+  await releaseCommand(page, true);
+  await expect(copy).toBeEnabled();
+  await expect(search).not.toContainText("已复制");
+});
+
 test("无低分也可循环查找，缺框行不沿用邻行框，保留查找输入焦点", async ({
   page,
 }) => {
@@ -161,7 +232,9 @@ for (const order of ["即时", "回执先到", "状态先到", "失败后重读"
     await expect(row(70)).toBeFocused();
     await page.keyboard.press("Enter");
     const draft = page.getByRole("textbox", { name: "编辑第 71 行" });
+    const matches = search.getByRole("button", { name: "复制匹配行" });
     await draft.fill("已校正");
+    await expect(matches).toBeDisabled();
     await expect(next).toBeDisabled();
     const rect = await next.boundingBox();
     if (!rect) throw Error("找不到导航按钮");
@@ -204,6 +277,7 @@ for (const order of ["即时", "回执先到", "状态先到", "失败后重读"
     }
     if (loading) {
       await expect(row(70)).toHaveCount(0);
+      await expect(matches).toBeDisabled();
       await expect(next).toBeDisabled();
       await expect
         .soft(search.getByRole("status"))
@@ -247,6 +321,12 @@ for (const order of ["即时", "回执先到", "状态先到", "失败后重读"
     await next.click();
     await expect(row(139)).toBeFocused();
     await expect(search).toContainText("2/2 · 第 140 行");
+    await matches.click();
+    await expectCommand(page, {
+      scope: "recognition",
+      action: "copyMatchingLines",
+      arguments: { resourceUri: "/saved.json", lineIndexes: [5, 139] },
+    });
     await page.getByRole("button", { name: "复制文本", exact: true }).click();
     await expectCommand(page, {
       scope: "recognition",
