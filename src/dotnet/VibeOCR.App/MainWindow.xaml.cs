@@ -1622,6 +1622,8 @@ public sealed partial class MainWindow : Window
     {
       if (pinTransitionComplete is { } transition) await transition.Task;
       if (pinEditing is { } slot && !await slot.Window.PrepareEditExitAsync()) return false;
+      // 文件选择器会临时禁用所属窗口。先等用户结束另存，避免把这个临时状态当作退出前的状态。
+      if (typedPins.Any(pin => !pin.CanPrepareTextExit())) return false;
       foreach (PinnedImageWindow pin in pinnedImages) pin.SetExitFrozen(true);
       foreach (Features.Pins.TypedPinWindow pin in typedPins) pin.SetExitFrozen(true);
       if (pinSnapshotStore is not null)

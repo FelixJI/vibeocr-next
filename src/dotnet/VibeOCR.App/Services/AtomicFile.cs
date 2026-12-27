@@ -4,7 +4,8 @@ namespace VibeOCR.App.Services;
 
 internal static class AtomicFile
 {
-  public static void Write(string path, Action<Stream> write, CancellationToken cancellationToken = default)
+  public static void Write(
+    string path, Action<Stream> write, CancellationToken cancellationToken = default, bool overwrite = true)
   {
     ArgumentException.ThrowIfNullOrWhiteSpace(path);
     ArgumentNullException.ThrowIfNull(write);
@@ -29,7 +30,7 @@ internal static class AtomicFile
       }
       // 原子提交前观察取消：此时临时文件完整但尚未替换目标。
       cancellationToken.ThrowIfCancellationRequested();
-      File.Move(temporary, target, overwrite: true);
+      File.Move(temporary, target, overwrite);
     }
     catch
     {

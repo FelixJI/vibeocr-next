@@ -21,6 +21,7 @@ internal sealed class PinManagerWindow
   private readonly Action<PinnedImageWindow> leaveGroup;
 
   internal nint Handle => WinRT.Interop.WindowNative.GetWindowHandle(window);
+  internal FrameworkElement SmokeRoot => scroller;
 
   public PinManagerWindow(
     Func<IReadOnlyList<PinnedImageWindow>> pins,
