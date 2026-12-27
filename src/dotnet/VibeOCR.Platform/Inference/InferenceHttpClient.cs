@@ -330,6 +330,8 @@ public sealed class InferenceHttpClient : IInferenceClient
     public Task ResetPdfCancelAsync(string sessionId, CancellationToken ct) => _pdf.ResetCancelAsync(sessionId, ct);
     public Task<string> SavePdfOperationAsync(string sessionId, string outputPath, IReadOnlyDictionary<string, JsonElement> settings, bool copyExport, bool rebindTarget, bool overwrite, CancellationToken ct) => _pdf.SaveOperationAsync(sessionId, outputPath, settings, copyExport, rebindTarget, overwrite, ct);
     public Task<string> SavePdfWithSettingsAsync(string sessionId, string outputPath, IReadOnlyDictionary<string, JsonElement> settings, CancellationToken ct) => _pdf.SaveWithSettingsAsync(sessionId, outputPath, settings, ct);
+    public Task<string> ExportPdfPagesAsync(string sessionId, string outputPath, IReadOnlyDictionary<string, JsonElement> settings, IReadOnlyList<int> pages, CancellationToken ct)
+        => _pdf.ExportPagesAsync(sessionId, outputPath, settings, pages, ct);
 
     public Task LoadPdfDemandAsync(string sessionId, Wire.PdfDemandLoadRequest request, Action<JsonElement> progress, CancellationToken ct) =>
         _pdf.LoadDemandAsync(sessionId, request, progress, ct);

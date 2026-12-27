@@ -2365,7 +2365,8 @@
                 "ocr.default-recognition-mode.v1",
                 "pdf.page-inspect.v1",
                 "pdf.block-edit.v1",
-                "pdf.copy-export.v1"
+                "pdf.copy-export.v1",
+                "pdf.page-copy.v1"
               ]
             }
           },
@@ -5001,6 +5002,25 @@
             "type": "boolean",
             "default": false,
             "description": "pdf.copy-export.v1: after confirmed SaveAs replace the live document source handle and target."
+          },
+          "copy_pages": {
+            "description": "pdf.page-copy.v1: copy selected zero-based pages in document order. Keep the current text layer and flatten visible form fields. Omit for a whole-document save.",
+            "type": "array",
+            "items": {"type": "integer", "minimum": 0, "maximum": 4095},
+            "uniqueItems": true,
+            "minItems": 1,
+            "maxItems": 512
+          }
+        },
+        "if": {"required": ["copy_pages"]},
+        "then": {
+          "required": ["path", "copy_export", "overwrite", "rewrite_text_layers"],
+          "properties": {
+            "path": {"type": "string", "pattern": "\\S"},
+            "copy_export": {"const": true},
+            "overwrite": {"const": false},
+            "rebind_target": {"const": false},
+            "rewrite_text_layers": {"const": false}
           }
         },
         "type": "object",

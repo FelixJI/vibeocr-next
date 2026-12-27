@@ -824,6 +824,19 @@ public sealed class WorkbenchBridgeCodecTests
         CommandJson(session, "qrcode", "generate", arguments), session));
   }
 
+  [Theory]
+  [InlineData("""{"pages":[]}""")]
+  [InlineData("""{"pages":[1,1]}""")]
+  [InlineData("""{"pages":[4096]}""")]
+  [InlineData("""{"pages":[2],"path":"elsewhere.pdf"}""")]
+  [InlineData("""{"pages":[2],"overwrite":true}""")]
+  public void PdfPageCopyRejectsInvalidSelectionOrWebProvidedTargets(string arguments)
+  {
+    Guid session = Guid.NewGuid();
+    Assert.Throws<WorkbenchBridgeProtocolException>(() =>
+      WorkbenchBridgeCodec.ParseCommand(CommandJson(session, "pdf", "exportPages", arguments), session));
+  }
+
   [Fact]
   public void ParseCommandAcceptsPdfSelectionAndOnlySafeQrUrls()
   {

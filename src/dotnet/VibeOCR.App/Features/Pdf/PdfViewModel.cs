@@ -101,12 +101,14 @@ public sealed class PdfViewModel(
   public bool CanInspectPage { get; private set; }
   public bool CanCorrectText { get; private set; }
   public bool CanCopyExport { get; private set; }
+  public bool CanExportPages { get; private set; }
   /// <summary>pdf.demand.v1 能力：严格为 true 时启用按需调度新路径；legacy 保持旧路径。</summary>
   public bool CanDemandPages { get; private set; }
   private bool CanPrefetchPresence { get; set; }
   public void SetInspectionCapabilities(IReadOnlyCollection<string> capabilities)
   {
     CanCopyExport = capabilities.Contains(VibeOCR.Runtime.Contracts.Generated.RuntimeProtocol.PDF_COPY_EXPORT_V1);
+    CanExportPages = CanCopyExport && capabilities.Contains(VibeOCR.Runtime.Contracts.Generated.RuntimeProtocol.PDF_PAGE_COPY_V1);
     CanInspectPage = capabilities.Contains(VibeOCR.Runtime.Contracts.Generated.RuntimeProtocol.PDF_PAGE_INSPECT_V1);
     CanCorrectText = CanInspectPage && capabilities.Contains(VibeOCR.Runtime.Contracts.Generated.RuntimeProtocol.PDF_BLOCK_EDIT_V1);
     if (!HasSession) CanDemandPages = capabilities.Contains(VibeOCR.Runtime.Contracts.Generated.RuntimeProtocol.PDF_DEMAND_V1);
@@ -1012,7 +1014,11 @@ public sealed class PdfViewModel(
     if (Revision != revision) return Task.FromResult(new PdfSaveResult(PdfSaveDisposition.Rejected, path, "文档修订已变化"));
     return SaveCoreAsync(path, true, false, ct, settings);
   }
-  private async Task<PdfSaveResult> SaveCoreAsync(string path, bool copy, bool rebind, CancellationToken ct, PdfProcessingSettings? settings = null)
+  internal Task<PdfSaveResult> ExportPagesAsync(string path, PdfPageCopyPlan plan, CancellationToken ct) =>
+    SaveCoreAsync(path, true, false, ct, plan.Settings, plan);
+
+  private async Task<PdfSaveResult> SaveCoreAsync(string path, bool copy, bool rebind, CancellationToken ct,
+    PdfProcessingSettings? settings = null, PdfPageCopyPlan? pageCopy = null)
   {
     if (SessionId is null || IsSettling) { Summary = "后台操作尚未收尾，请等待完成"; Changed(); return new(PdfSaveDisposition.Rejected, path, Summary); }
     if ((copy || rebind) && !CanCopyExport) return new(PdfSaveDisposition.Rejected, path, "当前 Runtime 不支持副本导出和目标切换");
@@ -1041,8 +1047,17 @@ public sealed class PdfViewModel(
       }
       Phase = "save"; Changed();
       run.Token.ThrowIfCancellationRequested();
+      // 等待写许可期间也可能切换文档或勾选页。提交和最后一次校验之间不让出执行权。
+      if (pageCopy is not null && (!CanExportPages || !pageCopy.IsCurrent()))
+      {
+        Summary = "文档或勾选页已变化，请重新确认后导出";
+        Status = "未导出勾选页";
+        return new(PdfSaveDisposition.Rejected, path, Summary);
+      }
       submitted = true;
-      string saved = await inference.SavePdfOperationAsync(session, path, saveSettings.ToWire(), copy, rebind, !copy, CancellationToken.None);
+      string saved = pageCopy is null
+        ? await inference.SavePdfOperationAsync(session, path, saveSettings.ToWire(), copy, rebind, !copy, CancellationToken.None)
+        : await inference.ExportPdfPagesAsync(session, path, saveSettings.ToWire(), pageCopy.Pages, CancellationToken.None);
       if (string.IsNullOrWhiteSpace(saved) || !string.Equals(Path.GetFullPath(saved), path, StringComparison.OrdinalIgnoreCase)
         || SessionId != session || Revision != revision)
         throw new InvalidOperationException("保存结果未确认");

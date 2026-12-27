@@ -148,6 +148,7 @@ class _PdfChildLike(Protocol):
         copy_export: bool = False,
         overwrite: bool = True,
         rebind_target: bool = False,
+        copy_pages: list[int] | None = None,
     ) -> Any: ...
 
     def cancel(self, session_id: str) -> None: ...
@@ -384,6 +385,7 @@ class PdfProcessAdapter:
         copy_export: bool = False,
         overwrite: bool = True,
         rebind_target: bool = False,
+        copy_pages: list[int] | None = None,
     ) -> SaveResponse:
         extra = (
             {
@@ -400,6 +402,7 @@ class PdfProcessAdapter:
             pdf_settings,
             rewrite_text_layers=rewrite_text_layers,
             **extra,
+            **({"copy_pages": copy_pages} if copy_pages is not None else {}),
         )
 
     def save_transactional(self, session_id: str, target_path: str) -> str:

@@ -262,6 +262,18 @@
 .pdf-range-sheet .is-error {
   color: var(--colorStatusDangerForeground1);
 }
+.pdf-copy-sheet strong,
+.pdf-copy-status {
+  overflow-wrap: anywhere;
+}
+.pdf-copy-sheet strong {
+  color: var(--colorNeutralForeground1);
+}
+.pdf-copy-sheet .pdf-range-preview {
+  max-height: 6em;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
 .pdf-overview-hint {
   margin: 0;
   color: var(--colorNeutralForeground3);

@@ -837,6 +837,7 @@ class PdfBackendClient:
         copy_export: bool = False,
         overwrite: bool = True,
         rebind_target: bool = False,
+        copy_pages: list[int] | None = None,
     ) -> SaveResponse:
         return self._parse(
             self._post(
@@ -848,7 +849,8 @@ class PdfBackendClient:
                     copy_export=copy_export,
                     overwrite=overwrite,
                     rebind_target=rebind_target,
-                ).model_dump(),
+                    **({"copy_pages": copy_pages} if copy_pages is not None else {}),
+                ).model_dump(exclude_unset=True),
                 timeout=_HTTP_LONG_TIMEOUT,
             ),
             SaveResponse,

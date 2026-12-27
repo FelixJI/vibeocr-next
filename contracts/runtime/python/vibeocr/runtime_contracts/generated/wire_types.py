@@ -630,6 +630,7 @@ class SaveRequest(TypedDict, total=False):
     copy_export: NotRequired[bool]
     overwrite: NotRequired[bool]
     rebind_target: NotRequired[bool]
+    copy_pages: NotRequired[list[int]]
 
 
 class SaveResponse(TypedDict, total=False):

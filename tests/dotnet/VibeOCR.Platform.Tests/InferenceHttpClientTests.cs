@@ -72,6 +72,7 @@ public sealed class InferenceHttpClientTests
             Assert.False(legacy.RootElement.TryGetProperty("copy_export", out _));
             Assert.False(legacy.RootElement.TryGetProperty("rebind_target", out _));
             Assert.False(legacy.RootElement.TryGetProperty("overwrite", out _));
+            Assert.False(legacy.RootElement.TryGetProperty("copy_pages", out _));
         }
         await client.SavePdfOperationAsync("pdf-1", "copy.pdf", new Dictionary<string, JsonElement>(), true, false, false, TestContext.Current.CancellationToken);
         using (var copy = JsonDocument.Parse(handler.LastBody!))
@@ -80,10 +81,32 @@ public sealed class InferenceHttpClientTests
             Assert.False(copy.RootElement.GetProperty("overwrite").GetBoolean());
             Assert.False(copy.RootElement.GetProperty("rebind_target").GetBoolean());
             Assert.False(copy.RootElement.GetProperty("rewrite_text_layers").GetBoolean());
+            Assert.False(copy.RootElement.TryGetProperty("copy_pages", out _));
         }
         await client.SavePdfOperationAsync("pdf-1", "copy.pdf", new Dictionary<string, JsonElement>(), false, true, true, TestContext.Current.CancellationToken);
         using var rebound = JsonDocument.Parse(handler.LastBody!);
         Assert.True(rebound.RootElement.GetProperty("rebind_target").GetBoolean());
+        Assert.False(rebound.RootElement.TryGetProperty("copy_pages", out _));
+    }
+
+    [Fact]
+    public async Task PdfSelectedPageCopyUsesExplicitNoClobberRequest()
+    {
+        var handler = new FakeHandler("""{"schema_version":2,"instance_id":"test","path":"pages.pdf","diff":{}}""");
+        await using var client = new InferenceHttpClient(Base, "tok", handler);
+        var settings = new Dictionary<string, JsonElement> { ["compress_on_save"] = JsonSerializer.SerializeToElement(false) };
+        string saved = await client.ExportPdfPagesAsync("pdf-1", "pages.pdf", settings, [0, 2, 128], TestContext.Current.CancellationToken);
+        Assert.Equal("pages.pdf", saved);
+        Assert.Equal("/v2/pdf/sessions/pdf-1/save", handler.LastPath);
+        using var body = JsonDocument.Parse(handler.LastBody!);
+        var request = body.RootElement;
+        Assert.Equal("pages.pdf", request.GetProperty("path").GetString());
+        Assert.Equal([0, 2, 128], request.GetProperty("copy_pages").EnumerateArray().Select(v => v.GetInt32()).ToArray());
+        Assert.True(request.GetProperty("copy_export").GetBoolean());
+        Assert.False(request.GetProperty("overwrite").GetBoolean());
+        Assert.False(request.GetProperty("rebind_target").GetBoolean());
+        Assert.False(request.GetProperty("rewrite_text_layers").GetBoolean());
+        Assert.False(request.GetProperty("pdf_settings").GetProperty("compress_on_save").GetBoolean());
     }
 
     [Fact]

@@ -315,6 +315,7 @@ export type PdfDocumentAction =
   | Action<"pdf.activateDocument", { documentId: string }>
   | Action<`pdf.${"saveAs" | "cancelExport" | "close" | "deletePages" | "ocrPages" | "cancel" | "save" | "retryPageInspect"}`>
   | Action<"pdf.exportDocuments", { modifiedOnly: boolean; retry: boolean }>
+  | Action<"pdf.exportPages", { pages: readonly number[] }>
   | Action<"pdf.setPreviewPosition", { position: PdfPreviewPosition }>
   | Action<
       "pdf.rotate",

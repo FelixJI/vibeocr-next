@@ -595,6 +595,7 @@ public sealed record PdfBoundCommand(string DocumentId, WorkbenchCommand Command
 public sealed record ActivatePdfDocumentCommand : WorkbenchCommand;
 public sealed record SavePdfAsCommand : WorkbenchCommand;
 public sealed record ExportPdfDocumentsCommand(bool ModifiedOnly, bool Retry) : WorkbenchCommand;
+public sealed record ExportPdfPagesCommand(IReadOnlyList<int> Pages) : WorkbenchCommand;
 public sealed record CancelPdfExportCommand : WorkbenchCommand;
 public sealed record SetPdfPreviewPositionCommand(VibeOCR.App.Features.Pdf.PdfPreviewPosition Position) : WorkbenchCommand;
 
@@ -1083,7 +1084,8 @@ public sealed record PdfWorkbenchState(
   string? DocumentId = null, IReadOnlyList<PdfDocumentSummary>? Documents = null,
   VibeOCR.App.Features.Pdf.PdfPreviewPosition? PreviewPosition = null,
   bool CanCopyExport = false, bool Exporting = false, IReadOnlyList<PdfExportSummary>? ExportItems = null, long ExportGeneration = 0,
-  bool CanDemandPages = false, PdfWorkbenchPage? CurrentPage = null) : WorkbenchState
+  bool CanDemandPages = false, PdfWorkbenchPage? CurrentPage = null,
+  bool CanExportPages = false, bool ExportingPages = false, string? PageCopyNotice = null) : WorkbenchState
 {
   public override string Scope => "pdf";
 }

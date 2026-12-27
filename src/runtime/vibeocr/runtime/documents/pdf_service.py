@@ -23,6 +23,7 @@ from vibeocr.runtime.documents.models.pdf_document import (
     PdfPageInfo,
     TextLayerInfo,
 )
+from vibeocr.runtime.documents.page_copy import insert_copy_pages, require_page_copy
 from vibeocr.runtime.documents.pdf_resource_graft import PageResourceGraft
 from vibeocr.runtime.documents.text_layer_policy import require_line_geometry
 from vibeocr.runtime.documents.utils.cjk_font_resolver import _CJK_RESOLVER
@@ -266,6 +267,7 @@ class PdfService:
         copy_export: bool = False,
         overwrite: bool = True,
         rebind_target: bool = False,
+        copy_pages: list[int] | None = None,
     ) -> SaveResult:
         """Optionally rewrite OCR text, then save using the shared full-save profile.
 
@@ -277,6 +279,18 @@ class PdfService:
 
         settings = pdf_settings if pdf_settings is not None else PdfGlobalSettings()
         compress = getattr(settings, "compress_on_save", True)
+        if copy_pages is not None:
+            require_page_copy(
+                copy_pages,
+                path=path,
+                copy_export=copy_export,
+                overwrite=overwrite,
+                rewrite_text_layers=rewrite_text_layers,
+                rebind_target=rebind_target,
+            )
+            copy_pages = sorted(copy_pages)
+            if copy_pages[-1] >= doc.page_count:
+                raise ValueError("Page copy selection exceeds current document")
         if copy_export and rebind_target:
             raise ValueError("copy export cannot rebind the target")
         if rewrite_text_layers:
@@ -389,9 +403,18 @@ class PdfService:
                 )
                 os.close(fd)
                 try:
-                    PdfService._save_full(
-                        doc, temporary, compress=compress, clean=clean
-                    )
+                    if copy_pages is None:
+                        PdfService._save_full(
+                            doc, temporary, compress=compress, clean=clean
+                        )
+                    else:
+                        with fitz.open() as subset:
+                            insert_copy_pages(subset, doc, copy_pages)
+                            if subset.page_count != len(copy_pages):
+                                raise RuntimeError("Incomplete page copy")
+                            PdfService._save_full(
+                                subset, temporary, compress=compress, clean=clean
+                            )
                     PdfService._check_target_recovery(doc, str(target))
                     if overwrite:
                         Path(temporary).replace(target)

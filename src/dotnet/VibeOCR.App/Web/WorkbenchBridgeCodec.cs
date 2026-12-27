@@ -978,6 +978,11 @@ public static class WorkbenchBridgeCodec
       case ("pdf", "exportDocuments"):
         EnsureObjectWithFields(arguments, new HashSet<string> { "modifiedOnly", "retry" }, "command arguments");
         return new ExportPdfDocumentsCommand(arguments.GetProperty("modifiedOnly").GetBoolean(), arguments.GetProperty("retry").GetBoolean());
+      case ("pdf", "exportPages"):
+        EnsureObjectWithFields(arguments, PagesArgumentFields, "command arguments");
+        var copyPages = ParsePageIndexes(arguments.GetProperty("pages"));
+        if (copyPages.Count == 0) throw new WorkbenchBridgeProtocolException("Select pages before exporting a copy.");
+        return new ExportPdfPagesCommand(copyPages);
       case ("pdf", "cancelExport"):
         EnsureObjectWithFields(arguments, EmptyFields, "command arguments"); return new CancelPdfExportCommand();
       case ("pdf", "setPreviewPosition"):
@@ -2034,6 +2039,7 @@ public static class WorkbenchBridgeCodec
       canCorrectText = pdf.CanCorrectText,
       documentId = pdf.DocumentId, documents = pdf.Documents ?? [], previewPosition = pdf.PreviewPosition,
       canCopyExport = pdf.CanCopyExport, exporting = pdf.Exporting, exportItems = pdf.ExportItems ?? [], exportGeneration = pdf.ExportGeneration,
+      pdf.CanExportPages, pdf.ExportingPages, pdf.PageCopyNotice,
       canDemandPages = pdf.CanDemandPages,
       currentPage = pdf.CurrentPage,
     },

@@ -230,12 +230,40 @@ public sealed class PdfSessionHttpClient : IPdfSessionClient
         IReadOnlyDictionary<string, JsonElement> settings, CancellationToken ct)
         => SaveOperationAsync(sessionId, outputPath, settings, false, false, true, ct);
 
-    public async Task<string> SaveOperationAsync(string sessionId, string outputPath,
+    public Task<string> SaveOperationAsync(string sessionId, string outputPath,
         IReadOnlyDictionary<string, JsonElement> settings, bool copyExport, bool rebindTarget, bool overwrite, CancellationToken ct)
     {
-        using StringContent content = _runtime.CreateJsonContent(copyExport || rebindTarget || !overwrite
-            ? (object)new { path = outputPath, pdf_settings = settings, rewrite_text_layers = false, copy_export = copyExport, rebind_target = rebindTarget, overwrite }
-            : new { path = outputPath, pdf_settings = settings, rewrite_text_layers = false });
+        bool workspace = copyExport || rebindTarget || !overwrite;
+        return PostSaveAsync(sessionId, new Wire.SaveRequest
+        {
+            Path = outputPath,
+            PdfSettings = settings,
+            RewriteTextLayers = false,
+            CopyExport = workspace ? copyExport : null,
+            RebindTarget = workspace ? rebindTarget : null,
+            Overwrite = workspace ? overwrite : null,
+        }, ct);
+    }
+
+    public Task<string> ExportPagesAsync(string sessionId, string outputPath,
+        IReadOnlyDictionary<string, JsonElement> settings, IReadOnlyList<int> pages, CancellationToken ct)
+    {
+        if (pages is not { Count: > 0 }) throw new ArgumentException("Select pages to export.", nameof(pages));
+        return PostSaveAsync(sessionId, new Wire.SaveRequest
+        {
+            Path = outputPath,
+            PdfSettings = settings,
+            RewriteTextLayers = false,
+            CopyExport = true,
+            RebindTarget = false,
+            Overwrite = false,
+            CopyPages = pages,
+        }, ct);
+    }
+
+    private async Task<string> PostSaveAsync(string sessionId, Wire.SaveRequest request, CancellationToken ct)
+    {
+        using StringContent content = _runtime.CreateJsonContent(request, PdfRequestJson);
         using HttpResponseMessage response = await _runtime.PostAsync(
             BindSessionPath(RuntimeOperationPaths.SavePdfSession, sessionId), content, ct);
         await EnsureSuccessAsync(response, ct);

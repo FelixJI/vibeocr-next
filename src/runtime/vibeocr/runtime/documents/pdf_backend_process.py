@@ -1347,6 +1347,7 @@ def save(sid: str, req: SaveRequest) -> SaveResponse:
                     copy_export=req.copy_export,
                     overwrite=req.overwrite,
                     rebind_target=req.rebind_target,
+                    copy_pages=req.copy_pages,
                 )
             except PdfSaveError as error:
                 logger.warning("PDF save outcome: %s", error)

@@ -112,6 +112,10 @@ internal abstract class InferenceClientStub : IInferenceClient
         IReadOnlyDictionary<string, System.Text.Json.JsonElement> settings, bool copyExport, bool rebindTarget, bool overwrite, CancellationToken ct)
         => copyExport || rebindTarget || !overwrite ? Task.FromException<string>(new NotSupportedException()) : SavePdfWithSettingsAsync(sessionId, outputPath, settings, ct);
 
+    public virtual Task<string> ExportPdfPagesAsync(string sessionId, string outputPath,
+        IReadOnlyDictionary<string, System.Text.Json.JsonElement> settings, IReadOnlyList<int> pages, CancellationToken ct)
+        => Task.FromException<string>(new NotSupportedException());
+
     public virtual Task ClosePdfSessionAsync(
         string sessionId,
         CancellationToken cancellationToken) =>

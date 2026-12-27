@@ -48,6 +48,7 @@ import { PdfInspection } from "../components/PdfInspection";
 import { PdfPageRange } from "./PdfPageRange";
 
 import { DocumentResult } from "./DocumentResult";
+import { PdfPageCopy } from "./PdfPageCopy";
 
 import { EmptyStage, Workspace } from "../components/Workspace";
 
@@ -364,6 +365,7 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
       documentRevision !== undefined &&
       (action.type === "pdf.activateDocument" ||
         action.type === "pdf.close" ||
+        action.type === "pdf.exportPages" ||
         action.type === "pdf.retryPageInspect" ||
         action.type === "pdf.open")
         ? positionFlush.current
@@ -1147,6 +1149,14 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
               </Toolbar>
               {/* 主预览优先：页面检查紧跟常用命令；导出进行中/有问题时状态与
                * 停止、重试入口直接可见，不藏在高级区。 */}
+              {stringValue(state.pageCopyNotice) && (
+                <div
+                  className="pdf-export-status pdf-copy-status"
+                  role="status"
+                >
+                  {stringValue(state.pageCopyNotice)}
+                </div>
+              )}
               {(state.exporting === true || exports.length > 0) && (
                 <div className="pdf-export-status" aria-live="polite">
                   {state.exporting === true ? (
@@ -1175,6 +1185,7 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
                         disabled={
                           // 与宿主 CreateExportPlan(retry) 一致：仅真正失败/取消/未开始项
                           // 可重试；saved 与 unconfirmed（结果未确认，不自动重试）不重发。
+                          state.exportingPages === true ||
                           !exports.some(
                             (item) =>
                               item.status === "failed" ||
@@ -1455,6 +1466,37 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
                           run={actions.run}
                         />
                       )}
+                      {!showDetail &&
+                        state.canExportPages === true &&
+                        state.canCopyExport === true &&
+                        viewState.capabilities.includes("pdf.save") && (
+                          <PdfPageCopy
+                            key={`${documentRevision}:${pageCount}:${viewState.recoveryGeneration ?? 0}:${selectedPages.join(",")}`}
+                            name={
+                              stringValue(activeDocument?.name) ?? "当前 PDF"
+                            }
+                            pages={selectedPages}
+                            disabled={
+                              busy ||
+                              state.exporting === true ||
+                              state.exportingPages === true ||
+                              !viewState.connected ||
+                              !documentId ||
+                              documentRevision === undefined ||
+                              !Number.isInteger(pageCount) ||
+                              !Array.isArray(state.selectedPages) ||
+                              state.selectedPages.length !==
+                                selectedPages.length ||
+                              selectedPages.some(
+                                (page, i) =>
+                                  !Number.isInteger(page) ||
+                                  page >= pageCount ||
+                                  (i > 0 && page <= selectedPages[i - 1]!),
+                              )
+                            }
+                            actions={actions}
+                          />
+                        )}
                       <span>
                         已选 {selectedPages.length} / {pageCount} 页
                       </span>
@@ -2017,6 +2059,7 @@ function PdfDocumentPage({ viewState, actions: parentActions }: FeatureProps) {
                           <Button
                             disabled={
                               state.canCopyExport !== true ||
+                              state.exportingPages === true ||
                               state.exporting === true
                             }
                             onClick={() =>
