@@ -9,6 +9,37 @@ internal static class RecognitionLinesBlock
 {
   public const int MaximumLines = 10_000;
 
+  /// <summary>单次遍历发布的原行。遇到缺行、乱序或坏数据时整次拒绝，避免行号错位。</summary>
+  public static string? MatchingText(JsonElement root, IReadOnlyList<int> indexes)
+  {
+    if (indexes.Count is < 1 or > MaximumLines ||
+      root.ValueKind != JsonValueKind.Array || root.GetArrayLength() != 1)
+      return null;
+    JsonElement block = root[0];
+    if (block.ValueKind != JsonValueKind.Object ||
+      !block.TryGetProperty("type", out JsonElement type) || type.ValueKind != JsonValueKind.String ||
+      type.GetString() != "lines" ||
+      !block.TryGetProperty("lines", out JsonElement lines) || lines.ValueKind != JsonValueKind.Array ||
+      lines.GetArrayLength() > MaximumLines || indexes.Count > lines.GetArrayLength())
+      return null;
+
+    var matches = new List<string>(indexes.Count);
+    int index = 0;
+    foreach (JsonElement line in lines.EnumerateArray())
+    {
+      if (line.ValueKind != JsonValueKind.Object ||
+        !line.TryGetProperty("text", out JsonElement text) || text.ValueKind != JsonValueKind.String)
+        return null;
+      string? value = text.GetString();
+      if (string.IsNullOrWhiteSpace(value))
+        return null;
+      if (matches.Count < indexes.Count && indexes[matches.Count] == index)
+        matches.Add(value);
+      index++;
+    }
+    return matches.Count == indexes.Count ? string.Join("\n", matches) : null;
+  }
+
   /// <summary>
   /// 构建行数组（Classic text_layout 行序：order 优先、缺省按 bbox
   /// (y1,x1)、无 bbox 稳定在后）；无有效行返回 null。score 缺失表示上游未提供置信度

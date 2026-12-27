@@ -1,6 +1,6 @@
 import { Button, Checkbox, Input, Tooltip } from "@fluentui/react-components";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
-import { type RefObject, useEffect, useRef } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { isImeCompositionEvent } from "../app/keyboard";
 import { hasLineFindCondition, type LineFindValue } from "./lineFind";
 import "./LineFindBar.css";
@@ -18,8 +18,7 @@ function describeMatch(
 
 /**
  * 结果行查找栏：仅展开时由宿主挂载，本身不含打开按钮。按文字或含数字行
- * 连续核对命中行，只显示当前条件与宿主给出的数量/位置，不改正文、置信度
- * 与复制导出；命中只表示符合条件，不称作识别错误。
+ * 连续核对命中行，复制匹配行只取原行，不改变全文排版、复制与导出。
  * Enter/Shift+Enter 定位并保持输入焦点，IME 合成中的按键不触发，Esc 关闭
  * 且不再交给外层；按钮触发则由宿主决定焦点。禁用（宿主编辑中或提交中）
  * 时按下不夺焦点，避免触发行内编辑的失焦提交。
@@ -32,6 +31,7 @@ export function LineFindBar({
   line,
   switchedToLines,
   disabled,
+  copy,
   onChange,
   onLocate,
   onClose,
@@ -47,6 +47,10 @@ export function LineFindBar({
   /** 本次定位因当前排版无法精确对应而切换到了每行模式。 */
   readonly switchedToLines?: boolean;
   readonly disabled: boolean;
+  readonly copy?: {
+    readonly resourceUri: string;
+    readonly run: () => Promise<boolean>;
+  };
   readonly onChange: (value: LineFindValue) => void;
   /** 定位上一个/下一个命中；keepInputFocus 为真时宿主只滚入视野、保持输入框焦点。 */
   readonly onLocate: (direction: 1 | -1, keepInputFocus: boolean) => void;
@@ -54,6 +58,28 @@ export function LineFindBar({
 }) {
   const localInput = useRef<HTMLInputElement>(null);
   const inputRef = suppliedInputRef ?? localInput;
+  const [composing, setComposing] = useState(false);
+  const [receipt, setReceipt] = useState<{
+    resourceUri: string;
+    condition: LineFindValue;
+    status: "pending" | "copied" | "unconfirmed";
+  }>();
+  const pending = receipt?.status === "pending";
+  const canCopy = copy && total && !disabled && !composing && !pending;
+  // 回执只说明提交时的条件和原文。输入或结果已变时，不在新命中数旁宣称已复制。
+  const status =
+    receipt &&
+    receipt.condition === value &&
+    receipt.resourceUri === copy?.resourceUri
+      ? receipt.status
+      : undefined;
+  async function copyMatches() {
+    if (!canCopy) return;
+    const request = { resourceUri: copy.resourceUri, condition: value };
+    setReceipt({ ...request, status: "pending" });
+    const copied = await copy.run();
+    setReceipt({ ...request, status: copied ? "copied" : "unconfirmed" });
+  }
   useEffect(() => {
     // 挂载即聚焦并全选已有条件，可直接替换输入或连续 Enter。
     inputRef.current?.focus();
@@ -96,6 +122,8 @@ export function LineFindBar({
           role="searchbox"
           aria-label="查找文字"
           placeholder="查找文字"
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
           disabled={disabled}
           value={value.query}
           onChange={(_, data) => onChange({ ...value, query: data.value })}
@@ -122,7 +150,24 @@ export function LineFindBar({
           {switchedToLines && (
             <span className="line-find-bar-notice">已切换到每行模式</span>
           )}
+          {status && (
+            <span className="line-find-bar-notice">
+              {status === "pending"
+                ? "正在复制…"
+                : status === "copied"
+                  ? `已复制 ${total} 行`
+                  : "未确认复制"}
+            </span>
+          )}
         </span>
+        <Button
+          size="small"
+          title="按原顺序复制所有匹配行，每行一条"
+          disabled={!canCopy}
+          onClick={() => void copyMatches()}
+        >
+          复制匹配行
+        </Button>
         <Tooltip content="上一个匹配（Shift+Enter）" relationship="label">
           <Button
             appearance="subtle"

@@ -175,6 +175,10 @@ type NonDocumentAction =
   | Action<"recognition.renewResult", Resource>
   | Action<"recognition.copyLines", Resource & { mode: ResultTextMode }>
   | Action<
+      "recognition.copyMatchingLines",
+      Resource & { lineIndexes: readonly number[] }
+    >
+  | Action<
       "recognition.copyStructuredCells",
       Resource & {
         blockIndex: number;

@@ -129,6 +129,8 @@ public static class WorkbenchBridgeCodec
     ["resourceUri", "blockIndex", "format"];
   private static readonly HashSet<string> LinesCopyArgumentFields =
     ["resourceUri", "mode"];
+  private static readonly HashSet<string> MatchingLinesCopyArgumentFields =
+    ["resourceUri", "lineIndexes"];
   private static readonly HashSet<string> CellsCopyArgumentFields =
     ["resourceUri", "blockIndex", "rowStart", "rowEnd", "columnStart", "columnEnd"];
   private static readonly HashSet<string> StructuredExportArgumentFields = ["resourceUri", "format"];
@@ -786,6 +788,24 @@ public static class WorkbenchBridgeCodec
         return new CopyRecognitionLinesCommand(
           ParseResultResourceUri(arguments),
           linesMode);
+      }
+      case ("recognition", "copyMatchingLines"):
+      {
+        EnsureObjectWithFields(arguments, MatchingLinesCopyArgumentFields, "command arguments");
+        JsonElement indexes = arguments.GetProperty("lineIndexes");
+        if (indexes.ValueKind != JsonValueKind.Array ||
+          indexes.GetArrayLength() is < 1 or > RecognitionLinesBlock.MaximumLines)
+          throw new WorkbenchBridgeProtocolException("Invalid matching line count.");
+        var lines = new List<int>(indexes.GetArrayLength());
+        foreach (JsonElement index in indexes.EnumerateArray())
+        {
+          if (index.ValueKind != JsonValueKind.Number || !index.TryGetInt32(out int value) ||
+            value is < 0 or >= RecognitionLinesBlock.MaximumLines ||
+            (lines.Count > 0 && value <= lines[^1]))
+            throw new WorkbenchBridgeProtocolException("Invalid matching line index.");
+          lines.Add(value);
+        }
+        return new CopyMatchingRecognitionLinesCommand(ParseResultResourceUri(arguments), lines);
       }
       case ("recognition", "copyStructuredCells"):
       {

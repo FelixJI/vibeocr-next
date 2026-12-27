@@ -264,6 +264,51 @@ public sealed class StructuredResultWorkbenchTests
   }
 
   [Fact]
+  public async Task MatchingLinesCopyPreservesSourceTextAndRejectsStaleSelections()
+  {
+    const string match = "订单  [AB.０７]";
+    var ct = TestContext.Current.CancellationToken;
+    await using var fixture = await ResultHandlerFixture.CreateAsync(new PlainLinesInferenceClient
+    {
+      Blocks = Enumerable.Range(0, 145).Select(i => JsonSerializer.SerializeToElement(new
+      {
+        text = i is 5 or 70 or 139 ? match : "备注",
+        order = i,
+      })).ToArray(),
+    });
+    string uri = fixture.Completed.StructuredResult!.Url;
+    var clipboard = fixture.Clipboard;
+    ValueTask<WorkbenchCommandOutcome> Copy(string url, params int[] lineIndexes)
+    {
+      Guid session = Guid.NewGuid();
+      string json = JsonSerializer.Serialize(new
+      {
+        version = 2, kind = "request", id = Guid.NewGuid(), type = "app.command",
+        payload = new
+        {
+          sessionId = session,
+          command = new { scope = "recognition", action = "copyMatchingLines", arguments = new { resourceUri = url, lineIndexes } },
+        },
+      });
+      return fixture.Handler.ExecuteAsync(WorkbenchBridgeCodec.ParseCommand(json, session).Command, ct);
+    }
+
+    Assert.Null((await Copy(uri, 5, 70, 139)).Error);
+    Assert.Equal($"{match}\n{match}\n{match}", clipboard.Text);
+    var edit = await fixture.Handler.ExecuteAsync(
+      new UpdateRecognitionLineCommand(uri, 70, match, "校对  ０９"), ct);
+    Assert.Null(edit.Error);
+    string updated = Assert.IsType<RecognitionWorkbenchState>(Assert.Single(edit.States)).StructuredResult!.Url;
+    Assert.NotNull((await Copy(uri, 5, 70, 139)).Error);
+    Assert.NotNull((await Copy(updated, 5, 145)).Error);
+    Assert.Equal(1, clipboard.TextWrites);
+    Assert.Equal($"{match}\n{match}\n{match}", clipboard.Text);
+    Assert.Null((await Copy(updated, 5, 70)).Error);
+    Assert.Equal($"{match}\n校对  ０９", clipboard.Text);
+    Assert.Equal(2, clipboard.TextWrites);
+  }
+
+  [Fact]
   public async Task LinesResultSupportsModeCopyInlineEditAndStaleRejection()
   {
     string resourceRoot = Path.Combine(
@@ -2782,6 +2827,7 @@ public sealed class StructuredResultWorkbenchTests
 
   private sealed class RecordingStructuredClipboard : IStructuredClipboardPlatform
   {
+    public int TextWrites { get; private set; }
     public string? Tsv { get; private set; }
     public string? Html { get; private set; }
     public string? Text { get; private set; }
@@ -2795,6 +2841,7 @@ public sealed class StructuredResultWorkbenchTests
 
     public Task WriteTextAsync(string text, CancellationToken cancellationToken)
     {
+      TextWrites++;
       Text = text;
       return Task.CompletedTask;
     }
